@@ -193,6 +193,7 @@ export default function register(api) {
       mob.name = api.names?.pickForMob?.({ body: mob.body }) ?? 'Roberta';
     }
     mob._listensToSpeech = true;
+    mob.canHearGhosts = true;
     mob._speechKeywords = ['heal', 'resurrect', 'resurrection'];
     if (!mob.aiBehavior) {
       try { api.ai.attach?.(mob, 'healer'); mob.aiBehavior = 'healer'; }
@@ -224,6 +225,7 @@ export default function register(api) {
         keywords: ['heal', 'resurrect', 'resurrection'],
         fields: { title: tmpl.title, str: tmpl.str, dex: tmpl.dex, int: tmpl.int },
       });
+      npc.canHearGhosts = true;
       ctx.state.sendSystemMessage(`${npc.name}, ${npc.title} (0x${npc.serial.toString(16)}) appears.`);
     },
   });

@@ -19,10 +19,11 @@ export default function register(api) {
         const all = sys.list();
         ctx.state.sendSystemMessage(`Quest chains (${all.length}):`);
         for (const c of all) {
+          const unavailable = sys.unavailableObjectives?.(c) ?? [];
           const myProg = sys.status(ctx.sender, c.id);
           const mark = myProg?.completed ? '✓'
                      : myProg ? `(${myProg.stage + 1}/${c.stages.length})`
-                     : '';
+                     : unavailable.length ? '(not yet playable)' : '';
           ctx.state.sendSystemMessage(`  ${c.id} — ${c.title} ${mark}`);
         }
         return;
@@ -33,7 +34,9 @@ export default function register(api) {
         if (!id) { ctx.state.sendSystemMessage('Usage: [chain start <id>'); return; }
         const r = sys.start(ctx.sender, id);
         if (!r.ok) {
-          ctx.state.sendSystemMessage(`Cannot start: ${r.reason}`);
+          ctx.state.sendSystemMessage(r.reason === 'content-unavailable'
+            ? `This chain is not yet playable: ${r.unavailable.join(', ')} objectives are awaiting game hooks.`
+            : `Cannot start: ${r.reason}`);
           return;
         }
         ctx.state.sendSystemMessage(`Accepted: ${r.def.title}`);
@@ -54,12 +57,15 @@ export default function register(api) {
           if (!prog) { ctx.state.sendSystemMessage('Not accepted.'); return; }
           ctx.state.sendSystemMessage(`${def.title} — stage ${prog.stage + 1}/${def.stages.length}${prog.completed ? ' (DONE)' : ''}`);
           const stage = def.stages[prog.stage];
+          const unavailable = sys.unavailableObjectives?.(def) ?? [];
+          if (unavailable.length) ctx.state.sendSystemMessage(`Some stages are awaiting game hooks: ${unavailable.join(', ')}. Contact staff for existing progress.`);
           if (stage) {
             ctx.state.sendSystemMessage(`Current: ${stage.title}`);
             for (const obj of stage.objectives ?? []) {
               let counter = '?';
               if (obj.kind === 'slay') counter = `${prog.counters[`slay:${obj.target}`] ?? 0}/${obj.count ?? 1}`;
-              else if (obj.kind === 'collect') counter = `${prog.counters[`collect:${obj.resource}`] ?? 0}/${obj.count ?? 1}`;
+              else if (obj.kind === 'collect') counter = `${Math.max(prog.counters[`collect:${obj.resource}`] ?? 0,
+                sys.collectionCount?.(api.game?.inventory?.packItems?.(ctx.sender) ?? [], obj.resource) ?? 0)}/${obj.count ?? 1}`;
               else if (obj.kind === 'talk') counter = prog.counters[`talk:${obj.npc}`] ? 'done' : 'pending';
               else if (obj.kind === 'visit') counter = prog.counters[`visit:${obj.region}`] ? 'done' : 'pending';
               else counter = 'tracking';
@@ -82,7 +88,7 @@ export default function register(api) {
       if (sub === 'advance') {
         const id = args?.[1];
         if (!id) { ctx.state.sendSystemMessage('Usage: [chain advance <id>'); return; }
-        const r = sys.advance(ctx.sender, id);
+        const r = sys.advance(ctx.sender, id, api.game?.inventory?.packItems?.(ctx.sender) ?? []);
         if (!r.ok) {
           ctx.state.sendSystemMessage(`Cannot advance: ${r.reason}`);
           return;
@@ -141,6 +147,13 @@ export default function register(api) {
     for (const a of advanced) {
       killer.client?.sendSystemMessage?.(`Chain ${a.chainId} — stage ${a.stage + 1} objectives complete. Use [chain advance ${a.chainId}.`);
     }
+  });
+
+  api.lifecycle?.event?.(api.events, 'craft:completed', (ev) => {
+    const crafter = ev.player ?? ev.crafter;
+    const recipe = ev.recipe;
+    if (!crafter?._chainQuests || !recipe) return;
+    api.systems?.questChains?.recordAction?.(crafter, 'craft', recipe.id ?? recipe.name);
   });
 
   return () => api.commands.unregister('chain');

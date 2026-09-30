@@ -14,6 +14,8 @@ import { Checkbox } from '../controls/checkbox.js';
 import { ScrollArea } from '../controls/scroll-area.js';
 import { Control } from '../control.js';
 import { profile } from '../../managers/profile-manager.js';
+import { clientPerformanceGovernor } from '../../shared/runtime-governor.js';
+import { recommendGraphicsSettings } from '../../shared/performance-advisor.js';
 
 // Canonical UO horizontal slider gump ids — used by ClassicUO's
 // Slider — custom-drawn (recessed gutter + filled portion + round
@@ -471,6 +473,35 @@ export class OptionsGump extends WindowGump {
     this._addPicker('Renderer (restart required)',   'graphics.renderer',
       [{ label: 'WebGL2 (compatible)', value: 'webgl' }, { label: 'WebGPU (experimental)', value: 'webgpu' }],
       y + 402, PAD_X + 330);
+    const measure = new Label('Measure frame times', { fontSize: 13, hue: 0xe2b96f, fontWeight: 700 });
+    measure.setPosition(PAD_X + 330, y + 434);
+    measure.acceptMouseInput = true;
+    const result = new Label('Uses recent gameplay frames.', { fontSize: 11, hue: 0xbab3a6 });
+    result.setPosition(PAD_X + 330, y + 454);
+    const apply = new Label('Apply recommendation', { fontSize: 13, hue: 0xe2b96f, fontWeight: 700 });
+    apply.setPosition(PAD_X + 330, y + 478);
+    apply.acceptMouseInput = true;
+    let recommendation = null;
+    measure.onMouseDown = () => {
+      const snapshot = clientPerformanceGovernor.snapshot();
+      const keys = ['graphics.effectsQuality', 'graphics.dynamicResolution',
+        'graphics.dynamicResolutionMin', 'graphics.weatherDensity',
+        'experimental.enableShadows', 'experimental.shadowsStatics'];
+      recommendation = recommendGraphicsSettings(snapshot,
+        Object.fromEntries(keys.map((key) => [key, profile.get(key)])));
+      result.setText(recommendation.ready
+        ? `${recommendation.preset}: p95 ${recommendation.p95Ms.toFixed(1)} ms, ${recommendation.changes.length} changes`
+        : recommendation.reason);
+    };
+    apply.onMouseDown = () => {
+      if (!recommendation?.ready) { result.setText('Measure frame times first.'); return; }
+      for (const { key, value } of recommendation.changes) profile.set(key, value);
+      result.setText(`${recommendation.preset} applied; settings saved.`);
+      recommendation = null;
+    };
+    this._addControl(measure);
+    this._addControl(result);
+    this._addControl(apply);
   }
 
   _buildInput(y) {

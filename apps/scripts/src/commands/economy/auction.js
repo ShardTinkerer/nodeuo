@@ -81,5 +81,22 @@ export default function register(api) {
       }
     },
   });
-  return () => api.commands.unregister('auction');
+  api.commands.register({
+    name: 'prices', access: 'Player',
+    help: '[prices <item name> — recent settled auction prices.',
+    run(ctx, args = []) {
+      const query = args.join(' ').trim();
+      const history = A.priceHistory(api.world, query, 10);
+      if (!history.ok) return ctx.state.sendSystemMessage(`Prices: ${history.reason}.`);
+      if (!history.count) return ctx.state.sendSystemMessage('No matching completed auction sales.');
+      ctx.state.sendSystemMessage(
+        `${query}: ${history.count} auction sale(s), median ${history.median}gp, range ${history.min}–${history.max}gp.`);
+      for (const sale of history.sales) {
+        const date = new Date(sale.soldAt);
+        const when = Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 10) : 'unknown date';
+        ctx.state.sendSystemMessage(`  ${sale.name}: ${sale.amount}gp (${when}, lot #${sale.lotId})`);
+      }
+    },
+  });
+  return () => { api.commands.unregister('auction'); api.commands.unregister('prices'); };
 }

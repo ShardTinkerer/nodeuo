@@ -30,11 +30,13 @@ import { GameWorldPicker } from './game-world-picker.js';
 import { openInteractionCatalog } from './interaction-catalog-ui.js';
 import { ensureGameDomUiStyles, sideRailOccupancy } from './game-dom-ui.js';
 import { reconcileNegotiatedMovement } from './movement-reconciliation.js';
+import { installStandardGumpEvents } from './standard-gump-events.js';
 import { resolveMouseRunState } from '../shared/mouse-walk.js';
 import {
   buildAttackReq,
   buildDropReq,
   buildGumpResponse,
+  buildHelpRequest,
   buildLiftReq,
   buildLookReq,
   buildMovementReq,
@@ -94,7 +96,6 @@ const lazyRaceChange       = () => import('../ui/gumps/race-change-gump.js').the
 const lazyRacialAbilities  = () => import('../ui/gumps/racial-abilities-book-gump.js').then((m) => m.RacialAbilitiesBookGump);
 const lazyPetStable        = () => import('../ui/gumps/pet-stable-gump.js').then((m) => m.PetStableGump);
 const lazyImbuing          = () => import('../ui/gumps/imbuing-gump.js').then((m) => m.ImbuingGump);
-const lazyResurrectGump    = () => import('../ui/gumps/resurrect-gump.js').then((m) => m.ResurrectGump);
 const lazyBankerGump       = () => import('../ui/gumps/banker-gump.js').then((m) => m.BankerGump);
 const lazyCommunityGump    = () => import('../ui/gumps/community-collection-gump.js').then((m) => m.CommunityCollectionGump);
 const lazyUltimaStoreGump  = () => import('../ui/gumps/ultima-store-gump.js');
@@ -116,7 +117,6 @@ const lazyAchievementGump  = () => import('../ui/gumps/achievement-progress-gump
 const lazyLargeBodGump     = () => import('../ui/gumps/large-bod-gump.js').then((m) => m.LargeBodGump);
 const lazyBodRewardsGump   = () => import('../ui/gumps/bod-rewards-gump.js').then((m) => m.BodRewardsGump);
 const lazyRacialBookGump   = () => import('../ui/gumps/racial-abilities-book-gump.js').then((m) => m.RacialAbilitiesBookGump);
-const lazyDeathGump        = () => import('../ui/gumps/death-gump.js').then((m) => m.DeathGump);
 const lazyAdminGump        = () => import('../ui/gumps/admin-gump.js').then((m) => m.AdminGump);
 const lazyPlayerVendorGump = () => import('../ui/gumps/player-vendor-gump.js').then((m) => m.PlayerVendorGump);
 const lazyVendorRentalGump = () => import('../ui/gumps/vendor-rental-gump.js');
@@ -609,6 +609,7 @@ export class GameScene extends Scene {
     this._sub('movement:reconciliation', (result) => this._onMovementReconciliation(result));
     this._sub('atmosphere:music', (info) => this._appendJournal(`[music] ${info.musicId}`));
     this._sub('gump:open',        (info) => this._onGumpOpen(info));
+    installStandardGumpEvents(this);
     this._sub('paperdoll:open',   (info) => {
       // Server's 0x88 carries `text` = "<name>, <title>" or just "<name>".
       // Stash it on the mobile so the gump (and any future hover label)
@@ -794,7 +795,7 @@ export class GameScene extends Scene {
             try { this._chatInput.focus(); } catch { /* DOM gone */ }
           }
           break;
-        case 'help':      this._appendJournal('[system] Help: hotkeys P/J/K/T/M/R/O.'); break;
+        case 'help':      this._net.send(buildHelpRequest()); break;
         // Audit rev.4 P3 — additional top-bar destinations. Each
         // mirrors a CUO TopBarGump button.
         case 'worldmap':  this._toggleGump('worldmap',  async () => {
@@ -944,11 +945,6 @@ export class GameScene extends Scene {
         }
       }
     });
-    // Resurrect-offer gump (Magery 8 Resurrection cast on local ghost).
-    this._sub('ui:resurrect-offer:open', ({ caster }) => {
-      this._toggleGump('resurrect-offer',
-        async () => new (await lazyResurrectGump())({ net: this._net, caster }));
-    });
     // Banker overlay — balance + check writer (Phase H.1.4).
     this._sub('ui:banker:open', ({ balance }) => {
       this._toggleGump('banker',
@@ -1086,11 +1082,6 @@ export class GameScene extends Scene {
     this._sub('ui:racial-book:open', ({ payload }) => {
       this._toggleGump('racial-book',
         async () => new (await lazyRacialBookGump())(payload || 'human'));
-    });
-    this._sub('ui:death:open', () => {
-      // Death gump: stamp by corpse.js when local player becomes ghost.
-      this._toggleGump('death',
-        async () => new (await lazyDeathGump())({ net: this._net }));
     });
     this._sub('ui:admin:open', () => {
       // AdminGump self-installs via chat:system bus. Sentinel emit
@@ -3260,6 +3251,12 @@ export class GameScene extends Scene {
   _onKey = (e) => {
     if (e.__uoUiHandled) return;
     if (document.activeElement instanceof HTMLInputElement) return;
+
+    if (e.key === 'F1' && !e.altKey && !e.ctrlKey && !e.metaKey) {
+      e.preventDefault();
+      this._net.send(buildHelpRequest());
+      return;
+    }
 
     // ESC cancels active target prompt.
     if (e.key === 'Escape' && targetManager.active) {

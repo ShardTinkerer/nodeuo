@@ -11,7 +11,12 @@ export default function register(api) {
     run(ctx, args) {
       const sub = String(args?.[0] ?? '').toLowerCase();
       if (sub === 'gump' || sub === 'menu') {
-        ctx.state.sendSystemMessage?.('@@OPEN_HELP_GUMP@@');
+        if (ctx.state?.supportsNodeUO?.('ui.rich-gumps')) {
+          ctx.state.sendSystemMessage?.('@@OPEN_HELP_GUMP@@');
+        } else {
+          if (api.standardHelpRequest) api.standardHelpRequest(ctx.state);
+          else ctx.state.sendSystemMessage?.('Use the Help button or [report <category> <details> to contact staff.');
+        }
         return;
       }
       const names = Array.from(api.commands.commands.keys()).sort();

@@ -16,6 +16,7 @@ import { composePaperdoll, extractGumpTile } from './paperdoll.js';
 import { landProvider } from '../world/land-provider.js';
 import { invalidateLosCache } from '../world/los.js';
 import { simulateCombat } from '../systems/combat-simulator.js';
+import { registerQuestDebugRoutes } from './quest-debugger.js';
 import { animationBodySnapshot, animationFramePng, validateMonsterAnimations } from './animation-catalog.js';
 import { staticArtPng, staticArtStatus } from './static-art.js';
 import {
@@ -25,6 +26,7 @@ import {
 import * as operational from '../systems/operational-diagnostics.js';
 import { CURRENT_SNAPSHOT_VERSION, migrateSnapshot, planSnapshotMigration } from '../world/persistence-migrations.js';
 import { createWorldDatabaseBackup, verifyWorldDatabaseFileSync } from '../world/sqlite-store.js';
+import { rehearseBackup } from './backup-rehearsal.js';
 import { buildServerQualityReport, runtimeGovernor } from '../systems/runtime-governor.js';
 import { runtimeServiceLevels } from '../systems/service-levels.js';
 import {
@@ -761,6 +763,18 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
     },
   });
   routes.push({
+    method: 'POST', path: '/api/backups/rehearse',
+    run: ({ body }) => {
+      const name = String(body?.name ?? '');
+      const source = safeSaveFile(name);
+      if (!source || !fs.existsSync(source) || !saveFiles().some((entry) => entry.name === name)) {
+        return { ok: false, error: 'save or backup file not found' };
+      }
+      if (name === 'world.sqlite') return { ok: false, error: 'create a consistent SQLite backup before rehearsal' };
+      return rehearseBackup(source, name);
+    },
+  });
+  routes.push({
     method: 'POST', path: '/api/backups/restore',
     run: ({ body }) => {
       if (/^world\.sqlite\.backup\.\d+$/.test(String(body?.source ?? ''))) {
@@ -994,6 +1008,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
       return { ...checked, registered: true };
     },
   });
+  registerQuestDebugRoutes(routes, scriptsDir);
 
   // ---- Dashboard --------------------------------------------------------
   routes.push({

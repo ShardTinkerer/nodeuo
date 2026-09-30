@@ -139,8 +139,8 @@ export function openHouseSecureInfoGump(gumps, state, house, definitions) {
 
 // ---- HelpCategoriesGump --------------------------------------------------
 //
-// Server-rendered category picker. Shows 9 categories with radio buttons.
-// Callback receives the chosen category id (0..8) or -1 on cancel.
+// Standard UO category + description form. A help request is created only
+// after the player submits it. Callback receives {category,text} or null.
 
 const HELP_CATEGORIES = [
   'I am stuck',
@@ -156,7 +156,7 @@ const HELP_CATEGORIES = [
 
 export function openHelpCategoriesGump(gumps, state, callback, definitions) {
   const layout = [
-    panel(380, 360),
+    panel(390, 420),
     `{ text 20 14 1153 0 }`,                  // "Help"
   ];
   let y = 50;
@@ -165,14 +165,18 @@ export function openHelpCategoriesGump(gumps, state, callback, definitions) {
     layout.push(`{ text 55 ${y + 2} 1149 ${1 + i} }`);
     y += 28;
   }
-  layout.push(`{ button 30 320 4023 4024 1 0 1 }`);   // Submit
-  layout.push(`{ button 230 320 4017 4018 1 0 0 }`);  // Cancel
-  const texts = ['Page a GM — pick category:', ...HELP_CATEGORIES];
+  layout.push('{ text 25 308 1153 10 }');
+  layout.push('{ textentry 25 332 335 24 1152 1 11 }');
+  layout.push('{ button 30 375 4023 4024 1 0 1 }');   // Submit
+  layout.push('{ button 230 375 4017 4018 1 0 0 }');  // Cancel
+  const texts = ['Page a GM — pick category:', ...HELP_CATEGORIES,
+    'Briefly describe the problem:', ''];
   const configured = configuredGump(definitions, 'help-categories', {}, { layout: layout.join(' '), texts });
   gumps.send(state, configured, (resp) => {
-    if (resp.buttonId !== 1) { callback?.(-1); return; }
+    if (resp.buttonId !== 1) { callback?.(null); return; }
     const chosen = resp.switches.find((s) => s >= 100 && s < 200);
-    callback?.(chosen != null ? chosen - 100 : 0);
+    callback?.({ category: chosen != null ? chosen - 100 : 0,
+      text: resp.textEntries?.find((entry) => entry.entryId === 1)?.text ?? '' });
   });
 }
 

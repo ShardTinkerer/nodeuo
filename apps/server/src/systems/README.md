@@ -21,6 +21,13 @@ Cross-cutting verification services include:
 - `game-systems.js`: bounded data-driven lifecycle for the 100-system activity
   catalog, including indexed event progress, parties, teams, rewards,
   persistence, Classic UO presentation, and negotiated NodeUO presentation.
+- `death-recap.js`: bounded recent-damage snapshot sent in standard UO journal
+  messages, with an optional browser death-window view of the same data.
+- `player-mail.js`: durable account-addressed inbox with bounded message size,
+  capacity, ownership checks and an atomic save; standard speech and gumps
+  provide its player interface.
+- `party-finder.js`: short-lived online listings that end in an ordinary UO
+  party invitation; the listing and browse UI use standard speech and gumps.
 
 They expose narrow snapshots to the admin API. None changes the classic UO
 wire path, and none grants the enhanced client authority over world state.

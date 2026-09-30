@@ -11,12 +11,14 @@ import { createWorldMutationJournal } from './world/mutation-journal.js';
 import { createWorldQueryApi } from './world/query-api.js';
 import { createWorldOpsApi } from './world/ops-api.js';
 import { createScriptGameApi } from './script-game-api.js';
+import { createScriptItemsFacade, createScriptQuestsFacade } from './script-facades.js';
 import { NetState } from './net/net-state.js';
 import { startTcpListener } from './net/tcp-listener.js';
 import { TcpAdapter } from './net/tcp-adapter.js';
 import { AuthKeyRegistry } from './net/auth.js';
 import { createLocalControlHandler } from './net/local-control.js';
 import { buildHandlers, targeting, gumps, contextMenus, vendors, books, spellbooks, combat, buildScriptCombatApi, prompts, trade, properties, effects, quest, refreshSurroundings, dispatchCastFromMacro, handleNodeUOText, handleNodeUOFeatureRequest, cleanupNodeUOFeatureState } from './net/handlers.js';
+import { handleHelpRequest } from './net/handlers/community.js';
 import { CommandRegistry } from './net/commands.js';
 import { AccountDB } from './net/accounts.js';
 import * as items from './world/items.js';
@@ -74,6 +76,8 @@ import { MonsterRegistry } from './world/monsters.js';
 import { NpcRegistry } from './world/npcs.js';
 import { SkillRegistry } from './world/skills.js';
 import { HouseRegistry } from './systems/housing/houses.js';
+import { PlayerMail } from './systems/player-mail.js';
+import { PartyFinder } from './systems/party-finder.js';
 import * as corpse from './corpse.js';
 import * as poison from './poison.js';
 import * as helpQueue from './help-queue.js';
@@ -483,9 +487,12 @@ try {
   console.error(`[uo-node] failed to load accounts: ${e.message}`);
 }
 
+const playerMail = new PlayerMail(saveDir, accounts);
+
 // Shared per-server context. Every NetState holds a reference, and scripts
 // can hang handlers off of it (e.g. contextMenuProvider).
 const partyRegistry = new PartyRegistry(world);
+const partyFinder = new PartyFinder(world, partyRegistry);
 const guildRegistry = new GuildRegistry(world);
 // Engine systems invoked outside a NetState (masteries, encounters, AI) need
 // the same canonical party membership view as packet handlers and scripts.
@@ -725,7 +732,7 @@ const gameSystems = createGameSystemRuntime({
 });
 engineSystems.gameSystems = gameSystems;
 const sharedCtx = {
-  world, authKeys, accounts, config, handlers, commands, ai, aiGraphs, partyRegistry, scheduler: runtimeScheduler,
+  world, authKeys, accounts, playerMail, config, handlers, commands, ai, aiGraphs, partyRegistry, partyFinder, scheduler: runtimeScheduler,
   guildRegistry, dayNight, regions, corpse, spawner, loot, monsters,
   cityLoyalty, protocol, items, spellComposer, specializations: specializationsSystem,
   vendors, quests: questSystem, questConversation: questConversationSystem,
@@ -846,28 +853,8 @@ try {
 }
 
 const scriptTemplates = Object.freeze({ ...templates, get: templates.getTemplate });
-const scriptItems = Object.freeze({
-  ...items,
-  invalidateProps(serial) {
-    const key = serial >>> 0;
-    let nudged = 0;
-    for (const state of world.propertyObservers?.(key) ?? []) {
-      if (!state?.ctx?.propertyProvider) continue;
-      try {
-        const result = state.ctx.propertyProvider(key, state);
-        if (!result?.entries) continue;
-        properties.nudge(state, key, properties.computeHash(result.entries));
-        nudged++;
-      } catch { /* one stale observer must not block the mutation */ }
-    }
-    return nudged;
-  },
-});
-const scriptQuests = Object.freeze({
-  ...questSystem,
-  register: questSystem.registerQuest,
-  has: (id) => !!questSystem.getQuest(id),
-});
+const scriptItems = createScriptItemsFacade(items, world, properties);
+const scriptQuests = createScriptQuestsFacade(questSystem);
 const scriptRuntime = await loadScripts(scriptsDir, {
   world, commands, items: scriptItems, templates: scriptTemplates, ai, aiGraphs, targeting, protocol,
   // [multigump → placemulti chain emits `api.events.emit('placemulti:request',…)`
@@ -918,6 +905,7 @@ const scriptRuntime = await loadScripts(scriptsDir, {
   // spells via `api.systems.spells.castSpell({ caster, spellId, … })`.
   catalog: { items: itemCatalog },
   helpQueue, chatChannels, poison, notoriety, regen, cityLoyalty,
+  standardHelpRequest: handleHelpRequest,
   ethics: ethicsSystem, mlQuests: mlQuestsSystem,
   systems: engineSystems,
   log: (msg) => console.log(`[scripts] ${msg}`),
@@ -1049,6 +1037,7 @@ regionOnEnter.onAnyEnter((mob, ctx) => {
   if (!mob || !ctx.next) return;
   try {
     if (mob.activeQuests) questSystem.notifyEvent(mob, { kind: 'visit', target: ctx.next });
+    engineSystems.questChains?.recordVisit?.(mob, ctx.next);
     gameSystems.notifyRegion(mob, ctx.next);
   }
   catch { /* advisory */ }

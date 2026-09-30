@@ -115,8 +115,9 @@ export const SERVER_OPCODES = Object.freeze({
   // Variable-length: opcode + u16 length + u16 commandType +
   // u16 langCode (4 bytes) + u16-prefixed unicode payload.
   0xB2: { size: VAR, name: 'ChatMessage' },
-  // 0xBB UltimaMessenger — mail/messenger system.
-  0xBB: { size: 9,   name: 'UltimaMessenger' },
+  // CUO names this legacy packet UltimaMessenger; ServUO accepts the
+  // client-to-server form as AccountID. It is not an unread-mail badge.
+  0xBB: { size: 9,   name: 'UltimaMessengerControl' },
   0xB9: { size: 5,   name: 'EnableLockedFeatures' }, // ServUO sends 5; pre-6.0.14 was 3.
   // Audit #46 P1#6 — CUO `PacketsTable.cs:362` declares 0xBA = 10
   // for clients ≥7.0.9.0 (modern ServUO emits 10B with extra u32 serial
@@ -194,7 +195,9 @@ export const SERVER_OPCODES = Object.freeze({
   0x81: { size: VAR, name: 'CharListPlay' },
   0x85: { size: 2,   name: 'DeleteCharacterAck' },
   0x86: { size: VAR, name: 'ResendCharacterList' },
-  0x8B: { size: VAR, name: 'UltimaMessenger' },
+  // ServUO Packets.cs::DisplaySignGump: serial, gump id, two length-prefixed
+  // ASCII strings. Treating it as mail produced phantom messages on signs.
+  0x8B: { size: VAR, name: 'DisplaySignGump' },
   0xBD: { size: VAR, name: 'ClientVersionRequest' },
   0xBE: { size: VAR, name: 'AssistVersion' },
   0xC3: { size: VAR, name: 'ParticleEffect' },

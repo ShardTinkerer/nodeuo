@@ -118,6 +118,22 @@ export function reforge(mob, item, toolName, option = 'fundamental', rng = Math.
   };
 }
 
+/** Deterministic rules preview. It never rolls properties or mutates the item. */
+export function previewReforge(mob, item, toolName, option = 'fundamental') {
+  if (!item) return { ok: false, reason: 'no-item' };
+  if (item._magicProps?.length) return { ok: false, reason: 'already-magical' };
+  if (item.lootType === 'Blessed') return { ok: false, reason: 'blessed' };
+  if (item.crafterSerial && mob && item.crafterSerial !== mob.serial) {
+    return { ok: false, reason: 'not-crafter' };
+  }
+  const tier = tierFor(toolName);
+  if (!tier) return { ok: false, reason: 'unknown-tool' };
+  if (!Object.hasOwn(OPTIONS, option)) return { ok: false, reason: 'unknown-option' };
+  return { ok: true, tier: tier.key, propertyCount: [...tier.propCount],
+    budget: tier.budget, focus: OPTIONS[option].group ?? 'balanced',
+    prefix: OPTIONS[option].name };
+}
+
 /** Read-only listings for `[reforgehelp` and tests. */
 export function listTools() {
   return Object.entries(TIER_TABLE).map(([k, v]) => ({ key: k, ...v }));

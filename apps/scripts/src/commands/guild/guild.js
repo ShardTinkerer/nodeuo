@@ -1,6 +1,6 @@
 // [guild join <name> | leave | say <msg>
 
-import { mobileBySerial } from '../../_entities.js';
+import { openGuildRoster } from './_roster.js';
 
 export default function (api) {
   const { commands, guilds } = api;
@@ -39,18 +39,7 @@ export default function (api) {
           state.sendSystemMessage?.('You belong to no guild.');
           return;
         }
-        const members = (guild.members ?? [])
-          .map((s) => mobileBySerial(api, s >>> 0))
-          .filter(Boolean)
-          .map((m) => `${(m.name ?? '?').replace(/[|;]/g, '_')}|${m.client ? 1 : 0}|${(m.serial >>> 0) === (guild.leader >>> 0) ? 'leader' : 'member'}`)
-          .join(';');
-        const payload = [
-          (guild.name ?? 'Unnamed').replace(/[|;]/g, '_'),
-          (guild.abbr ?? '').replace(/[|;]/g, '_'),
-          (guild.type ?? 'Standard').replace(/[|;]/g, '_'),
-          members,
-        ].join('||');
-        state.sendSystemMessage?.(`@@OPEN_GUILD_GUMP@@${payload}`);
+        openGuildRoster(api, state, guild);
       } else {
         state.sendSystemMessage?.('Usage: [guild join <name> | leave | say <msg> | gump');
       }

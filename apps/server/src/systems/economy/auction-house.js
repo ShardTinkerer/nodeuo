@@ -254,6 +254,7 @@ function _settle(world, lot) {
   const consigner = world.mobiles.get(lot.consignerSerial);
   const winner = world.mobiles.get(lot.currentBidder);
   lot.status = 'sold';
+  lot.soldAt = Date.now();
   lot.payoutDelivered = creditGold(world, consigner, lot.currentBid);
   deliverItem(world, lot, winner);
   return {
@@ -301,6 +302,24 @@ export function listOpen(world) {
 
 export function lotById(world, id) {
   return ensureStore(world).lots.get(id | 0) ?? null;
+}
+
+/** Public sale history from settled auction lots, with no asking-price bias. */
+export function priceHistory(world, query, limit = 20) {
+  const needle = String(query ?? '').trim().toLowerCase().slice(0, 80);
+  if (needle.length < 2) return { ok: false, reason: 'search term must contain at least 2 characters' };
+  const sold = [...ensureStore(world).lots.values()]
+    .filter((lot) => lot.status === 'sold' && Number.isFinite(lot.currentBid)
+      && lot.currentBid > 0 && String(lot.item?.name ?? '').toLowerCase().includes(needle))
+    .sort((a, b) => (b.soldAt ?? b.expiresAt ?? 0) - (a.soldAt ?? a.expiresAt ?? 0));
+  const values = sold.map((lot) => lot.currentBid).sort((a, b) => a - b);
+  const median = values.length ? (values[Math.floor((values.length - 1) / 2)]
+    + values[Math.floor(values.length / 2)]) / 2 : 0;
+  return { ok: true, count: sold.length,
+    min: values[0] ?? 0, max: values.at(-1) ?? 0, median,
+    sales: sold.slice(0, Math.max(1, Math.min(50, Number(limit) | 0 || 20)))
+      .map((lot) => ({ lotId: lot.id, name: lot.item.name,
+        amount: lot.currentBid, soldAt: lot.soldAt ?? lot.expiresAt ?? 0 })) };
 }
 
 /** Manually settle (admin or buyout path). */

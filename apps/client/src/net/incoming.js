@@ -11,6 +11,38 @@ function packetReader(pkt, offset = 0, length = pkt.length - offset) {
   return _packetReader.reset(pkt, offset, length);
 }
 
+/** 0x8B DisplaySignGump (ServUO Packets.cs). The two ASCII fields are
+ * length-prefixed, and the caption's declared length includes its NUL.
+ * Reject truncated packets so an unrelated server variant cannot create a
+ * misleading sign window or consume bytes from the next framed packet. */
+export function decodeDisplaySignGump(pkt) {
+  if (!(pkt instanceof Uint8Array) || pkt.length < 13 || pkt[0] !== 0x8B) return null;
+  if (((pkt[1] << 8) | pkt[2]) !== pkt.length) return null;
+  let off = 3;
+  const u16 = () => ((pkt[off++] << 8) | pkt[off++]);
+  const serial = (((pkt[off++] << 24) | (pkt[off++] << 16)
+    | (pkt[off++] << 8) | pkt[off++]) >>> 0);
+  const gumpId = u16();
+  const nameLength = u16();
+  if (nameLength > 4096 || off + nameLength + 2 > pkt.length) return null;
+  const readText = (start, length) => {
+    let end = start + length;
+    while (end > start && pkt[end - 1] === 0) end--;
+    let value = '';
+    for (let i = start; i < end; i++) {
+      const ch = pkt[i];
+      value += ch < 0x20 && ch !== 0x09 ? ' ' : String.fromCharCode(ch);
+    }
+    return value.trim();
+  };
+  const name = readText(off, nameLength);
+  off += nameLength;
+  const captionLength = u16();
+  if (captionLength > 4096 || off + captionLength !== pkt.length) return null;
+  const caption = readText(off, captionLength);
+  return { serial, gumpId, name, caption };
+}
+
 /** 0x03 ClientTalk (VAR). Server-side legacy talk control packet.
  *  ClassicUO only consumes/no-ops known control subtypes; expose the
  *  body for diagnostics while keeping the main stream aligned. */

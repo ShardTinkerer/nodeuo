@@ -16,6 +16,7 @@
 
 import { Scene } from '../core/scene.js';
 import { net } from '../net/net-client.js';
+import { buildBridgeRelayUrl } from '../net/relay-target.js';
 import { bus } from '../core/event-bus.js';
 import {
   buildLoginSeed, buildAccountLogin, buildPlayServer, buildGameLogin,
@@ -541,19 +542,21 @@ export class LoginScene extends Scene {
   }
 
   async _relayReconnect(info) {
-    // Decode IP — ServUO writes the relay's listen IP as u32 BE in the
+    // Decode IP — ServUO writes the relay's listen IP in the
     // 0x8C payload. We point the bridge at THAT IP:port so it opens a
     // fresh TCP socket to the game server (which is the same ServUO
     // process on classic single-port setups, but a different host in
     // a multi-server shard). authKey rides as the FIRST 4 bytes of the
     // new socket (bridge's auto-prepend bows out when buf[4]==0x91).
-    const ipStr = `${(info.ip >>> 24) & 0xff}.${(info.ip >>> 16) & 0xff}.${(info.ip >>> 8) & 0xff}.${info.ip & 0xff}`;
-    const url = `${this._bridgeUrl}${this._bridgeUrl.includes('?') ? '&' : '?'}target=${encodeURIComponent(ipStr + ':' + info.port)}`;
     try {
+      // A bridge locked to the login endpoint accepts this exact relay only
+      // when it observed the server's 0x8C packet and the auth key matches.
+      const url = buildBridgeRelayUrl(this._bridgeUrl, info, this._host);
       net.close();
       await net.connect(url);
     } catch (e) {
-      this._showPopup(`Relay reconnect failed: ${e.message}`, () => this._setStep(LoginSteps.Main));
+      this._showPopup(`Game-server relay failed: ${e.message}. Check the bridge and the shard's advertised game address.`,
+        () => this._setStep(LoginSteps.Main));
       return;
     }
     // Send authKey as a 4-byte bare seed FUSED with 0x91 GameLogin in

@@ -1,4 +1,4 @@
-import { readHelpRequest, unicodeMessage } from '@uo/protocol';
+import { unicodeMessage } from '@uo/protocol';
 import * as chatChannels from '../../chat-channels.js';
 import * as helpQueue from '../../help-queue.js';
 import { handleBulletinPacket } from '../../systems/bulletin-board.js';
@@ -70,54 +70,50 @@ export function handleChannelCommand(state, mob, text) {
 }
 
 export function handleHelpRequest(state, pkt) {
-  // 0x9B HelpRequest layout in ServUO PageQueueGump dispatch is just a
-  // stub trigger — the C# server pops a category gump back to the
-  // client. We don't have that gump wired client-side yet, so the
-  // simplest port is "treat the 257-byte payload as a category byte +
-  // 256-char message slot, then enqueue". Older clients send only the
-  // opcode + 1B, so we fall back to category=Other / no message.
-  let category = 8;        // 'Other request'
-  let text = '';
-  if (pkt && pkt.length >= 2) {
-    try {
-      const r = readHelpRequest(pkt);
-      if (r) { category = r.category ?? category; text = r.text ?? ''; }
-    } catch { /* shape-tolerant — older clients omit fields */ }
+  void pkt; // Standard 0x9B is a fixed-size trigger, not a text payload.
+  const gumpDispatcher = state.ctx?.systems?.serverGumps;
+  const gumps = state.ctx?.gumps;
+  if (!gumpDispatcher?.openHelpCategoriesGump || !gumps?.send) {
+    state.sendSystemMessage?.('Type [report <category> <details> to contact staff.');
+    return;
   }
-  if (!text) text = `(no message — category ${helpQueue.categoryName(category)})`;
-  const id = helpQueue.enqueue({
-    sender: state.mobile?.name ?? state.accountName ?? '(anon)',
-    senderSerial: state.mobile?.serial ?? 0,
-    text, category,
-  });
-  console.log(`[help#${id}] ${state.mobile?.name ?? '(anon)'} (${helpQueue.categoryName(category)}): ${text}`);
-  // Open the Help category gump server-side so clients without the
-  // built-in help dialog still get an interactive picker. ServUO uses
-  // QueryHelpGump (subop 0xBF/0x39); we use the standard 0xB0 layout.
-  try {
-    const gumpDispatcher = state.ctx?.systems?.serverGumps;
-    const gumps = state.ctx?.gumps;
-    if (gumpDispatcher?.openHelpCategoriesGump && gumps?.send) {
-      gumpDispatcher.openHelpCategoriesGump(gumps, state, (chosenCategory) => {
-        if (chosenCategory != null && chosenCategory !== category) {
-          // Player picked a different category → record an updated entry.
-          helpQueue.enqueue({
-            sender: state.mobile?.name ?? state.accountName ?? '(anon)',
-            senderSerial: state.mobile?.serial ?? 0,
-            text: `(category reclassified to ${helpQueue.categoryName?.(chosenCategory) ?? chosenCategory})`,
-            category: chosenCategory,
-          });
-        }
-      });
+  try { gumpDispatcher.openHelpCategoriesGump(gumps, state, (submission) => {
+    if (!submission) return;
+    const category = Math.max(0, Math.min(8, Number(submission.category) | 0));
+    const text = String(submission.text ?? '').replace(/[\x00-\x1f\x7f]/g, ' ').trim().slice(0, 500);
+    if (text.length < 8) {
+      state.sendSystemMessage?.('Please include at least 8 characters describing the problem.');
+      return;
     }
-  } catch { /* gump optional */ }
-  state.sendSystemMessage?.(`Your page (#${id}) has been entered into the help queue. A GM will be with you shortly.`);
-  // Notify staff online — visibility filter to GM/Admin only.
-  for (const o of state.ctx.world.mobiles.values()) {
-    if (!o.client) continue;
-    const lvl = o.client.account?.accessLevel;
-    if (lvl !== 'GM' && lvl !== 'Admin') continue;
-    o.client.sendSystemMessage?.(`[help#${id}] ${state.mobile?.name ?? '(anon)'}: ${text}`, 0x40);
+    const now = Date.now();
+    if (now - (Number(state._classicReportAt) || 0) < 30_000) {
+      state.sendSystemMessage?.('Please wait before sending another report.');
+      return;
+    }
+    const id = helpQueue.enqueue({
+      sender: state.mobile?.name ?? state.accountName ?? '(anon)',
+      senderSerial: state.mobile?.serial ?? 0,
+      text, category,
+    });
+    const caseCategory = ['stuck', 'bug', 'account', 'other', 'item', 'bug', 'harassment', 'suggestion', 'other'][category];
+    try {
+      state.ctx?.platformOperations?.createModerationCase?.({
+        reporter: state.accountName ?? state.mobile?.name,
+        mobileSerial: state.mobile?.serial,
+        category: caseCategory,
+        summary: text,
+      });
+    } catch (error) { console.error('[help] durable case failed:', error); }
+    state._classicReportAt = now;
+    state.sendSystemMessage?.(`Your page (#${id}) has been entered into the help queue.`);
+    for (const o of state.ctx.world.mobiles.values()) {
+      if (!o.client) continue;
+      const lvl = o.client.account?.accessLevel;
+      if (lvl !== 'GM' && lvl !== 'Admin') continue;
+      o.client.sendSystemMessage?.(`[help#${id}] ${state.mobile?.name ?? '(anon)'}: ${text}`, 0x40);
+    }
+  }); } catch (error) {
+    console.error('[help] category gump failed:', error);
+    state.sendSystemMessage?.('Type [report <category> <details> to contact staff.');
   }
 }
-

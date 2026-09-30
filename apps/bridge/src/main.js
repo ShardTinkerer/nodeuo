@@ -3,15 +3,15 @@
 // Browsers cannot open raw TCP sockets (security), so connecting our browser
 // client to a classic ServUO / RunUO / OSI-protocol server requires a small
 // local proxy: the client opens a WebSocket to this bridge, the bridge opens
-// a raw TCP socket to the real server, and bytes flow through unchanged in
-// both directions. The wire format is byte-identical (Huffman frames stay
-// compressed end-to-end), so neither side notices the bridge exists.
+// a raw TCP socket to the real server. The bridge supplies the initial seed
+// when needed and decodes classic Huffman replies for the browser.
 //
 // Each WS upgrade carries the desired TCP target as `?target=HOST:PORT` in
 // the URL query string, so a single bridge process can serve multiple game
 // servers without restart. Targets are validated against an allowlist if one
-// is configured (UO_BRIDGE_ALLOW). Loopback is the default bind; a public bind
-// requires an explicit target allowlist.
+// is configured (UO_BRIDGE_ALLOW). An observed 0x8C game-server relay gets a
+// short one-use exception for its exact address and auth key. Loopback is the
+// default bind; a public bind requires an explicit target allowlist.
 //
 // Env vars:
 //   UO_BRIDGE_HOST     bind interface (default 127.0.0.1 — local-only)
@@ -48,6 +48,14 @@ if (cluster.isPrimary && BRIDGE_WORKERS > 1) {
   let stopping = false;
   for (let index = 0; index < Math.min(BRIDGE_WORKERS, os.availableParallelism?.() ?? os.cpus().length); index++) cluster.fork();
   cluster.on('exit', () => { if (!stopping) cluster.fork(); });
+  // A login connection and its relayed game connection may land on different
+  // workers. Share one-use relay grants without widening the target allowlist.
+  cluster.on('message', (sender, message) => {
+    if (!['relay-grant', 'relay-consume'].includes(message?.type)) return;
+    for (const worker of Object.values(cluster.workers)) {
+      if (worker?.id !== sender.id) worker.send(message);
+    }
+  });
   const stopCluster = () => {
     if (stopping) return;
     stopping = true;
@@ -110,12 +118,57 @@ const bridgeStats = {
   wsToTcpBytes: 0, tcpToWsBytes: 0, decodedBytes: 0,
   tcpPauses: 0, wsPauses: 0, overflows: 0,
 };
+// A locked login endpoint may redirect the client to a separate game endpoint.
+// Permit only the exact 0x8C relay advertised by that trusted login server,
+// for the same browser address and auth key, and consume it once.
+const relayGrants = new Map();
+const RELAY_GRANT_MS = 30_000;
+if (cluster.isWorker) {
+  process.on('message', (message) => {
+    if (message?.type === 'relay-grant' && typeof message.id === 'string'
+        && Number.isSafeInteger(message.expiresAt)) {
+      relayGrants.set(message.id, message.expiresAt);
+    } else if (message?.type === 'relay-consume' && typeof message.id === 'string') {
+      relayGrants.delete(message.id);
+    }
+  });
+}
+function relayGrantId(address, host, port, authKey) {
+  return `${address}|${host}:${port}|${authKey >>> 0}`;
+}
+function grantRelay(address, loginHost, packet) {
+  if (packet.length !== 11 || packet[0] !== 0x8C) return;
+  const advertised = `${packet[1]}.${packet[2]}.${packet[3]}.${packet[4]}`;
+  const host = advertised === '0.0.0.0' ? loginHost : advertised;
+  const port = packet.readUInt16BE(5);
+  if (!port) return;
+  const authKey = packet.readUInt32BE(7);
+  if (relayGrants.size >= 1024) {
+    const now = Date.now();
+    for (const [id, expiresAt] of relayGrants) if (expiresAt < now) relayGrants.delete(id);
+    if (relayGrants.size >= 1024) relayGrants.delete(relayGrants.keys().next().value);
+  }
+  const id = relayGrantId(address, host, port, authKey);
+  const expiresAt = Date.now() + RELAY_GRANT_MS;
+  relayGrants.set(id, expiresAt);
+  process.send?.({ type: 'relay-grant', id, expiresAt });
+}
+
+function consumeRelay(address, host, port, authKey) {
+  const id = relayGrantId(address, host, port, authKey);
+  const expiresAt = relayGrants.get(id);
+  relayGrants.delete(id);
+  if (expiresAt != null) process.send?.({ type: 'relay-consume', id });
+  return expiresAt != null && expiresAt >= Date.now();
+}
 
 function parseTarget(req) {
   let raw = '';
+  let relayKey = '';
   try {
     const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     raw = u.searchParams.get('target') ?? '';
+    relayKey = u.searchParams.get('relayKey') ?? '';
   } catch { /* ignore */ }
   if (!raw && DEFAULT_TARGET) raw = DEFAULT_TARGET;
   if (!raw) return { error: 'missing ?target=host:port' };
@@ -129,7 +182,10 @@ function parseTarget(req) {
     return { error: `bad port ${port}` };
   }
   if (ALLOWLIST.length && !ALLOWLIST.includes(`${host}:${port}`)) {
-    return { error: `target ${host}:${port} not in allowlist` };
+    if (!/^\d{1,10}$/.test(relayKey) || Number(relayKey) > 0xffffffff
+        || !consumeRelay(req.socket.remoteAddress || '', host, port, Number(relayKey))) {
+      return { error: `target ${host}:${port} not in allowlist or authorized relay` };
+    }
   }
   return { host, port };
 }
@@ -216,6 +272,7 @@ function bridge(ws, host, port, fromAddr) {
   // client always sees plain bytes regardless of which side it talks to.
   let serverHuffman = false;
   let sawGameLogin = false;
+  let relayPacket = null;
   const huffmanDecoder = new UOHuffmanStreamDecoder();
   // ServUO/RunUO `Encryption.cs::DetermineClientType` reads the FIRST 4
   // bytes of the TCP stream as the client's "seed" (legacy: client IP
@@ -332,6 +389,17 @@ function bridge(ws, host, port, fromAddr) {
   tcp.on('data', (chunk) => {
     if (ws.readyState !== ws.OPEN || closed) return;
     if (!serverHuffman) {
+      // 0x8C is fixed at 11 bytes. TCP may split it across reads; collect
+      // only a packet beginning at a read boundary during the login phase.
+      // This grant never changes the classic bytes sent to the browser.
+      if (relayPacket || chunk[0] === 0x8C) {
+        relayPacket = relayPacket ? Buffer.concat([relayPacket, chunk.subarray(0, 11 - relayPacket.length)])
+          : Buffer.from(chunk.subarray(0, 11));
+        if (relayPacket.length === 11) {
+          grantRelay(fromAddr, host, relayPacket);
+          relayPacket = null;
+        }
+      }
       sendWs(chunk);
       return;
     }
@@ -382,7 +450,8 @@ function bridge(ws, host, port, fromAddr) {
     // server starts compressing. We flip the flag the moment we forward 0x91
     // upstream; ServUO won't send compressed bytes before it has processed
     // 0x91, so any plain bytes still in flight are already past us.
-    if (!sawGameLogin && buf.length >= 1 && buf[0] === 0x91) {
+    if (!sawGameLogin && (buf[0] === 0x91
+        || (!seedSent && buf.length >= 5 && buf[4] === 0x91))) {
       sawGameLogin = true;
       serverHuffman = true;
       console.log(`${tag} client sent 0x91 — enabling huffman decompression`);

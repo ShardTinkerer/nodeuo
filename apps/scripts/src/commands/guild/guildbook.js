@@ -7,7 +7,7 @@
 // open the SAME GuildGump overlay. The richer overlay wins; the 0xB0
 // layout code is removed.
 
-import { mobileBySerial } from '../../_entities.js';
+import { openGuildRoster } from './_roster.js';
 
 export default function register(api) {
   if (!api.commands) return () => {};
@@ -23,18 +23,7 @@ export default function register(api) {
         ctx.state.sendSystemMessage('You belong to no guild. Use `[guild create <name>`.');
         return;
       }
-      const members = (guild.members ?? [])
-        .map((s) => mobileBySerial(api, s >>> 0))
-        .filter(Boolean)
-        .map((m) => `${(m.name ?? '?').replace(/[|;]/g, '_')}|${m.client ? 1 : 0}|${(m.serial >>> 0) === (guild.leader >>> 0) ? 'leader' : 'member'}`)
-        .join(';');
-      const payload = [
-        (guild.name ?? 'Unnamed').replace(/[|;]/g, '_'),
-        (guild.abbr ?? '').replace(/[|;]/g, '_'),
-        (guild.type ?? 'Standard').replace(/[|;]/g, '_'),
-        members,
-      ].join('||');
-      ctx.state.sendSystemMessage?.(`@@OPEN_GUILD_GUMP@@${payload}`);
+      openGuildRoster(api, ctx.state, guild);
     },
   });
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { reforge, tierFor, listTools, listOptions, powerOf } from '../src/systems/runic-reforging.js';
+import { reforge, previewReforge, tierFor, listTools, listOptions, powerOf } from '../src/systems/runic-reforging.js';
 
 function makeItem(over = {}) {
   return { serial: 0xdead, name: 'sword', itemId: 0x13B6, ...over };
@@ -56,6 +56,18 @@ describe('runic-reforging', () => {
     const res = reforge(m, item, 'verite', 'powerful');
     expect(res.ok).toBe(false);
     expect(res.reason).toBe('not-crafter');
+  });
+
+  it('previews the bounds without rolling properties or changing the item', () => {
+    const item = makeItem({ crafterSerial: 1 });
+    const before = structuredClone(item);
+    expect(previewReforge(makeMob(), item, 'verite', 'powerful')).toMatchObject({
+      ok: true, tier: 'verite', propertyCount: [4, 5], focus: 'damage',
+    });
+    expect(item).toEqual(before);
+    expect(previewReforge(makeMob(2), item, 'verite', 'powerful')).toMatchObject({
+      ok: false, reason: 'not-crafter',
+    });
   });
 
   it('higher tier yields higher prop count + budget', () => {

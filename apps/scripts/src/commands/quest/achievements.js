@@ -7,6 +7,8 @@
 // (richer than the legacy 0xB0 paginated browser, single canonical UI
 // for players).
 
+import { openStandardList } from '../_standard-list-gump.js';
+
 export default function register(api) {
   if (!api.commands || !api.systems?.achievements) {
     api.log?.('cmd/achievements: missing system');
@@ -29,6 +31,18 @@ export default function register(api) {
         case 'browse':
         case 'overlay':
         case 'panel': {
+          if (!ctx.state?.supportsNodeUO?.('ui.rich-gumps')) {
+            const rows = A.listAchievements().map((achievement) => ({
+              label: `${A.isUnlocked(account, achievement.id) ? '✓' : '○'} ${achievement.name}`,
+              achievement,
+            }));
+            openStandardList(api, ctx.state, { title: 'Achievements', rows,
+              gumpId: 0x41434856,
+              onSelect: (row, state) => state.sendSystemMessage?.(
+                `${row.achievement.name}: ${row.achievement.description}`),
+            });
+            return;
+          }
           // Phase H.3 UNIFICATION: all 5 gump-opening aliases route to
           // the SAME AchievementProgressGump overlay (gump-ui-browse-
           // overlay-panel). The legacy 0xB0 paginated server-rendered

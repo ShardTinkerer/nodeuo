@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { playServerAck } from '@uo/protocol';
 
 globalThis.localStorage = globalThis.localStorage ?? {
   getItem: () => null,
@@ -7,7 +8,8 @@ globalThis.localStorage = globalThis.localStorage ?? {
 };
 
 const { bus } = await import('../src/core/event-bus.js');
-const { decodeContextMenu } = await import('../src/net/incoming.js');
+const { decodeContextMenu, decodePlayServerAck, decodeDisplaySignGump } = await import('../src/net/incoming.js');
+const { buildBridgeRelayUrl } = await import('../src/net/relay-target.js');
 const { SERVER_OPCODES, VAR, frameServerStream } = await import('../src/net/incoming-table.js');
 const { registerHandlers } = await import('../src/net/handlers.js');
 const { world } = await import('../src/world/world.js');
@@ -82,6 +84,13 @@ const samples = [
   { name: 'servuo-view-range', pkt: new Uint8Array([0xC8, 0x18]) },
   { name: 'servuo-weather-cold-rain', pkt: new Uint8Array([0x65, 0x00, 0x28, 0xFB]) },
   { name: 'legacy-new-season', pkt: new Uint8Array([0x7B, 0x02]) },
+  { name: 'servuo-display-sign', pkt: variable(0x8B, [
+    0x40, 0x00, 0x12, 0x34, // serial
+    0x00, 0x55,             // gump art
+    0x00, 0x05, ...asciiBytes('House'),
+    0x00, 0x08, ...asciiBytes('Welcome', true),
+  ]) },
+  { name: 'legacy-messenger-control', pkt: new Uint8Array([0xBB, 0, 0, 0, 1, 0, 0, 0, 2]) },
   { name: 'servuo-drop-approved-status', pkt: new Uint8Array([0x29, 0x00]) },
   { name: 'servuo-close-vendor', pkt: variable(0x3B, [0x40, 0x00, 0x12, 0x34]) },
   { name: 'servuo-open-url', pkt: variable(0xA5, asciiBytes('https://shard.example/status', true)) },
@@ -99,6 +108,13 @@ const samples = [
 ];
 
 for (const sample of samples) assertPacketShape(sample.pkt);
+
+const signPacket = samples.find((s) => s.name === 'servuo-display-sign').pkt;
+assert.deepEqual(decodeDisplaySignGump(signPacket), {
+  serial: 0x40001234, gumpId: 0x55, name: 'House', caption: 'Welcome',
+});
+assert.equal(decodeDisplaySignGump(signPacket.subarray(0, -1)), null,
+  'truncated sign must not open a UI');
 
 // ServUO/ClassicUO mode-2 context entry: u32 cliloc, u16 response id,
 // u16 flags. Pin both 3M and ordinary 1M clilocs so Properties/Set Hue can
@@ -126,6 +142,16 @@ bus.clear();
 world.reset?.();
 const net = new FakeNet();
 registerHandlers(net);
+
+const sign = once('sign:open');
+const phantomMail = once('mail:message');
+const phantomBadge = once('mail:badge');
+net.handlers.get(0x8B)(signPacket);
+net.handlers.get(0xBB)(samples.find((s) => s.name === 'legacy-messenger-control').pkt);
+sign.off(); phantomMail.off(); phantomBadge.off();
+assert.deepEqual(sign.value, { serial: 0x40001234, gumpId: 0x55, name: 'House', caption: 'Welcome' });
+assert.equal(phantomMail.value, null, 'a standard sign is not mail');
+assert.equal(phantomBadge.value, null, 'legacy control is not an unread-mail badge');
 
 const versionReq = samples.find((s) => s.name === 'servuo-client-version-request').pkt;
 net.handlers.get(0xBD)(versionReq);
@@ -203,4 +229,12 @@ delay.off();
 assert.deepEqual(delay.value, { seconds: 10 });
 
 bus.clear();
+const relay = decodePlayServerAck(playServerAck('192.0.2.41', 2594, 0x11223344));
+assert.deepEqual(relay, { ip: '192.0.2.41', port: 2594, authKey: 0x11223344 });
+const relayUrl = new URL(buildBridgeRelayUrl('ws://127.0.0.1:2595/bridge', relay, '192.0.2.40'));
+assert.equal(relayUrl.searchParams.get('target'), '192.0.2.41:2594');
+assert.equal(relayUrl.searchParams.get('relayKey'), String(0x11223344));
+const sameHost = new URL(buildBridgeRelayUrl('ws://127.0.0.1:2595/bridge',
+  { ...relay, ip: '0.0.0.0' }, '192.0.2.40'));
+assert.equal(sameHost.searchParams.get('target'), '192.0.2.40:2594');
 console.log('[smoke:servuo-samples] ok');

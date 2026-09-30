@@ -574,6 +574,13 @@ export class LootRegistry {
   roll(world, container, tableName, rng = Math.random) {
     const out = [];
     this._rollInto(world, container, tableName, rng, out, 0);
+    const originAt = Date.now();
+    for (const item of out) {
+      item.originKind = 'loot';
+      item.originSource = String(container?.name ?? 'world loot').slice(0, 120);
+      item.originTable = tableName;
+      item.originAt = originAt;
+    }
     return out;
   }
 
@@ -833,6 +840,13 @@ export class LootRegistry {
           if (!it.slayer && rng() < 0.25) it.slayer = tag;
         }
       }
+    }
+    const originAt = Date.now();
+    for (const item of out) {
+      item.originKind = 'loot';
+      item.originSource = String(container?.name ?? 'world loot').slice(0, 120);
+      item.originTable = tableName;
+      item.originAt = originAt;
     }
     return out;
   }

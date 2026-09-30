@@ -239,6 +239,18 @@ describe('admin route safety and editor behavior', () => {
     expect((await route('GET', '/api/feature-flags').run({})).flags['composer.visual-v2']).toBeTruthy();
   });
 
+  it('rehearses a JSON backup in an isolated world without changing the live save', () => {
+    const { root, route } = fixture();
+    const source = path.join(root, 'world.json.bak');
+    const original = JSON.stringify({ version: 1, mobiles: [], items: [], serials: {}, worldMeta: {} });
+    fs.writeFileSync(source, original);
+    const result = route('POST', '/api/backups/rehearse').run({ body: { name: 'world.json.bak' } });
+    expect(result).toMatchObject({ ok: true, source: 'world.json.bak', isolated: true,
+      expected: { mobiles: 0, items: 0 }, actual: { mobiles: 0, items: 0 } });
+    expect(fs.readFileSync(source, 'utf8')).toBe(original);
+    expect(route('POST', '/api/backups/rehearse').run({ body: { name: '../world.json.bak' } }).ok).toBe(false);
+  });
+
   it('publishes validated NodeUO client settings without affecting classic sessions', async () => {
     const snapshot = { schema: 1, revision: 3, theme: { variables: { '--uo-gold': '#fc0' } },
       localization: { pl: { greeting: 'Witaj' } }, webTransportUrl: '' };

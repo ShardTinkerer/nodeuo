@@ -30,7 +30,7 @@ export default function register(api) {
           return;
         }
         case 'clear': {
-          if ((ctx.sender?.accessLevel ?? 0) < 2) {
+          if (!['Admin', 'Administrator'].includes(ctx.state?.account?.accessLevel)) {
             ctx.state.sendSystemMessage('Admin only.');
             return;
           }

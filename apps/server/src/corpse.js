@@ -18,6 +18,7 @@ import { collectInsuredItems, chargeInsurance } from './systems/economy/insuranc
 import { clearDamageEntries, getTopDamager } from './world/damage-tracking.js';
 import { effectiveSkill, normalizeSkillValue } from './combat-formulas.js';
 import { dispatch as dispatchXmlAttachment } from './systems/world/xml-attachments.js';
+import { buildDeathRecap, deathRecapMessages } from './systems/death-recap.js';
 
 /** @type {((kind:string) => any) | null} */
 let _monstersGetter = null;
@@ -531,10 +532,10 @@ export function killMobile(world, mob, killer = null) {
       flags: mob.flags, x: mob.x, y: mob.y, z: mob.z, direction: mob.direction,
     }));
     mob.client.send(healthUpdate({ serial: mob.serial, current: 0, max: mob.hpMax ?? 50 }));
-    // Phase H.2 — sentinel opens the DeathGump (Resurrect at Healer /
-    // Shrine / Remain a ghost). Routed through the standard system
-    // message sniffer in game-scene.js.
-    mob.client.sendSystemMessage?.('@@OPEN_DEATH_GUMP@@');
+    const recap = buildDeathRecap(mob, killer);
+    // The rich gump is an optional view. Every client receives the same
+    // concise recap via ordinary UO UnicodeMessage packets below.
+    mob.client.sendSystemMessage?.(`@@OPEN_DEATH_GUMP@@${JSON.stringify(recap)}`);
     // Show the ghost to nearby viewers.
     const incoming = mobileIncoming({
       serial: mob.serial, body: mob.body, x: mob.x, y: mob.y, z: mob.z,
@@ -547,6 +548,8 @@ export function killMobile(world, mob, killer = null) {
       client.send(incoming);
     });
     mob.client.sendSystemMessage?.('You are dead.');
+    for (const line of deathRecapMessages(recap)) mob.client.sendSystemMessage?.(line);
+    mob.client.sendSystemMessage?.('Seek a healer or shrine to return to life.');
     emitMobileKilled(world, mob, killer, corpse);
     runKillHooks(world, mob, killer);
     return corpse;
@@ -864,6 +867,14 @@ function broadcastInRange(world, origin, fn) {
  * @param {import('./world/world.js').Mobile} mob
  */
 function dropLoot(world, corpse, mob) {
+  const source = String(mob?.name ?? mob?.kind ?? 'creature').slice(0, 120);
+  const stampOrigin = (item, table = null) => {
+    if (!item) return;
+    item.originKind = 'loot';
+    item.originSource = source;
+    if (table) item.originTable = table;
+    item.originAt = Date.now();
+  };
   // BUGFIX #72 (PHASE DD): paragon kills are supposed to drop 1.5×
   // loot — that's the whole point of the buff. The system was wired
   // (paragons.js exports `paragonLootMultiplier`) but corpse.dropLoot
@@ -874,7 +885,7 @@ function dropLoot(world, corpse, mob) {
   const lootMult = paragonMult * despoilMult;
   const gold = Math.round((mob.gold | 0) * lootMult);
   if (gold > 0) {
-    createItem(world, {
+    stampOrigin(createItem(world, {
       itemId: 0x0EED, // gold coin pile
       amount: gold,
       x: corpse.x, y: corpse.y, z: corpse.z,
@@ -882,7 +893,7 @@ function dropLoot(world, corpse, mob) {
       parent: corpse.serial,
       name: 'gold',
       movable: true,
-    });
+    }), 'gold');
   }
   if (mob?.paragon) {
     const fame = Math.max(0, mob.fame | 0);
@@ -894,7 +905,7 @@ function dropLoot(world, corpse, mob) {
       : 1;
     const chance = Math.min(0.30, 0.08 + level * 0.025);
     if (Math.random() < chance) {
-      createItem(world, {
+      stampOrigin(createItem(world, {
         itemId: [0x09AB, 0x0E40, 0x0E41, 0x0E7C][Math.floor(Math.random() * 4)],
         hue: [0x000, 0x455, 0x47E, 0x89F, 0x8A5, 0x8AB, 0x966, 0x96D, 0x972, 0x973, 0x979][Math.floor(Math.random() * 11)],
         x: 40, y: 40, z: 0, map: corpse.map,
@@ -912,7 +923,7 @@ function dropLoot(world, corpse, mob) {
         treasureLooted: false,
         trapped: { level, damage: 25 },
         requiredSkill: [0, 36, 76, 84, 92, 100, 100][level],
-      });
+      }), 'paragon-chest');
     }
   }
   const table = mob.lootTable;
@@ -944,6 +955,7 @@ function dropLoot(world, corpse, mob) {
         const rolls = useScaled
           ? lootRegistry.rollScaled(world, corpse, name, scaledOpts)
           : lootRegistry.roll(world, corpse, name);
+        for (const item of rolls) stampOrigin(item, name);
         dropped.push(...rolls);
       }
       catch (e) { console.warn(`[corpse] loot roll '${name}' failed: ${e.message}`); }
@@ -972,7 +984,7 @@ function dropLoot(world, corpse, mob) {
       amount = entry.amount;
     }
     amount = Math.max(1, Math.round(amount * lootMult));
-    createItem(world, {
+    stampOrigin(createItem(world, {
       itemId: entry.itemId,
       hue: entry.hue ?? 0,
       amount,
@@ -981,7 +993,7 @@ function dropLoot(world, corpse, mob) {
       parent: corpse.serial,
       name: entry.name,
       movable: true,
-    });
+    }), 'legacy-loot');
   }
 }
 

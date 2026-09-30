@@ -17,7 +17,7 @@ export default function register(api) {
       api.systems.virtues.pushVirtues(mob);
       const v = mob.virtues ?? {};
       const sub = String(args?.[0] ?? '').toLowerCase();
-      if (sub === 'gump' || sub === 'panel') {
+      if ((sub === 'gump' || sub === 'panel') && ctx.state?.supportsNodeUO?.('ui.rich-gumps')) {
         // Phase H.2 — open the rich VirtueGump overlay.
         const rows = (api.systems.virtues.VIRTUES ?? []).map((key) => {
           const val = v[key] | 0;

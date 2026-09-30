@@ -30,6 +30,7 @@ import {
   decodeSecureTrade, decodeAttackReply, decodeLogoutResponse,
   decodeCorpseEquipment, decodeAllNames, decodeDyeData, decodeClilocAffix,
   decodeDragAnimation, decodeOpenMenu, decodeWaypoint,
+  decodeDisplaySignGump,
 } from './incoming.js';
 import {
   buildAsciiSpeechAck,
@@ -818,36 +819,15 @@ export function registerHandlers(net) {
     bus.emit('anim:custom', decodeNewCharacterAnimation(pkt));
   });
 
-  // 0xBB UltimaMessenger — 9B legacy "you have N unread messages" badge.
-  // Layout: `op + u32 senderSerial + u32 recipientSerial`. Most modern
-  // shards don't emit this (they use bulletin boards via 0x71 instead),
-  // but a handful of old freeshards still send the badge on login. We
-  // surface it as an event so any future inbox gump can listen.
-  net.on(0xBB, (pkt) => {
-    if (pkt.length < 9) return;
-    const sender   = ((pkt[1] << 24) | (pkt[2] << 16) | (pkt[3] << 8) | pkt[4]) >>> 0;
-    const recipient= ((pkt[5] << 24) | (pkt[6] << 16) | (pkt[7] << 8) | pkt[8]) >>> 0;
-    bus.emit('mail:badge', { sender, recipient });
-  });
-  // 0x8B UltimaMessenger (VAR) — full mail payload. Layout (per ServUO
-  // archived spec): op + len(2) + u32 sender + u32 recipient + ascii
-  // subject(zero-terminated) + ascii body(zero-terminated). Defensive
-  // decode — body length not always reliable.
+  // CUO consumes 0xBB as a legacy control no-op. ServUO registers its
+  // client-to-server form as AccountID; it is not a mail notification.
+  net.on(0xBB, () => {});
+  // 0x8B is ServUO's DisplaySignGump, not an inbox message. The two
+  // length-prefixed strings are distinct from the null-terminated mail
+  // layout that used to be assumed here.
   net.on(0x8B, (pkt) => {
-    if (pkt.length < 11) return;
-    const sender    = ((pkt[3] << 24) | (pkt[4] << 16) | (pkt[5] << 8) | pkt[6]) >>> 0;
-    const recipient = ((pkt[7] << 24) | (pkt[8] << 16) | (pkt[9] << 8) | pkt[10]) >>> 0;
-    let off = 11;
-    let subject = '';
-    while (off < pkt.length && pkt[off] !== 0) {
-      subject += String.fromCharCode(pkt[off]); off++;
-    }
-    off++;
-    let body = '';
-    while (off < pkt.length && pkt[off] !== 0) {
-      body += String.fromCharCode(pkt[off]); off++;
-    }
-    bus.emit('mail:message', { sender, recipient, subject, body });
+    const sign = decodeDisplaySignGump(pkt);
+    if (sign) bus.emit('sign:open', sign);
   });
 
   // 0x38 Pathfind — 7B. Server-side step request: `op + x(2) + y(2) + z(2)`.

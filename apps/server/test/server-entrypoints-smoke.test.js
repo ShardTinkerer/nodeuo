@@ -112,7 +112,9 @@ describe('server entrypoint smoke tests', () => {
     const pack = addBackpack(api.world, player);
     registerMap(api);
 
-    const opened = run(api, 'map', player);
+    const opened = makeCtx(player);
+    opened.state.supportsNodeUO = () => true;
+    api._cmds.get('map').run(opened, []);
     const firstPayload = opened.messages.find((m) => m.startsWith('@@OPEN_MAPPINS_GUMP@@'));
     expect(firstPayload).toMatch(/^@@OPEN_MAPPINS_GUMP@@[0-9a-f]+\|\|320\|\|320\|\|/);
 
@@ -123,9 +125,15 @@ describe('server entrypoint smoke tests', () => {
     run(api, 'map', player, ['pin', 'add', '12', '34', 'Danger|Zone;A']);
     expect(blankMap._mapPins).toEqual([{ x: 12, y: 34, label: 'Danger|Zone;A' }]);
 
-    const reopened = run(api, 'map', player, ['pins']);
+    const reopened = makeCtx(player, ['pins']);
+    reopened.state.supportsNodeUO = () => true;
+    api._cmds.get('map').run(reopened, ['pins']);
     const payload = reopened.messages.find((m) => m.startsWith('@@OPEN_MAPPINS_GUMP@@'));
     expect(payload).toContain('12|34|Danger_Zone_A');
+
+    const classic = run(api, 'map', player, ['pins']);
+    expect(classic.messages.join(' ')).toContain('Danger|Zone;A at 12,34');
+    expect(classic.messages.some((m) => m.startsWith('@@OPEN_'))).toBe(false);
 
     run(api, 'map', player, ['pin', 'clear']);
     expect(blankMap._mapPins).toEqual([]);

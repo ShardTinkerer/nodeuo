@@ -1,7 +1,7 @@
 // Help/Page queue — port of ServUO `Scripts/Services/Help/PageQueue.cs`.
 //
-// In-game GM support: a player presses `Help` (0x9B) → opens a category
-// gump → server enqueues a PageEntry. Online staff (accessLevel >= GM)
+// In-game GM support: a player presses `Help` (0x9B) → opens a standard
+// category/detail gump → submission enqueues a PageEntry. Online staff
 // can list (`[pages`), claim (`[claim N`), respond, and resolve. We
 // keep the queue in-memory; a save/load pair would persist across
 // restarts but ServUO never persisted them either.

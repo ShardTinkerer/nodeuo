@@ -472,7 +472,10 @@ const ITEM_EXT_KEYS = [
   'bankCheckAmount',
   // Crafter signature — name + serial (parity #13 #5). Serial gates
   // runic-reforging "only original crafter" check + future engraving.
-  'crafter', 'crafterSerial', 'quality', '_engravedName', '_engravedBy',
+  'crafter', 'crafterSerial', 'craftByName', 'craftedAt', 'craftRecipeId', 'quality', '_engravedName', '_engravedBy',
+  // New loot rolls retain their source across saves. Legacy objects remain
+  // explicitly unknown instead of inventing provenance at load time.
+  'originKind', 'originSource', 'originTable', 'originAt',
   // PHASE BL: boat data + plank back-link. Wave 4: boatKey for boat
   // ownership tokens (item carries a serial pointing to the parent
   // boat; without it on the whitelist a key on a server restart loses

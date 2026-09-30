@@ -1086,26 +1086,6 @@ export function buildToggleGargoyleFlying() {
   return w.bytes();
 }
 
-/** 0x8B UltimaMessenger (mail send). Variable. Layout:
- *    1B op + 2B len + 4B recipientSerial + ascii subject + 0 + ascii body + 0
- *  ServUO's UltimaMessenger module accepts this; most modern shards
- *  ignore it (BBS via 0x71 is preferred). Provided so the audit gap
- *  ("no mail-send builder") is closed and any future inbox gump can
- *  hand off via this single builder. */
-export function buildMailSend({ recipient, subject = '', body = '' }) {
-  const subj = String(subject ?? '');
-  const txt  = String(body ?? '');
-  const total = 1 + 2 + 4 + subj.length + 1 + txt.length + 1;
-  const w = new PacketWriter(total);
-  w.writeU8(0x8B); w.writeU16(total);
-  w.writeU32((recipient >>> 0) & 0xffffffff);
-  for (let i = 0; i < subj.length; i++) w.writeU8(subj.charCodeAt(i) & 0xff);
-  w.writeU8(0);
-  for (let i = 0; i < txt.length; i++) w.writeU8(txt.charCodeAt(i) & 0xff);
-  w.writeU8(0);
-  return w.bytes();
-}
-
 /** 0x2C DeathStatusResponse (legacy 2B). 0x02 = manifest as ghost. */
 export function buildDeathStatusResponse(action = 0x02) {
   const w = new PacketWriter(2);

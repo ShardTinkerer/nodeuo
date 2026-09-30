@@ -281,6 +281,9 @@ function craftCore(ctx) {
     // can gate "only the original crafter may rework" + a future
     // "signed by" engraving renders the right owner.
     crafterSerial: ctx.crafter.serial,
+    craftByName: ctx.crafter.name,
+    craftedAt: Date.now(),
+    craftRecipeId: recipe.id ?? null,
     quality: isExceptional ? 'exceptional' : 'regular',
     hue: material?.hue ?? 0,
   });

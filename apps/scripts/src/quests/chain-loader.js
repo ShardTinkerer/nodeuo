@@ -30,6 +30,12 @@ export function loadChains() {
 export function listChains() { return [..._state.values()]; }
 export function getChain(id) { return _state.get(id) ?? null; }
 
+const PLAYABLE_KINDS = new Set(['slay', 'collect', 'talk', 'visit', 'craft', 'tithe']);
+export function unavailableObjectives(def) {
+  return [...new Set((def?.stages ?? []).flatMap((stage) => (stage.objectives ?? [])
+    .map((objective) => objective.kind).filter((kind) => !PLAYABLE_KINDS.has(kind))))];
+}
+
 /** Initialize per-player chain progress. */
 function _progressFor(mob, chainId) {
   if (!mob._chainQuests) mob._chainQuests = {};
@@ -39,6 +45,8 @@ function _progressFor(mob, chainId) {
 export function startChain(mob, chainId) {
   const def = _state.get(chainId);
   if (!def) return { ok: false, reason: 'no-such-chain' };
+  const unavailable = unavailableObjectives(def);
+  if (unavailable.length) return { ok: false, reason: 'content-unavailable', unavailable };
   mob._chainQuests ??= {};
   if (mob._chainQuests[chainId]) return { ok: false, reason: 'already-active' };
   mob._chainQuests[chainId] = {
@@ -129,42 +137,83 @@ export function recordVisit(mob, region) {
   return advanced;
 }
 
+const OBJECTIVE_KINDS = new Set([
+  'slay', 'collect', 'talk', 'visit', 'special', 'use', 'craft', 'cast',
+  'imbue', 'tithe', 'escort', 'give', 'deliver',
+]);
+
+function objectiveKey(obj) {
+  const target = obj.target ?? obj.resource ?? obj.npc ?? obj.region ?? obj.spell
+    ?? (obj.kind === 'escort' ? `${obj.fromRegion}:${obj.toRegion}` : 'global');
+  return `${obj.kind}:${target}`;
+}
+
+function identity(value) {
+  return String(value ?? '').trim().toLowerCase().replace(/[\s_]+/g, '-');
+}
+
+export function collectionCount(items, resource) {
+  const wanted = identity(resource);
+  if (!wanted) return 0;
+  let total = 0;
+  for (const item of items ?? []) {
+    if ([item?.definitionId, item?.template, item?.tagId, item?.name].some((value) => identity(value) === wanted)) {
+      total += Math.max(1, item.amount | 0);
+    }
+  }
+  return total;
+}
+
+/** Authenticated game-action bridge for content systems with no dedicated
+ * chain method. Call only after the authoritative action succeeded. */
+export function recordAction(mob, kind, target, amount = 1) {
+  if (!mob?._chainQuests || !OBJECTIVE_KINDS.has(kind)) return [];
+  const gained = Math.max(0, Math.min(1_000_000, Number(amount) || 0));
+  if (!gained) return [];
+  const advanced = [];
+  for (const [id, prog] of Object.entries(mob._chainQuests)) {
+    if (prog.completed) continue;
+    const stage = _state.get(id)?.stages?.[prog.stage];
+    if (!stage) continue;
+    for (const obj of stage.objectives ?? []) {
+      if (obj.kind !== kind || objectiveKey(obj) !== `${kind}:${target}`) continue;
+      const key = objectiveKey(obj);
+      prog.counters[key] = Math.min(obj.count ?? obj.amount ?? 1, (prog.counters[key] ?? 0) + gained);
+      if (_isStageComplete(prog, stage)) advanced.push({ chainId: id, stage: prog.stage });
+    }
+  }
+  return advanced;
+}
+
 /** Check if all objectives of current stage are done. */
-function _isStageComplete(prog, stage) {
+function _isStageComplete(prog, stage, items = []) {
   for (const obj of stage.objectives ?? []) {
     if (obj.kind === 'slay') {
       const c = prog.counters[`slay:${obj.target}`] ?? 0;
       if (c < (obj.count ?? 1)) return false;
     } else if (obj.kind === 'collect') {
-      const c = prog.counters[`collect:${obj.resource}`] ?? 0;
+      const c = Math.max(prog.counters[`collect:${obj.resource}`] ?? 0,
+        collectionCount(items, obj.resource));
       if (c < (obj.count ?? 1)) return false;
     } else if (obj.kind === 'talk') {
       if (!prog.counters[`talk:${obj.npc}`]) return false;
     } else if (obj.kind === 'visit') {
       if (!prog.counters[`visit:${obj.region}`]) return false;
-    } else if (obj.kind === 'special') {
-      const c = prog.counters[`special:${obj.target}`] ?? 0;
-      if (c < (obj.count ?? 1)) return false;
-    } else if (obj.kind === 'use') {
-      const c = prog.counters[`use:${obj.target}`] ?? 0;
-      if (c < (obj.count ?? 1)) return false;
-    } else if (obj.kind === 'craft') {
-      const c = prog.counters[`craft:${obj.target}`] ?? 0;
-      if (c < (obj.count ?? 1)) return false;
-    }
+    } else if (!OBJECTIVE_KINDS.has(obj.kind)
+        || (prog.counters[objectiveKey(obj)] ?? 0) < (obj.count ?? obj.amount ?? 1)) return false;
   }
   return true;
 }
 
 /** Try to advance — returns `{ ok, stage, reward, completedChain }`. */
-export function advanceStage(mob, chainId) {
+export function advanceStage(mob, chainId, items = []) {
   const prog = _progressFor(mob, chainId);
   if (!prog) return { ok: false, reason: 'not-active' };
   if (prog.completed) return { ok: false, reason: 'completed' };
   const def = _state.get(chainId);
   const stage = def?.stages?.[prog.stage];
   if (!stage) return { ok: false, reason: 'no-stage' };
-  if (!_isStageComplete(prog, stage)) return { ok: false, reason: 'objectives' };
+  if (!_isStageComplete(prog, stage, [...items])) return { ok: false, reason: 'objectives' };
   // Award stage reward.
   const reward = stage.reward ?? {};
   prog.stage++;
@@ -185,7 +234,8 @@ export default function register(api) {
     api.systems.questChains = {
       list: listChains, get: getChain,
       start: startChain, status: statusOf,
-      recordKill, recordCollect, recordTalk, recordVisit,
+      recordKill, recordCollect, recordTalk, recordVisit, recordAction, collectionCount,
+      unavailableObjectives,
       advance: advanceStage,
     };
   }

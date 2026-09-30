@@ -3,7 +3,7 @@ import net from 'node:net';
 import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
-import { huffmanCompress } from '@uo/protocol';
+import { huffmanCompress, playServerAck } from '@uo/protocol';
 
 const bridgeMain = fileURLToPath(new URL('../src/main.js', import.meta.url));
 const children = new Set();
@@ -131,5 +131,67 @@ describe('browser to classic-UO TCP bridge', () => {
     ws.close();
     await new Promise((resolve) => target.close(resolve));
     child.kill('SIGTERM');
+  }, 15_000);
+
+  it('allows only an observed locked-server relay and decodes the fused game login reply', async () => {
+    const authKey = 0x11223344;
+    const gameReply = Buffer.from([0x73, 0x08]);
+    let resolveGameLogin;
+    const gameLogin = new Promise((resolve) => { resolveGameLogin = resolve; });
+    const game = net.createServer((socket) => {
+      socket.on('error', () => {});
+      socket.once('data', (data) => {
+        resolveGameLogin(Buffer.from(data));
+        socket.write(Buffer.from(huffmanCompress(gameReply)));
+      });
+    });
+    const gamePort = await listen(game);
+    const login = net.createServer((socket) => {
+      socket.on('error', () => {});
+      socket.once('data', () => {
+        const relay = Buffer.from(playServerAck('127.0.0.1', gamePort, authKey));
+        socket.write(relay.subarray(0, 4), () => socket.write(relay.subarray(4)));
+      });
+    });
+    const loginPort = await listen(login);
+    const bridgePort = await freePort();
+    const child = spawn(process.execPath, [bridgeMain], {
+      env: { ...process.env, UO_BRIDGE_HOST: '127.0.0.1', UO_BRIDGE_PORT: String(bridgePort),
+        UO_BRIDGE_WORKERS: '2',
+        UO_BRIDGE_DEFAULT: `127.0.0.1:${loginPort}`,
+        UO_BRIDGE_ALLOW: `127.0.0.1:${loginPort}` },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.add(child);
+    await waitForLine(child, /\[bridge\] ws:\/\//);
+    const url = `ws://127.0.0.1:${bridgePort}/bridge`;
+    const relayed = `${url}?target=127.0.0.1%3A${gamePort}`;
+    await expect(openWebSocket(`${relayed}&relayKey=${authKey}`)).rejects.toThrow();
+    const loginWs = await openWebSocket(`${url}?target=127.0.0.1%3A${loginPort}`);
+    const relayReceived = new Promise((resolve) => {
+      const chunks = [];
+      let bytes = 0;
+      loginWs.on('message', (data) => {
+        chunks.push(Buffer.from(data));
+        bytes += data.length;
+        if (bytes >= 11) resolve(Buffer.concat(chunks));
+      });
+    });
+    loginWs.send(Buffer.from([0x80, 0, 0, 0, 0]));
+    expect(await relayReceived).toEqual(Buffer.from(playServerAck('127.0.0.1', gamePort, authKey)));
+    loginWs.close();
+    await expect(openWebSocket(`${relayed}&relayKey=0`)).rejects.toThrow();
+    const gameWs = await openWebSocket(`${relayed}&relayKey=${authKey}`);
+    const reply = new Promise((resolve) => gameWs.once('message', (data) => resolve(Buffer.from(data))));
+    const fused = Buffer.alloc(69);
+    fused.writeUInt32BE(authKey, 0);
+    fused[4] = 0x91;
+    gameWs.send(fused);
+    expect(await gameLogin).toEqual(fused);
+    expect(await reply).toEqual(gameReply);
+    await expect(openWebSocket(`${relayed}&relayKey=${authKey}`)).rejects.toThrow();
+    gameWs.close();
+    child.kill('SIGTERM');
+    await Promise.all([new Promise((resolve) => login.close(resolve)), new Promise((resolve) => game.close(resolve))]);
   }, 15_000);
 });

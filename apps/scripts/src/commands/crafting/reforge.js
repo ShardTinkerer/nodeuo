@@ -15,7 +15,7 @@
 // regardless. Success consumes one charge AND attaches `_magicProps`.
 
 import { resolveItemArg } from '../_targeting-helpers.js';
-import { packItems } from '../../_inventory.js';
+import { isInPack, packItems } from '../../_inventory.js';
 import { destroyItemBySerial } from '../../_items.js';
 
 const COOLDOWN_MS = 8_000;
@@ -55,25 +55,38 @@ export default function register(api) {
 
   commands.register({
     name: 'reforge',
-    help: '[reforge <option> [serial] — reforge an item using your runic tool. Options: powerful, structural, glorious, fundamental.',
+    help: '[reforge [preview] <option> [serial] — inspect or reforge an item in your pack.',
     access: 'Player',
     run(ctx) {
       const args = ctx.args ?? [];
-      const option = (args[0] ?? '').toLowerCase();
+      const preview = String(args[0] ?? '').toLowerCase() === 'preview';
+      const optionIndex = preview ? 1 : 0;
+      const option = (args[optionIndex] ?? '').toLowerCase();
       if (!option || !reforgingSys.listOptions().includes(option)) {
         ctx.state.sendSystemMessage(
-          `Usage: [reforge <${reforgingSys.listOptions().join('|')}> [serial]`,
+          `Usage: [reforge [preview] <${reforgingSys.listOptions().join('|')}> [serial]`,
         );
         return;
       }
-      if (!gateCooldown(ctx)) return;
-      resolveItemArg(api, { ...ctx, args: args }, 1, (item) => {
+      if (!preview && !gateCooldown(ctx)) return;
+      resolveItemArg(api, { ...ctx, args: args }, optionIndex + 1, (item) => {
         if (!item) return;
+        if (!isInPack(api, item, ctx.sender)) {
+          ctx.state.sendSystemMessage('The item must be in your backpack.');
+          return;
+        }
         const tool = findRunicToolInPack(api, ctx.sender, reforgingSys.listTools);
         if (!tool) {
           ctx.state.sendSystemMessage(
             'You need a runic crafting tool in your backpack. Tag one with `_runicTool` (smith craft).',
           );
+          return;
+        }
+        if (preview) {
+          const result = reforgingSys.previewReforge(ctx.sender, item, tool.key, option);
+          ctx.state.sendSystemMessage(result.ok
+            ? `${tool.key} ${option}: ${result.propertyCount[0]}–${result.propertyCount[1]} properties, budget ${result.budget}, focus ${result.focus}. Exact properties are random; no charge spent.`
+            : `Reforge unavailable: ${result.reason}.`);
           return;
         }
         const res = reforgingSys.reforge(ctx.sender, item, tool.key, option);

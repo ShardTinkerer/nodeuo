@@ -2592,6 +2592,31 @@
     "controlOverrides": []
   },
   {
+    "definitionId": "client:sign-gump",
+    "scope": "client",
+    "name": "Sign",
+    "className": "SignGump",
+    "type": "sign",
+    "source": "sign-gump.js",
+    "abstract": false,
+    "frame": {
+      "enabled": false,
+      "x": 0,
+      "y": 0,
+      "width": 350,
+      "height": 132,
+      "opacity": 1
+    },
+    "behavior": {
+      "enabled": false,
+      "canMove": true,
+      "canClose": true,
+      "canCloseWithEsc": true,
+      "canCloseWithRMB": true
+    },
+    "controlOverrides": []
+  },
+  {
     "definitionId": "client:skill-button-gump",
     "scope": "client",
     "name": "Skill Button",

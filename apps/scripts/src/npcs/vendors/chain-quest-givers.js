@@ -53,11 +53,13 @@ export default function register(api) {
     const npc = ev.target;
     if (!player?.client || !npc) return;
     const giverTag = NAME_TO_GIVER[npc.name];
+    const sys = api.systems?.questChains;
+    if (giverTag) sys?.recordTalk?.(player, giverTag);
+    if (npc.kind && npc.kind !== giverTag) sys?.recordTalk?.(player, npc.kind);
     if (!giverTag) return;
     const chainId = NPC_TO_CHAIN[giverTag];
     if (!chainId) return;
     const def = CHAINS[chainId];
-    const sys = api.systems?.questChains;
     const prog = sys?.status?.(player, chainId);
     const lines = [`${npc.name}: "${def.intro}"`];
     if (!prog) {

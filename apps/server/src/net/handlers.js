@@ -3090,6 +3090,10 @@ function canHearGhostSpeech(listener, now = Date.now()) {
   if (!listener) return false;
   if (listener.ghost || listener.dead || (listener.hp ?? 1) <= 0) return true;
   if (listener.canHearGhosts || (listener._spiritSpeakUntil ?? 0) > now) return true;
+  // Healer templates may be spawned after the healer script's load-time
+  // normalization pass. Their role alone must make ghost requests audible.
+  if ([listener.kind, listener.npcKind, listener.npcRole, listener.aiBehavior]
+    .some((role) => /^(?:healer|wandering-healer)$/i.test(String(role ?? '')))) return true;
   if (hasEffect(listener, 'spiritspeak')) return true;
   const access = listener.client?.account?.accessLevel ?? listener.accessLevel;
   return access === 'GM' || access === 'Admin' || access === 'Seer';
@@ -4226,6 +4230,13 @@ function handleUseSerial(state, serial) {
   //                    distinguishes self vs. other via the flags byte)
   const mob = state.ctx.world.mobiles.get(serial);
   if (mob) {
+    // Standard UO 0x06 is the canonical NPC interaction for every client.
+    // Publish only adjacent, same-facet interactions so quest scripts cannot
+    // credit a remote mobile selected by serial.
+    if (mob !== state.mobile && mob.map === state.mobile.map
+        && Math.max(Math.abs(mob.x - state.mobile.x), Math.abs(mob.y - state.mobile.y)) <= 2) {
+      state.ctx.world.events?.emit?.('mobile:doubleclick', { player: state.mobile, target: mob });
+    }
     // ServUO Mobile.OnDoubleClick: double-clicking yourself while mounted
     // dismounts before the paperdoll path. This also gives the browser client
     // a protocol-native gesture independent of NodeUO's optional macro.
@@ -6302,14 +6313,6 @@ export const combat = {
       }
       attacker.client?.sendSystemMessage?.('You are no longer hidden.');
     }
-    // PHASE item-system 2026-05-05: record the hit on the victim's damage
-    // ledger BEFORE we apply the HP delta. The entry is needed even when
-    // this swing is the killing blow — corpse / loot-ownership code reads
-    // damageEntries to decide who earns the kill credit.
-    // Audit #43 P1-7 — pass world so recordDamage can walk the
-    // controlMaster chain and also credit the master (looting rights /
-    // kill credit no longer go solely to the pet's serial).
-    if (attacker) recordDamage(mob, attacker, amount, Date.now(), world);
     // Mana Shield (mastery 702): mana absorbs damage at 1:1 until empty.
     // ServUO `Spells/SkillMasteries/ManaShield`. Drain mana first; only
     // overflow hits HP. Auto-expires when mana hits 0.
@@ -6340,6 +6343,10 @@ export const combat = {
     ) > Date.now()) {
       amount = Math.max(1, Math.floor(amount * 0.7));
     }
+    // Record the actual HP damage after shields and reductions. Crediting
+    // the pre-shield amount inflated loot rights and death recaps for hits
+    // that were wholly absorbed by mana.
+    if (attacker) recordDamage(mob, attacker, amount, Date.now(), world);
     mob._lastDamageType = damageType;
     mob._lastDamageTypeName = damageTypeName;
     world?.events?.emit?.('combat:damage', {

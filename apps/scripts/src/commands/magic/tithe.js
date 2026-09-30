@@ -100,6 +100,7 @@ export default function register(api) {
         }, pile.parent ?? mob.serial));
       }
       mob.tithingPoints += giving;
+      api.systems?.questChains?.recordAction?.(mob, 'tithe', 'global', giving);
       ctx.state.sendSystemMessage(
         `Tithed ${giving}. Tithing points: ${mob.tithingPoints}/${TITHE_CAP}.`,
       );

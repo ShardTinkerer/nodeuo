@@ -1,16 +1,11 @@
-// Session-info commands — [ping / [playtime / [version / [lfg
+// Session-info commands — [ping / [playtime / [version
 //
 // Light QoL commands every player can run.
 //   [ping       — round-trip a sentinel back to the client; reports ms.
 //   [playtime   — how long since this character last logged in.
 //   [version    — server version banner + commit (if available).
-//   [lfg <text> — broadcast a "looking for group" notice across the shard.
 
 const SERVER_VERSION = '0.1.0';     // bumped manually with semver-style ship.
-const LFG_COOLDOWN_MS = 60_000;     // 1 message per minute per player.
-const _lfgCooldown = new WeakMap();
-
-import { sendSystemMessageToOnline } from '../../_spatial.js';
 
 export default function register(api) {
   if (!api.commands) return () => {};
@@ -63,36 +58,8 @@ export default function register(api) {
     },
   });
 
-  api.commands.register({
-    name: 'lfg',
-    help: '[lfg <text> — broadcast a "looking for group" notice (1/min).',
-    access: 'Player',
-    run(ctx) {
-      const text = (ctx.args ?? []).join(' ').trim();
-      if (!text) {
-        ctx.state.sendSystemMessage('Usage: [lfg <what activity / where>.');
-        return;
-      }
-      if (text.length > 80) {
-        ctx.state.sendSystemMessage('Keep it under 80 characters.');
-        return;
-      }
-      const now = Date.now();
-      const last = _lfgCooldown.get(ctx.sender) ?? 0;
-      if (now - last < LFG_COOLDOWN_MS) {
-        const left = ((LFG_COOLDOWN_MS - (now - last)) / 1000) | 0;
-        ctx.state.sendSystemMessage(`Wait ${left}s before broadcasting again.`);
-        return;
-      }
-      _lfgCooldown.set(ctx.sender, now);
-      const tag = `[LFG] ${ctx.sender.name ?? 'someone'}: ${text}`;
-      const n = sendSystemMessageToOnline(api, tag);
-      ctx.state.sendSystemMessage(`LFG broadcast to ${n} player(s).`);
-    },
-  });
-
   return () => {
-    for (const n of ['ping', 'playtime', 'version', 'lfg']) {
+    for (const n of ['ping', 'playtime', 'version']) {
       api.commands.unregister(n);
     }
   };

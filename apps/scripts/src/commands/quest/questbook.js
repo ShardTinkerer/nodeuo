@@ -11,6 +11,7 @@
 
 import { questsSystem } from '../../_quests.js';
 import { destroyItemBySerial } from '../../_items.js';
+import { openStandardList } from '../_standard-list-gump.js';
 
 export default function register(api) {
   if (!api.commands) return () => {};
@@ -33,6 +34,25 @@ export default function register(api) {
         !active.some((a) => a.id === q.id),
       );
       const source = active.length ? active : (mlActive.length ? mlActive : available);
+      if (!ctx.state?.supportsNodeUO?.('ui.rich-gumps')) {
+        const rows = source.map((quest) => {
+          const definition = quests.allQuests().find((entry) => entry.id === quest.id) ?? quest;
+          const status = active.some((entry) => entry.id === quest.id)
+            || mlActive.some((entry) => entry.id === quest.id) ? 'Active' : 'Available';
+          return { label: `${status}: ${definition.name ?? definition.title ?? quest.id}`,
+            quest: definition, status };
+        });
+        openStandardList(api, ctx.state, { title: 'Quest journal', rows,
+          emptyText: 'No quests available.', gumpId: 0x51554553,
+          onSelect: (row, state) => {
+            state.sendSystemMessage?.(`${row.quest.name ?? row.quest.title ?? row.quest.id}: ${row.quest.description ?? ''}`);
+            state.sendSystemMessage?.(row.status === 'Active'
+              ? `Use [quest status or [quest abandon ${row.quest.id}.`
+              : `Use [quest accept ${row.quest.id} to begin.`);
+          },
+        });
+        return;
+      }
       const rows = source.slice(0, 30).map((q) => {
         const def = quests.allQuests().find((d) => d.id === q.id) ?? q;
         return `${def.id}|${(def.name ?? def.title ?? '?').replace(/[|;]/g, '_')}|${def.expansion ?? ''}`;

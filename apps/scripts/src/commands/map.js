@@ -35,6 +35,13 @@ function spawnBlankMap(api, sender) {
 
 function emitGump(ctx, item) {
   const pins = (item._mapPins ?? []).slice(0, MAX_PINS);
+  if (!ctx.state?.supportsNodeUO?.('ui.rich-gumps')) {
+    ctx.state.sendSystemMessage?.(`Map pins (${pins.length}/${MAX_PINS}):`);
+    pins.forEach((pin, index) => ctx.state.sendSystemMessage?.(
+      `${index}: ${pin.label || 'Pin'} at ${pin.x},${pin.y}`));
+    ctx.state.sendSystemMessage?.('Edit with [map pin add <x> <y> <label>, [map pin del <index>, or [map pin clear.');
+    return;
+  }
   const rows = pins.map((p) =>
     `${p.x | 0}|${p.y | 0}|${(p.label ?? '').replace(/[|;]/g, '_')}`,
   ).join(';');
@@ -82,14 +89,17 @@ export default function register(api) {
             ctx.state.sendSystemMessage?.('Map is full.');
             return;
           }
-          const x = parseInt(args[2], 10);
-          const y = parseInt(args[3], 10);
-          const label = args.slice(4).join(' ').trim() || `Pin ${item._mapPins.length + 1}`;
-          if (!Number.isFinite(x) || !Number.isFinite(y)) {
-            ctx.state.sendSystemMessage?.('Usage: [map pin add <x> <y> <label>');
+          const x = Number(args[2]);
+          const y = Number(args[3]);
+          const label = (args.slice(4).join(' ').trim() || `Pin ${item._mapPins.length + 1}`)
+            .replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 40);
+          if (!Number.isInteger(x) || !Number.isInteger(y)
+              || x < 0 || x >= CANVAS_W || y < 0 || y >= CANVAS_H) {
+            ctx.state.sendSystemMessage?.('Map coordinates must be whole numbers from 0 to 319.');
             return;
           }
           item._mapPins.push({ x, y, label });
+          ctx.state.sendSystemMessage?.(`Map pin added at ${x},${y}.`);
           return;
         }
         if (op === 'del') {
@@ -99,10 +109,12 @@ export default function register(api) {
             return;
           }
           item._mapPins.splice(idx, 1);
+          ctx.state.sendSystemMessage?.('Map pin removed.');
           return;
         }
         if (op === 'clear') {
           item._mapPins = [];
+          ctx.state.sendSystemMessage?.('All map pins cleared.');
           return;
         }
       }
