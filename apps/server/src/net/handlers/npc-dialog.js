@@ -246,10 +246,11 @@ export function createNpcDialogController({ vendors, hasVendor }) {
         history,
         actions: publicActions,
       };
-    sendNodeUOEvent(state, {
+    const sent = sendNodeUOEvent(state, {
       feature: NodeUOFeature.NpcDialog, eventKind: NodeUONpcDialogMessage.Open, requestId: id, payload,
     });
-    return true;
+    if (!sent && state._nodeUONpcDialog?.requestId === id) state._nodeUONpcDialog = null;
+    return !!sent;
   };
 
   const open = (state, mob) => {

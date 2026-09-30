@@ -150,6 +150,7 @@ import { spellbookTypeFromKind } from '../shared/spellbook-types.js';
 import { NodeUONavalMessage } from '@uo/nodeuo-protocol';
 import { registerNodeUOAuthoringUi } from './nodeuo-authoring-ui.js';
 import { installNpcDialogUi } from './npc-dialog-ui.js';
+import { armedMobileForDoubleClick } from './double-click-target.js';
 import { installStructuredUi } from './structured-ui.js';
 import { installGameSystemsUi } from './game-systems-ui.js';
 
@@ -1753,11 +1754,13 @@ export class GameScene extends Scene {
     };
     document.addEventListener('visibilitychange', this._onVisibilityChange);
 
+    await super.load();
     this._refreshHud();
     this.gc.setStatus(`in world — serial 0x${(world.player?.serial ?? 0).toString(16)}`);
   }
 
   unload() {
+    super.unload();
     camera.resetPan?.();
     if (this._onBlur) window.removeEventListener('blur', this._onBlur);
     if (this._onVisibilityChange) document.removeEventListener('visibilitychange', this._onVisibilityChange);
@@ -1926,6 +1929,8 @@ export class GameScene extends Scene {
     // camera (and the player sprite) lerp together — without this
     // the map would jump a full tile per ack.
     const p = world.player;
+    p.tickMoveStep(now);
+    p.drainNextStep(now);
     camera.followWithOffset(p.x, p.y, p.z, p.offsetX, p.offsetY);
     // Client perf round 2 #14: per-frame `setViewport(innerW, innerH)`
     // was pointless work — `resize(w, h)` already covers it on every
@@ -1935,13 +1940,17 @@ export class GameScene extends Scene {
     const r = camera.visibleTileRadius();
     // `_tiles` / `_mobiles` are constructed inside `load()`. The null
     // window is handled above before movement or rendering is advanced.
+    const tileStartedAt = performance.now();
     this._tiles.update(world.player.x, world.player.y, r, now, {
       viewW: camera.viewW,
       viewH: camera.viewH,
       zoom: camera.zoom,
       centerZ: world.player.z,
     });
+    const mobileStartedAt = performance.now();
+    this._lastTileUpdateMs = mobileStartedAt - tileStartedAt;
     this._mobiles.update(frameDt, now);
+    this._lastMobileUpdateMs = performance.now() - mobileStartedAt;
     this._effects?.tick(frameDt, now);
     if (this._worldText?.hasActive?.()) this._worldText.tick(frameDt, now);
     // Dim rect tracks the gameplay viewport rect (managed by
@@ -2364,11 +2373,13 @@ export class GameScene extends Scene {
       ${section('Performance')}
       ${row('fps', `${fmt(fps, 0)} (${fmt(clientPerfStats.frameMs)}ms)`)}
       ${row('update/draw', `${fmt(clientPerfStats.updateMs)}/${fmt(clientPerfStats.drawMs)}ms`)}
+      ${row('tiles/mobiles', `${fmt(this._lastTileUpdateMs)}/${fmt(this._lastMobileUpdateMs)}ms`)}
       ${row('tick/lag', `${fmt(clientPerfStats.tickMs)}/${fmt(clientPerfStats.eventLoopLagMs)}ms`)}
       ${row('long tasks', `${clientPerfStats.longTaskCount} last=${fmt(clientPerfStats.lastLongTaskMs)} max=${fmt(clientPerfStats.maxLongTaskMs)}ms ${latestLongTask?.subsystem ?? ''}`)}
       ${row('renderer', `${rendererType} x${renderer?.resolution ?? 1}`)}
       ${row('memory', mem)}
       ${row('sprites/meshes', `${spriteStats.active}/${tileDiagnostics.landMeshes?.active ?? 0}`)}
+      ${row('draw objects', this._worldLayer?.children?.length ?? 0)}
       ${row('textures', Object.values(textureStats.caches ?? {}).reduce((sum, count) => sum + (Number(count) || 0), 0))}
       ${row('scene resources', `listeners=${this._unsubs.length} timers=${this._touchLongPressTimer ? 1 : 0}`)}
       ${section('World')}
@@ -2692,7 +2703,7 @@ export class GameScene extends Scene {
       && Math.hypot(e.clientX - this._dcPoint.x, e.clientY - this._dcPoint.y) <= 12
       ? this._dcSerial
       : 0;
-    const serial = hit?.serial || armed;
+    const serial = armed || hit?.serial;
     if (!serial) return;
     this._clearDoubleClick();
     this._sendWorldUse(serial);
@@ -2927,6 +2938,18 @@ export class GameScene extends Scene {
       return;
     }
     // ---- Mobile under cursor ----------------------------------------------
+    // Animation can change the picked silhouette between the first and
+    // second press. Keep the first mobile target for a close double-click;
+    // otherwise a vendor/NPC click silently becomes two LookReq packets.
+    const armedMobile = armedMobileForDoubleClick(
+      this._dcSerial, this._dcPoint, e.clientX, e.clientY,
+      this._dcExpireAt, performance.now(), world.mobiles,
+    );
+    if (armedMobile) {
+      this._clearDoubleClick();
+      this._sendWorldUse(armedMobile);
+      return;
+    }
     // Single click → 0x09 LookReq (overhead name) + start double-click watch.
     // A second LMB on the SAME serial within DBLCLICK_MS resolves to a
     // 0x06 UseReq (paperdoll for player, vendor buy window, etc.).

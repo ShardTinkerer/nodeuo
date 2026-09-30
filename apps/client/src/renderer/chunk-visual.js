@@ -224,6 +224,9 @@ export class ChunkVisual {
     this._createdAt = performance.now();
     /** ready becomes true after fetchBlock + statics complete & sprites mounted */
     this.ready = false;
+    // Recently visible chunks keep their sprites warm outside the viewport,
+    // but do not burden the flat sortable world layer there.
+    this._active = true;
     /** All sprites this chunk owns — added directly to the flat parent
      *  so cross-chunk z-sort works. We keep refs here for eviction. */
     /** @type {import('pixi.js').DisplayObject[]} */
@@ -318,7 +321,7 @@ export class ChunkVisual {
   }
 
   _startLandReveal(sprites) {
-    if (!sprites.length || _reducedMotionRequested()) {
+    if (!this._active || !sprites.length || _reducedMotionRequested()) {
       this._disposeChunkShimmer();
       return;
     }
@@ -365,10 +368,38 @@ export class ChunkVisual {
       return;
     }
     sprites.sort((a, b) => _zIndexOf(a) - _zIndexOf(b));
-    for (let i = 0; i < sprites.length; i += MAX_ADD_CHILD_BATCH) {
-      this.parent.addChild(...sprites.slice(i, i + MAX_ADD_CHILD_BATCH));
+    if (this._active) {
+      for (let i = 0; i < sprites.length; i += MAX_ADD_CHILD_BATCH) {
+        this.parent.addChild(...sprites.slice(i, i + MAX_ADD_CHILD_BATCH));
+      }
     }
     this._sprites.push(...sprites);
+  }
+
+  setActive(active) {
+    if (this._destroyed || this._active === !!active) return;
+    this._active = !!active;
+    if (!this._active && this._landReveal) {
+      for (const row of this._landReveal.sprites) {
+        row.sprite.alpha = row.finalAlpha;
+        if ('tint' in row.sprite) row.sprite.tint = row.finalTint;
+      }
+      this._cancelLandReveal();
+      this._disposeChunkShimmer(true);
+    }
+    if (this._shimmer?.gfx) this._shimmer.gfx.renderable = this._active;
+    if (this._shimmer?.entry) {
+      if (this._active && !_reducedMotionRequested()) activeChunkShimmers.add(this._shimmer.entry);
+      else activeChunkShimmers.delete(this._shimmer.entry);
+    }
+    for (let i = 0; i < this._sprites.length; i += MAX_ADD_CHILD_BATCH) {
+      const batch = this._sprites.slice(i, i + MAX_ADD_CHILD_BATCH);
+      if (this._active) this.parent.addChild(...batch);
+      else {
+        const attached = batch.filter((sprite) => sprite.parent === this.parent);
+        if (attached.length) this.parent.removeChild(...attached);
+      }
+    }
   }
 
   async populate() {

@@ -142,6 +142,7 @@ export class TileRenderer {
     this._chunkDrainScheduled = false;
     this._mountDrainScheduled = false;
     this._streamScheduler = new FrameTaskScheduler();
+    this._prefetchDataKeys = new Set();
     this._maxChunkPopulates = clientRuntimeProfile.chunkPopulates ?? MAX_CHUNK_POPULATES;
     this._mountBatchSize = clientRuntimeProfile.mountBatch ?? 32;
     this._streamFrameAt = 0;
@@ -369,11 +370,11 @@ export class TileRenderer {
     };
   }
 
-  /** Warm server-suggested chunks using the same frame-budgeted population
-   * queue as local viewport prediction. Suggestions are hints only and are
-   * bounded so a server cannot force an unbounded client allocation. */
+  /** Warm server-suggested map data without allocating offscreen sprites.
+   * Suggestions are hints only and are bounded so a server cannot force an
+   * unbounded client allocation. */
   prefetchChunks(chunks, facet = assets.activeFacet) {
-    if ((facet | 0) !== (assets.activeFacet | 0)) return 0;
+    if ((facet | 0) !== (assets.activeFacet | 0) || this._streamFrameEma >= 24) return 0;
     const centerCx = Math.floor((world.player?.x ?? 0) / CHUNK_SIZE);
     const centerCy = Math.floor((world.player?.y ?? 0) / CHUNK_SIZE);
     let scheduled = 0;
@@ -384,12 +385,33 @@ export class TileRenderer {
       if (Math.max(Math.abs(cx - centerCx), Math.abs(cy - centerCy)) > 8) continue;
       const key = (cy << 16) | (cx & 0xffff);
       if (this.visuals.has(key)) continue;
-      const vis = new ChunkVisual(cx, cy, this.parent);
-      this.visuals.set(key, vis);
-      this._scheduleChunkPopulate(vis, centerCx, centerCy, 2 + Math.max(0, Number(row.priority) | 0));
-      scheduled++;
+      if (this._scheduleDataPrefetch(cx, cy)) scheduled++;
     }
     return scheduled;
+  }
+
+  _scheduleDataPrefetch(cx, cy) {
+    const key = (cy << 16) | (cx & 0xffff);
+    if (this.visuals.has(key) || this._prefetchDataKeys.has(key)) return false;
+    this._prefetchDataKeys.add(key);
+    if (this._prefetchDataKeys.size > 512) {
+      this._prefetchDataKeys.delete(this._prefetchDataKeys.values().next().value);
+    }
+    const generation = this._facetGeneration;
+    const facet = assets.activeFacet;
+    this._streamScheduler.schedule(`prefetch:${key}`, () => {
+      if (generation !== this._facetGeneration || this.visuals.has(key)) return;
+      // fetchBlock/fetchStatics cache decoded map data. The visible chunk
+      // still gets its own priority-zero sprite population when entered.
+      Promise.allSettled([
+        assets.fetchBlock(cx, cy, facet),
+        assets.fetchBlock(cx + 1, cy, facet),
+        assets.fetchBlock(cx, cy + 1, facet),
+        assets.fetchBlock(cx + 1, cy + 1, facet),
+        assets.fetchStatics(cx, cy, facet),
+      ]).catch(() => {});
+    }, { priority: 3, owner: this });
+    return true;
   }
 
   _scheduleChunkPopulate(vis, centerCx, centerCy, tier = 0) {
@@ -464,6 +486,7 @@ export class TileRenderer {
   _resetForFacetChange() {
     this._facetGeneration++;
     this._clearChunkPopulateQueue();
+    this._prefetchDataKeys.clear();
     for (const vis of this.visuals.values()) vis.destroy();
     this.visuals.clear();
     if (this._chunkIdleSince) this._chunkIdleSince.clear();
@@ -502,6 +525,7 @@ export class TileRenderer {
   _remountVisualWorld() {
     this._facetGeneration++;
     this._clearChunkPopulateQueue();
+    this._prefetchDataKeys.clear();
     for (const vis of this.visuals.values()) vis.destroy();
     this.visuals.clear();
     if (this._chunkIdleSince) this._chunkIdleSince.clear();
@@ -544,6 +568,7 @@ export class TileRenderer {
    *  itself is the "snap"). */
   _enqueueMount(it) {
     if (!it) return;
+    this._itemRangeColorRevision = ((this._itemRangeColorRevision | 0) + 1) >>> 0;
     this._mountQueue.push(it);
     if (this._mountDrainScheduled) return;
     const drain = () => {
@@ -888,6 +913,7 @@ export class TileRenderer {
         if (tall) this._setDynamicTalls(it.serial, [tall]);
       }
     }
+    if (!stale()) this._itemRangeColorRevision = ((this._itemRangeColorRevision | 0) + 1) >>> 0;
   }
 
   async _mountCorpseSprite(animBody, wx, wy, wz, hue, facing = { dir: 0, run: false }) {
@@ -1244,6 +1270,7 @@ export class TileRenderer {
 
   _removeItem(serial) {
     const s = serial >>> 0;
+    this._itemRangeColorRevision = ((this._itemRangeColorRevision | 0) + 1) >>> 0;
     // If this was a registered door, drop it from the suppression
     // index + invalidate the chunk so the underlying map-static door
     // re-appears on the next populate.
@@ -1265,6 +1292,17 @@ export class TileRenderer {
   _applyItemRangeColor(playerX, playerY) {
     const enabled = profileManager?.get?.('graphics.noColorObjectsOutOfRange') === true;
     const range = Math.max(1, (world.viewRange | 0) || 18);
+    if (!enabled && !this._itemRangeColorEnabled) return;
+    if (this._itemRangeColorEnabled === enabled
+        && this._itemRangeColorX === playerX
+        && this._itemRangeColorY === playerY
+        && this._itemRangeColorRange === range
+        && this._itemRangeColorLastRevision === (this._itemRangeColorRevision | 0)) return;
+    this._itemRangeColorEnabled = enabled;
+    this._itemRangeColorX = playerX;
+    this._itemRangeColorY = playerY;
+    this._itemRangeColorRange = range;
+    this._itemRangeColorLastRevision = this._itemRangeColorRevision | 0;
     for (const vis of this.items.values()) {
       const sprites = vis.sprite ? [vis.sprite, ...vis.children] : vis.children;
       for (const sp of sprites) {
@@ -1652,25 +1690,30 @@ export class TileRenderer {
           );
         }
         vis._visibleStamp = visibleStamp;
+        vis.setActive(true);
         visibleChunkKeys.add(key);
       }
     }
 
-    // Idle prefetch: pre-load one ring of chunks past the visible
-    // radius so a quick pan in any direction doesn't pop. Browser-only
-    // optimisation — we wrap in `requestIdleCallback` so it never
-    // competes with the active frame budget. Pages cached in `_atlasPages`
-    // and decoded JSON manifests sit in IDB so subsequent visits are
-    // ~free; this just kicks the network fetch a little earlier.
+    // Idle prefetch: warm map and static data one ring past the viewport.
+    // Creating sprites for invisible terrain used to flood atlas decoding
+    // and Pixi sorting after CreateWorld populated a dense region.
     const ric = (typeof globalThis !== 'undefined' ? globalThis.requestIdleCallback : null);
-    if (!this._prefetchScheduled && typeof ric === 'function') {
+    const prefetchKey = `${this._facetGeneration}:${cx0}:${cy0}:${cx1}:${cy1}:${viewport?.viewW ?? 0}:${viewport?.viewH ?? 0}:${viewport?.zoom ?? 1}`;
+    if (!this._prefetchScheduled && this._prefetchKey !== prefetchKey
+        && this._streamFrameEma < 24 && typeof ric === 'function') {
       this._prefetchScheduled = true;
+      this._prefetchKey = prefetchKey;
       const prefetchGeneration = this._facetGeneration;
       const px0 = cx0 - 1, py0 = cy0 - 1;
       const px1 = cx1 + 1, py1 = cy1 + 1;
       ric(() => {
         this._prefetchScheduled = false;
         if (prefetchGeneration !== this._facetGeneration) return;
+        if (this._streamFrameEma >= 24) {
+          this._prefetchKey = null;
+          return;
+        }
         for (let cy = py0; cy <= py1; cy++) {
           for (let cx = px0; cx <= px1; cx++) {
             if (cx < 0 || cy < 0) continue;
@@ -1681,14 +1724,7 @@ export class TileRenderer {
             )) continue;
             const key = (cy << 16) | (cx & 0xffff);
             if (this.visuals.has(key)) continue;
-            const vis = new ChunkVisual(cx, cy, this.parent);
-            this.visuals.set(key, vis);
-            this._scheduleChunkPopulate(
-              vis,
-              Math.floor(centerX / CHUNK_SIZE),
-              Math.floor(centerY / CHUNK_SIZE),
-              2,
-            );
+            this._scheduleDataPrefetch(cx, cy);
           }
         }
       }, { timeout: 1000 });
@@ -1710,6 +1746,7 @@ export class TileRenderer {
         if (this._chunkIdleSince.has(key)) this._chunkIdleSince.delete(key);
         continue;
       }
+      vis.setActive(false);
       const dx = Math.abs(vis.cx - cxC);
       const dy = Math.abs(vis.cy - cyC);
       if (dx > keepRadius || dy > keepRadius) {

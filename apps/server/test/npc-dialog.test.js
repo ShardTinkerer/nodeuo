@@ -99,6 +99,20 @@ describe('NodeUO visual-novel NPC dialog', () => {
     expect(state.send.mock.calls[1][0][0]).toBe(0x88); // classic paperdoll
   });
 
+  it('falls back to the classic NPC use when the enhanced event cannot be sent', () => {
+    const world = new World();
+    const player = world.createMobile({ name: 'Player', body: 0x190, x: 10, y: 10, z: 0, map: 1 });
+    const npc = world.createMobile({ name: 'Classic fallback', body: 0x190, x: 11, y: 10, z: 0, map: 1 });
+    npc.vocation = 'townsfolk';
+    const state = makeState(world, player);
+    state.sendNodeUOMessage.mockReturnValue(false);
+
+    contextMenus.use(state, npc.serial);
+
+    expect(state.send.mock.calls.map(([packet]) => packet[0])).toEqual([0x78, 0x88]);
+    expect(state._nodeUONpcDialog).toBeNull();
+  });
+
   it('merges vendor and scripted context actions, then dispatches them authoritatively', () => {
     const world = new World();
     const player = world.createMobile({ name: 'Player', body: 0x190, x: 10, y: 10, z: 0, map: 1 });

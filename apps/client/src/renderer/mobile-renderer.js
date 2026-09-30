@@ -43,10 +43,8 @@ const SHADOW_INDICES = new Uint32Array([0, 1, 2, 1, 3, 2]);
 const FOOTSTEP_SFX = [0x012B, 0x012C];
 const MOUNT_RUN_SFX = 0x0129;
 
-// Grace after interpolation before returning to idle. We retain at least the
-// duration of one movement step because a delayed ACK or a single long browser
-// frame can otherwise leave a gap between two continuously requested steps.
-// That gap used to paint exactly one Stand frame in the middle of a run.
+// Grace after interpolation before returning to idle. One slow browser frame
+// is enough to bridge adjacent steps without holding a run pose after release.
 const WALK_LATCH_SLACK_MS = 80;
 
 // War-mode equipment fallback. Equipment overlays (cloaks, sleeves,
@@ -357,7 +355,7 @@ class MobileSprite {
     // `frame=0` (Idle→Walk is not a locomotion-preserving transition)
     // so the legs jerked back to the start frame each step. The
     // movement-latch gate further down handles the legitimate "user
-    // actually stopped walking" case at 600 ms.
+    // actually stopped walking" case after a short frame gap.
     void stillLerping;
     const projX = worldToScreenX(mob.x, mob.y);
     const projY = worldToScreenY(mob.x, mob.y, mob.z);
@@ -494,7 +492,10 @@ class MobileSprite {
       this._anim._frameAt = 0;
     }
     if (!sitting && (this._anim.action === Action.Walk || this._anim.action === Action.Run)) {
-      const movementLatchMs = Math.max(WALK_LATCH_SLACK_MS, this._moveDurationMs);
+      // A full extra tile duration leaves the final Run frame on screen
+      // after release (especially conspicuous at low FPS). One short frame
+      // gap still bridges consecutive step requests without a gait reset.
+      const movementLatchMs = WALK_LATCH_SLACK_MS;
       if (now - this._lastMoveAt > movementLatchMs) {
         this._anim.setAction(Action.Idle);
         // Force the equipment overlay loop to re-resolve textures this
