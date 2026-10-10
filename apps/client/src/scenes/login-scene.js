@@ -24,6 +24,7 @@ import {
   buildCreateCharacter, buildDeleteCharacter, buildPing,
 } from '../net/outgoing.js';
 import { assets } from '../assets/asset-manager.js';
+import { gfxV2Catalog, saveGraphicsVersion } from '../assets/gfxv2.js';
 import { world } from '../world/world.js';
 import {
   ADVANCED_PROFESSION_ID, CLOTHING_HUES, CREATE_SKILL_COUNT, CREATE_SKILL_TOTALS, CREATE_STAT_TOTAL,
@@ -322,6 +323,14 @@ export class LoginScene extends Scene {
               </div>
             </details>
           </div>
+          <div class="uo-field uo-graphics-choice">
+            <label for="m-graphics">Graphics</label>
+            <select id="m-graphics">
+              <option value="classic">Classic · original graphics</option>
+              <option value="gfxv2" disabled>GFX v2 · smooth 2× (experimental)</option>
+            </select>
+            <small id="m-graphics-status" role="status">Checking GFX v2 availability…</small>
+          </div>
           <div id="m-msg" class="uo-status-line" role="status"></div>
           <footer class="uo-actions">
             <button id="m-quit" class="uo-button uo-button--quiet">Quit</button>
@@ -340,6 +349,37 @@ export class LoginScene extends Scene {
     });
     const accIn = this._panel.querySelector('#m-account');
     const pwIn = this._panel.querySelector('#m-password');
+    const graphics = this._panel.querySelector('#m-graphics');
+    const panel = this._panel;
+    graphics.value = assets.graphicsVersion;
+    const refreshGraphics = async () => {
+      const catalog = await gfxV2Catalog();
+      if (this._panel !== panel || !panel.isConnected) return;
+      graphics.options[1].disabled = !catalog;
+      if (catalog) graphics.options[1].textContent = `GFX v2 · ${catalog.method === 'real-esrgan' ? 'AI remaster' : 'smooth'} ${catalog.scale}× (experimental)`;
+      panel.querySelector('#m-graphics-status').textContent = catalog
+        ? 'GFX v2 is ready. Choose your graphics before entering the world.'
+        : 'GFX v2 is not ready yet. Classic graphics are available.';
+      if (!catalog && graphics.value === 'gfxv2') {
+        graphics.value = 'classic';
+        saveGraphicsVersion('classic');
+        assets.graphicsVersion = 'classic';
+      }
+    };
+    graphics.addEventListener('focus', () => { void refreshGraphics(); });
+    graphics.addEventListener('change', () => {
+      const selected = graphics.value;
+      saveGraphicsVersion(selected);
+      // A fresh page releases the previous world's textures after logout.
+      if (selected !== assets.graphicsVersion && (assets._worldReady || assets._characterCreationReady
+        || assets._worldInitPromise || assets._characterCreationInitPromise)) {
+        loginStorageSet('account', accIn.value.trim());
+        globalThis.location.reload();
+        return;
+      }
+      assets.graphicsVersion = selected;
+    });
+    void refreshGraphics();
     pwIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') this._doConnect(); });
     accIn.addEventListener('keydown', (e) => { if (e.key === 'Enter') pwIn.focus(); });
     this._panel.querySelector('#m-login').addEventListener('click', () => this._doConnect());
@@ -356,6 +396,22 @@ export class LoginScene extends Scene {
 
   async _doConnect(cached = null) {
     if (!cached && !this._panel) return;
+    if (assets.graphicsVersion === 'gfxv2') {
+      const catalog = await gfxV2Catalog();
+      if (!catalog) {
+        assets.graphicsVersion = 'classic';
+        saveGraphicsVersion('classic');
+        const graphics = this._panel?.querySelector('#m-graphics');
+        if (graphics) { graphics.value = 'classic'; graphics.options[1].disabled = true; }
+        this._setMainMsg('GFX v2 is not available yet. Using Classic graphics.');
+      }
+      const revision = catalog?.finishedAt ?? catalog?.startedAt ?? '';
+      if (catalog && assets._gfxV2Revision && assets._gfxV2Revision !== revision) {
+        loginStorageSet('account', cached?.account ?? this._panel?.querySelector('#m-account')?.value?.trim() ?? '');
+        globalThis.location.reload();
+        return;
+      }
+    }
     const host = cached?.host ?? this._panel.querySelector('#m-host').value.trim();
     const port = Number(cached?.port ?? this._panel.querySelector('#m-port').value.trim());
     const account = cached?.account ?? this._panel.querySelector('#m-account').value.trim();
@@ -918,13 +974,17 @@ export class LoginScene extends Scene {
     const paintLayer = async (gump, tint) => {
       const meta = lookup(gump);
       if (!meta) return;
-      const img = await loadPage(meta.page);
+      const texture = assets.graphicsVersion === 'gfxv2' ? await assets.gumpTexture(gump) : null;
+      const img = texture?.source?.resource ?? await loadPage(meta.page);
+      const sourceFrame = texture?.frame;
+      const density = texture?.source?.resolution || 1;
       if (token !== this._previewPaintToken || !canvas.isConnected) return;
       const layerCanvas = document.createElement('canvas');
       layerCanvas.width = meta.w;
       layerCanvas.height = meta.h;
       const layerCtx = layerCanvas.getContext('2d', { willReadFrequently: true });
-      layerCtx.drawImage(img, meta.u ?? meta.x ?? 0, meta.v ?? meta.y ?? 0, meta.w, meta.h, 0, 0, meta.w, meta.h);
+      layerCtx.drawImage(img, (sourceFrame?.x ?? meta.u ?? meta.x ?? 0) * density,
+        (sourceFrame?.y ?? meta.v ?? meta.y ?? 0) * density, meta.w * density, meta.h * density, 0, 0, meta.w, meta.h);
       if (tint != null) {
         const pixels = layerCtx.getImageData(0, 0, meta.w, meta.h);
         const tr = (tint >> 16) & 0xff, tg = (tint >> 8) & 0xff, tb = tint & 0xff;

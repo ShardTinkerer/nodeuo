@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import zlib from 'node:zlib';
 import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
+import sirv from 'sirv';
 
 const brotli = promisify(zlib.brotliCompress);
 const gzip = promisify(zlib.gzip);
@@ -13,6 +14,8 @@ const DIST_ROOT = path.join(HERE, 'dist');
 const PUBLIC_MANIFEST = path.join(DIST_ROOT, '.nodeuo-public-assets.json');
 const BUNDLE_MANIFEST = path.join(DIST_ROOT, '.nodeuo-bundle-files.json');
 const APP_VERSION = JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version;
+const GFXV2_ROOT = path.join(PUBLIC_ROOT, 'assets/gfxv2');
+const LINK_GFXV2 = process.env.GFXV2_DIST_COPY !== '1';
 
 // Mime/text-ish assets where compression is worth it. Pre-compressed binary
 // (PNG, mp3, br/gz already), source maps, and giant UO binary blobs are
@@ -49,6 +52,7 @@ function precompressPlugin() {
         const entries = fs.readdirSync(dir, { withFileTypes: true });
         for (const e of entries) {
           const full = path.join(dir, e.name);
+          if (LINK_GFXV2 && path.resolve(full) === path.join(DIST_ROOT, 'assets/gfxv2')) continue;
           if (e.isDirectory()) { queue.push(full); continue; }
           if (!e.isFile()) continue;
           if (!COMPRESS_EXT.test(e.name)) continue;
@@ -118,6 +122,18 @@ function readManifest(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 
+// Vite otherwise inventories every public file during startup. GFX v2 has
+// almost two million working/output PNGs; resolve files on demand instead.
+function lazyPublicPlugin() {
+  return {
+    name: 'uo-lazy-public',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use(sirv(PUBLIC_ROOT, { dev: true, etag: true }));
+    },
+  };
+}
+
 function outputPath(relative) {
   const resolved = path.resolve(DIST_ROOT, relative);
   if (resolved !== DIST_ROOT && !resolved.startsWith(`${DIST_ROOT}${path.sep}`)) {
@@ -133,11 +149,34 @@ function publicFiles() {
     const directory = queue.pop();
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const full = path.join(directory, entry.name);
+      if (LINK_GFXV2 && full === GFXV2_ROOT) continue;
+      if (!LINK_GFXV2 && (full === path.join(GFXV2_ROOT, 'original')
+        || (full.startsWith(`${GFXV2_ROOT}${path.sep}`) && entry.name === 'checkpoints'))) continue;
       if (entry.isDirectory()) queue.push(full);
       else if (entry.isFile()) files.push(full);
     }
   }
   return files;
+}
+
+function prepareGfxV2Output() {
+  if (!fs.existsSync(GFXV2_ROOT)) return;
+  const destination = outputPath('assets/gfxv2');
+  fs.mkdirSync(path.dirname(destination), { recursive: true });
+  let existing;
+  try { existing = fs.lstatSync(destination); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  if (existing?.isSymbolicLink()) {
+    if (fs.realpathSync(destination) !== fs.realpathSync(GFXV2_ROOT)) throw new Error('GFX v2 output link points outside the asset pack');
+    if (LINK_GFXV2) return;
+    // Removing a verified junction itself leaves its source directory intact.
+    if (process.platform === 'win32') fs.rmdirSync(destination); else fs.unlinkSync(destination);
+  } else if (existing && LINK_GFXV2) {
+    throw new Error('A physical GFX v2 build exists. Use GFXV2_DIST_COPY=1 to update it.');
+  }
+  if (LINK_GFXV2) {
+    fs.symlinkSync(GFXV2_ROOT, destination, process.platform === 'win32' ? 'junction' : 'dir');
+    console.log('[gfxv2] linked local asset pack; GFXV2_DIST_COPY=1 creates a portable physical copy');
+  }
 }
 
 /** Keep multi-gigabyte decoded UO assets outside Vite's delete-and-recopy pass.
@@ -159,6 +198,7 @@ function incrementalPublicPlugin() {
     },
     writeBundle(_options, bundle) { emitted = Object.keys(bundle); },
     closeBundle() {
+      prepareGfxV2Output();
       const previous = readManifest(PUBLIC_MANIFEST, { files: {} }).files ?? {};
       const current = {};
       let copied = 0, skipped = 0, removed = 0;
@@ -175,6 +215,7 @@ function incrementalPublicPlugin() {
         copied++;
       }
       for (const relative of Object.keys(previous)) {
+        if (LINK_GFXV2 && relative.startsWith('assets/gfxv2/')) continue;
         if (current[relative]) continue;
         const file = outputPath(relative);
         for (const candidate of [file, `${file}.br`, `${file}.gz`]) {
@@ -188,9 +229,9 @@ function incrementalPublicPlugin() {
   };
 }
 
-export default defineConfig(({ command, mode }) => ({
+export default defineConfig(({ mode }) => ({
   root: '.',
-  publicDir: command === 'build' ? false : 'public',
+  publicDir: false,
   define: {
     __APP_VERSION__: JSON.stringify(APP_VERSION),
   },
@@ -198,6 +239,7 @@ export default defineConfig(({ command, mode }) => ({
     port: 5173,
     strictPort: true,
     host: '127.0.0.1',
+    watch: { ignored: ['**/assets/gfxv2/**', '**/dist/**'] },
   },
   build: {
     outDir: 'dist',
@@ -247,6 +289,9 @@ export default defineConfig(({ command, mode }) => ({
     },
   },
   optimizeDeps: {
+    // Limit dependency discovery to the app entry; do not traverse generated
+    // assets or the local dist junction when starting/restarting the server.
+    entries: ['index.html'],
     include: ['pixi.js'],
     // @uo/protocol is a workspace package that changes together with the
     // client. Pre-bundling it leaves Vite's .vite/deps copy stale whenever a
@@ -256,6 +301,7 @@ export default defineConfig(({ command, mode }) => ({
     exclude: ['@uo/protocol'],
   },
   plugins: [
+    lazyPublicPlugin(),
     ensureKtxTranscoderPlugin(),
     incrementalPublicPlugin(),
     precompressPlugin(),

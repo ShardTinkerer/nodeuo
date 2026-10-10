@@ -7,17 +7,14 @@
 //   1. Maintain a registry of "light sources" — { x, y, radius, hue, attached? }
 //      where `attached` may be a serial that pins the light to a moving mobile
 //      (torch in pack, fire-mage robe glow, lantern overhead).
-//   2. Every frame, draw a single `Graphics` whose primitive list is one
-//      radial soft-disk per visible source. The sprites provide the warm
-//      glow, while `visibleApertures()` feeds the LightOverlay with
-//      cut-out circles so light actually reveals the world underneath.
+//   2. Every frame, update pooled additive sprites for visible sources.
+//      `visibleApertures()` feeds the bounded LightOverlay render texture,
+//      which reveals the world beneath each emitter without triangulation.
 //   3. When `world.lightLevel` is daylight (≤ 4) we skip the draw — the
 //      overlay alpha is already 0 there.
 //
-// Pixi cannot draw real radial gradients in immediate-mode v8 without
-// a custom mesh, so we approximate with N concentric rings of decreasing
-// alpha. 4 rings looks soft enough at our screen scale and only costs
-// 4 fills per source.
+// Emission shapes come from light.mul; moving/personal lights use one
+// shared smooth radial texture. Geometry and sprites are reused.
 
 import { Container, Sprite, Texture, Graphics } from 'pixi.js';
 import { worldToScreenX, worldToScreenY } from './iso.js';
@@ -401,7 +398,7 @@ class LightPoints {
     this._layer = new Container();
     this._layer.blendMode = 'add';
     parent.sortableChildren = true;
-    this._layer.zIndex = 0;
+    this._layer.zIndex = 2;
     // Mounted on `worldOverlay` (the same screen-space layer as the
     // night dim rect). The sprite coords are computed in iso world-
     // pixel space by `worldToScreen()`, so we apply the camera

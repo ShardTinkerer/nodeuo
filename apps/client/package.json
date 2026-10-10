@@ -69,7 +69,9 @@
     "client:screenshot-smoke": "node scripts/smoke-screenshot-parity.mjs",
     "client:perf-smoke": "node scripts/smoke-client-perf.mjs",
     "client:body-coverage": "node scripts/body-coverage-report.mjs",
-    "client:profile": "node scripts/client-profile.mjs"
+    "client:profile": "node scripts/client-profile.mjs",
+    "client:world-audit": "node scripts/audit-world-render.mjs",
+    "smoke:light-render": "node scripts/smoke-light-render.mjs"
     ,"catalog:gumps": "node scripts/gump-catalog.mjs --write"
     ,"smoke:gump-catalog": "node scripts/gump-catalog.mjs"
   },

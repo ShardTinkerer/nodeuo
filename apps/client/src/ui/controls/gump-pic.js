@@ -125,7 +125,8 @@ export class GumpPic extends Control {
       try {
         const cv = document.createElement('canvas');
         cv.width = frame.width; cv.height = frame.height;
-        cv.getContext('2d').drawImage(img, frame.x, frame.y, frame.width, frame.height,
+        const density = tex.source?.resolution || 1;
+        cv.getContext('2d').drawImage(img, frame.x * density, frame.y * density, frame.width * density, frame.height * density,
                                             0, 0, frame.width, frame.height);
         this._pxCanvas = cv;
         this._pxData = cv.getContext('2d').getImageData(0, 0, frame.width, frame.height).data;

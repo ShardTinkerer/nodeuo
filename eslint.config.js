@@ -88,6 +88,7 @@ export default [
       'templates/**',
       'saves/**',
       '.mobius-logs/**',
+      '.profiles/**',
       '.tmp/**',
       'tmp/**',
       'artifacts/**',
@@ -96,7 +97,9 @@ export default [
   js.configs.recommended,
   {
     languageOptions: {
-      ecmaVersion: 2024,
+      // JSON imports use the standardized import attributes supported by
+      // our Node 22 runtime and Vite's asset pipeline.
+      ecmaVersion: 2025,
       sourceType: 'module',
       globals: sharedGlobals,
     },

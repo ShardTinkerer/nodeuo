@@ -228,7 +228,7 @@ function _getGpuProgram() {
   return _gpuProgram;
 }
 
-function _buildFilter(hueIndex, mode) {
+function _buildFilter(hueIndex, mode, resolution) {
   if (!_lutTexture) {
     throw new Error('HueFilter: setSharedHueLut() must be called before applyHueTo');
   }
@@ -253,6 +253,7 @@ function _buildFilter(hueIndex, mode) {
   // but the sprite stayed gray.
   const lutSource = _lutTexture.source;
   return new Filter({
+    resolution,
     glProgram:  _getGlProgram(),
     gpuProgram: _getGpuProgram(),
     resources: {
@@ -263,17 +264,17 @@ function _buildFilter(hueIndex, mode) {
   });
 }
 
-function _cacheKey(hueIndex, mode) { return `${hueIndex >>> 0}:${mode | 0}`; }
+function _cacheKey(hueIndex, mode, resolution) { return `${hueIndex >>> 0}:${mode | 0}:${resolution}`; }
 
-function _getCachedFilter(hueIndex, mode) {
-  const key = _cacheKey(hueIndex, mode);
+function _getCachedFilter(hueIndex, mode, resolution) {
+  const key = _cacheKey(hueIndex, mode, resolution);
   let f = _filterCache.get(key);
   if (f) {
     _filterCache.delete(key);
     _filterCache.set(key, f);
     return f;
   }
-  f = _buildFilter(hueIndex, mode);
+  f = _buildFilter(hueIndex, mode, resolution);
   if (_filterCache.size >= FILTER_CACHE_CAP) {
     const oldest = _filterCache.keys().next().value;
     _filterCache.delete(oldest);
@@ -348,8 +349,9 @@ export function normalizeUoHueIndex(hue) {
  * @param {number} mode      0 none / 1 hued / 2 partial / 3 text
  * @param {import('pixi.js').Texture} [lutTexture]
  * @param {number} [hueCount]
+ * @param {{resolution?: number}} [options] Higher density for one-time HD portraits.
  */
-export function applyHueTo(target, hueIndex, mode, lutTexture, hueCount) {
+export function applyHueTo(target, hueIndex, mode, lutTexture, hueCount, { resolution = 1 } = {}) {
   if (!target) return;
   const normalizedHue = normalizeUoHueIndex(hueIndex);
   if (normalizedHue < 0 || mode === 0) {
@@ -362,6 +364,7 @@ export function applyHueTo(target, hueIndex, mode, lutTexture, hueCount) {
   // — backward compatible with the v1 makeHueFilter+set-uniforms pattern.
   if (lutTexture && (lutTexture !== _lutTexture || hueCount !== _hueCount)) {
     const f = makeHueFilter(lutTexture, hueCount);
+    f.resolution = resolution;
     // Pixi v8 UniformGroup mutation pattern: write through `.uniforms`
     // then call `.update()` so the GPU side picks up the new values
     // on the next frame. Skipping `.update()` leaves the filter with
@@ -393,8 +396,8 @@ export function applyHueTo(target, hueIndex, mode, lutTexture, hueCount) {
   // cardinality flip by clearing first, then re-applying. The cost is
   // one extra `removeEffect`/`addEffect` pair per hue change, which is
   // negligible — hue changes are events, not per-frame.
-  const nextKey = _cacheKey(normalizedHue, mode);
-  const next = _getCachedFilter(normalizedHue, mode);
+  const nextKey = _cacheKey(normalizedHue, mode, resolution);
+  const next = _getCachedFilter(normalizedHue, mode, resolution);
   const cur = target.filters;
   if (target._uoHueFilterKey === nextKey && Array.isArray(cur) && cur[0] === next) return;
   if (Array.isArray(cur) && cur.length > 0 && cur[0] !== next) {

@@ -33,6 +33,33 @@ import { systemCursor } from './system-cursor.js';
 import { assets } from '../assets/asset-manager.js';
 
 const DOM_ID = 'uo-target-cursor';
+const previewPngPages = new Map();
+
+async function previewDrawable(tex) {
+  const root = tex?.source?.resource ?? tex?.source ?? tex?.baseTexture?.resource;
+  for (const value of [root, root?.source, root?.resource, root?.image, root?.canvas, root?.bitmap]) {
+    if (!value) continue;
+    if (typeof HTMLImageElement !== 'undefined' && value instanceof HTMLImageElement) return value;
+    if (typeof ImageBitmap !== 'undefined' && value instanceof ImageBitmap) return value;
+    if (typeof HTMLCanvasElement !== 'undefined' && value instanceof HTMLCanvasElement) return value;
+    if (typeof OffscreenCanvas !== 'undefined' && value instanceof OffscreenCanvas) return value;
+  }
+  // KTX2 is GPU-only; the matching canonical PNG supplies the DOM preview.
+  const url = tex?._uoAtlasPageUrl?.replace(/\.ktx2(?=$|\?)/i, '.png');
+  if (!url) return null;
+  if (!previewPngPages.has(url)) {
+    const pending = new Promise((resolve) => {
+      const img = new Image();
+      img.decoding = 'async';
+      img.onload = () => resolve(img);
+      img.onerror = () => { previewPngPages.delete(url); resolve(null); };
+      img.src = url;
+    });
+    previewPngPages.set(url, pending);
+    if (previewPngPages.size > 2) previewPngPages.delete(previewPngPages.keys().next().value);
+  }
+  return previewPngPages.get(url);
+}
 
 const FLAG_NEUTRAL = 0;
 const FLAG_HARMFUL = 1;
@@ -204,10 +231,13 @@ class TargetCursor {
   /** Set / clear the build-preview sprite. */
   async _setPreview(itemId, hue) {
     this._clearPreview();
+    const token = this._previewToken;
     if (!itemId) return;
     try {
       const tex = await assets.staticTexture?.(itemId);
-      if (!tex) return;
+      if (!tex || token !== this._previewToken) return;
+      const img = await previewDrawable(tex);
+      if (token !== this._previewToken) return;
       // Render the texture into a small canvas so the DOM cursor can
       // display it as <img>. Pixi RenderTexture extract is heavier
       // than we need for a one-shot still; use the underlying
@@ -217,13 +247,12 @@ class TargetCursor {
       const h = Math.min(96, tex.frame?.height ?? tex.height ?? 44);
       canvas.width = w; canvas.height = h;
       const ctx = canvas.getContext('2d');
-      ctx.imageSmoothingEnabled = false;
-      const src = tex.source?.resource ?? tex.baseTexture?.resource;
-      const img = src?.source ?? src;
+      const density = tex.source?.resolution || 1;
+      ctx.imageSmoothingEnabled = density > 1;
       if (img && img.width > 0) {
         ctx.drawImage(img,
-          tex.frame?.x ?? 0, tex.frame?.y ?? 0,
-          tex.frame?.width ?? w, tex.frame?.height ?? h,
+          (tex.frame?.x ?? 0) * density, (tex.frame?.y ?? 0) * density,
+          (tex.frame?.width ?? w) * density, (tex.frame?.height ?? h) * density,
           0, 0, w, h,
         );
       } else {
@@ -254,6 +283,7 @@ class TargetCursor {
   }
 
   _clearPreview() {
+    this._previewToken = (this._previewToken || 0) + 1;
     if (this._previewMove) {
       window.removeEventListener('mousemove', this._previewMove);
       this._previewMove = null;

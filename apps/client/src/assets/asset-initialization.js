@@ -2,6 +2,7 @@ import { Assets } from 'pixi.js';
 import { bus } from '../core/event-bus.js';
 import { setSharedHueLut } from '../renderer/hue-filter.js';
 import { fetchJson, fetchJsonOptional } from './asset-fetch.js';
+import { initializeGfxV2 } from './gfxv2.js';
 
 const BASE = '/assets';
 const ATLAS_BOOT_PRELOAD_CONCURRENCY = 4;
@@ -64,6 +65,8 @@ export async function initializeCharacterCreation(manager) {
       manager.tiledata = tiledata;
       manager.gumpAtlas = gumpAtlas;
       manager.professions = professions;
+      return initializeGfxV2(manager, ['gump']);
+    }).then(() => {
       manager._characterCreationReady = true;
     });
   }
@@ -252,6 +255,9 @@ export async function loadWorldAssets(manager, opts = {}) {
     try { manager.applyAssetOverrides(assetOverrides); }
     catch (e) { console.warn('[assets] asset-overrides.json malformed, ignoring:', e?.message); }
   }
+  const gfxV2 = await initializeGfxV2(manager);
+  if (gfxV2) manager.configureMobileAtlas?.(await fetchJson(
+    `/assets/${gfxV2.mobileIndex}?v=${encodeURIComponent(manager._gfxV2Revision)}`));
   // Audit #46 P2 — wire VerData binary applier. Was: `manager.verdata`
   // was fetched + stored but never read. Now: feeds the texture-
   // invalidation hooks so shard-side verdata.mul patches actually
@@ -344,7 +350,7 @@ export async function loadWorldAssets(manager, opts = {}) {
   // as needed. Eagerly decoding every land/texmap page here held a second
   // client on the gateway for over 30 seconds in the multi-client E2E case.
   // Keep the broader warm-up available as an explicit diagnostic option.
-  if (opts.preloadAtlasPages !== true) {
+  if (opts.preloadAtlasPages !== true || manager.graphicsVersion === 'gfxv2') {
     onProgress(1.0, 'ready');
     return;
   }

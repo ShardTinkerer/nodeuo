@@ -6,6 +6,7 @@ import { bus } from '../core/event-bus.js';
 import { AsyncWorkPool, clientRuntimeProfile, ResourceTelemetry } from '../shared/runtime-governor.js';
 import { fetchBinary, fetchBinaryRange, fetchJsonVerified } from './asset-fetch.js';
 import { applyAssetOverrideManifest, loadCustomMobileFrame, loadGraphicOverride } from './asset-overrides.js';
+import { graphicsVersion, disposeGfxV2Texture } from './gfxv2.js';
 import { BODY_FALLBACK, GENERIC_ANIMAL, GENERIC_MONSTER, resolvedMobileBody } from './mobile-atlas.js';
 import {
   initializeCharacterCreation,
@@ -80,6 +81,9 @@ function waitForAssetIdle(timeout = 24) {
 
 class AssetManager {
   constructor() {
+    this.graphicsVersion = graphicsVersion();
+    this.gfxV2Stats = { requests: 0, decoded: 0, failures: 0, liveTextures: 0, liveBytes: 0, peakBytes: 0 };
+    this._gfxV2RetryAt = new Map();
     /** @type {{count:number,width:number,height:number,hues:any[]} | null} */
     this.huesMeta = null;
     /** @type {Texture | null} */
@@ -581,6 +585,7 @@ class AssetManager {
     const texture = value?.texture ?? value;
     const pageKey = texture?._uoAtlasPageKey;
     const dispose = () => {
+      if (texture?._uoGfxV2) { disposeGfxV2Texture(this, texture); return; }
       try { texture?.destroy?.(false); } catch { /* ignore */ }
       if (!pageKey) return;
       const refs = Math.max(0, (this._atlasPageUseCounts.get(pageKey) || 0) - 1);
@@ -1540,7 +1545,7 @@ class AssetManager {
     // most one `_loadAtlasPage` call per page (typically all frames of
     // one direction live on the same page).
     const pages = new Set();
-    for (const f of dirFrames) if (f && typeof f.page === 'number') pages.add(f.page);
+    for (const f of dirFrames) if (f && !f.customFile && typeof f.page === 'number') pages.add(f.page);
     const customLoads = [];
     for (let frame = 0; frame < dirFrames.length; frame++) {
       const meta = dirFrames[frame];

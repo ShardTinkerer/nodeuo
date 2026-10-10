@@ -6,7 +6,7 @@
 //
 // Scene swap is synchronous from the caller's POV (await setScene(next)).
 
-import { Application, Container } from 'pixi.js';
+import { Application, Container, UPDATE_PRIORITY } from 'pixi.js';
 import { Time, tickClock } from './time.js';
 import { bus } from './event-bus.js';
 import { AdaptiveRenderScale, clientPerformanceGovernor, clientRuntimeProfile } from '../shared/runtime-governor.js';
@@ -26,6 +26,8 @@ export const clientPerfStats = {
   eventLoopLagMs: 0,
   updateMs: 0,
   drawMs: 0,
+  renderMs: 0,
+  cpuFrameMs: 0,
   tickMs: 0,
   renderScale: 1,
   maxEventLoopLagMs: 0,
@@ -176,6 +178,11 @@ export class GameController {
     } catch { /* localStorage unavailable in some test envs */ }
 
     this.app.ticker.add(this._tick, this);
+    // Scene.draw() only prepares UI; Pixi's actual geometry/filter submission
+    // runs later at LOW priority. Measure that pass as well, otherwise a
+    // 350 ms Earcut render was reported as "draw=0 ms" in the debug panel.
+    this.app.ticker.remove(this.app.render, this.app);
+    this.app.ticker.add(this._render, this, UPDATE_PRIORITY.LOW);
 
     // WebGL context loss is recoverable in browsers (GPU reset, laptop
     // sleep, driver switch). Pause simulation while Pixi rebuilds its
@@ -321,6 +328,7 @@ export class GameController {
       this._onVisibility = null;
     }
     try { this.app.ticker.remove(this._tick, this); } catch { /* noop */ }
+    try { this.app.ticker.remove(this._render, this); } catch { /* noop */ }
     if (this.scene) { try { this.scene.unload(); } catch { /* noop */ } this.scene = null; }
     try { this.app.destroy(true, { children: true }); } catch { /* noop */ }
   }
@@ -421,6 +429,17 @@ export class GameController {
       const subsystem = clientPerfStats.updateMs >= clientPerfStats.drawMs ? 'scene.update' : 'scene.draw';
       const latest = clientPerfStats.longTaskHistory[(clientPerfStats.longTaskHead - 1 + LONG_TASK_HISTORY_SIZE) % LONG_TASK_HISTORY_SIZE];
       if (latest?.at === now) latest.subsystem = subsystem;
+    }
+  }
+
+  _render() {
+    const started = performance.now();
+    this.app.render();
+    const ms = performance.now() - started;
+    clientPerfStats.renderMs = ms;
+    clientPerfStats.cpuFrameMs = clientPerfStats.tickMs + ms;
+    if (ms >= LONG_TASK_THRESHOLD_MS) {
+      recordClientLongTask(ms, started, clientPerfStats.frameMs, clientPerfStats.eventLoopLagMs, 'pixi.render');
     }
   }
 }

@@ -38,7 +38,7 @@ export function installNpcDialogUi(scene) {
         current._closeSent = true;
         scene._ui.removeGump(current);
       }
-      const gump = new NpcDialogGump(message);
+      const gump = new NpcDialogGump(message, { renderer: scene.gc.app.renderer, stage: scene.gc.app.stage });
       gump._toggleKey = key;
       scene._ui.addGump(gump);
     }).catch((error) => console.error('[npc-dialog] lazy load failed:', error));

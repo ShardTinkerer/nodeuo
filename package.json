@@ -18,6 +18,11 @@
     "client:perf-smoke": "pnpm --filter @uo/client run client:perf-smoke",
     "client:profile": "pnpm --filter @uo/client run client:profile",
     "extract": "pnpm --filter @uo/extractor run extract",
+    "extract:gfxv2": "node packages/extractor/gfxv2.mjs",
+    "extract:gfxv2:ai": "node packages/extractor/gfxv2-ai.mjs",
+    "extract:gfxv2:ai:tool": "node packages/extractor/gfxv2-ai-tool.mjs",
+    "extract:gfxv2:ai:probe": "node packages/extractor/gfxv2-ai-probe.mjs",
+    "extract:gfxv2:art": "node packages/extractor/gfxv2-art.mjs",
     "extract:ktx2": "pnpm --filter @uo/extractor run ktx2",
     "extract:mobile-atlas:migrate": "pnpm --filter @uo/extractor run mobile-atlas:migrate",
     "extract:ktx2:tool:check": "pnpm --filter @uo/extractor run ktx2:tool:check",
@@ -52,18 +57,22 @@
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@kayahr/xbrz": "^1.1.2",
     "@types/node": "^24.13.3",
     "eslint": "^10.8.0",
     "happy-dom": "^20.11.1",
+    "sirv": "3.0.2",
     "typescript": "^7.0.2",
     "vitest": "^4.1.11"
   },
   "dependencies": {
-    "sharp": "^0.35.4"
+    "sharp": "^0.35.5"
   },
   "pnpm": {
     "overrides": {
-      "brace-expansion@>=4.0.0 <5.0.9": "5.0.9",
+      "brace-expansion@>=4.0.0 <5.0.12": "5.0.12",
+      "source-map-js@<1.2.2": "1.2.2",
+      "undici@>=7.0.0 <7.29.1": "7.29.1",
       "nanoid@<3.3.18": "3.3.18",
       "@xmldom/xmldom@>=0.7.0 <=0.8.14": "0.8.15"
     }

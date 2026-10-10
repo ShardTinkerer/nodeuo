@@ -1,0 +1,18 @@
+{
+  "tool": "built-in image_gen.imagegen",
+  "createdAt": "2026-10-02",
+  "assets": [
+    {
+      "id": "bank",
+      "source": "bank-candlelight-v1.png",
+      "client": "/custom/npc-dialog/bank-candlelight-v1.webp",
+      "prompt": "Create a production-ready atmospheric background illustration for a medieval fantasy visual novel inside an Ultima-inspired Britannian stone bank. Landscape composition, wide 16:9. A richly painted late-medieval banking hall: warm candlelit sandstone vaults, oak accounting desks at the far left and far right, wax seals, discreet brass scales, leather ledgers, a few coins, iron-bound chests and a tall leaded window looking onto a blue-hour stone city. Palette: aged gold, umber, muted deep teal, cool blue twilight. Sophisticated hand-painted fantasy RPG concept art, tangible brush texture, finely detailed architectural materials, gentle volumetric candlelight but no glaring bloom, mysterious welcoming atmosphere, mature grounded fantasy rather than anime or photorealism. CAMERA and UI composition: eye-level, broad tranquil space; reserve the central 40 percent as a quiet dark archway with restrained low-contrast detail for overlaid dialogue choices; lower quarter should be dark simple stone floor for a text panel; left and right foreground should leave clear readable silhouettes for large full-body character cutouts. NO people, characters, UI, text, lettering, logos or watermark. Full bleed, no border. Keep light sources on the outer edges; maintain readable midtones, not an excessively dark image. Generate the largest useful high-quality image."
+    },
+    {
+      "id": "town",
+      "source": "town-blue-hour-v1.png",
+      "client": "/custom/npc-dialog/town-blue-hour-v1.webp",
+      "prompt": "Create a production-ready atmospheric background illustration for a medieval fantasy visual novel, matching the mature hand-painted fantasy RPG style of an Ultima-inspired Britannian world. Wide landscape 16:9. An empty limestone city square in a walled coastal town at blue hour after rain: warm amber lanterns, weathered cream stone arcades, a distant gatehouse, a quiet canal to the outer right, climbing ivy and a dark oak merchant doorway at the outer left. Dark muted teal sky and amber window light, tactile detailed brushwork, grounded late-medieval architecture, subtle mist in the distance, richly atmospheric and welcoming with a sense of history. Eye-level camera, not isometric. Composition reserves the central 40 percent for a quiet low-contrast approach to a dark archway behind overlaid dialogue choices; lower quarter is simple dim cobbled pavement for a dialogue panel; clear left and right foreground for two large character cutouts. Architectural interest and warm lanterns on outer edges. Keep readable midtones, avoid excessive darkness and glare. NO people, characters, UI, text, lettering, signs, logos, watermark or border. Full bleed. Generate the largest useful high-quality image."
+    }
+  ]
+}

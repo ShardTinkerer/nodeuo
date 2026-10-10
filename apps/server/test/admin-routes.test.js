@@ -63,22 +63,19 @@ describe('admin route safety and editor behavior', () => {
     expect(docs.pages.find((page) => page.id === 'api')?.content).toContain('api.gumps.send');
   });
 
-  it('exposes the visual-novel NPC gump and all stable controls to Content Studio', async () => {
+  it('exposes the fullscreen NPC dialog and editable Game Systems controls to Content Studio', async () => {
     const { route } = fixture();
     const catalogue = await route('GET', '/api/studio/client-gump-definitions').run({});
     expect(catalogue.error).toBeUndefined();
     const npcDialog = catalogue.data.find((entry) => entry.definitionId === 'client:npc-dialog-gump');
     expect(npcDialog).toMatchObject({
       scope: 'client', className: 'NpcDialogGump', type: 'npc-dialog',
-      frame: { enabled: true, width: 780, height: 390 },
-      behavior: { enabled: true },
+      frame: { enabled: true },
+      behavior: { enabled: true, canMove: false, canCloseWithRMB: false },
     });
-    const controlIds = npcDialog.controlOverrides.map((entry) => entry.controlId);
-    expect(controlIds).toEqual(expect.arrayContaining([
-      'window-background', 'cinema-panel', 'npc-portrait', 'dialogue-text',
-      'action-list', 'action-1', 'action-24',
-    ]));
-    expect(new Set(controlIds).size).toBe(controlIds.length);
+    expect(npcDialog.frame).not.toHaveProperty('width');
+    expect(npcDialog.frame).not.toHaveProperty('height');
+    expect(npcDialog.controlOverrides).toEqual([]);
 
     const gameSystems = catalogue.data.find((entry) => entry.definitionId === 'client:game-systems-gump');
     expect(gameSystems).toMatchObject({

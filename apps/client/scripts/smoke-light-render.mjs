@@ -1,0 +1,76 @@
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright';
+
+// Actual GPU composition checks. A soft aperture must reveal the world,
+// stay inside the viewport, follow movement and reuse bounded resources.
+const browser = await chromium.launch({ headless: true });
+try {
+  const page = await browser.newPage({ viewport: { width: 1024, height: 768 } });
+  const errors = [];
+  page.on('pageerror', (error) => errors.push(error.message));
+  await page.goto(process.env.WORLD_AUDIT_URL || 'http://127.0.0.1:5173/?runtimeAudit=1');
+  await page.waitForFunction(() => !!globalThis.__uo?.gc, null, { timeout: 60_000 });
+  const result = await page.evaluate(async () => {
+    const loaded = (path) => import(performance.getEntriesByType('resource')
+      .find((entry) => new URL(entry.name).pathname === path)?.name ?? path);
+    const { LightOverlay } = await loaded('/src/renderer/light-overlay.js');
+    const { world } = await loaded('/src/world/world.js');
+    const { profile } = await loaded('/src/managers/profile-manager.js');
+    const { seasonManager } = await loaded('/src/managers/season-manager.js');
+    const renderer = globalThis.__uo.gc.app.renderer;
+    globalThis.__uo.gc.app.ticker.stop();
+    profile.set('debug.skipLighting', false);
+    world.lightLevel = 30; world.player = null;
+    seasonManager.season = 99;
+    const stage = new globalThis.__uo.gc.world.constructor();
+    const overlay = new LightOverlay(stage, renderer);
+    const background = new overlay._gfx.constructor(overlay._gfx.texture);
+    background.width = 400; background.height = 300;
+    stage.addChildAt(background, 0);
+    const aperture = { revision: 1, items: [{ x: 180, y: 160, radius: 60, strength: 1 }], count: 1 };
+    overlay.tick(100, 80, 200, 180, aperture);
+    const sample = (x, y) => {
+      const { pixels, width } = renderer.extract.pixels({ target: stage });
+      return pixels[(y * width + x) * 4];
+    };
+    const center = sample(180, 160), dark = sample(105, 85), outside = sample(50, 50);
+    const source = overlay._lightMap;
+    const firstRedraws = overlay.frameStats.redraws;
+    overlay.tick(100, 80, 200, 180, aperture);
+    const cached = overlay.frameStats.redraws === firstRedraws;
+    aperture.revision++;
+    aperture.items[0].x = 230;
+    overlay.tick(100, 80, 200, 180, aperture);
+    const movedCenter = sample(230, 160), oldCenter = sample(180, 160);
+    const resourcesReused = overlay._lightMap === source && overlay._apertureSprites.length === 1;
+    const times = [];
+    for (let frame = 0; frame < 60; frame++) {
+      const lights = Array.from({ length: 64 }, (_, i) => ({ x: 140 + i % 8 * 12, y: 105 + Math.floor(i / 8) * 12,
+        radius: 60 + Math.sin(frame + i) * 3, strength: .7 }));
+      const start = performance.now();
+      overlay.tick(100, 80, 200, 180, { revision: frame + 3, items: lights, count: 64 });
+      times.push(performance.now() - start);
+    }
+    const poolSize = overlay._apertureSprites.length;
+    overlay.tick(100, 80, 200, 180, { revision: 100, items: [], count: 0 });
+    const cleared = sample(230, 160);
+    profile.set('debug.skipLighting', true);
+    overlay.tick(100, 80, 200, 180, aperture);
+    const skipped = sample(230, 160);
+    overlay.destroy(); stage.destroy({ children: true });
+    times.sort((a, b) => a - b);
+    return { center, dark, outside, movedCenter, oldCenter, cached, resourcesReused, poolSize, cleared, skipped,
+      p50Ms: times[30], p95Ms: times[57], maxMs: times.at(-1) };
+  });
+  assert.ok(result.center > result.dark + 100, 'light must reveal the underlying white world');
+  assert.equal(result.outside, 255, 'darkness must not escape the viewport');
+  assert.ok(result.movedCenter > result.oldCenter, 'aperture must follow its source');
+  assert.equal(result.cached, true);
+  assert.equal(result.resourcesReused, true);
+  assert.equal(result.poolSize, 64);
+  assert.ok(result.cleared < 60, 'removed lights must leave no stale aperture');
+  assert.equal(result.skipped, 255, 'skipLighting must clear both darkness and season tint');
+  assert.ok(result.maxMs < 100, 'overlapping animated apertures must never triangulate into a long task');
+  assert.deepEqual(errors, []);
+  console.log('[smoke:light-render] ok', JSON.stringify(result));
+} finally { await browser.close(); }

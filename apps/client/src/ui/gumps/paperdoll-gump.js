@@ -78,7 +78,7 @@ const SPELLBOOK_ITEM_IDS = new Set([
 // does not blindly delete shirt, pants, skirt and tunic from the paperdoll.
 // The previous broad layer set made valid garments disappear and caused the
 // paperdoll to disagree with the animated world mobile.
-function isLayerCovered(mob, layer) {
+export function isLayerCovered(mob, layer) {
   const get = (l) => mob?.equipment?.get?.(l);
   const robe = get(22);
   const robeId = robe?.itemId | 0;

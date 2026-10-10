@@ -1,0 +1,6 @@
+{
+  "20034": { "file": "/custom/gfxv2/wooden-chest-east-v1.png", "w": 50, "h": 62, "scale": 2,
+    "variant4x": { "file": "/custom/gfxv2/wooden-chest-east-v1-4x.png", "w": 50, "h": 62, "scale": 4 } },
+  "20035": { "file": "/custom/gfxv2/wooden-chest-west-v1.png", "w": 50, "h": 58, "scale": 2,
+    "variant4x": { "file": "/custom/gfxv2/wooden-chest-west-v1-4x.png", "w": 50, "h": 58, "scale": 4 } }
+}

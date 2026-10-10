@@ -9,27 +9,44 @@
 // Point lights are handled in two passes:
 //   1. `light-points.js` renders the warm additive glow sprites.
 //   2. This overlay receives the current visible light apertures and
-//      cuts stepped soft holes out of the global darkness rect, so a
+//      erases soft sprite apertures into a bounded light map, so a
 //      held torch actually reveals world pixels instead of painting a
 //      pale fog over night.
 //
 // 0x4F OverallLight payload: 0 = daylight, 30 = pitch black night.
 // We map linearly to alpha 0..0.85.
 
-import { Graphics } from 'pixi.js';
+import { Container, Graphics, Sprite, Texture, RenderTexture } from 'pixi.js';
 import { world } from '../world/world.js';
 import { bus } from '../core/event-bus.js';
 import { profile } from '../managers/profile-manager.js';
 import { seasonManager, Season } from '../managers/season-manager.js';
 
 const MAX_DARKNESS = 0.85;
-const LIGHT_APERTURE_BASE_ALPHA = 0.18;
-const LIGHT_CUT_BANDS = [
-  { radius: 1.00, alpha: 0.18 },
-  { radius: 0.78, alpha: 0.19 },
-  { radius: 0.55, alpha: 0.20 },
-  { radius: 0.32, alpha: 0.25 },
-];
+const MAX_LIGHT_MAP_SIZE = 768;
+const MAX_APERTURES = 64;
+
+// One shared soft aperture. The old Graphics.circle().cut() implementation
+// fed overlapping holes to Earcut four times per flicker frame. Triangulating
+// intersecting polygons can take hundreds of milliseconds (or much longer).
+// Erasing pooled sprite quads into a small texture has bounded linear cost.
+function apertureTexture() {
+  const canvas = typeof OffscreenCanvas !== 'undefined'
+    ? new OffscreenCanvas(128, 128) : document.createElement('canvas');
+  canvas.width = canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  const gradient = ctx.createRadialGradient(64, 64, 0, 64, 64, 64);
+  gradient.addColorStop(0, 'rgba(255,255,255,0.88)');
+  gradient.addColorStop(0.32, 'rgba(255,255,255,0.78)');
+  gradient.addColorStop(0.55, 'rgba(255,255,255,0.54)');
+  gradient.addColorStop(0.78, 'rgba(255,255,255,0.26)');
+  gradient.addColorStop(1, 'rgba(255,255,255,0)');
+  ctx.fillStyle = gradient;
+  ctx.fillRect(0, 0, 128, 128);
+  const texture = Texture.from(canvas);
+  texture.source.scaleMode = 'linear';
+  return texture;
+}
 
 export function seasonOverlayTint(season) {
   switch (season | 0) {
@@ -80,12 +97,20 @@ bus.on('atmosphere:personal-light', ({ serial, level }) => {
 
 export class LightOverlay {
   /** @param {import('pixi.js').Container} parent  the UI overlay layer */
-  constructor(parent) {
+  constructor(parent, renderer) {
     this.parent = parent;
-    this._gfx = new Graphics();
+    this._renderer = renderer;
+    this._gfx = new Sprite(Texture.WHITE);
     this._gfx.zIndex = 1; // above world, below DOM/UI gumps
-    this._clipMask = new Graphics();
-    this._clipMask.eventMode = 'none';
+    this._seasonGfx = new Graphics();
+    this._seasonGfx.zIndex = 3;
+    this._seasonGfx.eventMode = 'none';
+    this._lightMapStage = new Container();
+    this._lightMapStage.eventMode = 'none';
+    this._mapBackground = new Sprite(Texture.WHITE);
+    this._lightMapStage.addChild(this._mapBackground);
+    this._apertureSprites = [];
+    this.frameStats = { redraws: 0, lastMs: 0, maxMs: 0, mapWidth: 0, mapHeight: 0, apertures: 0 };
     // Defensively opt out of pointer events so the full-viewport dim
     // rect never absorbs clicks meant for the world / gumps beneath
     // (gump-control hit-testing in UIManager walks the picked tree
@@ -94,8 +119,7 @@ export class LightOverlay {
     // report 2026-05-19 commands stopped working after night).
     this._gfx.eventMode = 'none';
     this.parent.addChild(this._gfx);
-    this.parent.addChild(this._clipMask);
-    this._gfx.mask = this._clipMask;
+    this.parent.addChild(this._seasonGfx);
     this._lastLevel = -1;
     this._lastW = 0;
     this._lastH = 0;
@@ -139,7 +163,10 @@ export class LightOverlay {
     this._profileResetSub?.();
     this._profileBoundSub?.();
     this._gfx.destroy();
-    this._clipMask?.destroy();
+    this._seasonGfx.destroy();
+    this._lightMapStage.destroy({ children: true });
+    this._lightMap?.destroy(true);
+    this._apertureTexture?.destroy(true);
   }
 
   /** Per-frame; cheap (only redraws when level / viewport changed).
@@ -150,8 +177,8 @@ export class LightOverlay {
   tick(viewX, viewY, viewW, viewH, apertures = null) {
     if (this._skipLighting) {
       if (this._lastSkippedLighting !== true) {
-        this._gfx.clear();
-        this._clipMask?.clear();
+        this._gfx.visible = false;
+        this._seasonGfx.visible = false;
         this._lastSkippedLighting = true;
         this._lastLevel = -1;
       }
@@ -213,7 +240,7 @@ export class LightOverlay {
     if (Math.abs(overall - this._displayLevel) < 0.01) this._displayLevel = overall;
     overall = this._displayLevel;
     const apertureItems = apertures?.items ?? apertures ?? [];
-    const apertureCount = Math.max(0, apertures?.count ?? apertureItems.length ?? 0);
+    const apertureCount = Math.min(MAX_APERTURES, Math.max(0, apertures?.count ?? apertureItems.length ?? 0));
     const apertureRevision = apertureCount > 0 ? (apertures?.revision ?? 0) : 0;
     // ClassicUO parity — overlay darkness is now a function ONLY of
     // overall + region + custom. Personal light is rendered by
@@ -230,6 +257,7 @@ export class LightOverlay {
         && apertureCount === this._lastApertureCount
         && viewX === this._lastX && viewY === this._lastY
         && viewW === this._lastW && viewH === this._lastH) return;
+    const redrawStart = performance.now();
     this._lastLevel = overall;
     this._lastAltLight = altLights;
     this._lastSeason = sId;
@@ -242,48 +270,66 @@ export class LightOverlay {
 
     const effective = overall;
     const alpha = (effective / 30) * MAX_DARKNESS;
-    this._gfx.clear();
-    if (this._clipMask) {
-      this._clipMask.clear();
-      this._clipMask.rect(viewX, viewY, viewW, viewH).fill({ color: 0xffffff });
-    }
-    if (alpha > 0) {
-      const color = darknessOverlayColor(effective, altLights);
-      if (!hasApertures) {
-        this._gfx.rect(viewX, viewY, viewW, viewH).fill({ color, alpha });
-      } else {
-        let maxRadius = 0;
-        for (let i = 0; i < apertureCount; i++) {
-          const r = apertureItems[i]?.radius ?? 0;
-          if (r > maxRadius) maxRadius = r;
-        }
-        const pad = Math.ceil(maxRadius) + 6;
-        const rx = viewX - pad;
-        const ry = viewY - pad;
-        const rw = viewW + pad * 2;
-        const rh = viewH + pad * 2;
-        const baseAlpha = alpha * LIGHT_APERTURE_BASE_ALPHA;
-        if (baseAlpha > 0.001) this._gfx.rect(rx, ry, rw, rh).fill({ color, alpha: baseAlpha });
-        for (const band of LIGHT_CUT_BANDS) {
-          const bandAlpha = alpha * band.alpha;
-          if (bandAlpha <= 0.001) continue;
-          this._gfx.rect(rx, ry, rw, rh).fill({ color, alpha: bandAlpha });
-          for (let i = 0; i < apertureCount; i++) {
-            const a = apertureItems[i];
-            if (!a) continue;
-            const strength = Math.max(0, Math.min(1, a.strength ?? 1));
-            const r = (a.radius ?? 0) * band.radius * (0.55 + strength * 0.45);
-            if (r >= 3) this._gfx.circle(a.x, a.y, r).cut();
-          }
-        }
-      }
+    this._gfx.visible = alpha > 0 && viewW > 0 && viewH > 0;
+    if (this._gfx.visible) {
+      if (hasApertures && this._renderer) {
+        this._renderLightMap(viewX, viewY, viewW, viewH, apertureItems, apertureCount);
+        this._gfx.texture = this._lightMap;
+      } else this._gfx.texture = Texture.WHITE;
+      this._gfx.position.set(viewX, viewY);
+      this._gfx.width = viewW;
+      this._gfx.height = viewH;
+      this._gfx.tint = darknessOverlayColor(effective, altLights);
+      this._gfx.alpha = alpha;
     }
     // Seasonal mood tint — a faint full-screen wash on top of the
     // light overlay. Spring/Summer are subtle green-bright bias, Fall
     // is amber, Winter is cool blue, Desolation is grey-brown.
     const t = seasonOverlayTint(sId);
+    this._seasonGfx.visible = !!t && viewW > 0 && viewH > 0;
+    this._seasonGfx.clear();
     if (t) {
-      this._gfx.rect(viewX, viewY, viewW, viewH).fill({ color: t.color, alpha: t.alpha });
+      this._seasonGfx.rect(viewX, viewY, viewW, viewH).fill({ color: t.color, alpha: t.alpha });
     }
+    const ms = performance.now() - redrawStart;
+    Object.assign(this.frameStats, { redraws: this.frameStats.redraws + 1, lastMs: ms,
+      maxMs: Math.max(ms, this.frameStats.maxMs), apertures: apertureCount });
+  }
+
+  _renderLightMap(viewX, viewY, viewW, viewH, items, count) {
+    const resolution = Math.min(0.5, MAX_LIGHT_MAP_SIZE / Math.max(viewW, viewH));
+    if (!this._lightMap || viewW !== this._mapW || viewH !== this._mapH) {
+      // Detach before destroying the previous GPU source on viewport resize.
+      this._gfx.texture = Texture.WHITE;
+      this._lightMap?.destroy(true);
+      this._lightMap = RenderTexture.create({ width: viewW, height: viewH, resolution });
+      this._lightMap.source.scaleMode = 'linear';
+      this._mapW = viewW; this._mapH = viewH;
+      this.frameStats.mapWidth = this._lightMap.source.pixelWidth;
+      this.frameStats.mapHeight = this._lightMap.source.pixelHeight;
+    }
+    this._mapBackground.width = viewW;
+    this._mapBackground.height = viewH;
+    for (let i = 0; i < count; i++) {
+      const a = items[i];
+      let sprite = this._apertureSprites[i];
+      if (!sprite) {
+        this._apertureTexture ??= apertureTexture();
+        sprite = new Sprite(this._apertureTexture);
+        sprite.anchor.set(0.5);
+        sprite.blendMode = 'erase';
+        sprite.eventMode = 'none';
+        this._lightMapStage.addChild(sprite);
+        this._apertureSprites.push(sprite);
+      }
+      const radius = Math.max(0, Number(a?.radius) || 0);
+      sprite.visible = radius >= 3;
+      if (!sprite.visible) continue;
+      sprite.position.set(a.x - viewX, a.y - viewY);
+      sprite.width = sprite.height = radius * 2;
+      sprite.alpha = Math.max(0, Math.min(1, a.strength ?? 1));
+    }
+    for (let i = count; i < this._apertureSprites.length; i++) this._apertureSprites[i].visible = false;
+    this._renderer.render({ container: this._lightMapStage, target: this._lightMap, clear: true });
   }
 }

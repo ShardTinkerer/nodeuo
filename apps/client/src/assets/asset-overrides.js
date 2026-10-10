@@ -1,8 +1,15 @@
 // Runtime application and loading of shard-authored visual overrides.
 
 import { Assets } from 'pixi.js';
+import { loadGfxV2Texture, trackGfxV2Texture } from './gfxv2.js';
 
 const BASE = '/assets';
+const GFX_RETRY_DELAY_MS = 5000;
+function deferGfxRetry(manager, key) {
+  manager._gfxV2RetryAt ??= new Map();
+  manager._gfxV2RetryAt.set(key, Date.now() + GFX_RETRY_DELAY_MS);
+  if (manager._gfxV2RetryAt.size > 256) manager._gfxV2RetryAt.delete(manager._gfxV2RetryAt.keys().next().value);
+}
 
 /** Install same-id PNG replacements, multi definitions and custom animations. */
 export function applyAssetOverrideManifest(manager, manifest) {
@@ -132,6 +139,7 @@ export function applyAssetOverrideManifest(manager, manifest) {
   for (const wrapped of manager._mobileTextures.values()) manager._releaseCachedTexture(wrapped);
   manager._mobileTextures.clear();
   manager._customMobileTextureLoads.clear();
+  manager._gfxV2RetryAt?.clear();
 }
 
 export async function loadGraphicOverride(manager, kind, id, cache, limit) {
@@ -140,20 +148,26 @@ export async function loadGraphicOverride(manager, kind, id, cache, limit) {
   const cached = cache.get(id | 0);
   if (cached) return manager._touchCache(cache, id | 0, cached);
   const key = `${kind}:${id | 0}`;
+  if (record.gfxV2 && manager._gfxV2RetryAt?.get(key) > Date.now()) return null;
   const pending = manager._overrideTextureLoads.get(key);
   if (pending) return pending;
   const load = manager._decodePool.run(`override:${key}`, async () => {
     try {
       const url = `${BASE}/${record.file}${record.revision ? `?v=${record.revision}` : ''}`;
-      const texture = await Assets.load(url);
+      const texture = record.gfxV2
+        ? await loadGfxV2Texture(manager, record.file, record)
+        : await Assets.load(url);
       if (!texture?.source) return null;
-      texture.source.scaleMode = 'nearest';
+      texture.source.scaleMode = record.gfxV2 ? 'linear' : 'nearest';
       texture._uoAssetOverride = true;
       texture._uoAssetOverrideUrl = url;
       cache.set(id | 0, texture);
+      manager._gfxV2RetryAt?.delete(key);
+      trackGfxV2Texture(manager, texture, cache, id | 0);
       manager._capCache(cache, limit);
       return texture;
     } catch (error) {
+      if (record.gfxV2) { manager.gfxV2Stats.failures++; deferGfxRetry(manager, key); }
       console.warn(`[assets] override load failed ${key}:`, error?.message ?? error);
       return null;
     }
@@ -169,13 +183,17 @@ export async function loadGraphicOverride(manager, kind, id, cache, limit) {
 export async function loadCustomMobileFrame(manager, info, key, mobileFrameCacheMax) {
   const existing = manager._mobileTextures.get(key);
   if (existing) return existing;
+  const retryKey = `mobile:${key}`;
+  if (info.meta.customScale && manager._gfxV2RetryAt?.get(retryKey) > Date.now()) return null;
   let pending = manager._customMobileTextureLoads.get(key);
   if (!pending) {
     pending = manager._decodePool.run(`custom-animation:${key}`, async () => {
       const url = `${BASE}/${info.meta.customFile}${info.meta.customRevision ? `?v=${info.meta.customRevision}` : ''}`;
-      const texture = await Assets.load(url);
+      const texture = info.meta.customScale
+        ? await loadGfxV2Texture(manager, info.meta.customFile, { scale: info.meta.customScale, width: info.meta.w, height: info.meta.h })
+        : await Assets.load(url);
       if (!texture?.source) return null;
-      texture.source.scaleMode = 'nearest';
+      texture.source.scaleMode = info.meta.customScale ? 'linear' : 'nearest';
       texture._uoCustomAnimation = true;
       texture._uoAssetOverrideUrl = url;
       const wrapped = {
@@ -187,9 +205,12 @@ export async function loadCustomMobileFrame(manager, info, key, mobileFrameCache
         frameCount: info.frameCount,
       };
       manager._mobileTextures.set(key, wrapped);
+      manager._gfxV2RetryAt?.delete(retryKey);
+      trackGfxV2Texture(manager, texture, manager._mobileTextures, key);
       manager._capCache(manager._mobileTextures, manager._cacheLimit('mobile', mobileFrameCacheMax));
       return wrapped;
     }, { priority: 0 }).catch((error) => {
+      if (info.meta.customScale) { manager.gfxV2Stats.failures++; deferGfxRetry(manager, retryKey); }
       console.warn(`[assets] custom animation frame failed ${key}:`, error?.message ?? error);
       return null;
     }).finally(() => manager._customMobileTextureLoads.delete(key));

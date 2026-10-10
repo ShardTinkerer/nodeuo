@@ -1,0 +1,10 @@
+{
+  "12": { "file": "/custom/gfxv2/paperdoll-male-v2-4x.png", "w": 260, "h": 237, "scale": 4 },
+  "13": { "file": "/custom/gfxv2/paperdoll-female-v2-4x.png", "w": 260, "h": 237, "scale": 4 },
+  "50469": { "file": "/custom/gfxv2/robe-male-v1-4x.png", "w": 260, "h": 237, "scale": 4 },
+  "60469": { "file": "/custom/gfxv2/robe-female-v1-4x.png", "w": 260, "h": 237, "scale": 4 },
+  "50700": { "file": "/custom/gfxv2/hair-short-male-v1-4x.png", "w": 260, "h": 237, "scale": 4 },
+  "60700": { "file": "/custom/gfxv2/hair-short-female-v1-4x.png", "w": 260, "h": 237, "scale": 4 },
+  "50701": { "file": "/custom/gfxv2/hair-long-male-v1-4x.png", "w": 260, "h": 237, "scale": 4 },
+  "60701": { "file": "/custom/gfxv2/hair-long-female-v1-4x.png", "w": 260, "h": 237, "scale": 4 }
+}

@@ -133,25 +133,15 @@ for (const requiredId of ['actions-panel', 'ownership-panel', 'access-panel', 'd
   if (!houseControlIds.has(requiredId)) failures.push(`House Management JSON is missing stable control '${requiredId}'`);
 }
 const npcDialogDefinition = runtimeById.get('client:npc-dialog-gump');
-const npcDialogControlIds = new Set((npcDialogDefinition?.controlOverrides ?? []).map((entry) => entry.controlId));
 if (!npcDialogDefinition?.frame?.enabled) failures.push('NPC Dialog must use its JSON frame definition');
-if (npcDialogDefinition?.frame?.width !== 780 || npcDialogDefinition?.frame?.height !== 390) {
-  failures.push('NPC Dialog JSON must preserve the complete default frame size');
+if (npcDialogDefinition?.frame?.width || npcDialogDefinition?.frame?.height) {
+  failures.push('NPC Dialog must fit the viewport rather than restore the old fixed window size');
 }
-const npcDialogRequiredIds = [
-  'window-background', 'window-title', 'cinema-panel', 'portrait-panel',
-  'npc-portrait', 'npc-name', 'npc-title', 'dialogue-panel', 'dialogue-text',
-  'action-hint', 'action-list', ...Array.from({ length: 24 }, (_, index) => `action-${index + 1}`),
-];
-for (const requiredId of npcDialogRequiredIds) {
-  if (!npcDialogControlIds.has(requiredId)) failures.push(`NPC Dialog JSON is missing stable control '${requiredId}'`);
+if (npcDialogDefinition?.behavior?.canMove !== false || npcDialogDefinition?.behavior?.canCloseWithRMB !== false) {
+  failures.push('NPC Dialog must keep its full-screen modal behavior');
 }
-const npcDialogSource = readFileSync(join(gumpRoot, 'npc-dialog-gump.js'), 'utf8');
-for (const requiredId of npcDialogRequiredIds.filter((id) => !id.startsWith('action-'))) {
-  if (!npcDialogSource.includes(`'${requiredId}'`)) failures.push(`NPC Dialog source is missing layoutId '${requiredId}'`);
-}
-if (!npcDialogSource.includes('button.setLayoutId(`action-${index + 1}`)')) {
-  failures.push('NPC Dialog source is missing stable dynamic action slot IDs');
+if (npcDialogDefinition?.controlOverrides?.length) {
+  failures.push('NPC Dialog must not apply obsolete paperdoll/window control coordinates');
 }
 const gameSystemsDefinition = runtimeById.get('client:game-systems-gump');
 const gameSystemsControlIds = new Set((gameSystemsDefinition?.controlOverrides ?? []).map((entry) => entry.controlId));

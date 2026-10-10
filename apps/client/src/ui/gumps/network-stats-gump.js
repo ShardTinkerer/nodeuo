@@ -161,7 +161,7 @@ export class NetworkStatsGump extends WindowGump {
     set('txPackets', `tx pkt: ${s.packetsSent}`);
     set('lastIO', `last rx: ${lastIo}`);
     set('frame', `frame: ${clientPerfStats.frameMs.toFixed(1)}ms p95 ${clientPerfStats.frameP95Ms.toFixed(1)} q=${clientPerfStats.qualityLevel} lag ${clientPerfStats.eventLoopLagMs.toFixed(1)} LT ${clientPerfStats.longTaskCount}/${clientPerfStats.maxLongTaskMs.toFixed(0)}`);
-    set('update', `upd/draw/tick: ${clientPerfStats.updateMs.toFixed(1)} / ${clientPerfStats.drawMs.toFixed(1)} / ${clientPerfStats.tickMs.toFixed(1)}ms`);
+    set('update', `update/render/CPU: ${clientPerfStats.updateMs.toFixed(1)} / ${clientPerfStats.renderMs.toFixed(1)} / ${clientPerfStats.cpuFrameMs.toFixed(1)}ms`);
     const mf = assets.mobileFrameStats;
     const hitPct = mf?.calls ? ((mf.hits * 100 / mf.calls) | 0) : 0;
     const avgSync = mf?.sampled ? (mf.totalSampleMs / mf.sampled).toFixed(3) : '0.000';

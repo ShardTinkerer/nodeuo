@@ -119,7 +119,7 @@ class DragCursor {
     const tex = await assets.staticTexture(displayItemIdForAmount(item.itemId, item.amount));
     if (!tex || token !== this._paintToken || this._currentSerial !== item.serial) return;
     const drawable = drawableFromTexture(tex);
-    if (drawable && this._paint(drawable, tex.frame)) return;
+    if (drawable && this._paint(drawable, tex.frame, tex.source?.resolution || 1)) return;
     // Production prefers KTX2 atlas pages. Compressed GPU resources cannot
     // be passed to CanvasRenderingContext2D, so use the matching PNG page
     // solely for the cursor preview (browser cache makes subsequent lifts
@@ -130,13 +130,13 @@ class DragCursor {
     this._paint(png, tex.frame);
   }
 
-  _paint(img, frame) {
+  _paint(img, frame, density = 1) {
     if (!this._ctx || !frame) return false;
     const w = frame.width, h = frame.height;
     this._canvas.width = w; this._canvas.height = h;
     this._ctx.clearRect(0, 0, w, h);
     try {
-      this._ctx.drawImage(img, frame.x, frame.y, w, h, 0, 0, w, h);
+      this._ctx.drawImage(img, frame.x * density, frame.y * density, w * density, h * density, 0, 0, w, h);
       return true;
     } catch { return false; }
   }

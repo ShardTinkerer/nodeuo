@@ -312,7 +312,7 @@ export class GameScene extends Scene {
     // (above the iso world, below all gumps). This keeps the dim
     // covering only the game viewport — `ui` layer gumps render on
     // top so paperdoll / spellbook / journal stay full-bright at night.
-    this._light = new LightOverlay(this.gc.worldOverlay);
+    this._light = new LightOverlay(this.gc.worldOverlay, this.gc.app.renderer);
     // Wave 6: per-source point lights as additive radial discs.
     // Mount on `worldOverlay` (the screen-space layer that ALSO holds
     // the night/dim rect). Rendering order in `gc.init`:
@@ -2372,11 +2372,13 @@ export class GameScene extends Scene {
     body.innerHTML = `
       ${section('Performance')}
       ${row('fps', `${fmt(fps, 0)} (${fmt(clientPerfStats.frameMs)}ms)`)}
-      ${row('update/draw', `${fmt(clientPerfStats.updateMs)}/${fmt(clientPerfStats.drawMs)}ms`)}
+      ${row('update/render', `${fmt(clientPerfStats.updateMs)}/${fmt(clientPerfStats.renderMs)}ms`)}
+      ${row('CPU frame', `${fmt(clientPerfStats.cpuFrameMs)}ms`)}
       ${row('tiles/mobiles', `${fmt(this._lastTileUpdateMs)}/${fmt(this._lastMobileUpdateMs)}ms`)}
       ${row('tick/lag', `${fmt(clientPerfStats.tickMs)}/${fmt(clientPerfStats.eventLoopLagMs)}ms`)}
       ${row('long tasks', `${clientPerfStats.longTaskCount} last=${fmt(clientPerfStats.lastLongTaskMs)} max=${fmt(clientPerfStats.maxLongTaskMs)}ms ${latestLongTask?.subsystem ?? ''}`)}
       ${row('renderer', `${rendererType} x${renderer?.resolution ?? 1}`)}
+      ${row('graphics', assets.graphicsVersion === 'gfxv2' ? `GFX v2 · ${assets.gfxV2Stats.liveTextures} sprites / ${Math.round(assets.gfxV2Stats.liveBytes / 1024 ** 2)} MiB` : 'Classic atlases')}
       ${row('memory', mem)}
       ${row('sprites/meshes', `${spriteStats.active}/${tileDiagnostics.landMeshes?.active ?? 0}`)}
       ${row('draw objects', this._worldLayer?.children?.length ?? 0)}
@@ -2397,6 +2399,7 @@ export class GameScene extends Scene {
       ${row('lights', `src=${lightPoints.size?.() ?? '-'} cand=${lf.candidates ?? 0} vis=${lf.visible ?? 0}`)}
       ${row('apertures', `${lf.apertures ?? 0} blocked=${lf.blocked ?? 0}`)}
       ${row('light ms', `${fmt(lf.lastMs)} max=${fmt(lf.maxMs)}`)}
+      ${row('light map', `${this._light?.frameStats?.mapWidth ?? 0}×${this._light?.frameStats?.mapHeight ?? 0} ${fmt(this._light?.frameStats?.lastMs)}ms`)}
       ${row('occlusion', `${lf.occlusionCalls ?? 0} h=${lf.occlusionHits ?? 0} m=${lf.occlusionMisses ?? 0}`)}
       ${row('equip scan', `${le.scans ?? 0} hit=${le.cacheHits ?? 0} miss=${le.cacheMisses ?? 0}`)}
       ${section('Movement')}
