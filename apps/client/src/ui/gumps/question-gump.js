@@ -45,7 +45,7 @@ export class QuestionGump extends WindowGump {
     this.add(yes);
 
     const no = new Button({
-      normalGumpId: 0x0483, pressedGumpId: 0x0484,
+      normalGumpId: 0x047E, pressedGumpId: 0x0480, overGumpId: 0x047F,
       width: 60, height: 22,
       label: opts.noLabel || 'No', action: ButtonAction.Activate,
     });

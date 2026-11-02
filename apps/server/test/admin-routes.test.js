@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildHandlers } from '../src/admin/routes.js';
+import { safeJoin } from '../src/admin/route-helpers.js';
 
 const tempDirs = [];
 
@@ -10,7 +11,7 @@ afterEach(() => {
   for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
 });
 
-function fixture(extraCtx = {}) {
+function fixture(extraCtx = {}, scriptRuntime = null) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nodeuo-admin-routes-'));
   tempDirs.push(root);
   const scriptsDir = path.join(root, 'scripts');
@@ -30,7 +31,7 @@ function fixture(extraCtx = {}) {
   const world = { mobiles: new Map(), items: new Map() };
   const handlers = buildHandlers({
     sharedCtx: { world, spawner, ...extraCtx },
-    scriptRuntime: null,
+    scriptRuntime,
     scriptsDir,
     saveDir: root,
     persistence: null,
@@ -41,6 +42,50 @@ function fixture(extraCtx = {}) {
 }
 
 describe('admin route safety and editor behavior', () => {
+  it('restores legacy editor source when explicit activation is rejected', async () => {
+    const runtime = { loaded: [], reloadOne: vi.fn(async () => ({ ok: false, error: 'dependency unavailable' })) };
+    const { route, scriptsDir } = fixture({}, runtime);
+    const file = path.join(scriptsDir, 'active.js');
+    const original = 'export default function register() {}';
+    fs.writeFileSync(file, original);
+    runtime.loaded.push({ file });
+    const result = await route('PUT', '/api/scripts/file').run({
+      query: new URLSearchParams({ path: 'active.js' }),
+      body: { content: "import './missing.js'; export default function register() {}", reload: true },
+    });
+    expect(result).toMatchObject({ phase: 'activate', rolledBack: true });
+    expect(fs.readFileSync(file, 'utf8')).toBe(original);
+  });
+
+  it('saving inactive source validates syntax without executing its top-level effects', async () => {
+    const { route, scriptsDir } = fixture();
+    const source = 'globalThis.__nodeuoEditorEffects = true; export const helper = 1;';
+    try {
+      const result = await route('PUT', '/api/scripts/file').run({
+        query: new URLSearchParams({ path: 'helpers/preview.js' }), body: { content: source },
+      });
+      expect(result).toMatchObject({ ok: true, reloaded: null });
+      expect(globalThis.__nodeuoEditorEffects).toBeUndefined();
+      expect(fs.readFileSync(path.join(scriptsDir, 'helpers/preview.js'), 'utf8')).toBe(source);
+    } finally { delete globalThis.__nodeuoEditorEffects; }
+  });
+
+  it('confines existing and newly authored paths through symlinks and junctions', () => {
+    const { root, scriptsDir } = fixture();
+    const outside = path.join(root, 'private');
+    fs.mkdirSync(outside);
+    const link = path.join(scriptsDir, 'external');
+    fs.symlinkSync(outside, link, process.platform === 'win32' ? 'junction' : 'dir');
+    fs.writeFileSync(path.join(outside, 'secret.js'), 'private');
+    expect(safeJoin(scriptsDir, 'external/secret.js')).toBeNull();
+    expect(safeJoin(scriptsDir, 'external/new.js')).toBeNull();
+    expect(safeJoin(scriptsDir, '../private/secret.js')).toBeNull();
+    expect(safeJoin(scriptsDir, 'file.js:stream')).toBeNull();
+    expect(safeJoin(scriptsDir, '/absolute.js')).toBeNull();
+    expect(safeJoin(scriptsDir, 'nested/new.js')).toBe(path.join(scriptsDir, 'nested', 'new.js'));
+    expect(safeJoin(scriptsDir, 'valid..name.js')).toBe(path.join(scriptsDir, 'valid..name.js'));
+  });
+
   it('keeps the main admin workbench inline module syntactically valid', () => {
     const html = fs.readFileSync(new URL('../src/admin/admin-ui.html', import.meta.url), 'utf8');
     const source = /<script>\s*([\s\S]*?)\s*<\/script>/.exec(html)?.[1];

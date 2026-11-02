@@ -9,7 +9,7 @@ function samplePayload(length = 73) {
   return out;
 }
 
-describe('TwofishMd5Encryption', () => {
+describe('unsupported TwofishMd5Encryption prototype (internal consistency only)', () => {
   it('keeps the CFB ciphertext block across fragmented transforms', () => {
     const plain = samplePayload();
     const whole = new TwofishMd5Encryption(0x12345678, VERSION).encrypt(plain);

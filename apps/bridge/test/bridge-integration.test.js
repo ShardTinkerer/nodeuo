@@ -62,7 +62,7 @@ describe('browser to classic-UO TCP bridge', () => {
     expect(child.stderr).toContain('Public bridge bind requires UO_BRIDGE_ALLOW');
   });
 
-  it('preserves client bytes, adds the ServUO seed and streams fragmented Huffman replies', async () => {
+  it.each([0, 0x80, 0x91, 0xEF])('preserves client bytes with auth-key suffix %i, adds the seed and streams fragmented Huffman replies', async (keySuffix) => {
     const expectedReply = Uint8Array.of(0x82, 0x00, 0x1b, 0xff, 0x00, 0x73);
     const compressedReply = huffmanCompress(expectedReply);
     let resolveTcpPayload;
@@ -119,6 +119,8 @@ describe('browser to classic-UO TCP bridge', () => {
     });
     const gameLogin = Buffer.alloc(65, 0);
     gameLogin[0] = 0x91;
+    gameLogin.writeUInt32BE(0x11223300 | keySuffix, 1);
+    ws.send(Buffer.alloc(0)); // An empty WS frame is not a UO seed or packet.
     ws.send(gameLogin);
 
     const forwarded = await tcpPayload;
@@ -133,8 +135,7 @@ describe('browser to classic-UO TCP bridge', () => {
     child.kill('SIGTERM');
   }, 15_000);
 
-  it('allows only an observed locked-server relay and decodes the fused game login reply', async () => {
-    const authKey = 0x11223344;
+  it.each([0x11223344, 0x80223344, 0x91223344, 0xEF223344])('allows only an observed relay with auth key %i and preserves the fused game login', async (authKey) => {
     const gameReply = Buffer.from([0x73, 0x08]);
     let resolveGameLogin;
     const gameLogin = new Promise((resolve) => { resolveGameLogin = resolve; });
@@ -186,6 +187,7 @@ describe('browser to classic-UO TCP bridge', () => {
     const fused = Buffer.alloc(69);
     fused.writeUInt32BE(authKey, 0);
     fused[4] = 0x91;
+    fused.writeUInt32BE(authKey, 5);
     gameWs.send(fused);
     expect(await gameLogin).toEqual(fused);
     expect(await reply).toEqual(gameReply);

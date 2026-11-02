@@ -21,9 +21,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import zlib from 'node:zlib';
-import { Readable } from 'node:stream';
+import { Readable, pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { buildHandlers } from './routes.js';
+import { safeJoin } from './route-helpers.js';
+import { resolveAdminCharacters } from './admin-characters.js';
 import * as operational from '../systems/operational-diagnostics.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -62,8 +64,19 @@ const EMBEDDABLE_ADMIN_PATHS = new Set([
 ]);
 
 function accessRank(level) { return ACCESS_RANK[String(level)] ?? 0; }
+function executesCode(method, pathname) {
+  return method !== 'GET' && (pathname.startsWith('/api/scripts/')
+    || pathname === '/api/world/cmd'
+    || pathname === '/api/studio/server-source'
+    || pathname === '/api/studio/client-gump-source'
+    || pathname === '/api/data/file'
+    || ['/api/script-studio/file', '/api/script-studio/validate', '/api/script-studio/restore'].includes(pathname));
+}
 function requiredRank(method, pathname) {
   if (pathname === '/api/preferences' || pathname === '/api/operations/client-metrics') return 1;
+  // Source validation imports modules into the shard process. Editing or
+  // reloading code therefore grants the same authority as running the server.
+  if (executesCode(method, pathname) || pathname.startsWith('/api/accounts')) return 4;
   if (method === 'GET') return 1;
   if (pathname.startsWith('/api/accounts') || pathname === '/api/world/shutdown'
       || pathname.startsWith('/api/backups/restore') || pathname.startsWith('/api/migrations/apply')
@@ -78,7 +91,7 @@ function requiredRank(method, pathname) {
   return 3;
 }
 function requiresFreshAuth(method, pathname) {
-  return method !== 'GET' && (pathname.startsWith('/api/accounts')
+  return executesCode(method, pathname) || method !== 'GET' && (pathname.startsWith('/api/accounts')
     || pathname.startsWith('/api/world/cmd') || pathname === '/api/world/shutdown'
     || pathname.startsWith('/api/backups/restore') || pathname.startsWith('/api/migrations/apply')
     || pathname.startsWith('/api/feature-flags') || pathname === '/api/operations/budgets'
@@ -186,6 +199,15 @@ export function startAdminServer(opts) {
   const host = opts.host ?? process.env.UO_ADMIN_HOST ?? '127.0.0.1';
   const envUser = opts.user ?? process.env.UO_ADMIN_USER ?? 'admin';
   const envPass = opts.pass ?? process.env.UO_ADMIN_PASS ?? '';
+  const secureCookies = /^(1|true|yes)$/i.test(String(process.env.UO_ADMIN_HTTPS_TERMINATED ?? ''));
+  const cookieAttributes = `Path=/; HttpOnly; SameSite=Lax${secureCookies ? '; Secure' : ''}`;
+  const sameOrigin = (req, origin) => {
+    try {
+      const expected = new URL(`${secureCookies || req.socket.encrypted ? 'https' : 'http'}://${req.headers.host}`);
+      const actual = new URL(origin);
+      return actual.origin === expected.origin;
+    } catch { return false; }
+  };
   const accountsApi = opts.accounts;
   // The panel is made of a few self-contained files. Production keeps an
   // immutable in-process snapshot. Development revalidates mtime so HTML/CSS
@@ -231,6 +253,9 @@ export function startAdminServer(opts) {
     const now = Date.now();
     for (const [tok, s] of sessions) if (s.expires < now) sessions.delete(tok);
     for (const [key, entry] of idempotency) if (entry.expires < now) idempotency.delete(key);
+    for (const [ip, bucket] of _loginBuckets) {
+      if (bucket.until < now && now - bucket.windowStart > 5 * 60_000) _loginBuckets.delete(ip);
+    }
   };
   const sessionSweep = opts.sharedCtx?.scheduler?.every
     ? opts.sharedCtx.scheduler.every('admin-session-sweep', 5 * 60 * 1000, sweepSessions)
@@ -310,6 +335,7 @@ export function startAdminServer(opts) {
       req.adminCorrelationId = correlationId;
       res.uoAcceptEncoding = String(req.headers['accept-encoding'] ?? '');
       res.setHeader('x-correlation-id', correlationId);
+      res.setHeader('cache-control', 'no-store');
       applySecurityHeaders(req, res);
       // Health probe (no auth) — useful for monitoring.
       if (req.method === 'GET' && req.url === '/healthz') {
@@ -376,7 +402,9 @@ export function startAdminServer(opts) {
       }
 
       if (req.method === 'GET' && (req.url === '/script-studio' || req.url === '/script-studio.html' || req.url?.startsWith('/script-studio?'))) {
-        if (!readSession(req)) { res.writeHead(302, { location: '/login' }); res.end(); return; }
+        const session = readSession(req);
+        if (!session) { res.writeHead(302, { location: '/login' }); res.end(); return; }
+        if (accessRank(session.accessLevel) < 4) { res.writeHead(403); res.end('Admin access is required for Script Studio.'); return; }
         try {
           sendCachedStatic(req, res, SCRIPT_STUDIO_FILE, 'text/html; charset=utf-8');
         } catch { res.writeHead(500); res.end('script-studio.html missing'); }
@@ -422,9 +450,8 @@ export function startAdminServer(opts) {
         if (!readSession(req)) { res.writeHead(401); res.end('unauthorized'); return; }
         const reqPath = new URL(req.url, 'http://x').pathname;
         const rel = decodeURIComponent(reqPath.replace(/^\/shared\//, ''));
-        if (rel.includes('..') || rel.includes('\0')) { res.writeHead(400); res.end('bad path'); return; }
-        const full = path.join(SHARED_DIR, rel);
-        if (!full.startsWith(SHARED_DIR)) { res.writeHead(400); res.end('bad path'); return; }
+        const full = safeJoin(SHARED_DIR, rel);
+        if (!full) { res.writeHead(400); res.end('bad path'); return; }
         let st = null;
         try { st = fs.statSync(full); } catch { res.writeHead(404); res.end('not found'); return; }
         if (!st.isFile()) { res.writeHead(404); res.end('not a file'); return; }
@@ -439,7 +466,7 @@ export function startAdminServer(opts) {
           // a burst of imports during a single page load.
           'cache-control': 'public, max-age=60',
         });
-        fs.createReadStream(full).pipe(res);
+        sendStream(res, fs.createReadStream(full));
         return;
       }
 
@@ -451,9 +478,8 @@ export function startAdminServer(opts) {
         const reqPath = new URL(req.url, 'http://x').pathname;
         const rel = decodeURIComponent(reqPath.replace(/^\/assets\//, ''));
         // Reject any traversal — must stay inside CLIENT_ASSETS_DIR.
-        if (rel.includes('..') || rel.includes('\0')) { res.writeHead(400); res.end('bad path'); return; }
-        const full = path.join(CLIENT_ASSETS_DIR, rel);
-        if (!full.startsWith(CLIENT_ASSETS_DIR)) { res.writeHead(400); res.end('bad path'); return; }
+        const full = safeJoin(CLIENT_ASSETS_DIR, rel);
+        if (!full) { res.writeHead(400); res.end('bad path'); return; }
         let st = null;
         try { st = fs.statSync(full); } catch { res.writeHead(404); res.end('not found'); return; }
         if (!st.isFile()) { res.writeHead(404); res.end('not a file'); return; }
@@ -479,14 +505,18 @@ export function startAdminServer(opts) {
           const match = /^bytes=(\d*)-(\d*)$/i.exec(rangeHeader);
           let start = match && match[1] ? Number(match[1]) : 0;
           let end = match && match[2] ? Number(match[2]) : st.size - 1;
-          if (!match || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)
+          if (match && !match[1] && match[2]) {
+            start = Math.max(0, st.size - Number(match[2]));
+            end = st.size - 1;
+          }
+          if (!match || (!match[1] && !match[2]) || !Number.isSafeInteger(start) || !Number.isSafeInteger(end)
               || start < 0 || end < start || start >= st.size) {
             res.writeHead(416, { 'content-range': `bytes */${st.size}` }); res.end(); return;
           }
           end = Math.min(end, st.size - 1);
           res.writeHead(206, { 'content-type': mime, 'content-length': end - start + 1,
             'content-range': `bytes ${start}-${end}/${st.size}` });
-          fs.createReadStream(full, { start, end }).pipe(res);
+          sendStream(res, fs.createReadStream(full, { start, end }));
           return;
         }
         const compressible = st.size >= 4096 && ['.json', '.js', '.mjs', '.css', '.svg'].includes(ext);
@@ -495,28 +525,31 @@ export function startAdminServer(opts) {
           res.writeHead(200, {
             'content-type': mime, 'content-encoding': 'br', vary: 'accept-encoding',
           });
-          fs.createReadStream(full).pipe(zlib.createBrotliCompress({
+          sendStream(res, fs.createReadStream(full), zlib.createBrotliCompress({
             params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4, [zlib.constants.BROTLI_PARAM_SIZE_HINT]: st.size },
-          })).pipe(res);
+          }));
           return;
         }
         if (compressible && /(?:^|,|\s)gzip(?:\s|,|$)/i.test(accepted)) {
           res.writeHead(200, {
             'content-type': mime, 'content-encoding': 'gzip', vary: 'accept-encoding',
           });
-          fs.createReadStream(full).pipe(zlib.createGzip({ level: 3 })).pipe(res);
+          sendStream(res, fs.createReadStream(full), zlib.createGzip({ level: 3 }));
           return;
         }
         res.writeHead(200, {
           'content-type': mime,
           'content-length': st.size,
         });
-        fs.createReadStream(full).pipe(res);
+        sendStream(res, fs.createReadStream(full));
         return;
       }
 
       // Auth endpoints — handled inline (don't need the route table).
       if (req.url === '/api/auth/login' && req.method === 'POST') {
+        if (req.headers.origin && !sameOrigin(req, req.headers.origin)) {
+          json(res, 403, { error: 'cross-origin login rejected' }); return;
+        }
         // Admin audit #3 — per-IP login rate limit. 5 failed attempts
         // in a 5-min window → 60s lockout. scrypt is ~70ms so brute
         // force on a weak pass over LAN would still complete in hours.
@@ -549,42 +582,42 @@ export function startAdminServer(opts) {
         _loginBuckets.delete(ip);
         const tok = makeSession(r.account, r.source, r.accessLevel);
         res.setHeader('set-cookie',
-          `${COOKIE_NAME}=${tok}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${SESSION_TTL_MS / 1000}`);
+          `${COOKIE_NAME}=${tok}; ${cookieAttributes}; Max-Age=${SESSION_TTL_MS / 1000}`);
         json(res, 200, { ok: true, account: r.account, source: r.source });
         return;
       }
       if (req.url === '/api/auth/logout' && req.method === 'POST') {
+        if (!sameOrigin(req, req.headers.origin || req.headers.referer || '')) {
+          json(res, 403, { error: 'same-origin logout required' }); return;
+        }
         const sess = readSession(req);
         if (sess) sessions.delete(sess.token);
-        res.setHeader('set-cookie', `${COOKIE_NAME}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0`);
+        res.setHeader('set-cookie', `${COOKIE_NAME}=; ${cookieAttributes}; Max-Age=0`);
         json(res, 200, { ok: true }); return;
       }
       if (req.url === '/api/auth/me' && req.method === 'GET') {
         const sess = readSession(req);
         if (!sess) { json(res, 401, { error: 'no session' }); return; }
         const acc = accountsApi?.accounts?.get?.(sess.account.toLowerCase());
-        const characters = (acc?.characters ?? [])
-          .map((c, i) => c ? { slot: i, name: c.name, mobileSerial: c.mobileSerial } : null)
-          .filter(Boolean);
+        const characters = resolveAdminCharacters({ world: opts.sharedCtx?.world, accounts: accountsApi }, sess.account)
+          .map(({ slot, name, mobileSerial, online }) => ({ slot, name, mobileSerial, online }));
         json(res, 200, {
           account: sess.account,
           accessLevel: sess.accessLevel ?? acc?.accessLevel ?? 'Admin',
           scopes: scopesFor(sess.accessLevel ?? acc?.accessLevel ?? 'Admin'),
           freshAuthUntil: sess.freshUntil,
           characters,
+          characterSlots: opts.sharedCtx?.config?.characterSlots ?? 5,
         });
         return;
       }
       if (req.url === '/api/auth/reauth' && req.method === 'POST') {
         const sess = readSession(req);
         if (!sess) { json(res, 401, { error: 'no session' }); return; }
-        const ownHost = req.headers.host ?? '';
         const origin = req.headers.origin || req.headers.referer || '';
-        try {
-          if (!origin || new URL(origin, `http://${ownHost}`).host !== ownHost) {
-            json(res, 403, { error: 'same-origin reauthentication required' }); return;
-          }
-        } catch { json(res, 403, { error: 'invalid Origin header' }); return; }
+        if (!sameOrigin(req, origin)) {
+          json(res, 403, { error: 'same-origin reauthentication required' }); return;
+        }
         const body = await readBody(req);
         const verified = tryLogin(sess.account, String(body?.password ?? ''));
         if (!verified.ok || verified.account.toLowerCase() !== sess.account.toLowerCase()) {
@@ -629,14 +662,8 @@ export function startAdminServer(opts) {
             json(res, 403, { error: 'missing Origin header on mutating verb' });
             return;
           }
-          try {
-            const oHost = new URL(origin, `http://${ownHost}`).host;
-            if (oHost !== ownHost) {
-              json(res, 403, { error: 'cross-origin write rejected', origin, expected: ownHost });
-              return;
-            }
-          } catch {
-            json(res, 403, { error: 'invalid Origin header' });
+          if (!sameOrigin(req, origin)) {
+            json(res, 403, { error: 'cross-origin write rejected', origin, expected: ownHost });
             return;
           }
         }
@@ -658,16 +685,29 @@ export function startAdminServer(opts) {
           if (key) {
             idempotencyEntryKey = `${sess.account}:${key}`;
             idempotencyFingerprint = crypto.createHash('sha256')
-              .update(`${req.method}\n${u.pathname}\n${JSON.stringify(body, replacerForBigInt)}`)
+              .update(`${req.method}\n${u.pathname}${u.search}\n${JSON.stringify(body, replacerForBigInt)}`)
               .digest('base64url');
-            const replay = idempotency.get(idempotencyEntryKey);
+            let replay = idempotency.get(idempotencyEntryKey);
+            if (replay?.expires < Date.now()) {
+              idempotency.delete(idempotencyEntryKey);
+              replay = null;
+            }
             if (replay) {
               if (replay.fingerprint !== idempotencyFingerprint) {
                 json(res, 409, { error: 'idempotency key was already used for another mutation', conflict: true }); return;
               }
+              if (replay.pending) {
+                json(res, 409, { error: 'mutation with this idempotency key is still running', conflict: true }); return;
+              }
               res.setHeader('x-idempotency-replay', '1');
               json(res, replay.status, replay.result); return;
             }
+            if (idempotency.size >= 4096) {
+              json(res, 503, { error: 'idempotency capacity reached, retry later' }); return;
+            }
+            idempotency.set(idempotencyEntryKey, {
+              fingerprint: idempotencyFingerprint, pending: true, expires: Date.now() + 5 * 60_000,
+            });
           }
         }
         const requestStartedAt = performance.now();
@@ -716,6 +756,10 @@ export function startAdminServer(opts) {
           operational.recordAdminRequest(route, performance.now() - requestStartedAt, 500);
           console.error(`[admin] ${route} threw:`, e);
           if (!res.writableEnded) json(res, 500, { error: 'handler-threw', message: e?.message ?? String(e) });
+        } finally {
+          if (idempotencyEntryKey && idempotency.get(idempotencyEntryKey)?.pending) {
+            idempotency.delete(idempotencyEntryKey);
+          }
         }
         return;
       }
@@ -723,7 +767,7 @@ export function startAdminServer(opts) {
       res.writeHead(404, { 'content-type': 'text/plain' });
       res.end('not found');
     } catch (e) {
-      const status = Number(e?.statusCode) || 500;
+      const status = Number(e?.statusCode) || (e instanceof URIError ? 400 : 500);
       // Expected request errors are returned as structured 4xx responses.
       if (status >= 500) console.error('[admin] dispatch failed:', e);
       try {
@@ -756,24 +800,30 @@ function json(res, status, body, serialized = null) {
     headers['content-encoding'] = 'br';
     headers.vary = 'accept-encoding';
     res.writeHead(status, headers);
-    Readable.from([payload]).pipe(zlib.createBrotliCompress({
+    sendStream(res, Readable.from([payload]), zlib.createBrotliCompress({
       params: {
         [zlib.constants.BROTLI_PARAM_QUALITY]: 4,
         [zlib.constants.BROTLI_PARAM_SIZE_HINT]: Buffer.byteLength(payload),
       },
-    })).pipe(res);
+    }));
     return;
   }
   if (payload.length >= 4096 && /(?:^|,|\s)gzip(?:\s|,|$)/i.test(accepted)) {
     headers['content-encoding'] = 'gzip';
     headers.vary = 'accept-encoding';
     res.writeHead(status, headers);
-    Readable.from([payload]).pipe(zlib.createGzip({ level: 3 })).pipe(res);
+    sendStream(res, Readable.from([payload]), zlib.createGzip({ level: 3 }));
     return;
   }
   headers['content-length'] = Buffer.byteLength(payload);
   res.writeHead(status, headers);
   res.end(payload);
+}
+
+function sendStream(res, source, ...transforms) {
+  // A regenerated/deleted asset or a disconnected browser must close the
+  // entire pipeline instead of leaving an unhandled read/compression error.
+  pipeline(source, ...transforms, res, () => {});
 }
 
 function replacerForBigInt(_k, v) {

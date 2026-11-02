@@ -114,14 +114,25 @@ export function decodeCharacterList(pkt) {
   for (let i = 0; i < charCount; i++) {
     const name = r.readAsciiFixed(30);
     const password = r.readAsciiFixed(30); // unused
-    characters.push({ name, password });
+    characters.push({ name, password, slot: i });
   }
+  // ServUO's 0x86 CharacterListUpdate contains names only, without cities
+  // or feature flags. Keep the previously negotiated roster metadata.
+  if (pkt[0] === 0x86) return { characters, update: true };
   const cityCount = r.readU8();
   const cities = [];
+  // Old emulators send 31-byte names/buildings without coordinates. Detect
+  // that documented layout from the complete packet, including optional tail.
+  const legacyCities = cityCount > 0 && [cityCount * 63 + 4, cityCount * 63 + 6].includes(r.remaining);
+  const modernCities = !legacyCities;
   for (let i = 0; i < cityCount; i++) {
     const cityIndex = r.readU8();
-    const cityName = r.readAsciiFixed(32);
-    const cityArea = r.readAsciiFixed(32);
+    const cityName = r.readAsciiFixed(modernCities ? 32 : 31);
+    const cityArea = r.readAsciiFixed(modernCities ? 32 : 31);
+    if (!modernCities) {
+      cities.push({ index: cityIndex, name: cityName, area: cityArea });
+      continue;
+    }
     const x = r.readI32();
     const y = r.readI32();
     const z = r.readI32();
@@ -131,16 +142,13 @@ export function decodeCharacterList(pkt) {
     cities.push({ index: cityIndex, name: cityName, area: cityArea, x, y, z, map, cliloc });
   }
   const flags = r.readU32();
-  // Audit #46 P2 — derive available slot count from CUO/ServUO
-  // CharacterListFlags bits (Server/Network/Packets.cs::CharacterList):
-  //   0x0080 OneCharSlot       → 1
-  //   0x0100 SixCharacterSlots → 6
-  //   0x0800 SevenCharSlots    → 7
-  //   default                  → 5
+  // ServUO ExpansionInfo.cs CharacterListFlags. Expansion bits such as
+  // SE (0x80) and ML (0x100) do not change character-slot limits.
   let slotCount = 5;
-  if (flags & 0x0800) slotCount = 7;
-  else if (flags & 0x0100) slotCount = 6;
-  else if (flags & 0x0080) slotCount = 1;
+  if (flags & 0x0004) slotCount = 1;
+  else if (flags & 0x1000) slotCount = 7;
+  else if (flags & 0x0040) slotCount = 6;
+  if (charCount > 0 && charCount < 5) slotCount = Math.min(slotCount, charCount);
   return { characters, cities, flags, slotCount };
 }
 
@@ -187,8 +195,13 @@ export function decodeMobileMoving(pkt) {
   return { serial, body, x, y, z, direction, hue, flags, notoriety };
 }
 
-/** 0x78 MobileIncoming (VAR). */
-export function decodeMobileIncoming(pkt) {
+/** 0x78 MobileIncoming (VAR). The advertised 7.0.99 client uses the
+ * post-7.0.33.1 equipment format. Legacy tails remain a fallback for older
+ * shards; callers decoding archived packets may explicitly prefer them. */
+export function decodeMobileIncoming(pkt, { modernEquipment = true } = {}) {
+  if (pkt.length < 23 || ((pkt[1] << 8) | pkt[2]) !== pkt.length) {
+    throw new Error('Malformed mobile equipment snapshot length');
+  }
   const r = packetReader(pkt);
   r.readU8();
   r.readU16();
@@ -201,17 +214,24 @@ export function decodeMobileIncoming(pkt) {
   const hue = r.readU16();
   const flags = r.readU8();
   const notoriety = r.readU8();
-  /** @type {{serial:number,itemId:number,layer:number,hue:number}[]} */
-  const equipment = [];
-  while (r.remaining > 4) {
-    const eqSerial = r.readU32();
-    if (eqSerial === 0) break;
-    const itemId = r.readU16();
-    const layer = r.readU8();
-    let eqHue = 0;
-    if (itemId & 0x8000) eqHue = r.readU16();
-    equipment.push({ serial: eqSerial, itemId: itemId & 0x7FFF, layer, hue: eqHue });
-  }
+  const parseEquipment = (modern) => {
+    const tail = packetReader(pkt.subarray(19));
+    const result = [];
+    while (tail.remaining >= 4) {
+      const eqSerial = tail.readU32();
+      if (eqSerial === 0) return tail.remaining === 0 ? result : null;
+      if (tail.remaining < 3) return null;
+      const itemId = tail.readU16();
+      const layer = tail.readU8();
+      const hasHue = modern || (itemId & 0x8000) !== 0;
+      if (hasHue && tail.remaining < 2) return null;
+      const eqHue = hasHue ? tail.readU16() : 0;
+      result.push({ serial: eqSerial, itemId: modern ? itemId : itemId & 0x7fff, layer, hue: eqHue });
+    }
+    return null;
+  };
+  const equipment = parseEquipment(modernEquipment) ?? parseEquipment(!modernEquipment);
+  if (!equipment) throw new Error('Malformed mobile equipment snapshot');
   return { serial, body, x, y, z, direction, hue, flags, notoriety, equipment };
 }
 

@@ -105,6 +105,7 @@ export class VvVRewardStoreGump extends WindowGump {
         pressedGumpId: 0x0482, width: 90, height: 20,
         label: affordable ? 'Buy' : 'Need pts', action: ButtonAction.Activate,
       });
+      b.enabled = affordable;
       b.setPosition(300, y);
       b.onClick = () => { if (affordable) this._sendCmd(`vvv buy ${r.tag}`); };
       this.add(b);

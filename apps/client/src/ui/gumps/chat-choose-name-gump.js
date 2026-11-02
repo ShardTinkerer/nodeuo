@@ -15,7 +15,7 @@ export class ChatChooseNameGump extends WindowGump {
   constructor({ initial = '' } = {}) {
     super({ title: 'Choose Chat Name', width: 300, height: 140, x: 220, y: 220 });
     this._input = new TextInput({ width: 240, height: 22, fontSize: 12, maxLength: 30 });
-    this._input.value = initial;
+    this._input.setValue(initial, { silent: true });
     this._input.setPosition(20, 40);
     this.add(this._input);
 

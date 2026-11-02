@@ -53,6 +53,9 @@ function labelTextStyle(fill, fontSize, fontFamily, stroke, fontWeight) {
     fontWeight,
     ...(stroke ? { stroke: { color: 0x000000, width: 1, join: 'round' } } : {}),
   });
+  // Server gumps can supply thousands of hue/font combinations during a
+  // long session. Evict cache ownership only; live labels retain the style.
+  if (_textStyleCache.size >= 512) _textStyleCache.delete(_textStyleCache.keys().next().value);
   _textStyleCache.set(key, style);
   return style;
 }

@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>UO-Node Admin</title>
 <link rel="stylesheet" href="/admin-assets/admin.css" />
 <script src="/admin-assets/admin-core.js"></script>
@@ -140,7 +141,7 @@
   <button data-tab="characters">Characters</button>
   <button data-tab="studio" data-min-rank="3" style="color:#f0c878">Content Studio</button>
   <button data-tab="assets" data-min-rank="3" style="color:#7ed39a">Assets</button>
-  <button data-tab="scriptstudio" data-min-rank="3" style="color:#f0c878">Script Studio</button>
+  <button data-tab="scriptstudio" data-min-rank="4" style="color:#f0c878">Script Studio</button>
   <button data-tab="isoeditor" data-min-rank="3" style="color:#80ff80">World Editor</button>
   <button data-tab="ai-graphs" data-min-rank="3" style="color:#80d8ff">AI Graphs</button>
   <button data-tab="simulators" style="color:#ffd080">Simulators</button>
@@ -327,7 +328,7 @@ async function openAccount(username) {
   const a = await api('GET', `/api/accounts/${encodeURIComponent(username)}`);
   const chars = (a.characters ?? []).map((c, i) => c ? `
     <details>
-      <summary>Slot ${i}: ${esc(c.live?.name ?? c.name ?? '?')} ${c.live?.online ? '<span class="pill online">ONLINE</span>' : ''}</summary>
+      <summary>Slot ${i + 1}: ${esc(c.live?.name ?? c.name ?? '?')} ${c.live?.online ? '<span class="pill online">ONLINE</span>' : ''} ${i >= (a.characterSlots ?? 5) ? '<span class="pill">retained slot</span>' : ''}</summary>
       <div class="preview">${renderMobileKV(c.live)}</div>
     </details>
   ` : '').join('');
@@ -335,7 +336,7 @@ async function openAccount(username) {
     <div class="row"><b>Access:</b> ${esc(a.accessLevel)}  <b>Banned:</b> ${a.banned ? 'yes' : 'no'}</div>
     <div class="row"><b>Created:</b> ${esc(a.created ?? '?')}</div>
     <div class="row"><b>Last login:</b> ${esc(a.lastLogin ?? '?')}</div>
-    <h3>Characters</h3>
+    <h3>Characters · creation limit ${a.characterSlots ?? 5}</h3>
     ${chars || '<i>no characters</i>'}
   `);
 }

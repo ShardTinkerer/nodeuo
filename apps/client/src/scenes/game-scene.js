@@ -51,8 +51,7 @@ import {
 import { UIManager } from '../ui/ui-manager.js';
 import { uiManagerInstance } from '../ui/ui-manager-singleton.js';
 import { parseGumpLayout } from '../ui/gump-layout.js';
-import { Checkbox } from '../ui/controls/checkbox.js';
-import { TextInput } from '../ui/controls/text-input.js';
+import { collectSwitches, collectTextEntries } from '../ui/gump-responses.js';
 // Eager imports — frequently used (every session, often within first
 // minute of play). Keep them in the main bundle to avoid an async hop on
 // hotkey toggle.
@@ -3758,26 +3757,6 @@ export class GameScene extends Scene {
     if (preserved) gump.setPosition(preserved.x, preserved.y);
     this._ui.addGump(gump);
   }
-}
-
-/** Walk a gump tree and gather all checked Checkbox.switchId values. */
-function collectSwitches(root) {
-  const out = [];
-  (function visit(c) {
-    if (c instanceof Checkbox && c.checked) out.push(c.switchId);
-    for (const ch of c.children) visit(ch);
-  })(root);
-  return out;
-}
-
-/** Walk a gump tree and gather every TextInput's current value. */
-function collectTextEntries(root) {
-  const out = [];
-  (function visit(c) {
-    if (c instanceof TextInput) out.push(c.serializeResponse());
-    for (const ch of c.children) visit(ch);
-  })(root);
-  return out;
 }
 
 const DIR_KEYS = {

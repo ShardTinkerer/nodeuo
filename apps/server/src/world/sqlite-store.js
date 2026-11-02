@@ -99,6 +99,38 @@ function jsonParse(value) {
   });
 }
 
+function readSerialHighWater(db) {
+  const row = db.prepare('SELECT value FROM schema_info WHERE key = ?').get('serial_high_water');
+  if (!row) return null;
+  const value = JSON.parse(row.value);
+  if (!Number.isInteger(value.nextMobile) || value.nextMobile < 1 || value.nextMobile > 0x40000000
+      || !Number.isInteger(value.nextItem) || value.nextItem < 0x40000000 || value.nextItem > 0x80000000) {
+    throw new Error('Invalid durable serial allocator high-water marks');
+  }
+  return value;
+}
+
+function writeSerialHighWater(db, state = {}, observed = []) {
+  const previous = readSerialHighWater(db);
+  const next = { nextMobile: previous?.nextMobile ?? 1, nextItem: previous?.nextItem ?? 0x40000000 };
+  if (Number.isInteger(state?.nextMobile) && state.nextMobile > 0 && state.nextMobile <= 0x40000000) {
+    next.nextMobile = Math.max(next.nextMobile, state.nextMobile);
+  }
+  if (Number.isInteger(state?.nextItem) && state.nextItem >= 0x40000000 && state.nextItem <= 0x80000000) {
+    next.nextItem = Math.max(next.nextItem, state.nextItem);
+  }
+  for (const value of observed) {
+    const serial = Number(value);
+    if (serial > 0 && serial < 0x40000000) next.nextMobile = Math.max(next.nextMobile, serial + 1);
+    else if (serial >= 0x40000000 && serial < 0x80000000) next.nextItem = Math.max(next.nextItem, serial + 1);
+  }
+  if (!previous || next.nextMobile !== previous.nextMobile || next.nextItem !== previous.nextItem) {
+    db.prepare(`INSERT INTO schema_info(key, value) VALUES('serial_high_water', ?)
+      ON CONFLICT(key) DO UPDATE SET value=excluded.value`).run(JSON.stringify(next));
+  }
+  return next;
+}
+
 /** Apply one ordered mutation batch. The caller owns and reuses `db`. */
 export function applyWorldBatch(db, {
   rows = [], removals = [], meta = null, replaceAll = false, generation = 0,
@@ -159,6 +191,7 @@ export function applyWorldBatch(db, {
       jsonStringify(meta),
       now,
     );
+    writeSerialHighWater(db, meta?.serials, [...rows.map((row) => row.data?.serial), ...removals]);
     db.exec('COMMIT');
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch { /* preserve original failure */ }
@@ -196,15 +229,18 @@ export function loadWorldSnapshotSync(saveDir) {
       }
     }
     const meta = metaRow?.payload ? jsonParse(metaRow.payload) : {};
+    const serialHighWater = readSerialHighWater(db);
     return {
-      exists: mobiles.length > 0 || items.length > 0 || Boolean(metaRow),
+      exists: mobiles.length > 0 || items.length > 0 || Boolean(metaRow) || Boolean(serialHighWater),
       corruptRows,
       snapshot: {
         version: Number(meta.version) || 1,
         generation: Number(metaRow?.generation) || 0,
         mobiles,
         items,
-        serials: meta.serials ?? {},
+        serials: { ...meta.serials,
+          nextMobile: Math.max(meta.serials?.nextMobile ?? 1, serialHighWater?.nextMobile ?? 1),
+          nextItem: Math.max(meta.serials?.nextItem ?? 0x40000000, serialHighWater?.nextItem ?? 0x40000000) },
         worldMeta: meta.worldMeta ?? {},
       },
     };
@@ -269,6 +305,84 @@ export function replaceAccountsSync(saveDir, accounts) {
   } finally {
     db.close();
   }
+}
+
+/** Commit a roster removal and its complete entity tree together. The caller
+ * serializes this operation with the world's mutation journal, so an older
+ * worker batch cannot recreate an avatar after its account slot was freed. */
+export function deleteAccountCharacterDataSync(saveDir, { account, serials, serialState }) {
+  const key = String(account?.username ?? '').trim().toLowerCase();
+  if (!key || !Array.isArray(serials) || !serials.length) throw new Error('Invalid character deletion transaction');
+  const removals = [...new Set(serials.map(Number))];
+  if (removals.some((serial) => !Number.isInteger(serial) || serial <= 0 || serial > 0xffffffff)) {
+    throw new Error('Invalid character deletion serial');
+  }
+  const db = openWorldDatabase(saveDir);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const remove = db.prepare('DELETE FROM entities WHERE serial = ?');
+    for (const serial of removals) remove.run(serial);
+    db.prepare(`INSERT INTO accounts(username_key, payload, updated_at) VALUES(?, ?, ?)
+      ON CONFLICT(username_key) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at`)
+      .run(key, jsonStringify(account), Date.now());
+    writeSerialHighWater(db, serialState, removals);
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* preserve original failure */ }
+    throw error;
+  } finally { db.close(); }
+  return { removed: removals.length };
+}
+
+/** Persist a fully initialized new avatar, its inventory and its roster slot
+ * as one commit. No account binding can outlive an uncommitted character. */
+export function createAccountCharacterDataSync(saveDir, { account, rows, serialState }) {
+  const key = String(account?.username ?? '').trim().toLowerCase();
+  if (!key || !Array.isArray(rows) || !rows.length) throw new Error('Invalid character creation transaction');
+  const db = openWorldDatabase(saveDir);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    const upsert = db.prepare(`INSERT INTO entities(serial, kind, revision, parent, map, x, y, z, player_owned, payload, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?)
+      ON CONFLICT(serial) DO UPDATE SET kind=excluded.kind, revision=excluded.revision,
+        parent=excluded.parent, map=excluded.map, x=excluded.x, y=excluded.y, z=excluded.z,
+        player_owned=1, payload=excluded.payload, updated_at=excluded.updated_at`);
+    const now = Date.now();
+    for (const row of rows) {
+      const entity = row.data;
+      upsert.run(Number(entity.serial) >>> 0, row.kind === 'mobile' ? 0 : 1,
+        Math.max(0, Number(row.revision) || 0), entity.parent == null ? null : entity.parent >>> 0,
+        entity.map ?? null, entity.x ?? null, entity.y ?? null, entity.z ?? null, jsonStringify(entity), now);
+    }
+    db.prepare(`INSERT INTO accounts(username_key, payload, updated_at) VALUES(?, ?, ?)
+      ON CONFLICT(username_key) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at`)
+      .run(key, jsonStringify(account), now);
+    writeSerialHighWater(db, serialState, rows.map((row) => row.data.serial));
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* preserve original failure */ }
+    throw error;
+  } finally { db.close(); }
+  return { rows: rows.length };
+}
+
+/** Small roster/selection repairs update one account, preserving allocator
+ * history without rewriting every account in a busy shard. */
+export function updateAccountCharacterDataSync(saveDir, { account, serialState }) {
+  const key = String(account?.username ?? '').trim().toLowerCase();
+  if (!key) throw new Error('Invalid account character metadata');
+  const db = openWorldDatabase(saveDir);
+  try {
+    db.exec('BEGIN IMMEDIATE');
+    db.prepare(`INSERT INTO accounts(username_key, payload, updated_at) VALUES(?, ?, ?)
+      ON CONFLICT(username_key) DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at`)
+      .run(key, jsonStringify(account), Date.now());
+    writeSerialHighWater(db, serialState);
+    db.exec('COMMIT');
+  } catch (error) {
+    try { db.exec('ROLLBACK'); } catch { /* preserve original failure */ }
+    throw error;
+  } finally { db.close(); }
 }
 
 export function sqliteDiagnosticsSync(saveDir) {

@@ -84,6 +84,7 @@ export default [
       '**/dist/**',
       '**/node_modules/**',
       '**/coverage/**',
+      '**/.screenshots/**',
       'apps/client/public/assets/**',
       'templates/**',
       'saves/**',

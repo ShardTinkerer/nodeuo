@@ -519,10 +519,14 @@ export class MobileAnimation {
     holdLastFrame = false,
   } = {}) {
     const nextPriority = Number.isFinite(priority) ? priority : ANIMATION_PRIORITY.Locomotion;
-    const locomotionInterruptsFidget = nextPriority === ANIMATION_PRIORITY.Locomotion
-      && this._priority === ANIMATION_PRIORITY.Fidget
+    // Real movement cancels a resting fidget or a fixed server pose. A fixed
+    // frame has no completion timer, so preserving it over movement can pin
+    // the avatar in Stand forever. Death's final frame remains protected.
+    const locomotionInterruptsPose = nextPriority === ANIMATION_PRIORITY.Locomotion
+      && (this._priority === ANIMATION_PRIORITY.Fidget
+        || this._priority === ANIMATION_PRIORITY.Server && this._staticFrame != null)
       && (action === Action.Walk || action === Action.Run);
-    if (!locomotionInterruptsFidget
+    if (!locomotionInterruptsPose
         && nextPriority < this._priority
         && (this._oneShot || this._holdLastFrame)) return false;
     if (this.action === action && this._oneShot === oneShot
@@ -725,9 +729,9 @@ export class MobileAnimation {
    *  here as a side-effect) to warm the page for the next tick.
    *
    *  This is the primary entry point for the renderer hot path.
-   *  Switching the body + every equipment overlay onto SYNC lookups
-   *  guarantees they all resolve in lockstep — no body-on-new-frame
-   *  while equipment-still-on-old-frame desync.
+   *  Synchronous lookups resolve available body and equipment textures from
+   *  one animation clock; unavailable layers retain their previous texture
+   *  while the remaining layers continue to animate.
    */
   resolveTextureSync() {
     if (this._currentTex) {

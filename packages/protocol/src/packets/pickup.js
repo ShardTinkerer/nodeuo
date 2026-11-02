@@ -1,17 +1,12 @@
 // 0x29 DropAck — confirms a drop was accepted.
 //
-// Format: u8 0x29, u8 result (0x00 = accepted, 0x01 = rejected).
-// Legacy clients accept the 2-byte form; SA+ clients expect just 0x29 with
-// no payload for the "accepted" path. We emit the 2-byte form which is what
-// ServUO ships (and ClassicUO handles both).
+// Format: a single 0x29 byte (ClassicUO PacketsTable). Rejections use the
+// separate standard 0x27 packet; appending a result byte corrupts framing.
 
 import { PacketWriter } from '../buffer.js';
 
 export function dropAck(ok = true) {
-  const w = new PacketWriter(2);
-  w.writeU8(0x29);
-  w.writeU8(ok ? 0x00 : 0x01);
-  return w.bytes();
+  return ok ? Uint8Array.of(0x29) : bounce(0x05);
 }
 
 /**

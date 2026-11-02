@@ -59,7 +59,7 @@ export class SplitMenuGump extends WindowGump {
     this.add(ok);
 
     const cancel = new Button({
-      normalGumpId: 0x0483, pressedGumpId: 0x0484,
+      normalGumpId: 0x047E, pressedGumpId: 0x0480, overGumpId: 0x047F,
       width: 60, height: 22,
       label: 'Cancel', action: ButtonAction.Activate,
     });

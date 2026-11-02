@@ -24,7 +24,7 @@ requireNeedles('LoginScene flow', login, [
 requireNeedles('LoginScene server/character selection parity', login, [
   'uo-server-list',
   'uo-char-list',
-  'this._cities = info.cities ?? []',
+  'receiveCharacterRoster(this, info, LoginSteps)',
   'this._cities?.[0]?.index ?? 0',
 ]);
 requireNeedles('Character creation parity', login, [

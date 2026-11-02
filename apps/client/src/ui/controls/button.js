@@ -1,17 +1,5 @@
-// Button — a clickable UI element. Mirrors ClassicUO's
-// Game/UI/Controls/Button.cs.
-//
-// Construction parameters mirror the GumpLayout DSL:
-//   buttonId        — server-defined response id (0 = close gump)
-//   pageNo          — page to switch to in the same gump (0 = none)
-//   normalGumpId    — gump.mul id for the released sprite
-//   pressedGumpId   — gump.mul id for the pressed sprite
-//   action          — 'reply' (ack to server) or 'switch' (local page swap)
-//   label           — optional Pixi-text caption rendered on top
-//
-// Until the gump asset atlas lands the button paints a flat colour pulled
-// from the gump id (so visually unique server gumps stay distinct).
-
+// Local text actions use scalable chrome; native UO buttons retain their art
+// and wire response IDs. Small checkmarks/party icons are not text backgrounds.
 import { Container, Graphics, Text, TextStyle } from 'pixi.js';
 import { Control } from '../control.js';
 import { assets } from '../../assets/asset-manager.js';
@@ -19,195 +7,233 @@ import { createShimmer } from '../loading-shimmer.js';
 import { acquireUiSprite, releaseUiSprite } from '../../renderer/sprite-pool.js';
 import { UI_FONT_FAMILY, UI_TEXT_RESOLUTION } from '../text-quality.js';
 
-export const ButtonAction = Object.freeze({
-  SwitchPage: 0,
-  Activate:   1,
-});
-
+export const ButtonAction = Object.freeze({ SwitchPage: 0, Activate: 1 });
 const BUTTON_LABEL_STYLE = new TextStyle({
-  fill: 0xfff0c0,
-  fontSize: 12,
-  fontFamily: UI_FONT_FAMILY,
-  fontWeight: 600,
-  stroke: { color: 0x000000, width: 1, join: 'round' },
+  fill: 0xfff0c0, fontSize: 12, fontFamily: UI_FONT_FAMILY, fontWeight: 600,
+  stroke: { color: 0x080a0c, width: 1, join: 'round' },
 });
 
 export class Button extends Control {
   constructor(options = {}) {
-    const {
-      normalGumpId, pressedGumpId,
-      width = 50, height = 22,
-      buttonId = 0, pageNo = 0, action = ButtonAction.Activate,
-      label = '', flat = false,
-    } = options;
     super();
+    const { normalGumpId = 0, pressedGumpId = 0, overGumpId = 0,
+      width = 50, height = 22, buttonId = 0, pageNo = 0,
+      action = ButtonAction.Activate, label = '', flat = false,
+      artMode = 'auto', backgroundColor = null, selected = false } = options;
     this.keyboardFocusable = true;
-    this.normalGumpId  = normalGumpId  | 0;
+    this.activateOnLeftClick = true;
+    this.normalGumpId = normalGumpId | 0;
     this.pressedGumpId = pressedGumpId | 0;
+    this.overGumpId = overGumpId | 0;
     this.buttonId = buttonId | 0;
-    this.pageNo   = pageNo   | 0;
-    this.action   = action   | 0;
+    this.pageNo = pageNo | 0;
+    this.action = action | 0;
     this.flat = !!flat;
-    // Do not infer intent from the numeric default. A code-authored 50×22
-    // button is explicitly 50×22 and must not jump to its atlas sprite's
-    // natural dimensions a frame later. Server layout buttons omit bounds
-    // and therefore still adopt their native UO art size.
-    this._explicitSize = this.flat
-      || Object.prototype.hasOwnProperty.call(options, 'width')
-      || Object.prototype.hasOwnProperty.call(options, 'height');
-    this.width  = width;
-    this.height = height;
-
-    this._wrap = new Container();
-    /** Gray-silver shimmer placeholder shown until the real gump sprite
-     *  resolves. CUO standard buttons (0x0FA5/0x0FB1/etc.) ARE in our
-     *  atlas, but server-supplied gumps occasionally use ids without
-     *  art — the shimmer keeps the button visible AND tells the user
-     *  the asset is loading rather than missing. */
-    this._shimmer = this.flat ? null : createShimmer(this.width, this.height, { radius: 3 });
-    if (this._shimmer) this._wrap.addChild(this._shimmer.gfx);
-    this._flatFace = this.flat ? new Graphics() : null;
-    if (this._flatFace) this._wrap.addChild(this._flatFace);
-    /** @type {Sprite | null} loaded gump-art face (replaces shimmer once mounted) */
-    this._sprite = null;
-    this._faceCache = { normalId: 0, pressedId: 0 };
+    this.artMode = artMode;
+    this.backgroundColor = backgroundColor;
+    this._captionText = String(label ?? '');
+    this._explicitSize = this.flat || Object.hasOwn(options, 'width') || Object.hasOwn(options, 'height');
+    const size = !this._explicitSize ? assets.gumpSize?.(this.normalGumpId) : null;
+    this.width = size?.w ?? width;
+    this.height = size?.h ?? height;
+    this._enabled = true;
+    this._selected = !!selected;
+    this._pressed = this._hovered = false;
     this._faceToken = 0;
-
-    this._label = new Text({
-      text: label || '',
-      style: BUTTON_LABEL_STYLE,
-      resolution: UI_TEXT_RESOLUTION,
-      roundPixels: true,
-    });
+    this._requestedFaceId = 0;
+    this._pendingFaceId = 0;
+    this._pendingFaceToken = 0;
+    this._sprite = this._shimmer = null;
+    this._wrap = new Container();
+    this._flatFace = this.flat ? new Graphics() : null;
+    this._captionFace = this._wantsCaptionFace() ? new Graphics() : null;
+    if (this._flatFace) this._wrap.addChild(this._flatFace);
+    if (this._captionFace) this._wrap.addChild(this._captionFace);
+    this._label = new Text({ text: this._captionText, style: BUTTON_LABEL_STYLE,
+      resolution: UI_TEXT_RESOLUTION, roundPixels: true });
     this._label.anchor.set(0.5);
     this._wrap.addChild(this._label);
-
     this.node.addChild(this._wrap);
-    this._pressed = false;
-    this._hovered = false;
+    if (!this.flat && !this._captionFace) this._startNativeFace();
     this._draw();
-    if (!this.flat) this._mountSprite();
   }
 
-  /** Resolve the normal/pressed gump textures and swap the placeholder
-   *  rounded-rect for a real Sprite. Auto-fits the button bounds to the
-   *  gump's natural size unless the caller passed explicit dimensions. */
+  get enabled() { return this._enabled !== false; }
+  set enabled(value) {
+    const next = value !== false;
+    if (this._enabled === next) return;
+    this._enabled = next;
+    this._pressed = false;
+    if (this._wrap) { this._draw(); this._invalidateUiPickCache(); }
+  }
+  get selected() { return !!this._selected; }
+  set selected(value) {
+    this._selected = !!value;
+    if (this._wrap) this._draw();
+  }
+
+  _wantsCaptionFace() {
+    return !this.flat && this.artMode !== 'native' && this._explicitSize && !!this._captionText.trim();
+  }
+  _startNativeFace() {
+    this._shimmer = createShimmer(this.width, this.height, { radius: 3 });
+    this._wrap.addChildAt(this._shimmer.gfx, 0);
+    void this._mountSprite();
+  }
+  _syncFaceKind() {
+    if (this.flat || this._wantsCaptionFace() === !!this._captionFace) return;
+    this.beginAsyncGeneration();
+    this._faceToken++;
+    this._pendingFaceId = this._requestedFaceId = 0;
+    if (this._sprite) releaseUiSprite(this._sprite);
+    this._sprite = null;
+    this._shimmer?.dispose(); this._shimmer = null;
+    if (this._captionFace) { this._captionFace.destroy(); this._captionFace = null; }
+    if (this._wantsCaptionFace()) {
+      this._captionFace = new Graphics();
+      this._wrap.addChildAt(this._captionFace, 0);
+    } else this._startNativeFace();
+  }
+
   async _mountSprite() {
-    const id = this.normalGumpId;
-    if (!id) return;
     const generation = this.captureAsyncGeneration();
-    const loaded = await assets.gumpTexture(id);
-    if (!this.asyncGenerationValid(generation)) return;
-    if (this._sprite) return;
+    let loaded = null;
+    try { if (this.normalGumpId) loaded = await assets.gumpTexture(this.normalGumpId); }
+    catch { /* normal missing-art diagnostics/fallback below */ }
+    if (!this.asyncGenerationValid(generation) || this._captionFace || this._sprite) return;
     const tex = loaded ?? assets.placeholderTexture('gump', this.width || 22, this.height || 22);
     const sp = acquireUiSprite(tex);
-    sp._uoMissingAsset = !loaded ? { kind: 'gump', id } : null;
-    sp.position.set(0, 0);
-    this._wrap.addChildAt(sp, 0);
+    sp._uoMissingAsset = loaded ? null : { kind: 'gump', id: this.normalGumpId };
+    sp._currentId = this.normalGumpId;
     this._sprite = sp;
-    // Adopt the gump's natural size so 30×22 button arts (CUO 0x0FA5
-    // family) don't get stretched into a 50×22 placeholder default.
-    if (!this._explicitSize) {
-      this.width = tex.width; this.height = tex.height;
-    }
-    this._shimmer?.dispose();
-    this._shimmer = null;
+    this._wrap.addChildAt(sp, 0);
+    if (!this._explicitSize && loaded) { this.width = tex.width; this.height = tex.height; }
+    this._shimmer?.dispose(); this._shimmer = null;
     this._draw();
+    this._invalidateUiPickCache();
     this.onResize?.();
   }
 
-  setLabel(t) {
-    const next = t ?? '';
-    if (this._label.text === next) return;
-    this._label.text = next;
+  setLabel(value) {
+    const next = String(value ?? '');
+    if (next === this._captionText) return;
+    this._captionText = next;
+    this._syncFaceKind();
+    this._draw();
+  }
+  setSize(w, h) {
+    this._explicitSize = true;
+    super.setSize(w, h);
+    this._syncFaceKind();
+    this._draw();
+  }
+
+  _draw() {
+    const enabled = this.enabled;
+    const pressed = enabled && this._pressed;
+    const highlighted = enabled && (this._hovered || this.selected);
+    const gfx = this._captionFace ?? this._flatFace;
+    if (gfx) {
+      const face = !enabled ? 0x24272a : pressed ? 0x171b20 : highlighted ? 0x3c3426 : 0x252b30;
+      const edge = !enabled ? 0x68665e : highlighted ? 0xe2c17b : 0xa68a51;
+      gfx.clear().roundRect(.5, .5, Math.max(0, this.width - 1), Math.max(0, this.height - 1), 3)
+        .fill({ color: this.backgroundColor ?? face }).stroke({ width: 1, color: edge });
+      if (this._captionFace && this.width > 6 && this.height > 6) {
+        gfx.roundRect(2, 2, this.width - 4, this.height - 4, 2)
+          .stroke({ width: 1, color: pressed ? 0x0e1115 : 0x62615a, alpha: enabled ? .65 : .3 });
+        gfx.moveTo(4, 3).lineTo(this.width - 4, 3)
+          .stroke({ width: 1, color: pressed ? 0x0e1115 : 0xd3c5a5, alpha: .22 });
+      }
+    } else if (this._sprite) {
+      const id = pressed ? this.pressedGumpId || this.normalGumpId
+        : this._hovered && this.overGumpId ? this.overGumpId : this.normalGumpId;
+      void this._maybeSwapTexture(id);
+      this._fitNativeSprite();
+    } else this._shimmer?.resize(this.width, this.height);
+    if (this._sprite) this._sprite.tint = enabled ? 0xffffff : 0x918c80;
+    this._label.tint = enabled ? 0xffffff : 0xa9a59d;
     this._layout();
   }
 
-  setSize(w, h) { this._explicitSize = true; super.setSize(w, h); this._draw(); }
-
-  _draw() {
-    if (this._flatFace) {
-      const face = this._pressed ? 0x3d2913 : (this._hovered ? 0x674820 : 0x251b12);
-      const edge = this._hovered ? 0xf2c96d : 0x9c7334;
-      this._flatFace.clear()
-        .roundRect(0, 0, this.width, this.height, 3)
-        .fill({ color: face, alpha: 0.98 })
-        .stroke({ width: 1, color: edge, alpha: 0.95 });
-    } else if (this._sprite) {
-      // Real gump face — swap texture for pressed/released state.
-      const id = this._pressed ? (this.pressedGumpId || this.normalGumpId) : this.normalGumpId;
-      this._maybeSwapTexture(id);
-      this._sprite.width = this.width;
-      this._sprite.height = this.height;
-    } else if (this._shimmer) {
-      // Shimmer keeps animating itself; just keep its rect in sync with
-      // any size changes the caller pushed via `setSize`.
-      this._shimmer.resize(this.width, this.height);
-    }
-    this._layout();
+  _fitNativeSprite() {
+    const sp = this._sprite;
+    if (!sp) return;
+    const scale = Math.min(1, this.width / Math.max(1, sp.texture.width), this.height / Math.max(1, sp.texture.height));
+    sp.scale.set(scale);
+    sp.position.set(Math.round((this.width - sp.texture.width * scale) / 2),
+      Math.round((this.height - sp.texture.height * scale) / 2));
   }
 
   async _maybeSwapTexture(id) {
-    if (!id) return;
-    if (!this._sprite) return;                       // race: sprite gone
-    const token = ++this._faceToken;
+    if (!id || !this._sprite) return;
+    if (this._requestedFaceId !== id) { this._requestedFaceId = id; this._faceToken++; }
+    if (this._sprite._currentId === id
+      || this._pendingFaceId === id && this._pendingFaceToken === this._faceToken) return;
+    const token = this._faceToken;
     const generation = this.captureAsyncGeneration();
-    if (this._sprite._currentId === id) return;
-    const tex = await assets.gumpTexture(id);
-    // Race: gump closed (and the sprite torn down by Pixi) before the
-    // texture promise resolved. Pixi's measure mixin throws when you
-    // assign `.texture` on a destroyed sprite, so bail early.
-    if (!this.asyncGenerationValid(generation) || token !== this._faceToken) return;
-    if (!tex || !this._sprite || this._sprite.destroyed) return;
-    this._sprite.texture = tex;
-    this._sprite._currentId = id;
+    this._pendingFaceId = id;
+    this._pendingFaceToken = token;
+    try {
+      const tex = await assets.gumpTexture(id);
+      if (!this.asyncGenerationValid(generation) || token !== this._faceToken
+        || !tex || !this._sprite || this._sprite.destroyed) return;
+      // Pooled sprites track texture ownership in their texture setter.
+      this._sprite.texture = tex;
+      this._sprite._currentId = id;
+      this._fitNativeSprite();
+    } catch { /* retain the last complete native face */ }
+    finally {
+      if (this._pendingFaceId === id && this._pendingFaceToken === token) this._pendingFaceId = 0;
+    }
   }
 
   _layout() {
-    // Native labels are allowed to be long, but never to paint outside the
-    // clickable face. Scale only the caption, preserving the button bounds.
-    this._label.scale.set(1);
-    const maxW = Math.max(1, this.width - 8);
+    const text = this._label;
+    text.scale.set(1);
+    text.text = this._captionText;
+    const maxW = Math.max(1, this.width - (this.width <= 32 ? 4 : 12));
+    if (text.width > maxW) {
+      const characters = Array.from(this._captionText);
+      text.text = '…';
+      if (text.width > maxW) text.text = '';
+      else {
+        let low = 0, high = characters.length;
+        while (low < high) {
+          const middle = Math.ceil((low + high) / 2);
+          text.text = `${characters.slice(0, middle).join('')}…`;
+          if (text.width <= maxW) low = middle;
+          else high = middle - 1;
+        }
+        text.text = `${characters.slice(0, low).join('')}…`;
+      }
+    }
     const maxH = Math.max(1, this.height - 4);
-    const scale = Math.min(1, maxW / Math.max(1, this._label.width), maxH / Math.max(1, this._label.height));
-    this._label.scale.set(scale);
-    this._label.position.set(this.width / 2, this.height / 2);
+    if (text.height > maxH) text.scale.set(maxH / Math.max(1, text.height));
+    const offset = this._pressed && this.enabled ? 1 : 0;
+    text.position.set(this.width / 2 + offset, this.height / 2 + offset);
   }
 
-  onMouseDown(_btn) { if (this.enabled === false) return; this._pressed = true; this._draw(); }
-  onMouseUp(_btn)   { this._pressed = false; this._draw(); }
-  onMouseEnter()    { if (this.enabled === false) return; this._hovered = true; this._draw(); }
-  onMouseLeave()    { this._hovered = false; this._pressed = false; this._draw(); }
-
-  onClick(_btn) {
-    if (this.enabled === false) return;
-    // Switch a page in this gump locally (no round-trip to the server).
-    if (this.action === ButtonAction.SwitchPage) {
-      const gump = this._rootGump();
-      if (gump && this.pageNo > 0) gump.setActivePage(this.pageNo);
-      return;
-    }
-    // Default: send the buttonId back to the server. close-button
-    // semantics (id == 0) just closes the gump locally and ALSO sends 0
-    // — ServUO's GumpRequest expects an explicit close response.
+  onMouseDown(button) { if (button === 0 && this.enabled) { this._pressed = true; this._draw(); } }
+  onMouseUp() { this._pressed = false; this._draw(); }
+  onMouseEnter() { if (this.enabled) { this._hovered = true; this._draw(); } }
+  onMouseLeave() { this._hovered = this._pressed = false; this._draw(); }
+  onClick(button = 0) {
+    if (!this.enabled || button !== 0) return;
     const gump = this._rootGump();
     if (!gump) return;
-    gump.respond({ buttonId: this.buttonId });
-    if (this.buttonId === 0) gump.close();
+    if (this.action === ButtonAction.SwitchPage) {
+      if (this.pageNo > 0) gump.setActivePage(this.pageNo);
+    } else {
+      gump.respond({ buttonId: this.buttonId });
+      if (this.buttonId === 0) gump.close();
+    }
   }
-
-  _rootGump() {
-    let n = this.parent;
-    while (n && n.parent) n = n.parent;
-    return n;
-  }
-
+  _rootGump() { let n = this.parent; while (n?.parent) n = n.parent; return n; }
   dispose() {
     this._faceToken++;
     if (this._sprite) releaseUiSprite(this._sprite);
     this._sprite = null;
-    this._shimmer?.dispose();
-    this._shimmer = null;
+    this._shimmer?.dispose(); this._shimmer = null;
     super.dispose();
   }
 }

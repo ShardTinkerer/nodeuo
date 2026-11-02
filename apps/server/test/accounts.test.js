@@ -14,6 +14,12 @@ describe('password hashing', () => {
   it('rejects malformed hash strings', () => {
     expect(verifyPassword('x', 'not-a-hash')).toBe(false);
     expect(verifyPassword('x', 'scrypt:1:1:1')).toBe(false);
+    const salt = Buffer.alloc(16).toString('base64');
+    const key = Buffer.alloc(32).toString('base64');
+    expect(verifyPassword('x', `scrypt:16384:8:1:${salt}:`)).toBe(false);
+    expect(verifyPassword('x', `scrypt:999999999:8:1:${salt}:${key}`)).toBe(false);
+    expect(verifyPassword('x', `scrypt:16384oops:8:1:${salt}:${key}`)).toBe(false);
+    expect(verifyPassword('x', `scrypt:16384:8:1::${key}`)).toBe(false);
   });
 });
 
@@ -125,5 +131,17 @@ describe('AccountDB', () => {
     const res = db.authenticate('evil', 'pw');
     expect(res.ok).toBe(false);
     if (!res.ok) expect(res.reason).toBe('banned');
+  });
+
+  it('does not promote a production player based on the default development admin name', () => {
+    vi.stubEnv('UO_ADMINS', undefined);
+    try {
+      const db = new AccountDB(tmpDir());
+      db.createAccount('admin', 'player-secret', 'Player');
+      expect(db.authenticate('admin', 'player-secret').account.accessLevel).toBe('Player');
+      expect(db.recheckPromotion('admin').accessLevel).toBe('Player');
+      vi.stubEnv('UO_ADMINS', 'admin');
+      expect(db.recheckPromotion('admin').accessLevel).toBe('Admin');
+    } finally { vi.unstubAllEnvs(); }
   });
 });

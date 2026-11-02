@@ -26,4 +26,16 @@ describe('client version packet table gates', () => {
     expect(state.clientVersionString).toBe('5.0.9.1');
     expect(state.dropReqSize).toBe(14);
   });
+
+  it('retains the legacy letter patch and rejects malformed version overrides', () => {
+    const state = {};
+    const handle = buildHandlers()[0xBD];
+    handle(state, clientVersionPacket('5.0.2b'));
+    expect(state.clientVersion).toEqual({ major: 5, minor: 0, revision: 2, patch: 2 });
+    for (const invalid of ['broken 7.0.99.0', '4294967296.0.0.0', '7.0.99.0.1']) {
+      handle(state, clientVersionPacket(invalid));
+      expect(state.clientVersionString).toBe('5.0.2b');
+      expect(state.dropReqSize).toBe(14);
+    }
+  });
 });

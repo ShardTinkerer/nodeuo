@@ -177,7 +177,7 @@ export class MarkersManagerGump extends WindowGump {
       this._rows.push(goTo);
 
       const del = new Button({
-        normalGumpId: 0x0483, pressedGumpId: 0x0484,
+        normalGumpId: 0x047E, pressedGumpId: 0x0480, overGumpId: 0x047F,
         width: 50, height: 18, label: 'Del', action: ButtonAction.Activate,
       });
       del.setPosition(280, y);

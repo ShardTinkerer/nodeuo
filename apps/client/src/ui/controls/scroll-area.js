@@ -12,10 +12,14 @@ const BAR_W = 14;
 const HANDLE_MIN_H = 16;
 
 export class ScrollArea extends Control {
-  constructor({ width = 200, height = 120, contentHeight = 0 } = {}) {
+  constructor({ width = 200, height = 120, contentHeight = 0,
+    scrollbarHeight = null, scrollbarBackground = true, autoHideScrollbar = false } = {}) {
     super();
     this.width = width;
     this.height = height;
+    this.scrollbarHeight = scrollbarHeight;
+    this.scrollbarBackground = scrollbarBackground !== false;
+    this.autoHideScrollbar = !!autoHideScrollbar;
 
     this._mask = new Graphics();
     this._content = new Container();
@@ -27,6 +31,7 @@ export class ScrollArea extends Control {
 
     this._scrollY = 0;
     this._contentH = contentHeight | 0;
+    this._explicitContentH = contentHeight > 0 ? this._contentH : null;
     this._dragging = false;
     this._dragStartY = 0;
     this._dragStartScroll = 0;
@@ -39,6 +44,7 @@ export class ScrollArea extends Control {
   get content() { return this._content; }
   get scrollY() { return this._scrollY; }
   get contentHeight() { return this._contentH; }
+  get contentWidth() { return this._viewportW(); }
 
   /** Add a child Control inside the clipped scroll content. */
   add(child) {
@@ -86,6 +92,7 @@ export class ScrollArea extends Control {
     if (this._bulkDepth === 0 && this._bulkDirty) {
       this._bulkDirty = false;
       this._measureContent();
+      this._invalidateUiPickCache();
       this._setScroll(this._scrollY);
       this._draw();
     }
@@ -97,19 +104,34 @@ export class ScrollArea extends Control {
       return;
     }
     this._measureContent();
+    this._invalidateUiPickCache();
     if (clampScroll) this._setScroll(this._scrollY);
     this._draw();
   }
 
   setContentHeight(h) {
-    this._contentH = Math.max(0, h | 0);
+    // Virtualized lists own the full logical height; measuring only their
+    // resident rows must not truncate it during a pool/bulk update. Passing
+    // null restores automatic measurement for a content-managed area.
+    const previousHeight = this._contentH;
+    const value = Number(h);
+    this._explicitContentH = h == null ? null : Math.max(0, Number.isFinite(value) ? Math.trunc(value) : 0);
+    if (this._explicitContentH == null) this._measureContent();
+    else this._contentH = this._explicitContentH;
+    if (this._contentH !== previousHeight) this._invalidateUiPickCache();
     this._setScroll(this._scrollY);
     this._draw();
   }
 
   setContentSize(_w, h) { this.setContentHeight(h); }
 
-  setSize(w, h) { super.setSize(w, h); this._draw(); }
+  setSize(w, h) {
+    const previousW = this.width, previousH = this.height;
+    super.setSize(w, h);
+    this._setScroll(this._scrollY);
+    if (this.width !== previousW || this.height !== previousH) this._invalidateUiPickCache();
+    this._draw();
+  }
 
   /** True iff our Pixi Graphics children are still alive. Window-bound
    *  pointerup handlers (e.g. SkillsGump per-row drag) can fire AFTER
@@ -124,11 +146,11 @@ export class ScrollArea extends Control {
   _measureContent() {
     let max = 0;
     for (const c of this.children) {
-      if (!c?.node || c.node.destroyed) continue;
+      if (!c?.node || c.node.destroyed || c.visible === false || c.node.visible === false) continue;
       if (c.y + c.height > max) max = c.y + c.height;
     }
     for (const c of this._content.children) {
-      if (!c || c.destroyed) continue;
+      if (!c || c.destroyed || c.visible === false) continue;
       if (c._uoControl?.parent === this) continue;
       let bottom = 0;
       if (typeof c.getLocalBounds === 'function') {
@@ -140,11 +162,22 @@ export class ScrollArea extends Control {
       }
       if (bottom > max) max = bottom;
     }
-    this._contentH = Math.ceil(max);
+    this._contentH = this._explicitContentH ?? Math.ceil(max);
   }
 
   _viewportH() { return this.height; }
-  _viewportW() { return this.width - BAR_W; }
+  _viewportW() { return Math.max(0, this.width - BAR_W); }
+
+  _scrollbarGeometry() {
+    const requestedHeight = Number.isFinite(this.scrollbarHeight) ? this.scrollbarHeight : this._viewportH();
+    const height = Math.max(0, Math.min(this._viewportH(), requestedHeight));
+    const max = this._maxScroll();
+    const ratio = max > 0 ? this._viewportH() / (this._contentH || 1) : 1;
+    const handleHeight = Math.min(height, Math.max(HANDLE_MIN_H, Math.round(height * ratio)));
+    const travel = Math.max(0, height - handleHeight);
+    const handleTop = max > 0 ? Math.round(travel * this._scrollY / max) : 0;
+    return { height, handleHeight, travel, handleTop };
+  }
 
   _maxScroll() { return Math.max(0, this._contentH - this._viewportH()); }
 
@@ -153,7 +186,7 @@ export class ScrollArea extends Control {
   scrollTo(y)  { this._setScroll(y); }
   _setScroll(y) {
     const max = this._maxScroll();
-    const next = Math.max(0, Math.min(max, y));
+    const next = Math.max(0, Math.min(max, Number(y) || 0));
     if (next === this._scrollY) {
       this._content.position.y = -this._scrollY;
       this._drawHandle();
@@ -161,6 +194,7 @@ export class ScrollArea extends Control {
     }
     this._scrollY = next;
     this._content.position.y = -this._scrollY;
+    this._invalidateUiPickCache();
     this._drawHandle();
     try { this.onScroll?.(this._scrollY); } catch { /* ignore */ }
   }
@@ -173,21 +207,22 @@ export class ScrollArea extends Control {
     this._mask.rect(0, 0, this._viewportW(), this._viewportH()).fill(0xffffff);
     // Bar background.
     this._bar.clear();
-    this._bar.rect(this.width - BAR_W, 0, BAR_W, this.height)
-             .fill({ color: 0x0a0a0a, alpha: 0.8 })
-             .stroke({ width: 1, color: 0x4a3818, alpha: 0.7 });
+    const { height } = this._scrollbarGeometry();
+    if (this.scrollbarBackground && height > 0) {
+      this._bar.rect(this.width - BAR_W, 0, BAR_W, height)
+        .fill({ color: 0x0a0a0a, alpha: 0.8 })
+        .stroke({ width: 1, color: 0x4a3818, alpha: 0.7 });
+    }
     this._drawHandle();
   }
 
   _drawHandle() {
     if (!this._handle || this._handle.destroyed) return;
-    const max = this._maxScroll();
-    const ratio = max > 0 ? this._viewportH() / (this._contentH || 1) : 1;
-    const handleH = Math.max(HANDLE_MIN_H, Math.round(this._viewportH() * ratio));
-    const trackH = this._viewportH() - handleH;
-    const y = max > 0 ? Math.round(trackH * (this._scrollY / max)) : 0;
+    this._handle.visible = this._bar.visible = !this.autoHideScrollbar || this._maxScroll() > 0;
+    const { height, handleHeight, handleTop } = this._scrollbarGeometry();
     this._handle.clear();
-    this._handle.roundRect(this.width - BAR_W + 2, y, BAR_W - 4, handleH, 2)
+    if (height <= 0) return;
+    this._handle.roundRect(this.width - BAR_W + 2, handleTop, BAR_W - 4, handleHeight, 2)
                 .fill({ color: 0x6e5520, alpha: 0.95 });
   }
 
@@ -214,49 +249,57 @@ export class ScrollArea extends Control {
     return { control: this, lx, ly };
   }
 
-  onMouseDown(_btn, lx, ly) {
-    if (lx < this.width - BAR_W) return;
+  onMouseDown(btn, lx, ly, event) {
+    const { height, handleHeight, handleTop, travel } = this._scrollbarGeometry();
+    if (btn !== 0 || lx < this.width - BAR_W || ly < 0 || ly >= height) return;
     // Click on the scrollbar. Anywhere outside the handle = jump-
     // scroll one viewport; click on the handle starts a drag.
     const max = this._maxScroll();
-    const ratio = max > 0 ? this._viewportH() / (this._contentH || 1) : 1;
-    const handleH = Math.max(HANDLE_MIN_H, Math.round(this._viewportH() * ratio));
-    const handleTop = max > 0 ? (this._scrollY / max) * (this._viewportH() - handleH) : 0;
-    if (ly < handleTop || ly > handleTop + handleH) {
+    if (ly < handleTop || ly > handleTop + handleHeight) {
       this._setScroll(this._scrollY + (ly < handleTop ? -this._viewportH() : this._viewportH()));
       return;
     }
+    if (max <= 0 || travel <= 0) return;
     // Begin handle drag. Register window-level move/up listeners for
     // the lifetime of the drag — UIManager doesn't dispatch
     // onMouseMove to arbitrary controls (different controls use
     // incompatible signatures and feeding them mismatched args froze
     // the page when ResizeGrip/Worldmap received btn-byte as lx).
     // Mirrors how a gump's drag-handle is handled inside UIManager.
+    this._stopDragging?.();
     this._dragging = true;
-    this._dragStartScreenY = 0;
+    this._dragStartScreenY = Number.isFinite(event?.clientY) ? event.clientY : null;
     this._dragStartScroll = this._scrollY;
+    let root = this;
+    while (root.parent) root = root.parent;
+    const scale = root._uiManager?.scale || 1;
     const onMove = (e) => {
       if (!this._dragging) return;
       const cur = e.clientY ?? 0;
-      if (this._dragStartScreenY === 0) this._dragStartScreenY = cur;
+      if (this._dragStartScreenY == null) this._dragStartScreenY = cur;
       const max2 = this._maxScroll();
       if (max2 <= 0) return;
-      const ratio2 = this._viewportH() / (this._contentH || 1);
-      const handleH2 = Math.max(HANDLE_MIN_H, Math.round(this._viewportH() * ratio2));
-      const trackH = this._viewportH() - handleH2;
+      const trackH = this._scrollbarGeometry().travel;
       if (trackH <= 0) return;
-      const dy = cur - this._dragStartScreenY;
+      const dy = (cur - this._dragStartScreenY) / scale;
       this._setScroll(this._dragStartScroll + (dy / trackH) * max2);
     };
     const onUp = () => {
       this._dragging = false;
       window.removeEventListener('mousemove', onMove);
       window.removeEventListener('mouseup', onUp);
+      this._stopDragging = null;
     };
     window.addEventListener('mousemove', onMove);
     window.addEventListener('mouseup', onUp);
+    this._stopDragging = onUp;
   }
 
   // Hook up wheel scrolling on the host gump or scene as desired.
   onWheel(deltaY) { this._setScroll(this._scrollY + deltaY); }
+
+  dispose() {
+    this._stopDragging?.();
+    super.dispose();
+  }
 }

@@ -1,13 +1,122 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { startAdminServer } from '../src/admin/admin-server.js';
 
 const servers = [];
 
 afterEach(async () => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   await Promise.all(servers.splice(0).map((server) => new Promise((resolve) => server.close(resolve))));
 });
 
 describe('admin HTTP session authorization', () => {
+  async function authenticatedPanel(accessLevel = 'Admin', scriptRuntime = null) {
+    const account = { username: 'release-auditor', accessLevel, banned: false, characters: [] };
+    const server = startAdminServer({
+      port: 0, host: '127.0.0.1',
+      accounts: { accounts: new Map([[account.username, account]]),
+        authenticate: (username, password) => username === account.username && password === 'secret'
+          ? { ok: true, account } : { ok: false } },
+      sharedCtx: { world: { mobiles: new Map(), items: new Map() } },
+      scriptRuntime,
+      scriptsDir: process.cwd(), saveDir: process.cwd(),
+    });
+    servers.push(server);
+    if (!server.listening) await new Promise((resolve) => server.once('listening', resolve));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    const login = await fetch(`${base}/api/auth/login`, { method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ username: account.username, password: 'secret' }) });
+    return { base, login, cookie: login.headers.get('set-cookie').split(';', 1)[0] };
+  }
+
+  const codeMutations = [
+    ['PUT', '/api/scripts/file?path=release-audit.js'],
+    ['DELETE', '/api/scripts/file?path=release-audit.js'],
+    ['POST', '/api/scripts/reload'], ['POST', '/api/scripts/reload-one'],
+    ['PUT', '/api/studio/server-source?path=main.js'],
+    ['PUT', '/api/studio/client-gump-source?path=test.js'],
+    ['PUT', '/api/script-studio/file'], ['DELETE', '/api/script-studio/file'],
+    ['POST', '/api/script-studio/validate'], ['POST', '/api/script-studio/restore'],
+    ['POST', '/api/data/file'], ['POST', '/api/world/cmd'],
+  ];
+
+  it('requires Admin for all code execution paths and account records', async () => {
+    const { base, cookie } = await authenticatedPanel('GM');
+    for (const [method, route] of [...codeMutations, ['GET', '/api/accounts'], ['GET', '/api/accounts/release-auditor']]) {
+      const result = await fetch(`${base}${route}`, { method,
+        headers: { cookie, origin: base, 'content-type': 'application/json' },
+        ...(method === 'GET' ? {} : { body: '{}' }) });
+      expect(result.status, `${method} ${route}`).toBe(403);
+    }
+  }, 15_000);
+
+  it('requires fresh authentication before Admin can execute or edit code', async () => {
+    const { base, cookie } = await authenticatedPanel();
+    const now = Date.now();
+    vi.spyOn(Date, 'now').mockReturnValue(now + 6 * 60_000);
+    for (const [method, route] of codeMutations) {
+      const result = await fetch(`${base}${route}`, { method,
+        headers: { cookie, origin: base, 'content-type': 'application/json' }, body: '{}' });
+      expect(result.status, `${method} ${route}`).toBe(428);
+    }
+  }, 15_000);
+
+  it('sets Secure cookies only when HTTPS termination is explicitly enabled', async () => {
+    vi.stubEnv('UO_ADMIN_HTTPS_TERMINATED', '1');
+    const secure = await authenticatedPanel();
+    expect(secure.login.headers.get('set-cookie')).toContain('; Secure');
+    expect(secure.login.headers.get('cache-control')).toBe('no-store');
+    const logout = await fetch(`${secure.base}/api/auth/logout`, { method: 'POST',
+      headers: { cookie: secure.cookie, origin: secure.base.replace('http:', 'https:') } });
+    expect(logout.status).toBe(200);
+    expect(logout.headers.get('set-cookie')).toContain('; Secure');
+    vi.stubEnv('UO_ADMIN_HTTPS_TERMINATED', '0');
+    const plain = await authenticatedPanel();
+    expect(plain.login.headers.get('set-cookie')).not.toContain('; Secure');
+  });
+
+  it('rejects foreign login and cross-scheme session mutations', async () => {
+    const { base, cookie } = await authenticatedPanel();
+    const login = await fetch(`${base}/api/auth/login`, { method: 'POST',
+      headers: { origin: 'https://foreign.invalid', 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'release-auditor', password: 'secret' }) });
+    expect(login.status).toBe(403);
+    const logout = await fetch(`${base}/api/auth/logout`, { method: 'POST',
+      headers: { cookie, origin: base.replace('http:', 'https:') } });
+    expect(logout.status).toBe(403);
+    expect((await fetch(`${base}/api/auth/me`, { headers: { cookie } })).status).toBe(200);
+    expect((await fetch(`${base}/shared/%ZZ`, { headers: { cookie } })).status).toBe(400);
+  });
+
+  it('reserves idempotency keys while an asynchronous mutation is running and includes query parameters', async () => {
+    let started;
+    const entered = new Promise((resolve) => { started = resolve; });
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const load = vi.fn(async () => { started(); await gate; });
+    const { base, cookie } = await authenticatedPanel('Admin', { load, loaded: [] });
+    const request = (query = 'scope=first') => fetch(`${base}/api/scripts/reload?${query}`, {
+      method: 'POST', headers: { cookie, origin: base, 'content-type': 'application/json',
+        'x-idempotency-key': 'release-audit-reload' }, body: '{}',
+    });
+    const first = request();
+    try {
+      await entered;
+      const duplicate = await request();
+      expect(duplicate.status).toBe(409);
+      expect(await duplicate.json()).toMatchObject({ error: expect.stringContaining('still running') });
+      const differentQuery = await request('scope=second');
+      expect(differentQuery.status).toBe(409);
+      expect(await differentQuery.json()).toMatchObject({ error: expect.stringContaining('another mutation') });
+    } finally { release(); }
+    expect((await first).status).toBe(200);
+    const replay = await request();
+    expect(replay.status).toBe(200);
+    expect(replay.headers.get('x-idempotency-replay')).toBe('1');
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
   it('sets browser hardening headers on public and authenticated surfaces', async () => {
     const accounts = { accounts: new Map(), authenticate: () => ({ ok: false, reason: 'disabled' }) };
     const server = startAdminServer({

@@ -11,7 +11,7 @@
 // table) and dispatch each packet to a registered handler keyed by opcode.
 // Unhandled opcodes are surfaced as 'net:unhandled' bus events for debug.
 
-import { huffmanDecompress } from '@uo/protocol';
+import { huffmanDecompress, UOHuffmanStreamDecoder } from '@uo/protocol';
 import {
   advertisedFeatureList,
   buildNodeUOManifest,
@@ -89,6 +89,8 @@ export class NetClient {
      *  parse as a valid UO opcode (0xA8 ServerList etc.). */
     this.serverHuffman = true;
     this._huffmanProbed = false;
+    this._huffmanDecoder = new UOHuffmanStreamDecoder();
+    this._huffmanProbeBytes = new Uint8Array(0);
     /** @type {string} '' = idle / 'connecting' / 'open' / 'closed' / 'error' */
     this.state = '';
     /** @type {string | null} last error message */
@@ -116,6 +118,7 @@ export class NetClient {
     this.nodeUOJsonTransport = false;
     this.nodeUOTransportVersion = '';
     this.nodeUONegotiated = false;
+    this.nodeUOCharacterSlots = null;
     this.nodeUOFeatures = new Map();
     try {
       const storedProfile = globalThis.localStorage?.getItem?.('uo.nodeuo.profile');
@@ -190,10 +193,13 @@ export class NetClient {
       clearTimeout(this._decoderWatchdogTimer);
       this._decoderWatchdogTimer = null;
       this._huffmanProbed = false;
+      this._huffmanDecoder.reset();
+      this._huffmanProbeBytes = new Uint8Array(0);
       this.serverHuffman = true;
       this.nodeUOJsonTransport = false;
       this.nodeUOTransportVersion = '';
       this.nodeUONegotiated = false;
+      this.nodeUOCharacterSlots = null;
       this.nodeUOFeatures.clear();
       this.nodeUOManifest = null;
       clearTimeout(this._nodeUOJsonFlushTimer);
@@ -252,7 +258,12 @@ export class NetClient {
           if (retired || !this.sessionEpoch.valid(epoch) || this.ws !== ws || fallback()) return;
           this.state = 'closed';
           this.nodeUONegotiated = false;
+          this.nodeUOCharacterSlots = null;
           this.nodeUOFeatures.clear();
+          this._rejectNodeUORequests('connection closed');
+          clearTimeout(this._nodeUOJsonFlushTimer);
+          this._nodeUOJsonFlushTimer = null;
+          this._nodeUOJsonDeferred.clear();
           bus.emit('net:close', { code: ev.code, reason: ev.reason });
           if (!opened) reject(new Error(`websocket closed before open (code ${ev.code})`));
         };
@@ -274,9 +285,12 @@ export class NetClient {
     // Reset the Huffman probe so a fresh connection (e.g. switching
     // from our shard to a ServUO bridge) re-detects the mode.
     this._huffmanProbed = false;
+    this._huffmanDecoder.reset();
+    this._huffmanProbeBytes = new Uint8Array(0);
     this.nodeUOJsonTransport = false;
     this.nodeUOTransportVersion = '';
     this.nodeUONegotiated = false;
+    this.nodeUOCharacterSlots = null;
     this.nodeUOFeatures.clear();
     this.nodeUOManifest = null;
     clearTimeout(this._nodeUOJsonFlushTimer);
@@ -555,6 +569,7 @@ export class NetClient {
   _onNodeUOJsonMessage(message) {
     if (isNodeUOMessageExpired(message)) return false;
     if (message.kind === NodeUOJsonKind.Hello && message.feature === 'protocol.session') {
+      if (!this.nodeUOJsonTransport) return false;
       const implemented = advertisedFeatureList();
       const selectedProfile = this._nodeUOProfileExplicit
         ? this.nodeUOProfile : String(message.payload?.defaultProfile ?? 'full');
@@ -575,6 +590,8 @@ export class NetClient {
         kind: NodeUOJsonKind.Accept, feature: 'protocol.session', id: `accept.${Date.now()}`,
         payload: {
           protocol: 2, profile: selectedProfile, features: selected,
+          ...(typeof message.payload?.phase === 'string' ? { phase: message.payload.phase } : {}),
+          ...(typeof message.payload?.offerId === 'string' ? { offerId: message.payload.offerId } : {}),
           manifest: { fingerprint: manifest.fingerprint,
             schemas: Object.fromEntries(manifest.features.map((entry) => [entry.id, entry.schema])) },
           client: { name: 'NodeUO Web', json: true },
@@ -586,6 +603,11 @@ export class NetClient {
         return false;
       }
       this.nodeUONegotiated = true;
+      if (Object.hasOwn(message.payload?.limits ?? {}, 'characterSlots')) {
+        const slots = message.payload.limits.characterSlots;
+        this.nodeUOCharacterSlots = Number.isInteger(slots) && slots >= 1 && slots <= 7 ? slots : null;
+        bus.emit('nodeuo:character-limits', { characterSlots: this.nodeUOCharacterSlots });
+      }
       bus.emit('nodeuo:capabilities', {
         major: 2, minor: 0,
         features: Object.fromEntries(this.nodeUOFeatures), transport: NODEUO_JSON_SUBPROTOCOL,
@@ -697,6 +719,15 @@ export class NetClient {
       ? bytes
       : bytes.slice();
     this.ws.send(frame);
+    // Game-login is the one standard phase boundary at which classic
+    // shards start compressing. Bridges may keep sending raw bytes, so
+    // probe once again on the first reply instead of guessing per frame.
+    if (opcode === 0x91) {
+      this.serverHuffman = true;
+      this._huffmanProbed = false;
+      this._huffmanDecoder.reset();
+      this._huffmanProbeBytes = new Uint8Array(0);
+    }
     bus.emit('net:packet-meta', { direction: 'tx', bytes: frame });
     this.stats.bytesSent += frame.byteLength;
     this.stats.packetsSent += 1;
@@ -740,29 +771,10 @@ export class NetClient {
     this.stats.bytesReceived += raw.byteLength;
     this.stats.lastRecvAt = performance.now();
 
-    // Decompress if huffman is enabled. ServUO sends one logical packet
-    // per WS frame, but the bridge may forward multiple — our framer
-    // handles both by buffering.
-    //
-    // Per-frame auto-probe. ServUO/CUO convention: the LOGIN phase
-    // (0xA8 ServerList, 0x8C Relay) is uncompressed; AFTER the client
-    // sends 0x91 GameLogin the server's game phase output is Huffman'd.
-    // For our shard the stage transition mid-session means the SAME
-    // socket flips mode. Try the current mode first, and if the
-    // decoded byte 0 isn't a recognised UO server opcode, try the
-    // opposite mode and lock to whichever wins. The probe cost on
-    // a known-mode stream is one extra Map lookup per frame.
-    let plain = this._tryDecode(raw, this.serverHuffman);
-    const ok = plain && plain.length > 0 && _isKnownServerOpcode(plain[0]);
-    if (!ok) {
-      const flipped = this._tryDecode(raw, !this.serverHuffman);
-      if (flipped && flipped.length > 0 && _isKnownServerOpcode(flipped[0])) {
-        this.serverHuffman = !this.serverHuffman;
-        plain = flipped;
-        console.log(`[net] huffman auto-flipped: ${this.serverHuffman ? 'ON' : 'OFF'} (first opcode 0x${plain[0].toString(16)})`);
-      }
-    }
-    this._huffmanProbed = true;
+    // TCP/WebSocket fragments may end inside a Huffman symbol or a UO
+    // packet. Decode incrementally and keep the selected mode until the
+    // next login phase; continuation bytes are not candidate opcodes.
+    const plain = this._decodeServerBytes(raw);
     if (!plain) return;
 
     this.stats.bytesDecoded += plain.length;
@@ -800,6 +812,16 @@ export class NetClient {
     } else {
       this.frameDiagnostics.consecutive = 0;
     }
+    // Packets are views into _rxBuf. Dispatch before copyWithin shifts a
+    // trailing partial packet over those views. A handler may reset the
+    // session, in which case its new buffer must remain untouched.
+    this.stats.packetsReceived += packets.length;
+    for (const pkt of packets) {
+      if (!this.sessionEpoch.valid(epoch)) return;
+      this._dispatch(pkt);
+    }
+    if (!this.sessionEpoch.valid(epoch)) return;
+
     if (consumed > 0) {
       clearTimeout(this._decoderWatchdogTimer);
       this._decoderWatchdogTimer = null;
@@ -823,11 +845,39 @@ export class NetClient {
       }, 2000);
     }
 
-    this.stats.packetsReceived += packets.length;
-    for (const pkt of packets) {
-      if (!this.sessionEpoch.valid(epoch)) break;
-      this._dispatch(pkt);
+  }
+
+  _decodeServerBytes(raw) {
+    if (!raw.length) return raw;
+    if (!this._huffmanProbed) {
+      if (this._huffmanProbeBytes.length) {
+        const combined = new Uint8Array(this._huffmanProbeBytes.length + raw.length);
+        combined.set(this._huffmanProbeBytes);
+        combined.set(raw, this._huffmanProbeBytes.length);
+        raw = combined;
+        this._huffmanProbeBytes = new Uint8Array(0);
+      }
+      const preferred = this._tryDecode(raw, this.serverHuffman);
+      if (!preferred?.length && raw.length < 2) {
+        this._huffmanProbeBytes = raw.slice();
+        return new Uint8Array(0);
+      }
+      if (!preferred?.length || !_isKnownServerOpcode(preferred[0])) {
+        const alternate = this._tryDecode(raw, !this.serverHuffman);
+        if (alternate?.length && _isKnownServerOpcode(alternate[0])) {
+          this.serverHuffman = !this.serverHuffman;
+        } else if (raw.length < 2) {
+          // The longest opcode symbol occupies eleven bits. Keep a lone
+          // prefix byte until the next fragment can complete it.
+          this._huffmanProbeBytes = raw.slice();
+          return new Uint8Array(0);
+        }
+      }
+      this._huffmanProbed = true;
     }
+    if (!this.serverHuffman) return raw;
+    try { return this._huffmanDecoder.push(raw); }
+    catch { this._huffmanDecoder.reset(); return null; }
   }
 
   _recordResyncReport(reason, signature, offset = 0) {
@@ -865,6 +915,8 @@ export class NetClient {
   setServerHuffman(on) {
     this.serverHuffman = !!on;
     this._huffmanProbed = false;
+    this._huffmanDecoder.reset();
+    this._huffmanProbeBytes = new Uint8Array(0);
   }
 }
 

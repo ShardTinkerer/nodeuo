@@ -46,6 +46,7 @@ export class PetTrainingGump extends WindowGump {
         width: 14, height: 14,
         label: '+', action: ButtonAction.Activate,
       });
+      b.enabled = enough;
       b.setPosition(12, y);
       if (enough) b.onClick = () => { this._train(t.key); this.close(); };
       this.add(b);

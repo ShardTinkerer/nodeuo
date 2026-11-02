@@ -502,9 +502,9 @@ world._partyRegistry = partyRegistry;
 // destroyed (admin [del, corpse decay sweep, summon-expire). Without
 // this hook the lists grew monotonically across long-running shards
 // and `guild.chat()` would iterate dead serials. Bug-hunt #4 A6.
-world.onMobileDestroyed?.((serial) => {
-  try { guildRegistry.leave?.(serial); } catch { /* advisory */ }
-  try { partyRegistry.leave?.(serial); } catch { /* advisory */ }
+world.onMobileDestroyed?.((serial, departing) => {
+  try { guildRegistry.leave?.(serial, departing); } catch { /* advisory */ }
+  try { partyRegistry.leave?.(serial, departing); } catch { /* advisory */ }
 });
 // Server parity #7 — wire submitTrophy into the kill path (corpse.js
 // reads `world._huntmasterSubmit` and calls it for every player kill).
@@ -1718,10 +1718,9 @@ if (config.tcpPort) {
 // is explicitly given (the second case binds without a password and
 // refuses every mutation, useful for read-only LAN dashboards).
 let adminServer = null;
+// Commands and HTTP control share the same complete, platform-safe shutdown.
+sharedCtx.requestShutdown = (reason = 'ADMIN') => shutdown(reason);
 if (process.env.UO_ADMIN_PASS || process.env.UO_ADMIN_PORT) {
-  // Sending SIGINT to the current process can terminate abruptly on Windows.
-  // Expose the same shutdown routine directly to the admin API instead.
-  sharedCtx.requestShutdown = (reason = 'ADMIN') => shutdown(reason);
   // Keep the sizeable authoring/catalog module graph out of the normal shard
   // boot path. It is loaded only when the optional admin listener is enabled.
   const [{ startAdminServer }, { pushLogLine }] = await Promise.all([

@@ -30,14 +30,9 @@ export const SERVER_OPCODES = Object.freeze({
   0x24: { size: 9,   name: 'OpenContainer' }, // Pre-7.0.9: 7. Modern: 9 (extra u16).
   0x25: { size: 21,  name: 'ContainerContentUpdate' }, // Pre-6017: 20.
   0x27: { size: 2,   name: 'PickUpRejected' },
-  // ServUO ships the 2-byte form (op + result). Pre-SA clients
-  // accepted 1 byte; modern shards always send 2 — `dropAck()` writer
-  // is `op + u8 status` (packets/pickup.js:10). With size=1 the
-  // framer mis-aligned the next packet by one byte and then choked on
-  // the unknown 0x00/0x01 status byte sitting where the next opcode
-  // should be. Same for 0x01/0x00 errors after CharCreate flow.
   0x28: { size: 5,   name: 'DragCancel' },
-  0x29: { size: 2,   name: 'DropApproved' },
+  // Drop approval has no status byte; a refused lift/drop uses 0x27.
+  0x29: { size: 1,   name: 'DropApproved' },
   0x2C: { size: 2,   name: 'DeathAnimation' },
   0x2D: { size: 17,  name: 'MobileAttributes' },
   0x2E: { size: 15,  name: 'EquipUpdate' },

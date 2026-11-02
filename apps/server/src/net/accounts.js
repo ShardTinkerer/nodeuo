@@ -17,6 +17,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { normalizeAccountCharacters } from './account-characters.js';
 import {
   getSchemaValueSync,
   loadAccountsSync,
@@ -42,13 +43,20 @@ export function verifyPassword(plaintext, stored) {
   if (typeof stored !== 'string') return false;
   const parts = stored.split(':');
   if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
-  const N = parseInt(parts[1], 10);
-  const r = parseInt(parts[2], 10);
-  const p = parseInt(parts[3], 10);
+  const N = Number(parts[1]);
+  const r = Number(parts[2]);
+  const p = Number(parts[3]);
+  // Accept only the hash format this server writes. Corrupt/imported values
+  // must neither choose unbounded scrypt work nor authenticate with an empty
+  // derived key (two zero-length buffers compare equal).
+  if (N !== SCRYPT_N || r !== SCRYPT_R || p !== SCRYPT_P) return false;
   const salt = Buffer.from(parts[4], 'base64');
   const expected = Buffer.from(parts[5], 'base64');
-  const actual = crypto.scryptSync(plaintext, salt, expected.length, { N, r, p });
-  return crypto.timingSafeEqual(expected, actual);
+  if (salt.length !== 16 || expected.length !== KEY_LEN) return false;
+  try {
+    const actual = crypto.scryptSync(plaintext, salt, KEY_LEN, { N, r, p });
+    return crypto.timingSafeEqual(expected, actual);
+  } catch { return false; }
 }
 
 /**
@@ -59,13 +67,11 @@ export function verifyPassword(plaintext, stored) {
  * @property {string} [lastLogin]
  * @property {'Player'|'Counselor'|'Seer'|'GM'|'Admin'} accessLevel
  * @property {boolean} banned
- * @property {number} [mobileSerial]  serial of the persistent player mobile;
- *                                    set on first `bringIntoWorld` and reused
- *                                    on subsequent logins so reconnecting
- *                                    doesn't spawn duplicate characters.
- * @property {{ name:string, mobileSerial:number }[]} [characters]
- *                                    optional character slots used by the
- *                                    character select and admin panel.
+ * @property {number} [mobileSerial]  compatibility alias for the last selected avatar.
+ * @property {number} [lastCharacterSlot] stable last-selected slot index.
+ * @property {Array<null|{name?:string,mobileSerial:number,created?:string}>} [characters]
+ *                                    durable roster; holes and slots hidden by
+ *                                    a reduced shard limit remain preserved.
  */
 
 export class AccountDB {
@@ -86,7 +92,11 @@ export class AccountDB {
       list = JSON.parse(raw);
       if (!Array.isArray(list)) throw new Error('legacy accounts.json must contain an array');
     }
+    let rosterChanged = false;
     for (const a of list) {
+      const rosterBefore = JSON.stringify([a.characterRosterVersion, a.characters]);
+      normalizeAccountCharacters(a);
+      rosterChanged ||= JSON.stringify([a.characterRosterVersion, a.characters]) !== rosterBefore;
       // Rehydrate Sets that we serialized as arrays in saveSync().
       // Existing fields (achievements/titles/recipes/cleanupRedeemed)
       // round-trip through JSON as arrays — turn them back into Sets
@@ -110,6 +120,7 @@ export class AccountDB {
       if (list.length > 0) replaceAccountsSync(this.saveDir, this.accounts.values());
       setSchemaValueSync(this.saveDir, 'legacy_accounts_imported', '1');
     }
+    if (rosterChanged && !(importPending && list.length > 0)) this.saveSync();
   }
 
   saveSync() {
@@ -161,6 +172,9 @@ export class AccountDB {
         created: new Date().toISOString(),
         accessLevel: (isFirst || isPromoted) ? 'Admin' : 'Player',
         banned: false,
+        characters: [],
+        characterRosterVersion: 1,
+        characterRosterReconciled: true,
       };
       this.accounts.set(key, acc);
       this.saveSync();
@@ -175,7 +189,7 @@ export class AccountDB {
       // The negotiated command-catalogue push filters by ACCESS_ORDER. Re-evaluating the
       // env list at every login keeps the listed names in lock-step
       // with their intended privilege.
-      const envAdminsRecheck = String(process.env.UO_ADMINS ?? 'admin')
+      const envAdminsRecheck = String(process.env.UO_ADMINS ?? (opts.autoCreate ? 'admin' : ''))
         .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
       if (envAdminsRecheck.includes(key)
           && acc.accessLevel !== 'Admin'
@@ -201,7 +215,7 @@ export class AccountDB {
     const key = String(username).toLowerCase();
     const acc = this.accounts.get(key);
     if (!acc) return null;
-    const envAdmins = String(process.env.UO_ADMINS ?? 'admin')
+    const envAdmins = String(process.env.UO_ADMINS ?? '')
       .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
     if (envAdmins.includes(key)
         && acc.accessLevel !== 'Admin'
@@ -223,6 +237,9 @@ export class AccountDB {
       created: new Date().toISOString(),
       accessLevel,
       banned: false,
+      characters: [],
+      characterRosterVersion: 1,
+      characterRosterReconciled: true,
     };
     this.accounts.set(key, acc);
     this.saveSync();

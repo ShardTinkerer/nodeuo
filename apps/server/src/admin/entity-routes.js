@@ -6,6 +6,7 @@ import { destroyItem } from '../world/items.js';
 import { AI_GRAPH_NODE_TYPES } from '../world/ai-graphs.js';
 import * as operational from '../systems/operational-diagnostics.js';
 import { parseSerial, snapshotItem, snapshotMobile } from './route-helpers.js';
+import { isCharacterMutationPending } from '../net/character-deletion.js';
 
 function directItemChildren(world, parentSerial) {
   const indexed = world?._childrenByParent?.get?.(parentSerial);
@@ -80,7 +81,8 @@ export function registerEntityRoutes(routes, {
         banned: !!a.banned,
         created: a.created,
         lastLogin: a.lastLogin,
-        characters: (a.characters ?? []).filter(Boolean).length,
+        characters: adminCharacters(a.username).length,
+        characterSlots: sharedCtx?.config?.characterSlots ?? 5,
       }));
       return { count: list.length, accounts: list };
     },
@@ -91,18 +93,19 @@ export function registerEntityRoutes(routes, {
     run: ({ params }) => {
       const acc = accounts?.accounts?.get(params.name.toLowerCase());
       if (!acc) return { error: 'not found' };
+      const owned = new Map(adminCharacters(acc.username).map((entry) => [entry.mobileSerial, entry.mob]));
       const safe = { ...acc };
       delete safe.hash;
       // Resolve character serials → mob snapshots so the UI shows live state.
-      const chars = (acc.characters ?? []).map((c) => {
+      const chars = (acc.characters ?? []).map((c, slot) => {
         if (!c) return null;
-        const mob = world?.mobiles?.get?.(c.mobileSerial >>> 0);
+        const mob = owned.get(c.mobileSerial >>> 0);
         return {
-          ...c,
+          ...c, slot, name: mob?.name ?? c.name,
           live: mob ? snapshotMobile(mob) : null,
         };
       });
-      return { ...safe, characters: chars };
+      return { ...safe, characters: chars, characterSlots: sharedCtx?.config?.characterSlots ?? 5 };
     },
   });
 
@@ -140,8 +143,23 @@ export function registerEntityRoutes(routes, {
       if (String(session?.account ?? '').toLowerCase() === key) {
         return { error: 'cannot delete your own account' };
       }
+      const account = accounts?.accounts?.get(key);
+      if (!account) return { ok: false };
+      if (isCharacterMutationPending(account)) {
+        return { error: 'A character operation is in progress. Wait for it to finish before deleting this account.', conflict: true };
+      }
+      const occupied = adminCharacters(account.username).length
+        || account.characters?.some?.(Boolean)
+        || [...(world?.mobiles?.values?.() ?? [])].some((mobile) => mobile.isPlayer
+          && String(mobile.accountName ?? '').toLowerCase() === key);
+      if (occupied) {
+        return { error: 'This account still has characters. Delete or transfer its characters before deleting the account.', conflict: true };
+      }
       const ok = accounts?.accounts?.delete(key);
-      if (ok) accounts.saveSync();
+      if (ok) {
+        try { accounts.saveSync(); }
+        catch (error) { accounts.accounts.set(key, account); throw error; }
+      }
       return { ok: !!ok };
     },
   });
@@ -454,7 +472,7 @@ export function registerEntityRoutes(routes, {
   routes.push({
     method: 'POST', path: '/api/me/teleport',
     run: ({ session, body }) => {
-      const chars = adminCharacters(session?.account, Number(body?.slot));
+      const chars = adminCharacters(session?.account, body?.slot == null ? undefined : Number(body.slot));
       if (!chars.length) return { error: 'no characters on this admin account' };
       if (chars.length > 1 && body?.slot == null) {
         return { needsPick: true, characters: chars.map((c) => ({

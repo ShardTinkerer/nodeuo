@@ -66,7 +66,7 @@ export class InfoBarBuilderGump extends Gump {
     this.setPosition(x, y);
     this.setSize(W, H);
 
-    this.add(new ResizePic(0x0A28, { width: W, height: H }));
+    this.add(new ResizePic(0x0A28, W, H));
 
     const title = new Label('CUSTOMIZE INFO BAR', { fontSize: 13, hue: 0xfff0c0 });
     title.setPosition(W / 2 - 70, 14);
@@ -137,18 +137,18 @@ export class InfoBarBuilderGump extends Gump {
     for (const r of VAR_ROWS) this._refreshSwatch(r.id);
 
     // Apply / Reset / Close buttons at the bottom.
-    const apply = new Button('Apply', { width: 90 });
-    apply.setPosition(20, H - 30);
+    const apply = new Button({ label: 'Apply', width: 90, height: 24, flat: true });
+    apply.setPosition(20, H - 34);
     apply.onClick = () => this._commit();
     this.add(apply);
 
-    const reset = new Button('Reset', { width: 90 });
-    reset.setPosition(120, H - 30);
+    const reset = new Button({ label: 'Reset', width: 90, height: 24, flat: true });
+    reset.setPosition(120, H - 34);
     reset.onClick = () => this._reset();
     this.add(reset);
 
-    const close = new Button('Close', { width: 90 });
-    close.setPosition(W - 110, H - 30);
+    const close = new Button({ label: 'Close', width: 90, height: 24, flat: true });
+    close.setPosition(W - 110, H - 34);
     close.onClick = () => this.close();
     this.add(close);
 

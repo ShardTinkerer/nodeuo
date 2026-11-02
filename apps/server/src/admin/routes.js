@@ -11,7 +11,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import { spawn } from 'node:child_process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
+import { checkModuleSyntax } from './module-syntax.js';
 import { composePaperdoll, extractGumpTile } from './paperdoll.js';
 import { landProvider } from '../world/land-provider.js';
 import { invalidateLosCache } from '../world/los.js';
@@ -1305,18 +1306,13 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
             && Math.trunc(before.mtimeMs) !== Math.trunc(expectedMtime)) {
           return { error: 'script changed on disk since it was opened', conflict: true };
         }
-        // Import a temporary sibling before replacing the source. This checks
-        // ESM syntax and relative imports while the currently running script
-        // and its on-disk source are still untouched. Utility modules without
-        // a default export are valid too, unlike reloadOne's activation check.
-        const validationAbs = path.join(path.dirname(abs), `.${path.basename(abs)}.validate-${process.pid}-${Date.now()}.mjs`);
-        fs.writeFileSync(validationAbs, body.content, 'utf8');
+        // Check syntax without executing top-level code or retaining another
+        // copy in the live shard's ESM cache. The runtime checks dependencies
+        // and registration when the operator explicitly activates the script.
         try {
-          await import(`${pathToFileURL(validationAbs).href}?validate=${Date.now()}`);
+          await checkModuleSyntax(body.content);
         } catch (error) {
           return { error: `validation failed: ${error.message}`, phase: 'validate' };
-        } finally {
-          try { fs.unlinkSync(validationAbs); } catch { /* ignore */ }
         }
         let backup = null;
         if (before) {
@@ -1335,12 +1331,19 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
         const stat = fs.statSync(abs);
         let reloaded = null;
         if (body?.reload && scriptRuntime?.reloadOne) {
-          const t0 = Date.now();
-          const directlyLoaded = scriptRuntime.loaded?.some?.((entry) => path.resolve(entry.file) === path.resolve(abs));
-          if (directlyLoaded) reloaded = { ...(await scriptRuntime.reloadOne(rel)), ms: Date.now() - t0 };
-          else if (scriptRuntime.load) {
-            await scriptRuntime.load({ reason: `admin-script-dependency:${rel}`, emitEvent: true });
-            reloaded = { ok: true, scope: 'all', loaded: scriptRuntime.loaded?.length ?? 0, ms: Date.now() - t0 };
+          try {
+            const t0 = Date.now();
+            const directlyLoaded = scriptRuntime.loaded?.some?.((entry) => path.resolve(entry.file) === path.resolve(abs));
+            if (directlyLoaded) reloaded = { ...(await scriptRuntime.reloadOne(rel)), ms: Date.now() - t0 };
+            else if (scriptRuntime.load) {
+              await scriptRuntime.load({ reason: `admin-script-dependency:${rel}`, emitEvent: true });
+              reloaded = { ok: true, scope: 'all', loaded: scriptRuntime.loaded?.length ?? 0, ms: Date.now() - t0 };
+            }
+            if (reloaded?.ok === false) throw new Error(reloaded.error || 'runtime rejected the module');
+          } catch (error) {
+            if (before && backup) fs.copyFileSync(path.join(path.dirname(abs), backup), abs);
+            else if (!before) fs.unlinkSync(abs);
+            return { error: `activation failed: ${error.message}`, phase: 'activate', rolledBack: true, reloaded };
           }
         }
         return {
@@ -1848,13 +1851,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
   // already declared` on boot.
   const DATA_ROOT = path.resolve(scriptsDir, 'data');
   function safeJoinData(rel) {
-    if (typeof rel !== 'string' || !rel) return null;
-    const norm = rel.replace(/\\/g, '/').replace(/^\/+/, '');
-    if (norm.includes('..')) return null;
-    if (!/\.json$/i.test(norm)) return null;
-    const abs = path.resolve(DATA_ROOT, norm);
-    if (!abs.startsWith(DATA_ROOT + path.sep) && abs !== DATA_ROOT) return null;
-    return abs;
+    return typeof rel === 'string' && /\.json$/i.test(rel) ? safeJoin(DATA_ROOT, rel) : null;
   }
   function walkDataTree(dir, base = '') {
     let entries;

@@ -249,6 +249,14 @@ export class WorldMutationJournal {
     return next;
   }
 
+  /** Order a small durable domain transaction after older worker writes and
+   * before subsequent flush snapshots. The task must apply its in-memory
+   * result before returning so later batches observe the committed state. */
+  runExclusive(task) {
+    if (this._closed) return Promise.reject(new Error('World persistence is closed'));
+    return this._enqueue(task);
+  }
+
   flushAsync(limit = this.batchSize) {
     if (!this.enabled || !this.world || (this.pending.size === 0 && !this.metaDirty)) {
       return Promise.resolve({ rows: 0, removals: 0, bytes: 0, ms: 0 });

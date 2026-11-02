@@ -40,10 +40,12 @@ import {
   skillUseSnapshot,
 } from '../systems/skill-use.js';
 import { Stage } from './net-state.js';
+import { createAccountCharacter } from './account-characters.js';
+import { applyClientVersion, clientVersionAtLeast, handleClientVersion, handleLoginSeed } from './client-version.js';
+import { allowCharacterCreation, bindSelectedCharacter, characterPresentation, failCharacterCreation, handleDeleteCharacter, resolvePlayerMobile, selectedPlayerMobile } from './handlers/player-character.js';
 import { SKILL_TO_COMMAND } from './skill-actions.js';
 import { createStarterCodex } from './starter-loadout.js';
 import { trace } from '../trace.js';
-import { verifyPassword } from './accounts.js';
 import { displayGumpPacked, PACKED_GUMP_THRESHOLD } from './gump-packed.js';
 import nodeFs from 'node:fs';
 import nodePath from 'node:path';
@@ -118,11 +120,11 @@ import * as diagnostics from '../systems/operational-diagnostics.js';
 import {
   bodyForRace,
   CREATOR_PRESETS,
-  decodeClassicCreateGenderRace,
   isValidCreatorBeard,
   isValidCreatorHair,
   normalizeCreatorSkinHue,
   parseCreateCharacter,
+  parseEnhancedCreateCharacter,
   presetFromProfession,
   raceNameFromCreatorIndex,
   racePacketId,
@@ -351,76 +353,11 @@ function handleCrashReport(state, pkt) {
   } catch { /* shard-events optional */ }
 }
 
-/** 0x8D ECCreateCharacter — Enhanced Client.
- *  Layout (per ServUO Network/PacketHandlers.cs `CreateCharacterEnhanced`):
- *    u8 0x8D, u16 len, u32 charSlot, char name[30], char unk[30],
- *    u8 profession, u8 unk, u32 clientFlag, u32 unk, u32 loginCount,
- *    u8 sex(race-merged), u8 str, u8 dex, u8 int, u16 hue,
- *    u16 hairId, u16 hairHue, u16 facialId, u16 facialHue, u16 shirtHue,
- *    u16 pantsHue, u16 startCity, u32 slot,
- *    u8 skill1, u8 val1, u8 skill2, u8 val2, u8 skill3, u8 val3, u8 skill4, u8 val4.
- *  We extract the same fields the classic 0xF8 path needs and call
- *  bringIntoWorld with the unified spec. */
+/** 0x8D uses the Enhanced Client's independent creation layout. */
 function handleECCreateCharacter(state, pkt) {
-  if (state.stage !== Stage.CharList) {
-    // Some clients send 0x8D before stage flips — accept anyway, the
-    // sub-paths will gate on account context.
-  }
-  if (pkt.length < 80) {
-    console.warn('[net] 0x8D EC create-char too short:', pkt.length);
-    return;
-  }
-  try {
-    const r = new PacketReader(pkt);
-    r.readU8();                    // opcode
-    r.readU16();                   // len (variable for 0x8D)
-    r.readU32();                   // pattern
-    let name = '';
-    for (let i = 0; i < 30; i++) {
-      const c = r.readU8();
-      if (c) name += String.fromCharCode(c);
-    }
-    name = name.trim();
-    r.skip(30);                    // unknown 30-byte block
-    const profession = r.readU8();
-    r.readU8();                    // unk
-    r.readU32();                   // clientFlag
-    r.readU32();                   // unk
-    r.readU32();                   // loginCount
-    const sex = r.readU8();
-    const str = r.readU8();
-    const dex = r.readU8();
-    const intel = r.readU8();
-    const skinHue = r.readU16();
-    const hairId = r.readU16();
-    const hairHue = r.readU16();
-    const facialId = r.readU16();
-    const facialHue = r.readU16();
-    const shirtHue = r.readU16();
-    const pantsHue = r.readU16();
-    const cityIndex = r.readU16();
-    r.readU32();                   // slot
-    const skills = {};
-    for (let i = 0; i < 4; i++) {
-      if (r.remaining < 2) break;
-      const sid = r.readU8(), sval = r.readU8();
-      if (sid >= 0 && sid <= 57 && sval > 0) skills[sid + 1] = sval;
-    }
-    const { race, female } = decodeClassicCreateGenderRace(sex, sex >= 4);
-    bringIntoWorld(state, {
-      name, sex: female ? 1 : 0, race, profession,
-      str: str | 0, dex: dex | 0, int: intel | 0,
-      skills, skinHue,
-      hair: hairId ? { itemId: hairId, hue: hairHue } : null,
-      beard: facialId ? { itemId: facialId, hue: facialHue } : null,
-      shirtHue, pantsHue, cityIndex,
-    });
-  } catch (e) {
-    console.warn('[net] 0x8D EC create-char parse failed:', e.message);
-    // Fallback to classic parser.
-    try { handleCreateCharacter70160(state, pkt); }
-    catch { /* nothing more */ }
-  }
+  if (state.stage !== Stage.CharList || !state.account) return;
+  const choice = parseEnhancedCreateCharacter(pkt);
+  if (allowCharacterCreation(state, choice)) return bringIntoWorld(state, choice);
 }
 
 /** 0xBB AccountID — some launchers send a "verify account" probe before
@@ -874,39 +811,6 @@ function handleRenameReq(state, pkt) {
   if (state.sendSystemMessage) state.sendSystemMessage(`Renamed to ${newName}.`);
 }
 
-// ---- 0x83 DeleteCharacter -----------------------------------------------
-//
-// Character-list screen → delete slot. Packet: op(1) pass(30) slot(4 LE).
-// ServUO validates password, then removes the character from the account.
-// We log and acknowledge; persistent character deletion is a persistence-
-// layer concern that hasn't been wired up in our account storage yet.
-function handleDeleteCharacter(state, pkt) {
-  if (state.stage !== Stage.CharacterList && state.stage !== Stage.AccountLogin) return;
-  const r = new PacketReader(pkt);
-  r.readU8();
-  const pass = r.readAsciiFixed(30).replace(/\0+$/, '');
-  const slot = r.readU32();
-  // Bug-hunt #8 #9: was ignoring the password AND not bounds-checking the
-  // slot — any authenticated session could wipe arbitrary character
-  // entries on the same account (incl. integer slots above the array
-  // length, bloating sparse storage). Validate the password against the
-  // session's account hash before mutating anything.
-  const acc = state.account;
-  if (!acc) return;
-  if (pass && acc.hash && !verifyPassword(pass, acc.hash)) {
-    state.sendSystemMessage?.('Incorrect password — character not deleted.');
-    return;
-  }
-  if (!Array.isArray(acc.characters)) return;
-  if (slot < 0 || slot >= acc.characters.length) {
-    state.sendSystemMessage?.('Invalid character slot.');
-    return;
-  }
-  acc.characters[slot] = null;
-  // Send 0x86 CharacterListUpdate next if we track that packet; for now
-  // rely on the client to re-request the list.
-}
-
 // ---- 0x01 Disconnect Notify ----------------------------------------------
 //
 // Classic client sends this before closing the socket. No response needed;
@@ -915,15 +819,6 @@ function handleDeleteCharacter(state, pkt) {
 function handleDisconnectNotify(state /*, pkt */) {
   // Intentional no-op — net-state.js onClose() will run the cleanup.
   void state;
-}
-
-function handleLoginSeed(state, pkt) {
-  if (state.stage !== Stage.LoginSeed) return;
-  const r = new PacketReader(pkt);
-  r.readU8(); // opcode
-  state.seed = r.readU32();
-  // Remaining bytes are clientMajor/Minor/Revision/Prototype (u32 × 4).
-  state.stage = Stage.AccountLogin;
 }
 
 function handleAccountLogin(state, pkt) {
@@ -997,10 +892,12 @@ function handleAccountLogin(state, pkt) {
 function handlePlayServer(state, _pkt) {
   if (state.stage !== Stage.AwaitServerPick) return;
   // We only advertise one server, so the client's choice is ignored.
-  const authKey = state.ctx.authKeys.issue(state.accountName);
+  const authKey = state.ctx.authKeys.issue(state.accountName, {
+    clientVersion: state.clientVersion, clientVersionString: state.clientVersionString,
+  });
   state.send(playServerAck(
     state.ctx.config.advertisedAddress,
-    state.ctx.config.port,
+    state.transportKind === 'tcp' ? (state.ctx.config.tcpPort ?? state.ctx.config.port) : state.ctx.config.port,
     authKey,
   ));
   // The classic client closes and reconnects. Our WS client keeps the same
@@ -1018,7 +915,8 @@ function handleGameLogin(state, pkt) {
   const user = r.readAsciiFixed(30);
   r.readAsciiFixed(30); // The 0x80 step already verified the password.
 
-  const resolved = state.ctx.authKeys.consume(authKey);
+  const relaySession = state.ctx.authKeys.consumeSession(authKey);
+  const resolved = relaySession?.account;
   // A relay key is mandatory even for local development. A fresh TCP socket
   // can carry 0x91, so accepting a missing key here grants access to any
   // account name without the password checked by 0x80.
@@ -1029,16 +927,19 @@ function handleGameLogin(state, pkt) {
     return;
   }
   state.accountName = resolved;
+  if (relaySession?.clientVersion) {
+    applyClientVersion(state, relaySession.clientVersion, relaySession.clientVersionString);
+  }
   // On a fresh-socket reconnect we never saw 0x80, so `state.account` is still
   // null — rebind it from the account DB so downstream code (access-level
   // checks on commands, persistence bindings) can see it.
   if (!state.account) {
     state.account = state.ctx.accounts?.accounts?.get(state.accountName.toLowerCase()) ?? null;
-    if (!state.account || state.account.banned) {
-      state.send(loginReject(LoginRejectReason.Blocked));
-      state.close();
-      return;
-    }
+  }
+  if (!state.account || state.account.banned) {
+    state.send(loginReject(LoginRejectReason.Blocked));
+    state.close();
+    return;
   }
 
   // CRITICAL: flip the stage to CharList BEFORE the two sends below.
@@ -1050,17 +951,25 @@ function handleGameLogin(state, pkt) {
   // ordering they shipped raw, CUO tried to Huffman-decode them, got
   // garbage and hung on "Logging into Shard…" (Marcin's symptom).
   state.stage = Stage.CharList;
-  state.send(supportedFeatures());
-  // Existing dev world: no persistent chars, just offer starting locations and
-  // an empty character list. The client can create a character with 0xF8.
+  // Version is unavailable for pre-0xEF native clients until their 0xBD
+  // response. Use the classic login layouts for those peers.
+  const legacyUnknown = !state.clientVersion && state.transportKind === 'tcp';
+  const extendedFeatures = !legacyUnknown && (!state.clientVersion
+    || clientVersionAtLeast(state.clientVersion, 6, 0, 14, 2));
+  const modernCities = !legacyUnknown && (!state.clientVersion
+    || clientVersionAtLeast(state.clientVersion, 7, 0, 13, 0));
+  const roster = characterPresentation(state);
+  state.send(supportedFeatures(roster.features, { extended: extendedFeatures }));
+  // Standard wire padding/flags never truncate existing occupied slots when
+  // the operator reduces the number of characters that can be created.
   state.send(characterList(
-    [{ name: state.accountName }], // one pre-named slot for convenience
-    [
-      { city: 'Trinsic',     area: 'City Gate',           x: 1825, y: 2728, z: 0 },
-      { city: 'Moonglow',    area: 'Town Square',         x: 4459, y: 1086, z: 0 },
-      { city: 'Britain',     area: 'Mage Shop',           x: 1500, y: 1598, z: 0 },
-    ],
+    roster.characters,
+    STARTER_CITIES.map((city) => ({ city: city.name, area: 'Town Center',
+      x: city.x, y: city.y, z: city.z, mapIndex: city.map })),
+    roster.flags, roster.lastSlot,
+    { modern: modernCities, slots: roster.slots },
   ));
+  offerNodeUOSession(state, Date.now(), { phase: 'character-selection' });
 }
 
 function handleSystemInfo() { /* no-op */ }
@@ -1083,42 +992,6 @@ function handlePing(state, pkt) {
   const seq = pkt && pkt.length > 1 ? pkt[1] : 0;
   state.send(Buffer.from([0x73, seq]));
 }
-function handleClientVersion(state, pkt) {
-  const r = new PacketReader(pkt);
-  r.readU8();
-  const len = r.readU16();
-  const versionString = r.readAsciiNull(Math.max(0, len - 3)).trim();
-  if (!versionString) return;
-
-  const version = parseClientVersion(versionString);
-  state.clientVersionString = versionString;
-  state.clientVersion = version;
-  if (version) {
-    state.dropReqSize = clientVersionAtLeast(version, 6, 0, 1, 7) ? 15 : 14;
-  }
-}
-
-function parseClientVersion(versionString) {
-  const parts = String(versionString).match(/\d+/g)?.map((n) => Number(n)) ?? [];
-  if (parts.length < 3 || parts.some((n) => !Number.isFinite(n))) return null;
-  return {
-    major: parts[0] | 0,
-    minor: parts[1] | 0,
-    revision: parts[2] | 0,
-    patch: parts[3] | 0,
-  };
-}
-
-function clientVersionAtLeast(version, major, minor, revision, patch) {
-  const got = [version.major, version.minor, version.revision, version.patch];
-  const want = [major, minor, revision, patch];
-  for (let i = 0; i < want.length; i++) {
-    if (got[i] > want[i]) return true;
-    if (got[i] < want[i]) return false;
-  }
-  return true;
-}
-
 function handleClientType() { /* no-op */ }
 function handleAssistVersion() { /* no-op */ }
 // 0xB8 — character profile read or write. ServUO `Mobile.OnProfileRequest`.
@@ -1486,21 +1359,20 @@ export function scheduleRefreshSurroundings(state, { priority = 1 } = {}) {
 
 function handlePlayCharacter(state, pkt) {
   if (state.stage !== Stage.CharList) return;
-  const r = new PacketReader(pkt);
-  r.readU8();
-  r.skip(4); // pattern1
-  const name = r.readAsciiFixed(30);
-  bringIntoWorld(state, name);
+  const mobile = selectedPlayerMobile(state, pkt);
+  if (mobile) return bringIntoWorld(state, mobile.name);
 }
 
 function handleCreateCharacter(state, pkt) {
   if (state.stage !== Stage.CharList) return;
-  bringIntoWorld(state, parseCreateCharacter(pkt, /* extended */ false));
+  const choice = parseCreateCharacter(pkt, /* extended */ false);
+  if (allowCharacterCreation(state, choice)) return bringIntoWorld(state, choice);
 }
 
 function handleCreateCharacter70160(state, pkt) {
   if (state.stage !== Stage.CharList) return;
-  bringIntoWorld(state, parseCreateCharacter(pkt, /* extended */ true));
+  const choice = parseCreateCharacter(pkt, /* extended */ true);
+  if (allowCharacterCreation(state, choice)) return bringIntoWorld(state, choice);
 }
 
 /**
@@ -1559,148 +1431,13 @@ function applyOutfitForCreator(world, mob, presetName) {
   }
 }
 
-/**
- * Find the player-character mobile that this account owns.
- *
- * Mobiles created via the CreateCharacter path are stamped with
- * `isPlayer = true` and `accountName = state.accountName` so we can
- * unambiguously distinguish a player avatar from any of the hundreds
- * of NPCs / spawned monsters that share the same monotonic serial
- * counter (`SerialAllocator.allocMobile`).
- *
- * Without this validation, `account.mobileSerial` was just an integer
- * pointing into `world.mobiles` — and if a spawn had ever overwritten
- * the slot (which used to happen when the new char serial collided with
- * a freshly-allocated NPC after a save round-trip) the player would
- * `0x5D` log in and be bound to the wrong mobile. The classic symptom
- * was an admin reconnecting and seeing themselves as "a mature pixie"
- * with body 0x80 — the slot WAS theirs, but now it was an NPC.
- *
- * Resolution order:
- *   1. `account.mobileSerial` AND mob has `isPlayer === true` AND its
- *      `accountName` matches → use it.
- *   2. Walk all mobiles, find any with `isPlayer===true` and matching
- *      `accountName` → use the first (rebinds account.mobileSerial).
- *   3. Legacy save (no isPlayer flag): find a humanoid (body 0x190 / 0x191)
- *      whose `name` matches the account name → adopt it as the player
- *      mob and stamp the new fields on it. This auto-heals saves from
- *      before the marker existed.
- *   4. Nothing matched → return null (caller falls into create-char path).
- */
-function resolvePlayerMobile(world, state) {
-  const accountName = state.accountName ?? state.account?.username;
-  const boundSerial = state.account?.mobileSerial;
-  // 1) Validate the explicit binding.
-  if (boundSerial != null) {
-    const existing = world.mobiles.get(boundSerial >>> 0);
-    if (existing
-        && existing.isPlayer
-        && (!accountName || existing.accountName === accountName)) {
-      return existing;
-    }
-  }
-  if (!accountName) return null;
-  // 2) Search by accountName for a properly-marked player mobile.
-  for (const m of world.mobiles.values()) {
-    if (m.isPlayer && m.accountName === accountName) {
-      _rebindAccount(state, m);
-      return m;
-    }
-  }
-  // 3) Legacy heuristic — name match on a humanoid body. Adopt + stamp.
-  const wantedName = accountName.toLowerCase();
-  for (const m of world.mobiles.values()) {
-    const isHumanoid = m.body === 0x0190 || m.body === 0x0191
-                    || m.body === 0x000C || m.body === 0x000D;
-    if (!isHumanoid) continue;
-    if ((m.name ?? '').toLowerCase() !== wantedName) continue;
-    m.isPlayer = true;
-    m.accountName = accountName;
-    _rebindAccount(state, m);
-    console.log(`[net] adopted legacy player mob 0x${m.serial.toString(16)} (${m.name}) for account ${accountName}`);
-    return m;
-  }
-  return null;
-}
-
-function _rebindAccount(state, mob) {
-  if (!state.account) return;
-  if (state.account.mobileSerial === (mob.serial >>> 0)) return;
-  state.account.mobileSerial = mob.serial >>> 0;
-  try { state.ctx.accounts?.saveSync(); } catch { /* ignore */ }
-}
-
-function bringIntoWorld(state, nameOrChoice) {
-  // Backwards compat: tests / older callers may still pass a bare name.
-  const isCreateRequest = typeof nameOrChoice === 'object' && nameOrChoice !== null;
-  const choice = isCreateRequest ? nameOrChoice
-    : { name: nameOrChoice, sex: 0, profession: 0, str: 60, dex: 30, int: 10,
-        skills: {}, skinHue: 0, hair: null, beard: null, shirtHue: 0, pantsHue: 0 };
-  const name = choice.name;
+/** Executed synchronously inside the account creation transaction. No
+ * world tick or other session can observe a half-created avatar/gear set. */
+function createPlayerMobile(state, choice) {
   const world = state.ctx.world;
-
-  // Returning player: rebind to the existing mobile if the account
-  // already owns one. Skip this path entirely when the client sent
-  // 0xF8 CreateCharacter — the user EXPLICITLY asked for a new
-  // character; reusing the old mobile would silently throw away
-  // every selection from the creator screen (sex, hue, skills, …)
-  // and the user would log into the previous avatar instead.
-  // The account binding is updated below to point at the new mob,
-  // so subsequent 0x5D PlayCharacter flows return the fresh char.
-  let mob = null;
-  if (!isCreateRequest) {
-    mob = resolvePlayerMobile(world, state);
-  }
-
-  if (mob) {
-    // Safety net for genuinely invalid legacy saves only. Do not move a
-    // valid existing character on login / createworld / wipeworld flows:
-    // operators expect their avatar to stay exactly where it was.
-    const STARTER_X = 1825, STARTER_Y = 2728, STARTER_Z = 0;
-    // Jail enforcement — server parity #8 #10. [jail set `acc.jailed=true`
-    // but bringIntoWorld never read the flag, so a jailed player just
-    // logged back in and walked out. Re-bind to the jail cell on every
-    // login until `[unjail` lifts the flag.
-    if (state.account?.jailed) {
-      const jx = parseInt(process.env.UO_JAIL_X ?? '5276', 10);
-      const jy = parseInt(process.env.UO_JAIL_Y ?? '1164', 10);
-      const jz = parseInt(process.env.UO_JAIL_Z ?? '0',    10);
-      const jm = parseInt(process.env.UO_JAIL_MAP ?? '0',  10);
-      mob.x = jx; mob.y = jy; mob.z = jz; mob.map = jm;
-      console.log(`[net#${state.id}] jailed account ${state.account.username} rebound to (${jx},${jy})`);
-    } else {
-      if (mob.x === 0 || mob.y === 0) {
-        console.log(`[net#${state.id}] respawning ${mob.name} from invalid coords (${mob.x},${mob.y}) -> starter`);
-        mob.x = STARTER_X; mob.y = STARTER_Y; mob.z = STARTER_Z; mob.map = 1;
-      }
-    }
-    // Returning player: make sure they still have a backpack. Earlier-version
-    // bugs (or any future cleanup) could have stripped it; without one the
-    // user has nowhere to stash items they pick up.
-    ensureBackpack(world, mob);
-    // BUGFIX #138 (PHASE JG): if the existing mobile is naked (any of
-    // a few canonical clothing layers missing), re-equip the default
-    // newbie outfit. Without this, players whose initial creator outfit
-    // never landed (cold-boot before scripts registered, save round-
-    // trip dropping the layer fields, etc.) reconnected naked forever.
-    // Walk only the mob's worn slots via the reverse parent index —
-    // O(|worn|) instead of full 110k items walk on every login. Bug-
-    // hunt #2 drobiazgi.
-    let hasAnyWearable = false;
-    const wornIdx = world._childrenByParent?.get?.(mob.serial);
-    if (wornIdx) {
-      for (const s of wornIdx) {
-        const it = world.items.get(s);
-        if (it && (it.layer ?? 0) > 0 && it.layer !== 21) { hasAnyWearable = true; break; }
-      }
-    } else {
-      for (const it of world.items.values()) {
-        if (it.parent !== mob.serial) continue;
-        if ((it.layer ?? 0) > 0 && it.layer !== 21) { hasAnyWearable = true; break; }
-      }
-    }
-    if (!hasAnyWearable) outfitFreshMobile(world, mob);
-  } else {
+  const name = choice.name;
+  let mob;
+  try {
     // PHASE BR — apply the user's selections from the CreateCharacter packet.
     // Profession seeds default skills only when the user picked a preset
     // (profession > 0); the "Advanced" path (profession 0) lets the player
@@ -1858,11 +1595,100 @@ function bringIntoWorld(state, nameOrChoice) {
       console.warn('[create] bank box init failed:', e?.message || e);
     }
 
-    if (state.account) {
-      state.account.mobileSerial = mob.serial >>> 0;
-      state.ctx.accounts?.saveSync();
-    }
+    return mob;
+  } catch (error) {
+    if (mob && world.mobiles.has(mob.serial)) world.destroyMobile(mob.serial);
+    throw error;
   }
+}
+
+function bringIntoWorld(state, nameOrChoice) {
+  // Backwards compat: tests / older callers may still pass a bare name.
+  const isCreateRequest = typeof nameOrChoice === 'object' && nameOrChoice !== null;
+  const choice = isCreateRequest ? nameOrChoice
+    : { name: nameOrChoice, sex: 0, profession: 0, str: 60, dex: 30, int: 10,
+        skills: {}, skinHue: 0, hair: null, beard: null, shirtHue: 0, pantsHue: 0 };
+  const world = state.ctx.world;
+
+  // Returning players bind through the explicit selected slot. Creation has
+  // already verified both the requested vacancy and the configured limit.
+  let mob = null;
+  if (!isCreateRequest) {
+    mob = resolvePlayerMobile(world, state);
+  }
+
+  if (mob) {
+    // Safety net for genuinely invalid legacy saves only. Do not move a
+    // valid existing character on login / createworld / wipeworld flows:
+    // operators expect their avatar to stay exactly where it was.
+    const STARTER_X = 1825, STARTER_Y = 2728, STARTER_Z = 0;
+    // Jail enforcement — server parity #8 #10. [jail set `acc.jailed=true`
+    // but bringIntoWorld never read the flag, so a jailed player just
+    // logged back in and walked out. Re-bind to the jail cell on every
+    // login until `[unjail` lifts the flag.
+    if (state.account?.jailed) {
+      const jx = parseInt(process.env.UO_JAIL_X ?? '5276', 10);
+      const jy = parseInt(process.env.UO_JAIL_Y ?? '1164', 10);
+      const jz = parseInt(process.env.UO_JAIL_Z ?? '0',    10);
+      const jm = parseInt(process.env.UO_JAIL_MAP ?? '0',  10);
+      mob.x = jx; mob.y = jy; mob.z = jz; mob.map = jm;
+      console.log(`[net#${state.id}] jailed account ${state.account.username} rebound to (${jx},${jy})`);
+    } else {
+      if (mob.x === 0 || mob.y === 0) {
+        console.log(`[net#${state.id}] respawning ${mob.name} from invalid coords (${mob.x},${mob.y}) -> starter`);
+        mob.x = STARTER_X; mob.y = STARTER_Y; mob.z = STARTER_Z; mob.map = 1;
+      }
+    }
+    // Returning player: make sure they still have a backpack. Earlier-version
+    // bugs (or any future cleanup) could have stripped it; without one the
+    // user has nowhere to stash items they pick up.
+    ensureBackpack(world, mob);
+    // BUGFIX #138 (PHASE JG): if the existing mobile is naked (any of
+    // a few canonical clothing layers missing), re-equip the default
+    // newbie outfit. Without this, players whose initial creator outfit
+    // never landed (cold-boot before scripts registered, save round-
+    // trip dropping the layer fields, etc.) reconnected naked forever.
+    // Walk only the mob's worn slots via the reverse parent index —
+    // O(|worn|) instead of full 110k items walk on every login. Bug-
+    // hunt #2 drobiazgi.
+    let hasAnyWearable = false;
+    const wornIdx = world._childrenByParent?.get?.(mob.serial);
+    if (wornIdx) {
+      for (const s of wornIdx) {
+        const it = world.items.get(s);
+        if (it && (it.layer ?? 0) > 0 && it.layer !== 21) { hasAnyWearable = true; break; }
+      }
+    } else {
+      for (const it of world.items.values()) {
+        if (it.parent !== mob.serial) continue;
+        if ((it.layer ?? 0) > 0 && it.layer !== 21) { hasAnyWearable = true; break; }
+      }
+    }
+    if (!hasAnyWearable) outfitFreshMobile(world, mob);
+  } else {
+    try {
+      const committed = createAccountCharacter(state, state.characterSlot ?? choice.characterSlot ?? 0,
+        () => createPlayerMobile(state, choice));
+      if (committed && typeof committed.then === 'function') {
+        return Promise.resolve(committed).then((created) => {
+          if (!state._closed) finishEnterWorld(state, created);
+        }, (error) => failCharacterCreation(state, null, error));
+      }
+      return finishEnterWorld(state, committed);
+    } catch (error) { return failCharacterCreation(state, null, error); }
+  }
+  try { bindSelectedCharacter(state, mob); }
+  catch (error) {
+    console.error('[character-select] failed:', error?.message ?? error);
+    state.send(loginReject(LoginRejectReason.BadCommunication));
+    state.close('character binding could not be saved');
+    return false;
+  }
+  return finishEnterWorld(state, mob);
+}
+
+function finishEnterWorld(state, mob) {
+  const world = state.ctx.world;
 
   mob.client = state;
   state.mobile = mob;

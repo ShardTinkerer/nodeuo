@@ -22,6 +22,7 @@ yarn-error.log*
 pnpm-debug.log*
 tmp/
 temp/
+.tmp/
 *.tmp
 *.bak
 
@@ -51,6 +52,10 @@ profiles/
 /apps/client/public/assets/
 /apps/client/.generated/
 /apps/client/.screenshots/runtime-audit/
+/apps/client/.screenshots/menus/
+/apps/client/.screenshots/movement-animation/
+/apps/client/.screenshots/shop/
+/apps/client/.screenshots/buttons/
 
 # Local shard state, saves, accounts, and backups
 /saves/

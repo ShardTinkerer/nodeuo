@@ -153,9 +153,15 @@ export class CraftGump extends WindowGump {
     this._detailName = this.addContent(new CroppedText('', {
       width: 168, height: 22, fontSize: 13, hue: 0xffe4a3,
     }), x + 12, 158);
-    this._detailMeta = this.addContent(new Label('', {
-      fontSize: 11, hue: 0xcbbd9e, maxWidth: 168, wordWrap: true, lineHeight: 16,
-    }), x + 12, 184);
+    this._detailScroll = new ScrollArea({
+      width: 172, height: 110, autoHideScrollbar: true, scrollbarBackground: false,
+    });
+    this.addContent(this._detailScroll, x + 12, 184);
+    this._detailMeta = new Label('', {
+      fontSize: 11, hue: 0xcbbd9e,
+      maxWidth: this._detailScroll.contentWidth - 4, wordWrap: true, lineHeight: 16,
+    });
+    this._detailScroll.add(this._detailMeta);
     this._quantityLabel = this.addContent(new Label('Quantity', { fontSize: 11, hue: 0xb8ab91 }), x + 12, 338);
     this._quantityInput = new TextInput({ width: 48, height: 24, value: '1', fontSize: 12 });
     this._quantityInput.setPosition(x + 70, 332);
@@ -212,6 +218,7 @@ export class CraftGump extends WindowGump {
 
   _select(recipe) {
     this._selectedRecipe = recipe;
+    this._detailScroll.scrollTo(0);
     this._renderDetails();
   }
 
@@ -220,6 +227,7 @@ export class CraftGump extends WindowGump {
     if (!recipe) {
       this._detailName?.setText?.('Select a recipe');
       this._detailMeta?.setText?.('');
+      this._detailScroll?.setContentHeight(0);
       return;
     }
     this._preview?.setItemId?.(recipe.outputItemId || 0);
@@ -241,6 +249,7 @@ export class CraftGump extends WindowGump {
       `Success ${success} · Exceptional ${exceptional}\nOutput: 0x${(recipe.outputItemId >>> 0).toString(16)} ×${recipe.outputCount}\n` +
       `Tool: ${recipe.toolKind || 'recipe default'}\nResources:\n${inputs}`,
     );
+    this._detailScroll.setContentHeight(this._detailMeta.height);
     this._favoriteButton?.setLabel?.(this._favorites.has(recipe.id) ? '★ Favorite' : '☆ Favorite');
     const enabled = this._skillVal >= recipe.min && !this._busy;
     this._craftButton.enabled = enabled;

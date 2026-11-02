@@ -305,6 +305,35 @@ describe('NetState._onClose', () => {
 });
 
 describe('NetState._feed framing', () => {
+  it('contains JSON handler exceptions and keeps the standard binary stream available', () => {
+    const ws = new FakeWs();
+    const ping = vi.fn();
+    const handler = vi.fn(() => { throw new Error('script failure'); });
+    const state = new NetState(ws, { ...makeCtx(), handlers: { 0x73: ping },
+      nodeUOTransportVersion: NODEUO_JSON_SUBPROTOCOL, handleNodeUOText: handler });
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      expect(() => ws.emit('message', Buffer.from('{}'), false)).not.toThrow();
+      ws.emit('message', Buffer.from([0x73, 1]), true);
+      expect(handler).toHaveBeenCalledOnce();
+      expect(ping).toHaveBeenCalledOnce();
+      expect(state._closed).toBe(false);
+      state.close('test');
+      ws.emit('message', Buffer.from('{}'), false);
+      expect(handler).toHaveBeenCalledOnce();
+    } finally { error.mockRestore(); }
+  });
+
+  it('stops dispatching coalesced packets when a preceding handler closes the session', () => {
+    const trailing = vi.fn();
+    const state = new NetState(new FakeWs(), { ...makeCtx(), handlers: {
+      0x73: (peer) => peer.close('rejected'), 0x02: trailing,
+    } });
+    state._feed(Uint8Array.of(0x73, 1, 0x02, 0, 0, 0, 0, 0, 0));
+    expect(state._closed).toBe(true);
+    expect(trailing).not.toHaveBeenCalled();
+  });
+
   it('accepts in-world keepalives and movements without poisoning the stream', () => {
     const ping = vi.fn();
     const move = vi.fn();

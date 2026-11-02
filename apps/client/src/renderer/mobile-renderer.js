@@ -786,8 +786,10 @@ class MobileSprite {
           this._fxWarned = true;
         }
       }
-      // Equipment was pre-staged at the top of `tick()`. Apply the complete
-      // set atomically, but keep the body moving while an atlas page is pending.
+      // A pending atlas page must not freeze every other worn layer. A robe
+      // can cover the whole body, making a moving avatar look idle even while
+      // its body frames advance. Apply ready layers and retain only the
+      // unavailable layers' previous textures until their pages arrive.
       // OPT: skip the per-layer loop when nothing changed since last
       // frame (animation hasn't ticked). Saves dozens of texture-pointer
       // writes when ~50 mobiles render in town.
@@ -799,16 +801,7 @@ class MobileSprite {
         this._lastEqMirror === resolved.mirror &&
         this._lastEqBody   === mob.body
       );
-      if (!_eqAllReady) {
-        // Hold the previous complete equipment composite. Updating only the
-        // layers whose pages happened to arrive first made shirts/cloaks blink
-        // independently even though the body correctly kept animating.
-        this._lastEqFrame = -1;
-        this._lastEqAction = null;
-      } else if (!eqStateUnchanged) {
-        this._lastEqDir = animDir; this._lastEqFrame = animFrame;
-        this._lastEqAction = animAction; this._lastEqMirror = resolved.mirror;
-        this._lastEqBody = mob.body;
+      if (!_eqAllReady || !eqStateUnchanged) {
         for (let i = 0; i < _stagingCount; i++) {
           const sp = _stagingSprites[i];
           const eqTex = _stagingTextures[i];
@@ -820,6 +813,14 @@ class MobileSprite {
             }
           }
           sp.scale.x = resolved.mirror ? -1 : 1;
+        }
+        if (_eqAllReady) {
+          this._lastEqDir = animDir; this._lastEqFrame = animFrame;
+          this._lastEqAction = animAction; this._lastEqMirror = resolved.mirror;
+          this._lastEqBody = mob.body;
+        } else {
+          this._lastEqFrame = -1;
+          this._lastEqAction = null;
         }
       }
       // Normalise z-order at the end of every tick so the body sprite

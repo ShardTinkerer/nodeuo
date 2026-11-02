@@ -14,15 +14,28 @@
 
 import { onlineMobiles } from '../../_spatial.js';
 
-let pendingTimer = null;
-let pendingAt = 0;
-
 function broadcastSystem(api, text) {
   for (const m of onlineMobiles(api)) m.client?.sendSystemMessage?.(text);
 }
 
 export default function (api) {
-  const { commands, world, persistence } = api;
+  const { commands } = api;
+  let pendingAt = 0;
+  let shutdownStarted = false;
+  const timers = new Set();
+  const cancelCountdown = () => {
+    for (const timer of timers) clearTimeout(timer);
+    timers.clear();
+    pendingAt = 0;
+  };
+  const schedule = (callback, delay) => {
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      callback();
+    }, delay);
+    timer.unref?.();
+    timers.add(timer);
+  };
 
   commands.register({
     name: 'shutdown',
@@ -31,28 +44,40 @@ export default function (api) {
     run: (ctx) => {
       const arg = ctx.args?.[0];
       if (arg && /^abort$/i.test(arg)) {
-        if (pendingTimer) {
-          clearTimeout(pendingTimer);
-          pendingTimer = null;
-          pendingAt = 0;
+        if (pendingAt) {
+          cancelCountdown();
           broadcastSystem(api, 'Server shutdown aborted by an administrator.');
           return;
         }
         ctx.state.sendSystemMessage('No shutdown is pending.');
         return;
       }
-      if (pendingTimer) {
+      if (shutdownStarted) {
+        ctx.state.sendSystemMessage('Server shutdown is already in progress.');
+        return;
+      }
+      if (pendingAt) {
         const remaining = Math.max(0, Math.round((pendingAt - Date.now()) / 1000));
         ctx.state.sendSystemMessage(`Shutdown already pending in ${remaining}s. Use "[shutdown abort" to cancel.`);
         return;
       }
-      const seconds = Math.max(0, Math.min(3600, parseInt(arg ?? '60', 10) || 60));
+      if (typeof api.ctx?.requestShutdown !== 'function') {
+        ctx.state.sendSystemMessage('Graceful shutdown is unavailable.');
+        return;
+      }
+      const requested = Number.parseInt(arg ?? '60', 10);
+      const seconds = Math.max(0, Math.min(3600, Number.isFinite(requested) ? requested : 60));
       pendingAt = Date.now() + seconds * 1000;
       const fire = () => {
+        cancelCountdown();
+        shutdownStarted = true;
         broadcastSystem(api, 'The server is shutting down NOW.');
-        try { persistence?.saveWorldSync?.(world, persistence.saveDir); } catch (e) { console.error('[shutdown] save', e); }
-        // Give the WS frames a tick to flush.
-        setTimeout(() => process.exit(0), 250);
+        // Stop ticks, drain sessions and save all durable subsystems through
+        // the runtime coordinator, just like the launcher and admin panel.
+        Promise.resolve().then(() => api.ctx.requestShutdown('COMMAND')).catch((error) => {
+          shutdownStarted = false;
+          console.error('[shutdown] graceful shutdown failed:', error);
+        });
       };
       if (seconds === 0) { fire(); return; }
       broadcastSystem(api, `The server will shut down in ${seconds} seconds.`);
@@ -60,18 +85,21 @@ export default function (api) {
       // the actual fire moment.
       const halfway = Math.floor(seconds / 2);
       if (halfway > 5 && halfway !== seconds && halfway !== 60) {
-        setTimeout(() => broadcastSystem(api, `Server shutdown in ${halfway} seconds.`), (seconds - halfway) * 1000).unref();
+        schedule(() => broadcastSystem(api, `Server shutdown in ${halfway} seconds.`), (seconds - halfway) * 1000);
       }
       if (seconds > 60) {
-        setTimeout(() => broadcastSystem(api, 'Server shutdown in 60 seconds.'), (seconds - 60) * 1000).unref();
+        schedule(() => broadcastSystem(api, 'Server shutdown in 60 seconds.'), (seconds - 60) * 1000);
       }
       if (seconds > 10) {
-        setTimeout(() => broadcastSystem(api, 'Server shutdown in 10 seconds.'), (seconds - 10) * 1000).unref();
+        schedule(() => broadcastSystem(api, 'Server shutdown in 10 seconds.'), (seconds - 10) * 1000);
       }
-      pendingTimer = setTimeout(fire, seconds * 1000);
+      schedule(fire, seconds * 1000);
       ctx.state.sendSystemMessage(`Shutdown scheduled in ${seconds}s.`);
     },
   });
 
-  return () => commands.unregister('shutdown');
+  return () => {
+    cancelCountdown();
+    commands.unregister('shutdown');
+  };
 }

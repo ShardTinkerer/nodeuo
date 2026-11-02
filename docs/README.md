@@ -12,6 +12,7 @@ This directory keeps documentation that is larger than the root quickstart.
 | [../LICENSE](../LICENSE) | project license summary and SPDX identifier |
 | [../tools/README.md](../tools/README.md) | Windows/Linux launchers, ports, environment variables |
 | [reference-sources.md](reference-sources.md) | local ServUO/ClassicUO trees and reproducible parity audits |
+| [character-accounts.md](character-accounts.md) | configurable account slots, legacy migration, durable creation and deletion |
 
 ## Engine And Scripting
 

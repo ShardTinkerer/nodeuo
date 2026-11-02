@@ -31,3 +31,13 @@ jobs:
       - run: pnpm --filter @uo/client run smoke:incoming-coverage
       - run: pnpm --filter @uo/client run smoke:net-handlers
       - run: pnpm --filter @uo/client run smoke:perf-budgets
+      - run: pnpm --filter @uo/client run smoke:ui-parity
+      - run: pnpm --filter @uo/client exec playwright install --with-deps chromium
+      - run: pnpm --filter @uo/client run smoke:menus
+      - run: pnpm --filter @uo/client run smoke:character-roster
+      - run: pnpm --filter @uo/client run smoke:movement-animation
+      - run: pnpm --filter @uo/client run smoke:gump-layout
+      - run: pnpm --filter @uo/client run smoke:scroll
+      - run: pnpm --filter @uo/client run smoke:ui-drag-drop
+      - run: node tools/audit/server-startup-smoke.mjs
+      - run: pnpm audit:characters:e2e

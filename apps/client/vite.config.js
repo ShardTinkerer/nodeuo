@@ -37,16 +37,19 @@ function precompressPlugin() {
     name: 'uo-precompress',
     apply: 'build',
     enforce: 'post',
+    buildStart() { compressed = false; },
     async closeBundle() {
       // Vite 8's environment build can finalize the same client output more
       // than once. Compression is deterministic, so avoid repeating the most
       // CPU-expensive post-build pass within one invocation.
       if (compressed) return;
       compressed = true;
-      const root = path.resolve('dist');
+      console.log('[precompress] checking asset encodings');
+      const root = DIST_ROOT;
       if (!fs.existsSync(root)) return;
       const queue = [root];
-      let count = 0, brotliBytes = 0, gzipBytes = 0, originalBytes = 0;
+      const pending = [];
+      let count = 0, reused = 0, brotliBytes = 0, gzipBytes = 0, originalBytes = 0;
       while (queue.length) {
         const dir = queue.pop();
         const entries = fs.readdirSync(dir, { withFileTypes: true });
@@ -55,11 +58,30 @@ function precompressPlugin() {
           if (LINK_GFXV2 && path.resolve(full) === path.join(DIST_ROOT, 'assets/gfxv2')) continue;
           if (e.isDirectory()) { queue.push(full); continue; }
           if (!e.isFile()) continue;
+          if (e.name.startsWith('.nodeuo-')) continue;
           if (!COMPRESS_EXT.test(e.name)) continue;
           if (e.name.endsWith('.br') || e.name.endsWith('.gz')) continue;
+          const sourceStat = fs.statSync(full);
+          if (sourceStat.size < MIN_BYTES || sourceStat.size > MAX_BYTES) continue;
+          // Public assets are synchronized incrementally. Recompressing the
+          // same animation/font catalogues on every build costs minutes even
+          // when only client code changed. Copies get a fresh mtime, so both
+          // encodings must be newer than the current output before reuse.
+          try {
+            if (fs.statSync(`${full}.br`).mtimeMs >= sourceStat.mtimeMs
+                && fs.statSync(`${full}.gz`).mtimeMs >= sourceStat.mtimeMs) {
+              reused++;
+              continue;
+            }
+          } catch (error) { if (error.code !== 'ENOENT') throw error; }
+          pending.push(full);
+        }
+      }
+      let cursor = 0;
+      const compressNext = async () => {
+        while (cursor < pending.length) {
+          const full = pending[cursor++];
           const buf = fs.readFileSync(full);
-          if (buf.length < MIN_BYTES) continue;
-          if (buf.length > MAX_BYTES) continue;
           const [br, gz] = await Promise.all([
             brotli(buf, {
               params: {
@@ -76,7 +98,10 @@ function precompressPlugin() {
           brotliBytes   += br.length;
           gzipBytes     += gz.length;
         }
-      }
+      };
+      // Four workers bound both the input buffers (at most 48 MiB) and the
+      // zlib work queue while allowing independent catalogues to overlap.
+      await Promise.all(Array.from({ length: Math.min(4, pending.length) }, compressNext));
       if (count > 0) {
         const pct = (n) => ((1 - n / originalBytes) * 100).toFixed(1);
         console.log(
@@ -84,6 +109,7 @@ function precompressPlugin() {
           + `gzip ${(gzipBytes/1024).toFixed(1)}kB (-${pct(gzipBytes)}%)`,
         );
       }
+      if (reused > 0) console.log(`[precompress] reused ${reused} unchanged files`);
     },
   };
 }
@@ -183,11 +209,12 @@ function prepareGfxV2Output() {
  * Generated bundles are still replaced on every build; public files are
  * synchronized by a bounded metadata manifest and deleted when removed. */
 function incrementalPublicPlugin() {
-  let emitted = [];
+  const emitted = new Set();
   return {
     name: 'uo-incremental-public',
     apply: 'build',
     buildStart() {
+      emitted.clear();
       fs.mkdirSync(DIST_ROOT, { recursive: true });
       for (const relative of readManifest(BUNDLE_MANIFEST, { files: [] }).files ?? []) {
         const file = outputPath(relative);
@@ -196,20 +223,26 @@ function incrementalPublicPlugin() {
         }
       }
     },
-    writeBundle(_options, bundle) { emitted = Object.keys(bundle); },
+    writeBundle(_options, bundle) { for (const name of Object.keys(bundle)) emitted.add(name); },
     closeBundle() {
       prepareGfxV2Output();
       const previous = readManifest(PUBLIC_MANIFEST, { files: {} }).files ?? {};
       const current = {};
       let copied = 0, skipped = 0, removed = 0;
-      for (const source of publicFiles()) {
+      const sources = publicFiles();
+      console.log(`[public-assets] synchronizing ${sources.length} files`);
+      for (const source of sources) {
         const relative = path.relative(PUBLIC_ROOT, source).replaceAll(path.sep, '/');
         const stat = fs.statSync(source);
         const signature = `${stat.size}:${Math.trunc(stat.mtimeMs)}`;
         const target = outputPath(relative);
         current[relative] = signature;
-        if (fs.existsSync(target) && fs.statSync(target).size === stat.size
-            && (!previous[relative] || previous[relative] === signature)) { skipped++; continue; }
+        if (fs.existsSync(target)) {
+          const targetStat = fs.statSync(target);
+          const targetSignature = `${targetStat.size}:${Math.trunc(targetStat.mtimeMs)}`;
+          if (targetStat.size === stat.size && (previous[relative] === signature
+              || targetSignature === signature)) { skipped++; continue; }
+        }
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.copyFileSync(source, target);
         copied++;
@@ -222,9 +255,25 @@ function incrementalPublicPlugin() {
           try { fs.unlinkSync(candidate); removed++; } catch (error) { if (error.code !== 'ENOENT') throw error; }
         }
       }
+      // A cancelled build or the first build after adopting manifests can
+      // leave obsolete hashed chunks that were never recorded. Only prune
+      // generated JS/CSS in this physical output folder; public runtime assets
+      // and all linked graphic packs stay under their own manifest lifecycle.
+      let prunedBundles = 0;
+      const assetDirectory = outputPath('assets');
+      if (fs.existsSync(assetDirectory) && !fs.lstatSync(assetDirectory).isSymbolicLink()) {
+        for (const entry of fs.readdirSync(assetDirectory, { withFileTypes: true })) {
+          if (!entry.isFile() || !/^.+-[\w-]{6,}\.(?:js|css)(?:\.map)?(?:\.(?:br|gz))?$/.test(entry.name)) continue;
+          const relative = `assets/${entry.name}`.replace(/\.(?:br|gz)$/, '');
+          if (emitted.has(relative) || current[relative]) continue;
+          fs.unlinkSync(outputPath(`assets/${entry.name}`));
+          prunedBundles++;
+        }
+      }
       fs.writeFileSync(PUBLIC_MANIFEST, JSON.stringify({ schema: 1, files: current }));
-      fs.writeFileSync(BUNDLE_MANIFEST, JSON.stringify({ schema: 1, files: emitted }));
+      fs.writeFileSync(BUNDLE_MANIFEST, JSON.stringify({ schema: 1, files: [...emitted] }));
       console.log(`[public-assets] copied ${copied}, reused ${skipped}, removed ${removed}`);
+      if (prunedBundles) console.log(`[public-assets] pruned ${prunedBundles} obsolete bundle files`);
     },
   };
 }

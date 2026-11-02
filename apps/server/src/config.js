@@ -23,6 +23,9 @@ export const config = Object.freeze({
   tcpHost: process.env.UO_TCP_HOST ?? process.env.UO_HOST ?? '127.0.0.1',
   shardName: process.env.UO_SHARD_NAME ?? 'UO-Node',
   advertisedAddress: process.env.UO_ADVERTISED_ADDRESS ?? '127.0.0.1',
+  // Standard UO character selection supports at most seven account slots.
+  // Lowering the creation limit preserves and keeps existing higher slots.
+  characterSlots: Number(process.env.UO_CHARACTER_SLOTS ?? 5),
   // When true, outgoing packets are Huffman-compressed bit-identically to the
   // ServUO encoder. Required for real UO clients; our browser client reads
   // both compressed and uncompressed. Keep on by default for fidelity.
@@ -44,6 +47,10 @@ export function validateConfig(value = config) {
   if (value.tcpPort != null && !validPort(value.tcpPort)) errors.push('UO_TCP_PORT must be an integer in 1..65535');
   if (value.tcpPort != null && value.tcpPort === value.port && value.tcpHost === value.host) errors.push('WebSocket and TCP listeners cannot bind the same address and port');
   if (!String(value.shardName || '').trim()) errors.push('UO_SHARD_NAME cannot be empty');
+  if (!Number.isInteger(value.characterSlots ?? 5)
+      || (value.characterSlots ?? 5) < 1 || (value.characterSlots ?? 5) > 7) {
+    errors.push('UO_CHARACTER_SLOTS must be an integer in 1..7');
+  }
   if (value.nodeUOWebTransportUrl && !/^https:\/\//i.test(value.nodeUOWebTransportUrl)) {
     errors.push('UO_NODEUO_WEBTRANSPORT_URL must use https://');
   }

@@ -10,6 +10,7 @@ import {
   pruneFeatureDependencies,
   schemaFingerprintForFeature,
 } from '@uo/nodeuo-protocol';
+import { randomUUID } from 'node:crypto';
 import * as diagnostics from '../../systems/operational-diagnostics.js';
 import { withNodeUORequestContext } from '../../systems/request-context.js';
 import { handleNodeUOJsonMessage, initializeNodeUOModern } from './nodeuo-modern.js';
@@ -98,16 +99,21 @@ export function acceptNodeUORenegotiation(state, payload = {}) {
 }
 
 /** Offer private features only on the explicitly selected NodeUO transport. */
-export function offerNodeUOSession(state, now = Date.now()) {
+export function offerNodeUOSession(state, now = Date.now(), { phase = 'world' } = {}) {
   if (!state?.nodeUOJsonTransport || state._closed) return false;
   cancelScheduled(state._nodeUOSessionTimer);
   state.nodeUOProtocol = null;
   state.nodeUOFeatures?.clear?.();
   const settings = state.ctx?.nodeUOSettings?.snapshot?.() ?? state.ctx?.nodeUOSettings?.value ?? {};
-  const features = availableV2Features(state, settings);
+  const characterSelection = phase === 'character-selection';
+  if (characterSelection) state._nodeUOCharacterSelectionOffered = true;
+  const features = characterSelection ? [] : availableV2Features(state, settings);
   const manifest = buildNodeUOManifest(features);
   state._nodeUOSessionOffer = {
     protocol: NODEUO_JSON_PROTOCOL,
+    phase,
+    id: randomUUID(),
+    requireOfferId: !!state._nodeUOCharacterSelectionOffered,
     features,
     sentAt: now,
     expiresAt: now + NODEUO_NEGOTIATION_TIMEOUT_MS,
@@ -118,12 +124,15 @@ export function offerNodeUOSession(state, now = Date.now()) {
     feature: 'protocol.session',
     payload: {
       protocol: NODEUO_JSON_PROTOCOL,
+      phase,
+      offerId: state._nodeUOSessionOffer.id,
       server: { name: state.ctx?.config?.shardName ?? 'NodeUO', transport: 'text-json' },
       defaultProfile: settings.defaultProfile ?? 'full',
       features,
       manifest,
       profiles: manifest.profiles,
       limits: {
+        characterSlots: state.ctx?.config?.characterSlots ?? 5,
         maxMessageBytes: 512 * 1024,
         negotiationTimeoutMs: NODEUO_NEGOTIATION_TIMEOUT_MS,
       },
@@ -179,7 +188,18 @@ export function handleNodeUOSessionText(state, text, {
       const now = Date.now();
       if (!offer || offer.protocol !== NODEUO_JSON_PROTOCOL || offer.acceptedAt != null
           || offer.expired || now > offer.expiresAt
-          || Number(message.payload?.protocol) !== NODEUO_JSON_PROTOCOL) return false;
+          || Number(message.payload?.protocol) !== NODEUO_JSON_PROTOCOL
+          || (message.payload?.phase ?? 'world') !== offer.phase
+          || (offer.requireOfferId && message.payload?.offerId !== offer.id)) continue;
+      if (offer.phase === 'character-selection') {
+        if (state.stage !== 'charList') continue;
+        offer.acceptedAt = now;
+        state.nodeUOCharacterSelectionNegotiated = true;
+        cancelScheduled(state._nodeUOSessionTimer);
+        state._nodeUOSessionTimer = null;
+        handled = true;
+        continue;
+      }
       const clientSchemas = message.payload?.manifest?.schemas;
       const selected = pruneFeatureDependencies(negotiateFeatures(offer.features, message.payload?.features).filter((entry) => {
         const claimed = clientSchemas && typeof clientSchemas === 'object' ? clientSchemas[entry.id] : null;

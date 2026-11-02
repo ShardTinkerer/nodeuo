@@ -15,6 +15,7 @@ import { bus } from '../core/event-bus.js';
 import { world } from '../world/world.js';
 import { walker } from '../managers/walker.js';
 import { assets } from '../assets/asset-manager.js';
+import { DIR_MASK, DIR_RUNNING_BIT } from '../shared/directions.js';
 
 const cinematicTimers = new Map();
 
@@ -243,7 +244,7 @@ function applyNodeUOChannel(net, message, { acknowledge = true } = {}) {
   return true;
 }
 
-function applyWorldEntity(entity) {
+function applyWorldEntity(entity, { interpolate = false } = {}) {
   const serial = entity.serial >>> 0;
   if (entity.mask & NodeUOWorldField.Removed) {
     world.removeEntity(serial);
@@ -253,8 +254,15 @@ function applyWorldEntity(entity) {
   if (entity.entityType === NodeUOEntityType.Mobile) {
     const mob = world.ensureMobile(serial);
     const old = { x: mob.x, y: mob.y, z: mob.z, map: mob.map };
-    if (entity.mask & NodeUOWorldField.Position) assignDefined(mob, entity,
-      { x: 'x', y: 'y', z: 'z', map: 'map', direction: 'direction' });
+    const hadPosition = mob.x !== 0 || mob.y !== 0 || mob.z !== 0;
+    const isSelf = mob === world.player || serial === world.player?.serial;
+    if (entity.mask & NodeUOWorldField.Position) {
+      assignDefined(mob, entity, { x: 'x', y: 'y', z: 'z', map: 'map' });
+      // JSON carries the same direction byte as classic 0x77. Keeping its
+      // run bit in facing made every following local input look like a
+      // turn (130 !== 2), so the server moved while prediction stayed idle.
+      if (entity.direction !== undefined) mob.direction = entity.direction & DIR_MASK;
+    }
     if (entity.mask & NodeUOWorldField.Appearance) {
       assignDefined(mob, entity,
         { definitionId: 'definitionId', bodyId: 'bodyId', artId: 'body', hue: 'hue', flags: 'flags', notoriety: 'notoriety' });
@@ -282,8 +290,32 @@ function applyWorldEntity(entity) {
         invulnerable: !!(entity.statusBits & 16),
       });
     }
+    const moved = old.x !== mob.x || old.y !== mob.y || old.z !== mob.z;
+    const mapChanged = (old.map ?? world.mapId) !== (mob.map ?? world.mapId);
+    if ((entity.mask & NodeUOWorldField.Position) && (moved || mapChanged)) {
+      const dx = mob.x - old.x, dy = mob.y - old.y, dz = mob.z - old.z;
+      const oneStep = !mapChanged && Math.abs(dx) <= 1 && Math.abs(dy) <= 1 && Math.abs(dz) <= 5;
+      if (!isSelf && interpolate && hadPosition && oneStep) {
+        const running = entity.direction !== undefined
+          ? (entity.direction & DIR_RUNNING_BIT) !== 0 : !!mob.moveRunning;
+        const now = performance.now();
+        if (mob.offsetEndAt > now) mob.enqueueStep(dx, dy, dz, running, mob.direction);
+        else {
+          const durationMs = mob.isMounted ? (running ? 100 : 200) : (running ? 200 : 400);
+          mob.beginMoveStep(dx, dy, dz, durationMs, now, running);
+        }
+      } else if (!isSelf || !oneStep) {
+        // Snap first sightings, snapshots, teleports and facet changes.
+        // Ordinary self echoes keep the locally predicted step untouched.
+        mob.offsetX = mob.offsetY = mob.offsetZ = 0;
+        mob.offsetStartX = mob.offsetStartY = mob.offsetStartZ = 0;
+        mob.offsetStartAt = mob.offsetEndAt = 0;
+        mob.moveRunning = false;
+        mob.clearSteps?.();
+      }
+    }
     world.reindexMobile(mob, old.x, old.y, old.map);
-    if (old.x !== mob.x || old.y !== mob.y || old.z !== mob.z) bus.emit('mobile:moving', mob);
+    if (moved || mapChanged) bus.emit('mobile:moving', mob);
     else bus.emit('mobile:update', mob);
     if (entity.mask & NodeUOWorldField.Vitals) {
       bus.emit('mobile:hp', { serial, current: mob.hp, max: mob.hpMax });
@@ -426,7 +458,11 @@ function applyNodeUOWorldDelta(net, message) {
     if (revision) state.entityRevisions.set(entity.serial >>> 0, revision);
     accepted.push(entity);
   }
-  world.batchSpatialMutations(() => { for (const entity of accepted) applyWorldEntity(entity); });
+  world.batchSpatialMutations(() => {
+    for (const entity of accepted) applyWorldEntity(entity, {
+      interpolate: message.kind === NodeUOWorldDeltaKind.Delta,
+    });
+  });
   if (message.kind === NodeUOWorldDeltaKind.Snapshot && message.acknowledge
       && message.sequence >= message.acknowledge) {
     for (const serial of state.worldSnapshotPrevious) {

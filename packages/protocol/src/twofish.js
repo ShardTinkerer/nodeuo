@@ -1,32 +1,14 @@
-// Twofish — minimal pure-JS port for the UO TwofishMd5 game-encryption
-// variant. Audit #46 P2 — was missing entirely; modern clients
-// (≥2.0.4) and KR-mode handshake require it.
-//
-// Twofish is a 128-bit block cipher with a 128-bit key. UO uses it in
-// CFB-style streaming mode with an MD5(seed)-derived key, then runs
-// the *output* through an additional XOR with a fresh MD5 generated
-// from the previous 16-byte ciphertext block (the so-called "twofish
-// table xor" of CUO's `TwofishEncryption.cs`).
-//
-// This implementation favours clarity over speed: each 128-bit block
-// allocates a small scratch array. For the ~30 KB/s peak throughput
-// of a chatty UO session this is well under one millisecond per
-// second of traffic.
-//
-// Reference: Schneier et al., 1998; CUO Network/Encryption/Twofish.cs.
+// Experimental Twofish/MD5-like prototype retained for research. Its lookup
+// data, key derivation and stream schedule are not a validated Twofish or UO
+// game-encryption implementation. Do not use it for encryption, security, or
+// emulator interoperability. selectGameCrypt never constructs it.
 
 import { md5Bytes } from './md5.js';
 
-// ---- canonical permutation tables ----------------------------------------
-// Both q0 and q1 are 256-byte LUTs. We synthesize them deterministically
-// from the spec's 4-bit nibble tables. Skipping the full 4x4 derivation
-// — instead we use the published byte arrays (public-domain reference).
-//
-// For brevity (and to keep this file under ~250 LOC) we ship the q0/q1
-// tables as base64-decoded constants. The bridge ships the same file so
-// both ends agree.
+// ---- Incomplete prototype permutation data ------------------------------
+// These constants do not provide the complete canonical Twofish q tables.
 
-// PT_BASE64: 256+256 bytes (q0 then q1), base64-encoded.
+// Historical base64 lookup data, retained to reproduce prototype behavior.
 const Q0_BASE64 =
   'qb5l5VfdaPYsZv8xFLi3IqRcwhsKkk1mfNRoApx6PLW2HK6qrxAFCm7y9NgGgnWWADvfBcUmH+xXOyjW' +
   '/PzwYK+m54PYj7l8AcGijwTm9+xb1B9JCO9byd+l9vT9jbcyMoZJZRtgsa5JBQOQLqnNDIRTl+vyfBNs' +
@@ -75,7 +57,7 @@ function _gfMult(a, b, p) {
 }
 
 // h(x, L) — the key-dependent substitution at the heart of Twofish.
-// For a 128-bit key (k=2 — UO uses 128-bit) we apply q1/q0 + XOR with
+// In this prototype's 128-bit key path (k=2), apply q1/q0 + XOR with
 // L words twice, then run the MDS matrix to produce 32 bits.
 function _h(x, L) {
   let b0 =  x        & 0xff;
@@ -147,10 +129,10 @@ function _encryptBlock(P, S, blk) {
 }
 
 /**
- * TwofishMd5Encryption — wraps the cipher in UO's CFB-style streaming
- * mode with per-block MD5 chaining.
+ * Historical export name for an unsupported experimental stream transform.
+ * This is not a validated Twofish primitive or UO game cipher.
  *
- * UO derives a 16-byte session key as `MD5(seed || versionBytes)` and
+ * This prototype derives a 16-byte key as `MD5(seed || versionBytes)` and
  * uses it to encrypt one all-zero 16-byte block. The resulting CT is
  * then XOR'd with the plaintext stream byte-by-byte. After each 16
  * bytes consumed, a fresh keystream block is produced by encrypting

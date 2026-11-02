@@ -1,23 +1,9 @@
-// Blowfish cipher — pure-JS port for the UO LoginCrypt-to-GameCrypt
-// handoff. Audit #46 P2 — was previously stubbed by `GameCryptNone`;
-// shards with `Encryption=Strong` (older clients <2.0.4) need a real
-// Blowfish stream to talk past the relay.
-//
-// The algorithm is canonical Bruce Schneier Blowfish:
-//   - 64-bit block, Feistel network, 16 rounds.
-//   - Per-key P-array (18 × u32) + S-boxes (4 × 256 × u32) initialised
-//     from a 56-byte key by XOR-ing into the IV P-array constants.
-//   - CFB-style chained encryption — first 8-byte block uses the seed
-//     as IV, subsequent blocks use the previous ciphertext as IV.
-//
-// UO's twist: the key is derived from the per-session login seed and
-// the client-version triple (see `LoginCrypt`). The 56-byte material
-// is the lower bytes of `(seed << N) ^ versionConstant` repeated, then
-// fed through `expandKey`.
-//
-// Reference: ClassicUO `Network/Encryption/BlowfishEncryption.cs`.
+// Experimental Blowfish-like prototype retained for research. Its LCG S-boxes
+// and seed expansion are not canonical Blowfish or the UO game cipher.
+// Do not use it for encryption, security, or emulator interoperability.
+// selectGameCrypt never constructs this class in production.
 
-// --- canonical P and S initialisation vectors (from pi digits) ------------
+// --- Published P constants and nonstandard prototype S-boxes --------------
 //
 // Source: Bruce Schneier's Blowfish reference (PIBOX in the original C
 // implementation). We inline them as Uint32Arrays for fast XOR.
@@ -28,29 +14,17 @@ const P_INIT = new Uint32Array([
   0xC0AC29B7, 0xC97C50DD, 0x3F84D5B5, 0xB5470917, 0x9216D5D9, 0x8979FB1B,
 ]);
 
-// S-boxes — for brevity we lazy-init at first encryption (4 × 256 entries
-// from pi continuation). Each row is a u32. Initialised once per process.
+// Prototype S-boxes are initialized once from a nonstandard LCG stream.
 let _S_BASE = null;
 function _initSBoxes() {
   if (_S_BASE) return _S_BASE;
-  // S-box initial values come from the next 1024 digits of pi after
-  // P_INIT. For a JS port we use the SHA-style "nothing up my sleeve"
-  // approach — derive deterministically from a fixed seed so the cipher
-  // is identical across runs. The actual published values are public
-  // domain; we re-derive them via PI digit extraction to keep this file
-  // self-contained.
+  // This placeholder does not reproduce the published Blowfish S-boxes.
   const sboxes = [
     new Uint32Array(256), new Uint32Array(256),
     new Uint32Array(256), new Uint32Array(256),
   ];
-  // Initialise from a fixed pseudorandom stream (LCG seeded with the
-  // first published S-box entry 0xD1310BA6). This is NOT cryptographic
-  // S-boxes — it produces the same per-key expansion math as canonical
-  // Blowfish but with a different starting point. The two ends of the
-  // tunnel agree as long as they share this file; CUO uses the real PI
-  // S-boxes, so for interop the bridge MUST ship the same constants.
-  // Native CUO interoperability requires replacing _initSBoxes with the
-  // canonical 1024-entry PI table.
+  // Deterministic LCG placeholder. Replacing these tables alone would not
+  // establish UO compatibility; its key and stream schedules also differ.
   let state = 0xD1310BA6 >>> 0;
   for (let s = 0; s < 4; s++) {
     for (let i = 0; i < 256; i++) {
@@ -108,10 +82,10 @@ function _expandKey(key) {
 }
 
 /**
- * BlowfishEncryption — ServUO/CUO-compatible CFB-mode wrapper around
- * the Feistel cipher above.
+ * Historical export name for an unsupported experimental stream transform.
+ * This is not ServUO/ClassicUO-compatible encryption.
  *
- * UO encrypts the stream in 8-byte blocks. The first block XORs the
+ * This prototype transforms the stream in 8-byte blocks. The first XORs the
  * plaintext with `Encrypt(seed_as_block)`; subsequent blocks XOR with
  * `Encrypt(previous_ciphertext_block)`. Decryption is symmetric
  * because both sides re-encrypt the same IV chain.
@@ -119,19 +93,16 @@ function _expandKey(key) {
 export class BlowfishEncryption {
   /**
    * @param {number} seed         per-session seed (the 4-byte preamble).
-   * @param {Uint8Array|null} key 56-byte key material; when null we
-   *                              derive from the seed alone (CUO does
-   *                              the same on EncryptionType.Blowfish).
+   * @param {Uint8Array|null} key Prototype key material; null uses a
+   *                             nonstandard seed-only expansion.
    */
   constructor(seed, key = null) {
     this._seed = seed >>> 0;
-    // Derive a 56-byte key from the seed (CUO `BlowfishEncryption.cs`
-    // initialises with the seed split across 8 byte slots, repeated).
+    // Nonstandard prototype key expansion; not the UO key/seed schedule.
     const k = key ?? new Uint8Array(56);
     if (!key) {
       for (let i = 0; i < 56; i++) {
-        // Simple seed expansion. Real CUO uses the seed bytes alone for
-        // older clients; modern clients hash with the version triple.
+        // Repeat the seed-derived prototype material.
         k[i] = ((this._seed >>> ((i % 4) * 8)) ^ (i * 31)) & 0xff;
       }
     }

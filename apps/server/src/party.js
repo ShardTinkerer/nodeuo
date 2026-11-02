@@ -130,16 +130,16 @@ export class PartyRegistry {
     }
   }
 
-  leave(memberSerial) {
-    const party = this.partyOf(memberSerial);
+  leave(memberSerial, departing = null) {
+    const mem = departing ?? this.world.mobiles.get(memberSerial);
+    const party = mem?._party;
     if (!party) return;
     party.members = party.members.filter((s) => s !== memberSerial);
     party.canLoot.delete(memberSerial >>> 0);
-    const mem = this.world.mobiles.get(memberSerial);
     if (mem) mem._party = undefined;
     // Remove event to everyone (including the leaver) so clients can clear UI.
     const bytes = partyRemove(memberSerial, party.members);
-    const leaver = this.world.mobiles.get(memberSerial);
+    const leaver = mem;
     if (leaver?.client && !sendNodeUOPartySnapshot(leaver.client)) leaver.client.send(bytes);
     for (const serial of party.members) {
       const client = this.world.mobiles.get(serial)?.client;
@@ -157,6 +157,7 @@ export class PartyRegistry {
       if (m?.client && !sendNodeUOPartySnapshot(m.client)) m.client.send(partyRemove(s, []));
     }
     party.canLoot.clear();
+    party.pending.clear();
     this.parties.delete(party);
     this.byId.delete(party.id);
   }

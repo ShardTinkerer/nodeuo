@@ -1,6 +1,7 @@
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { brotliDecompressSync, gunzipSync } from 'node:zlib';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const dist = join(here, '..', 'dist');
@@ -25,6 +26,18 @@ function requireFile(path, label) {
   return true;
 }
 
+function verifyCompression(full, label) {
+  const original = readFileSync(full);
+  for (const [suffix, decompress] of [['br', brotliDecompressSync], ['gz', gunzipSync]]) {
+    const encoded = `${full}.${suffix}`;
+    if (!requireFile(encoded, `${suffix} asset ${label}`)) continue;
+    try {
+      const decoded = decompress(readFileSync(encoded), { maxOutputLength: original.length + 1 });
+      if (!decoded.equals(original)) fail(`stale compressed asset ${label}.${suffix}`);
+    } catch (error) { fail(`invalid compressed asset ${label}.${suffix}: ${error.message}`); }
+  }
+}
+
 if (requireFile(indexPath, 'index.html')) {
   const html = readFileSync(indexPath, 'utf8');
   const assetRefs = [...html.matchAll(/(?:src|href)="\/assets\/([^"#?]+)(?:[?#][^"]*)?"/g)]
@@ -42,8 +55,7 @@ if (requireFile(indexPath, 'index.html')) {
     const full = join(dist, 'assets', name);
     if (!requireFile(full, `asset ${name}`)) continue;
     if (COMPRESS_EXT.test(name) && statSync(full).size >= 1024) {
-      requireFile(`${full}.br`, `brotli asset ${name}.br`);
-      requireFile(`${full}.gz`, `gzip asset ${name}.gz`);
+      verifyCompression(full, name);
     }
   }
 }
@@ -52,8 +64,20 @@ for (const name of ['hues.json', 'tiledata.json']) {
   const full = join(dist, 'assets', name);
   if (!requireFile(full, name)) continue;
   if (statSync(full).size >= 1024) {
-    requireFile(`${full}.br`, `brotli asset ${name}.br`);
-    requireFile(`${full}.gz`, `gzip asset ${name}.gz`);
+    verifyCompression(full, name);
+  }
+}
+
+const bundleManifest = join(dist, '.nodeuo-bundle-files.json');
+const publicManifest = join(dist, '.nodeuo-public-assets.json');
+if (requireFile(bundleManifest, 'bundle manifest') && requireFile(publicManifest, 'public manifest')) {
+  const activeBundles = new Set(JSON.parse(readFileSync(bundleManifest, 'utf8')).files);
+  const publicFiles = JSON.parse(readFileSync(publicManifest, 'utf8')).files;
+  for (const file of activeBundles) requireFile(join(dist, file), `manifest bundle ${file}`);
+  for (const entry of readdirSync(join(dist, 'assets'), { withFileTypes: true })) {
+    if (!entry.isFile() || !/^.+-[\w-]{6,}\.(?:js|css)$/.test(entry.name)) continue;
+    const relative = `assets/${entry.name}`;
+    if (!activeBundles.has(relative) && !publicFiles[relative]) fail(`obsolete bundle in release: ${relative}`);
   }
 }
 

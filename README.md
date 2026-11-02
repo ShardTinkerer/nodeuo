@@ -5,10 +5,18 @@ asset pipeline, and administration suite. NodeUO preserves the classic binary
 UO boundary while adding an independently negotiated JSON protocol for features
 shared only by the NodeUO server and client.
 
-**Current release: `v1.0.0` · NodeUO JSON protocol package: `2.1.0`**
+**Current release: `v1.1.0` · NodeUO JSON protocol package: `2.1.0`**
 
 This repository does not include game files. You generate runtime assets
 locally from your own legal Ultima Online Classic installation.
+
+## Release 1.1
+
+The 1.1 release hardens classic TCP login, streamed packet decoding, admin
+permissions, graceful shutdown and desktop service management. Client menus
+also gain corrected submenus, responsive toolbar layout and bounded UI caches.
+See the [release audit](docs/release-1.1.0-audit.md) for verification and the
+remaining interoperability test requirements.
 
 ## Release 1.0
 
@@ -342,6 +350,20 @@ browser client -> WebSocket bridge -> external ServUO/RunUO raw TCP shard
 
 This lets the browser client evolve without abandoning protocol compatibility,
 and it lets the server be tested with native clients.
+
+The UO binary connection uses plaintext transport by design. Shards and native
+clients must be configured accordingly. TLS for browser WebSocket connections
+is provided separately by the deployment reverse proxy.
+
+## Account Characters
+
+Set `UO_CHARACTER_SLOTS` to **1–7** before starting the server, or use the
+Control Panel setting. The default is **5**. Each character has its own name,
+inventory, skills and world position; selection uses stable slot numbers.
+Lowering the limit preserves the characters stored in higher slots.
+
+See [account character lifecycle](docs/character-accounts.md) for migration,
+deletion rules and compatibility with classic clients.
 
 ## Data And Saves
 

@@ -426,7 +426,8 @@ export class World {
   }
 
   removeMobile(serial) {
-    const departing = this.mobiles.get(Number(serial) >>> 0);
+    serial = Number(serial) >>> 0;
+    const departing = this.mobiles.get(serial);
     // Follower ownership is a property of the concrete mobile instance, not
     // of its graphic or AI script. Release it at the one canonical removal
     // boundary so admin deletion, death, expiry and scripted despawn cannot
@@ -448,7 +449,7 @@ export class World {
     // attach via `onMobileDestroyed`. Bug-hunt #4 A6 (guild leak).
     if (this._destroyHooks?.length) {
       for (const fn of this._destroyHooks) {
-        try { fn(serial); } catch (e) { console.error('[world] destroy hook threw:', e?.message); }
+        try { fn(serial, departing); } catch (e) { console.error('[world] destroy hook threw:', e?.message); }
       }
     }
   }
@@ -468,9 +469,9 @@ export class World {
     return slots;
   }
 
-  /** Register a cleanup hook to fire when a mobile is removed. Used by
-   *  guild/party/pet systems to drop stale serials from their member
-   *  lists. Returns an unregister fn. */
+  /** Register a cleanup hook (serial, departingMobile) after removal. The
+   * departing snapshot lets registries clean membership even though the
+   * mobile is no longer in the world lookup. Returns an unregister fn. */
   onMobileDestroyed(fn) {
     this._destroyHooks ||= [];
     this._destroyHooks.push(fn);

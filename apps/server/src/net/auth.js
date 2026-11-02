@@ -5,18 +5,21 @@ import { randomInt } from 'node:crypto';
 
 export class AuthKeyRegistry {
   constructor(ttlMs = 30_000) {
-    /** @type {Map<number, { account: string, expires: number }>} */
+    /** @type {Map<number, { account: string, expires: number, clientVersion: object | null, clientVersionString: string | null }>} */
     this.byKey = new Map();
     this.ttlMs = ttlMs;
   }
 
-  issue(account) {
+  issue(account, { clientVersion = null, clientVersionString = null } = {}) {
     // The relay key is a temporary bearer credential, so it must be
     // unpredictable and must not overwrite a still-live key on collision.
     let key;
     do { key = randomInt(1, 0x1_0000_0000); }
-    while (this.byKey.has(key));
-    this.byKey.set(key, { account, expires: Date.now() + this.ttlMs });
+    // A native game reconnect sends this key as its four-byte bare seed.
+    // 0xEF is reserved as the modern seed-packet discriminator by UO servers.
+    while ((key >>> 24) === 0xEF || this.byKey.has(key));
+    this.byKey.set(key, { account, expires: Date.now() + this.ttlMs,
+      clientVersion: clientVersion ? { ...clientVersion } : null, clientVersionString });
     return key;
   }
 
@@ -25,11 +28,16 @@ export class AuthKeyRegistry {
    * @param {number} key
    */
   consume(key) {
+    return this.consumeSession(key)?.account ?? null;
+  }
+
+  /** Preserve the login client's wire-format gates over a TCP relay reconnect. */
+  consumeSession(key) {
     const entry = this.byKey.get(key);
     if (!entry) return null;
     this.byKey.delete(key);
     if (entry.expires < Date.now()) return null;
-    return entry.account;
+    return entry;
   }
 
   sweep() {

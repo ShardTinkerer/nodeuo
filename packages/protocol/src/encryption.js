@@ -1,35 +1,12 @@
-// Encryption layer for legacy UO clients. Pure JS port of ClassicUO's
-// `Network/Encryption/*`. Used by `apps/bridge` when proxying a browser
-// WebSocket session to an OSI / ServUO shard that requires encryption.
-//
-// Two stages exist on the wire:
-//   1. **LoginCrypt** — applied to the login connection (account login
-//      → server list → relay). XOR stream cipher with a client-version
-//      derived key triple `(k1, k2, k3)` plus a per-session seed.
-//   2. **GameCrypt** — applied to the game-server connection after the
-//      relay handoff. Either Blowfish (older clients) or Twofish-MD5
-//      (modern clients). We currently ship the LoginCrypt half plus a
-//      pluggable interface for GameCrypt — the Blowfish/Twofish bodies
-//      are heavy (~400 LOC each) and most shards bypass them via the
-//      `Encryption=No` server flag.
-//
-// Bridge usage:
-//   const enc = new LoginCrypt(seed, clientVersion);
-//   socket.on('data', (buf) => {
-//     const dec = enc.decrypt(buf);
-//     ...
-//   });
-//   socket.write(enc.encrypt(plaintext));
-//
-// Browser-direct usage: not supported by the Web client today (it
-// connects via `apps/bridge` and inherits the bridge's clear channel).
-// Putting the keys in the browser would also be a security regression
-// — encryption is link-layer obfuscation, not auth, and the seed is
-// trivially observable on the client.
+// Legacy encryption research helpers. The shard and bridge currently support
+// plaintext UO transport only; these prototypes are not wired into TCP.
+// LoginCrypt and the separate Blowfish/Twofish modules have not established
+// UO wire compatibility. selectGameCrypt therefore accepts only an explicit
+// "none" selection and rejects encrypted/unknown profiles without fallback.
 
 /**
- * Compute the (k1,k2,k3) triple ServUO/OSI clients use to seed the
- * LoginCrypt stream. Mirrors ClassicUO `Encryption.CalculateEncryption`.
+ * Experimental legacy login-key calculation retained for reference work.
+ * This helper alone does not establish encrypted UO interoperability.
  *
  * @param {{ a:number, b:number, c:number, d:number }} version
  *        Four-octet client version (e.g. 7.0.95.0 → {a:7,b:0,c:95,d:0}).
@@ -46,13 +23,13 @@ export function calculateLoginKeys(version) {
 }
 
 /**
- * Stream cipher used between the client and the login server. The
+ * Experimental login stream transform, not enabled in the server or bridge. The
  * algorithm is just an XOR of each byte with the low octet of `_key[0]`,
  * after which both halves of the 64-bit key are rotated through the
  * three constants. Both directions of the stream use the same algorithm
  * in lock-step; if the keys diverge the stream becomes garbage.
  *
- * Mirrors ClassicUO `LoginCryptBehaviour.Encrypt`.
+ * Retained for compatibility research; not a validated UO transport cipher.
  */
 export class LoginCrypt {
   /**
@@ -88,9 +65,7 @@ export class LoginCrypt {
 }
 
 /**
- * GameCrypt — placeholder for the post-login Blowfish/Twofish layer.
- * Implements the no-op variant most modern shards run with. Plug in
- * a real BlowfishEncryption / TwofishMd5Encryption via `selectGameCrypt`.
+ * Explicit plaintext transport. No encryption or wire transformation occurs.
  */
 export class GameCryptNone {
   encrypt(buf) { return buf; }
@@ -98,10 +73,10 @@ export class GameCryptNone {
 }
 
 /**
- * Detect which game-encryption profile a client wants. ServUO / OSI
- * negotiate this via the client-version field in the login packet.
+ * Historical profile classifier for reference tooling. A classification does
+ * not mean that the corresponding encrypted transport is implemented.
  *
- * Returns the string identifier ('none' | 'blowfish' | 'twofish-md5').
+ * Returns 'none', a legacy Blowfish profile, or 'twofish-md5'.
  */
 export function detectGameCryptVariant(version) {
   if (!version) return 'none';
@@ -114,41 +89,28 @@ export function detectGameCryptVariant(version) {
 }
 
 /**
- * Audit #46 P2 — KR-mode handshake factory. Returns an active
- * GameCrypt instance for the negotiated variant. Falls back to
- * GameCryptNone when the version field requests a no-op channel.
- *
- * The bridge calls this after receiving the 0x91 GameLogin (the
- * preamble + client version are visible in plaintext). Returned
- * object exposes `encrypt(buf)` / `decrypt(buf)` and is symmetric
- * across the wire.
+ * Production game-transport factory. Only explicitly selected plaintext is
+ * supported. Encrypted and unknown profiles fail closed; the experimental
+ * cipher modules must not silently produce incompatible on-wire bytes.
  *
  * @param {number} seed         per-session seed (u32 preamble).
  * @param {{a:number,b:number,c:number,d:number}} version
- * @param {string} [forceVariant]  override the detector (test hook).
+ * @param {string} [forceVariant] 'none' explicitly selects plaintext.
+ * @throws {Error} ERR_UO_GAME_CRYPT_UNSUPPORTED for every other profile.
  */
-export async function selectGameCrypt(seed, version, forceVariant = null) {
-  const variant = forceVariant ?? detectGameCryptVariant(version);
-  if (variant === 'none') return { variant, cipher: new GameCryptNone() };
-  // Lazy-import the heavy modules so projects that ship `none` don't
-  // pay the parse cost of Blowfish + Twofish + MD5.
-  if (variant.startsWith('blowfish')) {
-    const { BlowfishEncryption } = await import('./blowfish.js');
-    return { variant, cipher: new BlowfishEncryption(seed) };
-  }
-  if (variant === 'twofish-md5') {
-    const { TwofishMd5Encryption } = await import('./twofish.js');
-    return { variant, cipher: new TwofishMd5Encryption(seed, version) };
-  }
-  return { variant: 'none', cipher: new GameCryptNone() };
+export async function selectGameCrypt(_seed, version, forceVariant = null) {
+  if (forceVariant === 'none') return { variant: 'none', cipher: new GameCryptNone() };
+  const variant = forceVariant ?? (version ? detectGameCryptVariant(version) : 'unspecified');
+  const error = new Error(`Unsupported UO game encryption profile "${String(variant)}". Encrypted game transport is not implemented; explicitly select "none" only for a plaintext shard.`);
+  error.code = 'ERR_UO_GAME_CRYPT_UNSUPPORTED';
+  error.variant = variant;
+  throw error;
 }
 
 /**
- * KR handshake reply. CUO `Network/Encryption/CryptManager.cs`
- * recognises the modern KR (Kingdom Reborn) client by the magic
- * preamble byte 0xE3 from the server. The client must reply with a
- * 0xE3 containing the negotiated `authId` echoed back. We construct
- * the reply here so the bridge can forward it.
+ * Experimental 0xE3 reply formatter retained for reference work. This is
+ * not wired into the bridge and does not establish KR/encrypted transport
+ * support. Its handshake behavior still needs independent wire validation.
  *
  * @param {number} authId  4-byte echo from the 0xE3 prompt body.
  * @returns {Uint8Array}   16-byte response packet.
@@ -161,7 +123,7 @@ export function buildKrHandshakeReply(authId) {
   out[4] = (authId >>> 16) & 0xff;
   out[5] = (authId >>> 8)  & 0xff;
   out[6] =  authId         & 0xff;
-  // Trailing 9 bytes: 0x00..0x08 (CUO sends a sequence ack).
+  // Historical prototype sequence, retained without a compatibility claim.
   for (let i = 0; i < 9; i++) out[7 + i] = i;
   return out;
 }

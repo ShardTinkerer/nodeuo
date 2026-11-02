@@ -80,9 +80,12 @@ const { CraftGump, parseCraftPayload } = await import('../src/ui/gumps/craft-gum
 const { HouseACLGump } = await import('../src/ui/gumps/house-acl-gump.js');
 const { BuyShopGump } = await import('../src/ui/gumps/buy-gump.js');
 const { TradingGump } = await import('../src/ui/gumps/trading-gump.js');
+const { InfoBarBuilderGump } = await import('../src/ui/gumps/info-bar-builder-gump.js');
+const { MLQuestsGump } = await import('../src/ui/gumps/mlquests-gump.js');
 const { UIManager } = await import('../src/ui/ui-manager.js');
 const { Gump } = await import('../src/ui/gump.js');
 const { Container } = await import('pixi.js');
+const { bus } = await import('../src/core/event-bus.js');
 
 function assert(condition, message) {
   if (!condition) throw new Error(message);
@@ -128,6 +131,50 @@ checkbox.onClick();
 assert(toggled === true && checkbox.checked === true, 'checkbox should notify its consumer on user toggle');
 checkbox.dispose();
 
+const infoBuilder = new InfoBarBuilderGump();
+const infoActions = infoBuilder.children.filter((control) => control instanceof Button);
+assert(infoActions.map((button) => button._label.text).join(',') === 'Apply,Reset,Close',
+  'info-bar footer buttons must use the options-object API and retain their captions');
+assert(infoBuilder.children[0].width === infoBuilder.width
+  && infoBuilder.children[0].height === infoBuilder.height,
+  'info-bar background must use the positional ResizePic size API');
+const infoCalls = [];
+infoBuilder._commit = () => infoCalls.push('apply');
+infoBuilder._reset = () => infoCalls.push('reset');
+infoBuilder.close = () => infoCalls.push('close');
+for (const button of infoActions) {
+  assert(button.width === 90 && button.height === 24 && button.y + button.height < infoBuilder.height,
+    'info-bar actions must have readable, bounded footer hotspots');
+  button.onClick();
+}
+assert(infoCalls.join(',') === 'apply,reset,close', 'info-bar actions must preserve their callbacks');
+infoBuilder.dispose();
+
+const quests = new MLQuestsGump();
+const longChain = 'long-quest-chain-id';
+bus.emit('chat:system', { text: `MLQ active ${longChain} 0 ${'A long quest title '.repeat(12)}` });
+bus.emit('message:journal', { text: `MLQ obj ${longChain} 0 9/10 ${'A long objective '.repeat(8)}` });
+bus.emit('chat:system', { text: 'MLQ end' });
+assert(quests._rows.length === 1 && quests._byChain.get(longChain)?.objs[0]?.progress === '9/10',
+  'documented MLQ feed and its payload-free end marker must build the quest row');
+const questRow = quests._rows[0];
+const abandon = questRow.children.find((control) => control instanceof Button);
+const questCaption = questRow.children.find((control) => control instanceof CroppedText);
+assert(abandon.height === 24 && abandon.y + abandon.height <= questRow.height,
+  'quest row actions must remain readable and inside the row');
+assert(questCaption.x + questCaption.width + 8 <= abandon.x,
+  'long quest captions must leave a separate action column');
+let questCommand;
+quests._issue = (command) => { questCommand = command; };
+abandon.onClick();
+assert(questCommand === `[quest abandon ${longChain}`, 'quest action must preserve its selected chain');
+quests.dispose();
+let disposedQuestFeeds = 0;
+quests._consume = () => { disposedQuestFeeds++; };
+bus.emit('chat:system', { text: 'MLQ end' });
+bus.emit('message:journal', { text: 'MLQ end' });
+assert(disposedQuestFeeds === 0, 'closed quest boards must release both system and journal subscriptions');
+
 const bounded = new Control();
 bounded.setPosition(Number.NaN, Number.POSITIVE_INFINITY);
 bounded.setSize(Number.POSITIVE_INFINITY, -20);
@@ -144,6 +191,21 @@ craft._search.setValue('plate');
 assert(craft._visibleRecipes().length === 1, 'craft search should filter without rebuilding the window');
 craft._onlyCraftable = true;
 assert(craft._visibleRecipes().length === 0, 'craftable filter should use the authoritative skill value');
+craft._allRecipes[0].inputs = Array.from({ length: 16 }, (_, index) => ({
+  itemId: index + 1, count: 10, name: `Long resource name ${index + 1}`,
+}));
+craft._select(craft._allRecipes[0]);
+assert(craft._detailMeta.parent === craft._detailScroll
+  && craft._detailScroll.content.mask != null,
+  'craft resource descriptions must render inside a clipped scroll viewport');
+assert(craft._detailScroll.y + craft._detailScroll.height + 8 <= craft._materialButton.y,
+  'craft descriptions must end before the material and quantity controls');
+assert(craft._detailScroll.contentHeight > craft._detailScroll.height,
+  'long recipe requirements must remain available through scrolling');
+craft._detailScroll.onWheel(100);
+assert(craft._detailScroll.scrollY > 0, 'long recipe requirements must be scrollable');
+craft._select(craft._allRecipes[1]);
+assert(craft._detailScroll.scrollY === 0, 'selecting a recipe must show its requirements from the top');
 craft.dispose();
 
 const houseCommands = [];
@@ -181,11 +243,25 @@ assert(richCraft.recipes[0].materials[1].name === 'valorite',
 
 const shopLine = { serial: 0x40000001, itemId: 0x0F3F, description: 'Arrow', amount: 3, price: 2 };
 const shop = new BuyShopGump({ vendor: 0x1234, items: [shopLine] });
+assert(shop._left._scrollbarGeometry().height < shop._left.height,
+  'vendor stock needs a short native track independent of its content viewport');
+assert(shop._right.y + shop._right.height < shop._totalLabel.y,
+  'basket rows must end before the native total fields');
+assert(shop._search.y + shop._search.height < shop._leftFrame.y,
+  'vendor filtering must not cover the authored title or column headings');
+for (const action of [shop._acceptButton, shop._clearButton]) {
+  assert(action.y >= shop._right.y + shop._right.height
+    && action.y + action.height <= shop._rightFrame.y + shop._rightFrame.height,
+  'vendor action hotspots must remain inside the native footer');
+}
 shop._addToBasket(shopLine, 5);
 assert(shop._basket.get(shop._lineKey(shopLine)).qty === 3,
   'vendor basket should never exceed authoritative stock');
+let shopPickInvalidations = 0;
+shop._uiManager = { _invalidatePickCache: () => { shopPickInvalidations++; } };
 shop._search.setValue('missing');
 assert(shop._stockRows.length === 0, 'vendor search should filter the stock pane');
+assert(shopPickInvalidations > 0, 'filtering rows at the top must invalidate cached pointer hits even without scrolling');
 shop.dispose();
 
 const trade = new TradingGump({ containerSerial: 1, ourSerial: 2, otherSerial: 3, partnerName: 'Tester' });
@@ -194,6 +270,29 @@ trade._ourCheck.setChecked(true, { silent: true });
 trade._resetLocalAcceptance();
 assert(!trade._ourCheck.checked && trade._theirState._cachedText.includes('WAITING'),
   'trade mutation should reset both acceptance indicators');
+trade._onEvent({ containerSerial: 1, action: 0x02, otherAccept: true, ourAccept: false });
+assert(trade._theirState.x + trade._theirState.width + 8 <= trade._cancelButton.x,
+  'accepted partner status must leave a separate Cancel hotspot');
+trade.ourGold = 2_147_483_647; trade.otherGold = 999_999_999;
+trade.ourPlatinum = 1000; trade.otherPlatinum = 2000;
+trade._renderGold();
+for (const [pane, gold, platinum] of [
+  [trade._ourPane, trade._ourGoldLbl, trade._ourPlatLbl],
+  [trade._theirPane, trade._theirGoldLbl, trade._theirPlatLbl],
+]) {
+  for (const currency of [gold, platinum]) {
+    assert(currency.x >= pane.x && currency.x + currency.width <= pane.x + pane.width
+      && currency.y >= trade._viewButton.y + trade._viewButton.height
+      && currency.y + currency.height <= pane.y,
+    'large trade balances must stay in their own header rows and pane columns');
+  }
+}
+trade.ourPlatinum = 0; trade.otherPlatinum = 0;
+trade._renderGold();
+assert(trade._ourPlatLbl._rawText === 'Plat: 0' && trade._theirPlatLbl._rawText === 'Plat: 0',
+  'trade balances must clear a previously nonzero platinum amount');
+assert(trade._warning.y + trade._warning.height <= trade.height - 8,
+  'trade acceptance guidance must remain inside the window footer');
 trade.dispose();
 
 const uiRoot = new Container();

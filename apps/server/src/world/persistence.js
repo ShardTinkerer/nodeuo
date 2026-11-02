@@ -1511,31 +1511,31 @@ export function saveHousesAsync(houses, saveDir) {
  * count of restored houses (0 if no save file present).
  */
 export function loadHousesSync(houses, saveDir) {
+  // Switching gzip mode leaves the previous format on disk. Prefer the
+  // freshest primary, then the freshest backup, rather than always loading
+  // a stale gzip snapshot after the operator has returned to JSON saves.
   const candidates = [
-    path.join(saveDir, 'houses.json.gz'),
-    path.join(saveDir, 'houses.json'),
-    path.join(saveDir, 'houses.json.gz.bak'),
-    path.join(saveDir, 'houses.json.bak'),
-  ];
-  let raw = null;
+    ['houses.json.gz', 'houses.json'],
+    ['houses.json.gz.bak', 'houses.json.bak'],
+  ].flatMap((group) => group.map((file) => path.join(saveDir, file))
+    .filter((file) => fs.existsSync(file))
+    .sort((left, right) => fs.statSync(right).mtimeMs - fs.statSync(left).mtimeMs));
+  let snap = null;
   for (const c of candidates) {
     if (!fs.existsSync(c)) continue;
     try {
-      raw = c.endsWith('.gz')
+      const raw = /\.gz(?:\.bak)?$/.test(c)
         ? zlib.gunzipSync(fs.readFileSync(c)).toString('utf8')
         : fs.readFileSync(c, 'utf8');
+      const parsed = JSON.parse(raw);
+      if (!parsed || !Array.isArray(parsed.houses)) throw new Error('missing houses array');
+      snap = parsed;
       break;
     } catch (e) {
       console.error(`[persistence] ${path.basename(c)} corrupt (${e.message}); trying next fallback`);
     }
   }
-  if (!raw) return 0;
-  let snap;
-  try { snap = JSON.parse(raw); }
-  catch (e) {
-    console.error(`[persistence] houses save unreadable: ${e.message}`);
-    return 0;
-  }
+  if (!snap) return 0;
   if (snap.version !== SAVE_VERSION) {
     console.warn(`[persistence] houses save version ${snap.version} != ${SAVE_VERSION}; loading anyway`);
   }
@@ -1827,7 +1827,7 @@ export function exportWorldJsonAsync(world, saveDir) {
 export function importWorldJsonSync(world, saveDir) {
   const tryRead = (file) => {
     if (!fs.existsSync(file)) return null;
-    if (file.endsWith('.gz')) {
+    if (/\.gz(?:\.bak)?$/.test(file)) {
       return zlib.gunzipSync(fs.readFileSync(file)).toString('utf8');
     }
     return fs.readFileSync(file, 'utf8');
@@ -1848,9 +1848,11 @@ export function importWorldJsonSync(world, saveDir) {
     const backups = [path.join(saveDir, `${basename}.json.gz.bak`), path.join(saveDir, `${basename}.json.bak`)];
     const candidates = interruptedSave ? [...backups, ...primary] : [...primary, ...backups];
     for (const c of candidates) {
-      const raw = tryRead(c);
-      if (!raw) continue;
-      try { return JSON.parse(raw); }
+      try {
+        const raw = tryRead(c);
+        if (!raw) continue;
+        return JSON.parse(raw);
+      }
       catch (e) {
         console.error(`[persistence] ${path.basename(c)} corrupt (${e.message}); trying next fallback`);
       }

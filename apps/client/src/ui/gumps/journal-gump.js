@@ -159,7 +159,7 @@ class JournalFilterEditorGump extends WindowGump {
 
     if (filter && onDelete) {
       const del = new Button({
-        normalGumpId: 0x0483, pressedGumpId: 0x0484,
+        normalGumpId: 0x047E, pressedGumpId: 0x0480, overGumpId: 0x047F,
         width: 70, height: 22, label: 'Delete',
       });
       del.setPosition(150, 122);
@@ -168,7 +168,7 @@ class JournalFilterEditorGump extends WindowGump {
     }
 
     const close = new Button({
-      normalGumpId: 0x0483, pressedGumpId: 0x0484,
+      normalGumpId: 0x047E, pressedGumpId: 0x0480, overGumpId: 0x047F,
       width: 70, height: 22, label: 'Close',
     });
     close.setPosition(240, 122);

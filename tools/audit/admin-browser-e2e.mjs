@@ -493,11 +493,17 @@ try {
   assert.equal(await page.locator('[data-special-editor="client-gump"]').count(), 1, 'bundled client gump override editor missing');
   assert.ok(await page.locator('[data-open-client-gump-source]').count(), 'client gump source editor action missing');
   assert.ok(await page.locator('[data-add-client-control]').count(), 'client gump control override action missing');
-  await page.fill('#filter', 'Npc Dialog');
+  // Labels are authored content; the stable definition/source identifier
+  // continues to locate the conversation gump when its display name changes.
+  await page.fill('#filter', 'npc-dialog');
   await page.waitForFunction(() => document.querySelectorAll('#records [data-record]').length === 1);
   await page.click('#records [data-record]');
-  await page.waitForFunction(() => document.querySelector('[data-special-editor="client-gump"]')?.textContent?.includes('action-24'));
-  assert.equal(await page.locator('.client-control-override').count(), 35, 'NPC dialog stable control catalogue is incomplete');
+  await page.waitForFunction(() => document.querySelector('[data-quick-path="source"]')?.value === 'npc-dialog-gump.js');
+  const clientDefinitions = await (await page.request.get(`${base}/api/studio/client-gump-definitions`)).json();
+  const npcDefinition = clientDefinitions.data.find((entry) => entry.definitionId === 'client:npc-dialog-gump');
+  assert.ok(npcDefinition, 'NPC conversation definition is missing');
+  assert.equal(await page.locator('.client-control-override').count(), npcDefinition.controlOverrides.length,
+    'NPC dialog authored control overrides differ from the editor');
   assert.equal(await page.locator('[data-quick-path="source"]').inputValue(), 'npc-dialog-gump.js');
   const clientGumpLayout = await page.evaluate(() => ({
     overflow: document.documentElement.scrollWidth - innerWidth,
@@ -601,6 +607,14 @@ try {
   assert.deepEqual(pageErrors, [], `admin page errors: ${pageErrors.join('\n')}`);
   assert.deepEqual(consoleErrors, [], `admin console errors: ${consoleErrors.join('\n')}`);
   assert.deepEqual(serverErrors, [], `admin HTTP 5xx responses: ${serverErrors.join('\n')}`);
+} catch (error) {
+  console.error('[audit:admin-browser-e2e] diagnostics', JSON.stringify({
+    pageErrors, consoleErrors, serverErrors,
+    workbenches: await Promise.all(page.frames().map(async (frame) => ({
+      url: frame.url(), text: (await frame.locator('body').innerText().catch(() => '')).slice(-3000),
+    }))),
+  }, null, 2));
+  throw error;
 } finally {
   await context.close();
   await browser.close();

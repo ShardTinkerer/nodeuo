@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8" />
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; object-src 'none'" />
 <title>UO-Node Control Panel</title>
 <style>
   * { box-sizing: border-box; }
@@ -60,6 +61,10 @@
     font-size: 12px; min-height: 30px;
   }
   .svc-btn:hover { background: #4a3818; }
+  .svc-icon { width: 17px; height: 17px; flex: 0 0 auto; opacity: .9; }
+  button:focus-visible, a:focus-visible, summary:focus-visible, input:focus-visible {
+    outline: 2px solid #80c0ff; outline-offset: 3px;
+  }
   .svc-btn:disabled { opacity: .55; cursor: default; }
   .svc-btn.running { background: #2a3a1a; border-color: #5a8030; color: #b0e080; }
   .svc-btn.running::before { content: '●'; color: #80ff80; margin-right: 2px; }
@@ -656,6 +661,7 @@
     <div class="settings-row"><label>Bridge port</label><input id="env-UO_BRIDGE_PORT" /></div>
     <div class="settings-row"><label>Bridge target</label><input id="env-UO_BRIDGE_DEFAULT" placeholder="host:port (lock bridge)" /></div>
     <div class="settings-row"><label>Shard name</label><input id="env-UO_SHARD_NAME" /></div>
+    <div class="settings-row"><label for="env-UO_CHARACTER_SLOTS">Characters per account</label><input id="env-UO_CHARACTER_SLOTS" type="number" min="1" max="7" step="1" placeholder="5" /></div>
     <div class="settings-row"><label>KTX2 toktx</label><input id="env-KTX2_TOKTX" placeholder="optional path to toktx.exe" /></div>
     <div class="settings-buttons">
       <button onclick="saveSettings()">save</button>
@@ -702,6 +708,8 @@ const pendingPaneWrites = [];
 let paneFlushHandle = 0;
 function queuePaneWrite(id, text, err) {
   pendingPaneWrites.push({ id, text, err });
+  // Background windows may suspend animation frames while logs keep arriving.
+  if (pendingPaneWrites.length > LOG_MAX_LINES) pendingPaneWrites.splice(0, pendingPaneWrites.length - LOG_MAX_LINES);
   if (paneFlushHandle) return;
   paneFlushHandle = requestAnimationFrame(() => {
     paneFlushHandle = 0;
@@ -716,6 +724,7 @@ function queuePaneWrite(id, text, err) {
     }
     if (!fragment.childNodes.length) return;
     pane.appendChild(fragment);
+    while (pane.childNodes.length > LOG_MAX_LINES) pane.firstChild.remove();
     pane.scrollTop = pane.scrollHeight;
     const copy = document.getElementById('tab-copy');
     if (copy) copy.disabled = false;
@@ -725,6 +734,18 @@ function queuePaneWrite(id, text, err) {
 function trimLogBuffer(lines) {
   const overflow = lines.length - LOG_MAX_LINES;
   if (overflow > 0) lines.splice(0, overflow);
+}
+
+function serviceIcon(id) {
+  const paths = {
+    server: '<rect x="4" y="3" width="16" height="7" rx="2"/><rect x="4" y="14" width="16" height="7" rx="2"/><path d="M7 6h.01M7 17h.01M11 6h6M11 17h6"/>',
+    client: '<rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8M12 17v4M3 8h18"/>',
+    extract: '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
+    tools: '<path d="m14 7 3 3 4-4a6 6 0 0 1-8 8l-7 7-3-3 7-7a6 6 0 0 1 8-8l-4 4Z"/>',
+    deps: '<path d="M12 3v12m-4-4 4 4 4-4M4 16v5h16v-5"/>',
+  };
+  const group = SERVICES_INFO[id]?.group;
+  return `<svg class="svc-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${paths[id] || paths[group] || paths.tools}</svg>`;
 }
 
 function setHealthChip(id, label, ok) {
@@ -771,6 +792,7 @@ async function init() {
     if (!group) continue;
     const btn = el(`
       <button class="svc-btn ${s.running ? 'running' : ''}" data-id="${id}" title="${esc(s.info)}">
+        ${serviceIcon(id)}
         ${esc(s.label)}
       </button>
     `);
@@ -1385,9 +1407,14 @@ function renderPane(id) {
   const pane = document.getElementById('pane');
   pane.classList.remove('welcome');
   if (!tabs[id]) { pane.textContent = ''; return; }
-  pane.innerHTML = tabs[id].lines
-    .map((l) => l.err ? `<span class="err">${esc(l.text)}</span>` : esc(l.text))
-    .join('');
+  const fragment = document.createDocumentFragment();
+  for (const line of tabs[id].lines) {
+    const node = document.createElement('span');
+    if (line.err) node.className = 'err';
+    node.textContent = line.text;
+    fragment.appendChild(node);
+  }
+  pane.replaceChildren(fragment);
   pane.scrollTop = pane.scrollHeight;
 }
 
@@ -1485,7 +1512,8 @@ const SERVER_TCP_TAB_LABEL = 'Bridge';
  *  fire even with TCP off) created an empty Bridge tab — Marcin wanted
  *  it suppressed when there's no real TCP listener behind it. */
 function _tcpToggleEnabled(id) {
-  const cb = document.getElementById('tcp-enable-' + id);
+  const cb = document.getElementById('tcp-enable-' + id)
+    || (id === 'admin' ? document.getElementById('tcp-enable-server') : null);
   return !!(cb && cb.checked);
 }
 function _teeServerTcp(text, err) {
@@ -1541,7 +1569,7 @@ const SETTINGS_FIELDS = [
   'UO_SRC', 'UO_HOST', 'UO_PORT',
   'UO_ADMIN_HOST', 'UO_ADMIN_PORT', 'UO_ADMIN_USER', 'UO_ADMIN_PASS',
   'UO_BOOTSTRAP_ADMIN_PASSWORD', 'UO_ADMIN_HTTPS_TERMINATED',
-  'UO_BRIDGE_PORT', 'UO_BRIDGE_DEFAULT', 'UO_SHARD_NAME', 'KTX2_TOKTX',
+  'UO_BRIDGE_PORT', 'UO_BRIDGE_DEFAULT', 'UO_SHARD_NAME', 'UO_CHARACTER_SLOTS', 'KTX2_TOKTX',
 ];
 const SECRET_SETTINGS_FIELDS = new Set(['UO_ADMIN_PASS', 'UO_BOOTSTRAP_ADMIN_PASSWORD']);
 
@@ -1558,8 +1586,8 @@ const SECRET_SETTINGS_FIELDS = new Set(['UO_ADMIN_PASS', 'UO_BOOTSTRAP_ADMIN_PAS
 //   assets  → UO_SRC + optional toktx path for KTX2 conversion
 //   bridge-out → bridge fields only
 const SERVICE_FIELD_WHITELIST = {
-  server:  ['UO_SRC', 'UO_HOST', 'UO_PORT', 'UO_SHARD_NAME', 'UO_BOOTSTRAP_ADMIN_PASSWORD'],
-  admin:   ['UO_SRC', 'UO_HOST', 'UO_PORT', 'UO_SHARD_NAME',
+  server:  ['UO_SRC', 'UO_HOST', 'UO_PORT', 'UO_SHARD_NAME', 'UO_CHARACTER_SLOTS', 'UO_BOOTSTRAP_ADMIN_PASSWORD'],
+  admin:   ['UO_SRC', 'UO_HOST', 'UO_PORT', 'UO_SHARD_NAME', 'UO_CHARACTER_SLOTS',
             'UO_ADMIN_HOST', 'UO_ADMIN_PORT', 'UO_ADMIN_USER', 'UO_ADMIN_PASS',
             'UO_BOOTSTRAP_ADMIN_PASSWORD', 'UO_ADMIN_HTTPS_TERMINATED'],
   client:  [],

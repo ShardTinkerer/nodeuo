@@ -175,17 +175,13 @@ function buildGameLogin(authKey, user) {
   w.writeAsciiFixed('', 30);
   return w.bytes();
 }
-function buildPlayCharacter(slot = 0) {
-  // 0x5D is 73 bytes total (1 opcode + 72 payload). We only care that the
-  // name field (30 bytes starting after the 4-byte pattern) is readable by the
-  // server; the rest can be zero-filled.
-  const w = new PacketWriter(73);
-  w.writeU8(0x5D);
-  w.writeU32(0xEDEDEDED); // pattern1
-  w.writeAsciiFixed('', 30);
-  w.writeZero(73 - (1 + 4 + 30)); // pad to exactly 73 bytes, with slot ignored
-  void slot;
-  return w.bytes();
+function buildCreateCharacter() {
+  // A new account has an empty slot and must use the standard creator.
+  const packet = new Uint8Array(104);
+  packet[0] = 0x00;
+  packet.set(Buffer.from('Alice'), 10);
+  packet[71] = 45; packet[72] = 35; packet[73] = 10;
+  return packet;
 }
 
 describe('login flow', () => {
@@ -227,7 +223,7 @@ describe('login flow', () => {
     const charList = await waitFor(incoming, (p) => p[0] === 0xA9);
     expect(charList.length).toBeGreaterThan(10);
 
-    ws.send(buildPlayCharacter(0));
+    ws.send(buildCreateCharacter());
 
     const confirm = await waitFor(incoming, (p) => p[0] === 0x1B);
     expect(confirm.length).toBe(37);

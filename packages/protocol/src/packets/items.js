@@ -19,6 +19,25 @@
 
 import { PacketWriter } from '../buffer.js';
 
+/** 0x1A WorldItem, the variable classic layout used before Stygian Abyss. */
+export function worldItemLegacy({ serial, itemId, amount = 1, x, y, z,
+  direction = 0, hue = 0, flags = 0x20, dataType = 0 }) {
+  const w = new PacketWriter(20);
+  w.writeU8(0x1A);
+  w.writeU16(0);
+  w.writeU32(amount ? ((serial >>> 0) | 0x80000000) >>> 0 : (serial & 0x7fffffff));
+  w.writeU16((itemId & 0x3fff) | (dataType === 2 ? 0x4000 : 0));
+  if (amount) w.writeU16(amount);
+  w.writeU16((x & 0x7fff) | (direction ? 0x8000 : 0));
+  w.writeU16((y & 0x3fff) | (hue ? 0x8000 : 0) | (flags ? 0x4000 : 0));
+  if (direction) w.writeU8(direction);
+  w.writeI8(z);
+  if (hue) w.writeU16(hue);
+  if (flags) w.writeU8(flags);
+  w.setU16At(1, w.length);
+  return w.bytes();
+}
+
 /**
  * 0xF3 WorldItemSA — 26 bytes fixed.
  *

@@ -682,6 +682,9 @@
     document.body.appendChild(root);
     const source = root.querySelector('[data-script-source]');
     const status = root.querySelector('[data-script-status]');
+    source.readOnly = !ctx.canEditCode;
+    root.querySelector('[data-save]').disabled = !ctx.canEditCode;
+    if (!ctx.canEditCode) status.textContent = 'Read-only source; Admin access is required to publish code.';
     let mtime = payload.mtime;
     const lines = () => { root.querySelector('[data-lines]').textContent = `${source.value.split('\n').length} lines`; };
     lines(); source.addEventListener('input', lines);

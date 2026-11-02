@@ -666,6 +666,7 @@ export class UIManager {
     }
     e.preventDefault();
     e.stopPropagation();
+    if (hit.control.enabled === false) { this._pressed = null; return; }
     this.bringToFront(hit.gump);
     if (e.button === 2 && hit.control?.contextMenuOnRightClick === true) {
       // The server reply is asynchronous; preserve the originating pointer
@@ -702,6 +703,7 @@ export class UIManager {
     const press = this._pressed;
     this._pressed = null;
     press.ctrl.onMouseUp(press.btn, press.lx, press.ly, e);
+    if (press.ctrl.enabled === false || press.ctrl.activateOnLeftClick && press.btn !== 0) return;
     // Physical-drag drop dispatch. When the user pressed on one control
     // and released over a DIFFERENT one (mouse moved past the drag
     // threshold), invoke `onDrop` on whatever control sits under the
@@ -829,7 +831,7 @@ export class UIManager {
       if (this._modalGump.canCloseWithEsc !== false) this._modalGump.close?.();
       return;
     }
-    if (!this.focused) return;
+    if (!this.focused || this.focused.enabled === false) return;
     this.focused.onKeyDown(e);
     if (e.defaultPrevented) { e.__uoUiHandled = true; return; }
     if ((e.key === 'Enter' || e.key === ' ') && this.focused.keyboardFocusable) {
@@ -926,7 +928,7 @@ export class UIManager {
     const pressed = new Set();
     for (let i = 0; i < pad.buttons.length; i++) if (pad.buttons[i]?.pressed) pressed.add(i);
     const edge = (id) => pressed.has(id) && !this._gamepad.buttons.has(id);
-    if (edge(0)) this.focused?.onClick?.(0, 0, 0);
+    if (edge(0) && this.focused?.enabled !== false) this.focused?.onClick?.(0, 0, 0);
     if (edge(1)) this.topClosableGump()?.close?.();
     if (edge(12) || edge(14)) this._cycleFocus(-1);
     if (edge(13) || edge(15)) this._cycleFocus(1);

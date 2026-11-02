@@ -109,8 +109,11 @@ describe('performance wave 3 primitives', () => {
     recovered.removeMobile(second.serial);
     reader.flushSync(); reader.close();
     const afterRemoval = new World();
-    expect(loadWorldSync(afterRemoval, dir)).toBe(false);
+    // An empty entity table still carries durable serial high-water metadata.
+    expect(loadWorldSync(afterRemoval, dir)).toBe(true);
     expect(afterRemoval.mobiles.has(second.serial)).toBe(false);
+    expect(afterRemoval.mobiles.size).toBe(0);
+    expect(afterRemoval.serial.nextMobile).toBeGreaterThan(second.serial);
   });
 
   it('coalesces dirty masks into one durable SQLite entity upsert', () => {

@@ -10,33 +10,40 @@ import { Graphics } from 'pixi.js';
 import { Gump } from '../gump.js';
 import { Control } from '../control.js';
 import { Label } from '../controls/label.js';
+import { ScrollArea } from '../controls/scroll-area.js';
 import { net } from '../../net/net-client.js';
 import { bus } from '../../core/event-bus.js';
 import { buildPopupMenuChoice } from '../../net/outgoing.js';
 import { assets } from '../../assets/asset-manager.js';
 import { uiManagerInstance } from '../ui-manager-singleton.js';
+import { color16ToRgb } from '../hue-color.js';
 
 const ROW_H = 22;
 const PAD   = 6;
 
 class MenuRow extends Control {
-  constructor(width, label, { disabled = false, colour = 0, onClick, hasSubmenu = false, onHover }) {
+  constructor(width, label, { disabled = false, colour = 0, onClick, hasSubmenu = false, hasArrow = hasSubmenu, onHover }) {
     super();
     this.width = width;
     this.height = ROW_H;
     this.acceptMouseInput = !disabled;
+    this.keyboardFocusable = !disabled;
     this._disabled = disabled;
     this._hasSubmenu = hasSubmenu;
     this._onHover = onHover;
     this._frame = new Graphics();
     this.node.addChild(this._frame);
     this._draw(false);
-    const hue = colour ? (0xff0000 ^ (colour & 0xffff)) : (disabled ? 0x707080 : 0xfff0c0);
+    const hue = disabled ? 0x9d9687 : (colour ? color16ToRgb(colour) : 0xfff0c0);
     this._lbl = new Label(label, { fontSize: 11, hue });
     this._lbl.setPosition(8, 5);
     this._lbl.acceptMouseInput = false;
     this.add(this._lbl);
-    if (hasSubmenu) {
+    const textScale = Math.min(1, (width - (hasArrow ? 28 : 16)) / Math.max(1, this._lbl.width),
+      (ROW_H - 6) / Math.max(1, this._lbl.height));
+    this._lbl.node.scale.set(textScale);
+    this._lbl.setPosition(8, Math.round((ROW_H - this._lbl.height * textScale) / 2));
+    if (hasArrow) {
       this._arrow = new Label('▶', { fontSize: 10, hue });
       this._arrow.setPosition(width - 14, 6);
       this._arrow.acceptMouseInput = false;
@@ -46,10 +53,7 @@ class MenuRow extends Control {
   }
   _draw(hover) {
     this._frame.clear();
-    // Subtle parchment-tinted hover. The popup menu's background is now
-    // the canonical UO 0x0910 art (see PopupMenuGump.constructor),
-    // so the per-row hover is just a soft brown highlight that reads
-    // against the parchment instead of the modern dark-blue rectangle.
+    // Warm hover chrome matches the brass frame without requiring game art.
     if (hover) {
       this._frame.rect(0, 0, this.width, this.height)
         .fill({ color: 0xc89060, alpha: 0.28 });
@@ -72,18 +76,24 @@ export class PopupMenuGump extends Gump {
   /** @param {{ serial:number, entries:{responseId:number, cliloc:number, flags:number, colour:number}[] }} info */
   constructor({ serial, entries }, sx = 200, sy = 200) {
     super();
+    this.canMove = false;
+    this.anchorable = false;
+    this._skipCloseHistory = true;
     this.serial = serial >>> 0;
     this.entries = entries ?? [];
     // Resolve cliloc text once.
     this._labels = this.entries.map((e) => e.label || assets.cl(e.cliloc, '') || `#${e.cliloc}`);
     const petCommands = new Set([3006107, 3006108, 3006111, 3006114, 3006118]);
-    if (this.entries.filter((entry) => petCommands.has(entry.cliloc)).length >= 3) {
+    if (this.entries.length <= 6 && this.entries.filter((entry) => petCommands.has(entry.cliloc)).length >= 3) {
       this._buildPetRadial(sx, sy);
       return;
     }
     const widest = Math.max(80, ...this._labels.map((s) => s.length * 7 + 24));
     const w = Math.min(280, widest);
-    const h = this.entries.length * (ROW_H + 2) + PAD * 2;
+    const naturalHeight = this.entries.length * (ROW_H + 2) + PAD * 2;
+    const scale = uiManagerInstance.get()?.scale || 1;
+    const viewportHeight = (globalThis.innerHeight || 768) / scale;
+    const h = Math.min(naturalHeight, Math.max(ROW_H + PAD * 2, viewportHeight - 8));
     this.setPosition(sx, sy);
     this.setSize(w, h);
     // 0x0910 is a fixed illustration in this client data, not a nine-slice.
@@ -95,35 +105,46 @@ export class PopupMenuGump extends Gump {
       .roundRect(1, 1, w - 2, h - 2, 3).stroke({ width: 2, color: 0x80602a })
       .roundRect(4, 4, w - 8, h - 8, 2).stroke({ width: 1, color: 0xc09a55, alpha: 0.55 });
     this.node.addChild(this._bg);
-    let y = PAD;
+    this._rows = [];
+    if (h < naturalHeight) {
+      this._scroll = new ScrollArea({ width: w - PAD * 2, height: h - PAD * 2 });
+      this._scroll.setPosition(PAD, PAD);
+      this._scroll.beginBulkUpdate();
+      this.add(this._scroll);
+    }
+    let y = this._scroll ? 0 : PAD;
     /** @type {PopupMenuGump | null} active submenu — closed before opening another */
     this._submenu = null;
     for (let i = 0; i < this.entries.length; i++) {
       const e = this.entries[i];
-      // ServUO context-menu sub-menu flag is bit 0x02 in `flags`. The
-      // `children` array (set by client-side providers) takes priority
-      // and lets us nest synthetic menus that don't go through the
-      // 0xBF subop 0x14 wire path.
-      const hasSubmenu = !!(e.children?.length) || (e.flags & 0x02) !== 0;
-      const row = new MenuRow(w - PAD * 2, this._labels[i] || '?', {
+      const rowY = y;
+      // The wire's arrow flag is decoration; the server still expects a
+      // choice response. Only local entries carry actual nested children.
+      const hasSubmenu = !!(e.children?.length || e.subEntries?.length);
+      const row = new MenuRow(w - PAD * 2 - (this._scroll ? 14 : 0), this._labels[i] || '?', {
         disabled: (e.flags & 0x01) !== 0,
         colour: e.colour,
         hasSubmenu,
-        onHover: hasSubmenu ? () => this._openSubmenu(e, sx + w - 4, sy + y - 2) : null,
+        hasArrow: hasSubmenu || (e.flags & 0x02) !== 0,
+        onHover: hasSubmenu ? () => this._openSubmenu(e, this.x + w - 4,
+          this.y + rowY + (this._scroll ? PAD - this._scroll.scrollY : 0) - 2) : null,
         onClick: () => this._send(e),
       });
-      row.setPosition(PAD, y);
-      this.add(row);
+      row.setPosition(this._scroll ? 0 : PAD, y);
+      (this._scroll ?? this).add(row);
+      this._rows.push(row);
       y += ROW_H + 2;
     }
+    this._scroll?.endBulkUpdate();
+    this._scroll?.setContentHeight(y);
     // Auto-close when the user clicks anywhere outside (handled by
     // UIManager when isModal=false; we set a short auto-close timer
     // as a defensive fallback).
     this._autoCloseAt = performance.now() + 8000;
   }
   _buildPetRadial(sx, sy) {
-    const size = 260, cx = size / 2, cy = size / 2;
-    this.setPosition(sx - cx, sy - cy); this.setSize(size, size);
+    const width = 340, height = 260, cx = width / 2, cy = height / 2;
+    this.setPosition(sx - cx, sy - cy); this.setSize(width, height);
     this._submenu = null;
     this._bg = new Graphics()
       .circle(cx, cy, 68).fill({ color: 0x17120d, alpha: 0.94 })
@@ -134,6 +155,7 @@ export class PopupMenuGump extends Gump {
     const center = new Label('PET', { fontSize: 10, hue: 0xffd36a });
     center.setPosition(cx - 10, cy - 6); this.add(center);
     const count = this.entries.length;
+    this._rows = [];
     for (let i = 0; i < count; i++) {
       const entry = this.entries[i];
       const angle = -Math.PI / 2 + i * (Math.PI * 2 / count);
@@ -144,10 +166,23 @@ export class PopupMenuGump extends Gump {
       });
       row.setPosition(cx + Math.cos(angle) * 94 - width / 2, cy + Math.sin(angle) * 94 - ROW_H / 2);
       this.add(row);
+      this._rows.push(row);
     }
     this._autoCloseAt = performance.now() + 8000;
   }
   get type() { return 'popup-menu'; }
+  // Context menus belong to the current pointer, not a saved window slot.
+  restorePosition() { this._fitViewport(); }
+  persistPosition() {}
+  _fitViewport() {
+    const scale = this._uiManager?.scale || uiManagerInstance.get()?.scale || 1;
+    const vw = (globalThis.innerWidth || 1024) / scale;
+    const vh = (globalThis.innerHeight || 768) / scale;
+    let x = this.x;
+    if (this._parentMenu && x + this.width > vw) x = this._parentMenu.x - this.width + 4;
+    this.setPosition(Math.max(0, Math.min(Math.max(0, vw - this.width), x)),
+      Math.max(0, Math.min(Math.max(0, vh - this.height), this.y)));
+  }
   _send(entry) {
     try {
       if (typeof entry?.onClick === 'function') {
@@ -156,10 +191,12 @@ export class PopupMenuGump extends Gump {
         });
       } else net.send(buildPopupMenuChoice(this.serial, entry?.responseId));
     } catch { /* socket transient */ }
-    this._closeSubmenu();
-    this.close();
+    let root = this;
+    while (root._parentMenu) root = root._parentMenu;
+    root.close();
   }
   _openSubmenu(parentEntry, sx, sy) {
+    if (this._submenuEntry === parentEntry && this._submenu && !this._submenu.node.destroyed) return;
     // Close any sibling submenu that's already open.
     this._closeSubmenu();
     const children = parentEntry.children
@@ -168,20 +205,27 @@ export class PopupMenuGump extends Gump {
     const sub = new PopupMenuGump({ serial: this.serial, entries: children }, sx, sy);
     sub._parentMenu = this;
     this._submenu = sub;
+    this._submenuEntry = parentEntry;
     // Push through the gump manager so it layers correctly.
     try {
       uiManagerInstance.get()?.addGump?.(sub);
     } catch { /* fallback: caller mounts via add(sub) */ }
   }
   _closeSubmenu() {
-    if (this._submenu) {
-      try { this._submenu.close(); } catch { /* ignore */ }
-      this._submenu = null;
+    const submenu = this._submenu;
+    this._submenu = null;
+    this._submenuEntry = null;
+    if (submenu && !submenu.node.destroyed) {
+      if (submenu._uiManager) submenu.close(); else submenu.dispose();
     }
   }
   close() {
     this._closeSubmenu();
     super.close?.();
+  }
+  dispose() {
+    this._closeSubmenu();
+    super.dispose();
   }
   tick(_dt, now = performance.now()) {
     if (this._autoCloseAt && now > this._autoCloseAt) this.close();

@@ -19,6 +19,23 @@ async function generatedModule(spec) {
 }
 
 describe('Script Studio executable templates', () => {
+  it('checks incomplete source without executing previews or creating temporary script files', async () => {
+    const scriptsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nodeuo-script-preview-'));
+    created.push(scriptsDir);
+    const routes = [];
+    registerScriptStudioRoutes(routes, { scriptsDir, sharedCtx: {} });
+    const validate = routes.find((entry) => entry.path === '/api/script-studio/validate').run;
+    const source = 'globalThis.__nodeuoPreviewEffects = true; export default function register() {}';
+    try {
+      for (let i = 0; i < 3; i++) {
+        expect(await validate({ body: { path: 'authored/preview.js', source } })).toMatchObject({ ok: true });
+      }
+      expect(globalThis.__nodeuoPreviewEffects).toBeUndefined();
+      expect(fs.readdirSync(scriptsDir)).toEqual([]);
+      expect(await validate({ body: { path: 'authored/preview.js', source: 'export default function register() {' } })).toMatchObject({ ok: false });
+    } finally { delete globalThis.__nodeuoPreviewEffects; }
+  });
+
   it('generates every advertised type as an executable lifecycle registration', async () => {
     const calls = [];
     const api = {

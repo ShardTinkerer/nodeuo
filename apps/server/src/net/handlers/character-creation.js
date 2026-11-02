@@ -50,10 +50,11 @@ export function parseCreateCharacter(packet, extended) {
   const beardId = reader.readU16();
   const beardHue = reader.readU16();
   let cityIndex = 0;
+  let characterSlot = 0;
   let shirtHue = 0;
   let pantsHue = 0;
   try { cityIndex = reader.readU16(); } catch { /* legacy short form */ }
-  try { reader.readU32(); } catch { /* character slot */ }
+  try { characterSlot = reader.readU32(); } catch { /* legacy short form */ }
   try { reader.readU32(); } catch { /* client IP */ }
   try { shirtHue = reader.readU16(); } catch { /* pre-AOS */ }
   try { pantsHue = reader.readU16(); } catch { /* pre-AOS */ }
@@ -78,7 +79,42 @@ export function parseCreateCharacter(packet, extended) {
     shirtHue,
     pantsHue,
     cityIndex,
+    characterSlot,
   };
+}
+
+/** 0x8D Enhanced Client creation. Its slot precedes the name and its city,
+ * gender and race are separate octets; it is not a variant of 0x00/0xF8.
+ * Reference: ServUO PacketHandlers.ECCreateCharacter, 146-byte wire layout. */
+export function parseEnhancedCreateCharacter(packet) {
+  if (packet.length < 146) throw new RangeError('Enhanced character creation packet is truncated');
+  const reader = new PacketReader(packet);
+  reader.skip(3); // variable header
+  reader.readU32(); // pattern
+  const characterSlot = reader.readU32();
+  const name = reader.readAsciiFixed(30).replace(/\0+$/, '').trim();
+  reader.skip(30);
+  const profession = reader.readU8(), cityIndex = reader.readU8();
+  const female = reader.readU8() !== 0;
+  const race = Math.max(0, Math.min(2, reader.readU8() - 1));
+  const str = reader.readU8(), dex = reader.readU8(), intel = reader.readU8();
+  const skinHue = reader.readU16();
+  reader.skip(8);
+  const skills = {};
+  for (let index = 0; index < 4; index++) {
+    const skill = reader.readU8(), value = reader.readU8();
+    if (skill <= 57 && value > 0) skills[skill + 1] = value;
+  }
+  reader.skip(26);
+  const hairHue = reader.readU16(), hairId = reader.readU16();
+  reader.skip(6);
+  const shirtHue = reader.readU16();
+  reader.skip(8); // shirt id, unknown, face hue/id and unknown
+  const beardHue = reader.readU16(), beardId = reader.readU16();
+  return { name, characterSlot, profession, cityIndex, sex: female ? 1 : 0,
+    race, str, dex, int: intel, skinHue, skills, shirtHue, pantsHue: shirtHue,
+    hair: hairId ? { itemId: hairId, hue: hairHue } : null,
+    beard: beardId ? { itemId: beardId, hue: beardHue } : null };
 }
 
 const RESERVED_NAME_FRAGMENTS = [

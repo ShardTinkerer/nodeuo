@@ -212,12 +212,29 @@ export function parseSerial(s) {
 }
 
 export function safeJoin(root, rel) {
-  if (!rel) return null;
-  // Reject path traversal.
-  const normalized = path.normalize(rel).replace(/^[/\\]+/, '');
-  if (normalized.includes('..')) return null;
-  const abs = path.join(root, normalized);
-  if (!abs.startsWith(root)) return null;
+  if (typeof rel !== 'string' || !rel || /[\0:]/.test(rel)) return null;
+  const portable = rel.replace(/\\/g, '/');
+  if (portable.startsWith('/') || portable.split('/').some((part) => part === '..')) return null;
+  const base = path.resolve(root);
+  const abs = path.resolve(base, portable);
+  const inside = (parent, child) => child === parent || child.startsWith(parent + path.sep);
+  if (!inside(base, abs)) return null;
+  // Lexical checks alone allow an editor to follow a symlink/junction out of
+  // its root. Check the nearest existing ancestor as new files may not exist.
+  try {
+    const realRoot = fs.realpathSync(base);
+    let ancestor = abs;
+    while (true) {
+      try { fs.lstatSync(ancestor); break; }
+      catch (error) {
+        if (error.code !== 'ENOENT') return null;
+        const parent = path.dirname(ancestor);
+        if (parent === ancestor) return null;
+        ancestor = parent;
+      }
+    }
+    if (!inside(realRoot, fs.realpathSync(ancestor))) return null;
+  } catch { return null; }
   return abs;
 }
 

@@ -45,14 +45,14 @@ describe('TcpAdapter', () => {
     expect(Buffer.from(seen[0].data)).toEqual(pkt);
   });
 
-  it('strips a bare 4-byte seed when first byte is unknown (legacy client)', () => {
+  it.each([0x12, 0x80, 0x91])('strips a bare 4-byte seed beginning with %i (legacy client)', (firstByte) => {
     const sock = new FakeSocket();
     const adapter = new TcpAdapter(sock);
     const seen = [];
     adapter.on('message', (data) => seen.push(Buffer.from(data)));
 
     // 4-byte seed, then a 0x80 AccountLogin packet.
-    const seed = Buffer.from([0x12, 0x34, 0x56, 0x78]);
+    const seed = Buffer.from([firstByte, 0x34, 0x56, 0x78]);
     const after = Buffer.from([0x80, 0x01, 0x02]);
     sock.emit('data', Buffer.concat([seed, after]));
 

@@ -46,11 +46,11 @@ export class GuildRegistry {
     mob._guild = g;
   }
 
-  leave(mobileSerial) {
-    const g = this.guildOf(mobileSerial);
+  leave(mobileSerial, departing = null) {
+    const mob = departing ?? this.world.mobiles.get(mobileSerial);
+    const g = mob?._guild;
     if (!g) return;
     g.members.delete(mobileSerial);
-    const mob = this.world.mobiles.get(mobileSerial);
     if (mob) mob._guild = undefined;
     if (g.members.size === 0) this.byName.delete(g.name);
   }

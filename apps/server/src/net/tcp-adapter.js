@@ -15,10 +15,10 @@
 //      consumes whole packets and leaves any partial tail in the buffer.
 //
 //   2. **Bare seed prefix** — Older UO protocol revisions (and even modern
-//      ones in compat mode) prepend a 4-byte LITTLE-ENDIAN seed BEFORE the
+//      ones in compat mode) prepend a 4-byte BIG-ENDIAN seed BEFORE the
 //      first opcode-prefixed packet. The seed is the client's "session id"
 //      that ServUO uses to bind a relay handoff. When the first byte isn't
-//      a known login opcode (0xEF, 0x80, 0x91), we strip the leading 4
+//      the modern seed opcode (0xEF), we strip the leading 4
 //      bytes and continue framing normally. ENABLE_LOGIN_PACKET_EF
 //      (modern clients) sends BOTH bare seed AND 0xEF, so the same strip
 //      works there too — handleLoginSeed pulls the seed from inside 0xEF
@@ -32,11 +32,10 @@
 import { EventEmitter } from 'node:events';
 import { Buffer } from 'node:buffer';
 
-/** Login-flow opcodes that legitimately appear as the FIRST byte after the
- *  TCP handshake on a server that does not require a bare seed prefix. If
- *  we see one of these, we skip the strip — the client is in the modern
- *  "0xEF embeds the seed" mode. */
-const KNOWN_FIRST_OPCODES = new Set([0xEF, 0x80, 0x91]);
+/** ServUO MessagePump.HandleSeed recognizes only 0xEF as an opcode here.
+ *  0x80 and 0x91 can be the first octet of a legitimate bare seed; treating
+ *  them as packets silently corrupts those native connections. */
+const KNOWN_FIRST_OPCODES = new Set([0xEF]);
 
 export class TcpAdapter extends EventEmitter {
   /** @param {import('node:net').Socket} socket */

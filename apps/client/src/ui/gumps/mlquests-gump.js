@@ -13,7 +13,7 @@
 
 import { Graphics } from 'pixi.js';
 import { WindowGump } from './window-gump.js';
-import { Label } from '../controls/label.js';
+import { CroppedText } from '../controls/cropped-text.js';
 import { Button, ButtonAction } from '../controls/button.js';
 import { ScrollArea } from '../controls/scroll-area.js';
 import { Control } from '../control.js';
@@ -35,7 +35,7 @@ function buildSpeechCmd(text) {
   return buf;
 }
 
-const ROW_H = 22;
+const ROW_H = 28;
 
 class QuestRow extends Control {
   constructor({ chainId, stageTitle, progressLine, active, onAbandon }) {
@@ -44,17 +44,18 @@ class QuestRow extends Control {
     const bg = new Graphics();
     bg.rect(0, 0, this.width, this.height).fill({ color: active ? 0x2a2014 : 0x1a1612 });
     this.node.addChild(bg);
-    const lbl = new Label(
+    const lbl = new CroppedText(
       `${active ? '◆' : '○'} ${chainId}  —  ${stageTitle}${progressLine ? '  [' + progressLine + ']' : ''}`,
-      { fontSize: 11, hue: active ? 0xfff0c0 : 0xa8a890 },
+      { width: active && onAbandon ? this.width - 104 : this.width - 16,
+        height: 22, fontSize: 11, hue: active ? 0xfff0c0 : 0xa8a890 },
     );
-    lbl.setPosition(8, 5); this.add(lbl);
+    lbl.setPosition(8, 3); this.add(lbl);
     if (active && onAbandon) {
       const btn = new Button({
         normalGumpId: 0x0FA8, pressedGumpId: 0x0FAA,
-        width: 70, height: 16, label: 'Abandon', action: ButtonAction.None,
+        width: 80, height: 24, label: 'Abandon', action: ButtonAction.Activate,
       });
-      btn.setPosition(this.width - 76, 3); this.add(btn);
+      btn.setPosition(this.width - 88, 2); this.add(btn);
       btn.onClick = () => onAbandon(chainId);
     }
   }
@@ -83,20 +84,21 @@ export class MLQuestsGump extends WindowGump {
     close.onClick = () => this.close();
 
     this._unsub = bus.on('chat:system', (m) => this._consume(m?.text ?? String(m)));
-    bus.on?.('message:journal', (m) => { if (m?.text) this._consume(m.text); });
+    this._journalUnsub = bus.on('message:journal', (m) => { if (m?.text) this._consume(m.text); });
     this._refresh();
   }
 
   get type() { return 'mlquests'; }
-  dispose() { this._unsub?.(); super.dispose?.(); }
+  dispose() { this._unsub?.(); this._journalUnsub?.(); super.dispose?.(); }
 
   _consume(text) {
     if (!text || !text.startsWith('MLQ ')) return;
-    const m = text.match(/^MLQ (\S+) (.+)$/);
+    const m = text.match(/^MLQ (\S+)(?: (.*))?$/);
     if (!m) return;
     const cmd = m[1];
-    const rest = m[2];
+    const rest = m[2] ?? '';
     if (cmd === 'end') { this._rebuild(); return; }
+    if (!rest) return;
     if (cmd === 'active') {
       const [chainId, stageIdx, ...title] = rest.split(' ');
       this._byChain.set(chainId, {

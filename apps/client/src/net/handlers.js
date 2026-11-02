@@ -285,8 +285,10 @@ export function registerHandlers(net) {
     _applyMobilePacketFields(m, info);
     world.reindexMobile?.(m, oldX, oldY, oldMap);
     _applySelfWarLatch(m);
-    if (isSelf && noChange) {
-      // No-op — keep the in-flight lerp going.
+    if (noChange) {
+      // Keep an in-flight step for both self prediction and remote echoes.
+      // NodeUO Position deltas can deliver this same move before 0x77;
+      // facing/notoriety-only updates must not cancel its interpolation.
     } else if (isSelf && dx === 0 && dy === 0 && dz !== 0) {
       // Self z-correction echo. _onMovementAck already started a walk
       // lerp using the locally-resolved z; if the server's authoritative

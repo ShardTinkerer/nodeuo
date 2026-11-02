@@ -216,7 +216,8 @@
       this.key = key; this.renderItem = renderItem || ((item) => String(item)); this.items = []; this.nodes = new Map();
       this.viewport = document.createElement('div'); this.viewport.className = 'admin-virtual-viewport';
       this.spacer = document.createElement('div'); this.spacer.className = 'admin-virtual-spacer'; this.viewport.appendChild(this.spacer);
-      host.replaceChildren(this.viewport); host.classList.add('admin-virtual-list'); host.addEventListener('scroll', () => this.render(), { passive: true });
+      this.onScroll = () => this.render();
+      host.replaceChildren(this.viewport); host.classList.add('admin-virtual-list'); host.addEventListener('scroll', this.onScroll, { passive: true });
       this.resizeObserver = typeof ResizeObserver === 'function' ? new ResizeObserver(() => this.render()) : null; this.resizeObserver?.observe(host);
       this.metrics = { renders: 0, peakNodes: 0, lastRenderMs: 0, maxRenderMs: 0, budgetClamps: 0 };
     }
@@ -225,6 +226,7 @@
       const anchorKey = preserveAnchor && anchorItem != null ? this.key(anchorItem, oldIndex) : null;
       this.items = Array.isArray(items) ? items : []; this.spacer.style.height = `${this.items.length * this.itemHeight}px`;
       if (anchorKey != null) { const next = this.items.findIndex((item, index) => this.key(item, index) === anchorKey); if (next >= 0) this.host.scrollTop = next * this.itemHeight; }
+      this.host.scrollTop = Math.min(this.host.scrollTop, Math.max(0, this.items.length * this.itemHeight - (this.host.clientHeight || 320)));
       this.render();
     }
     scrollToIndex(index, align = 'nearest') {
@@ -234,6 +236,7 @@
       this.render();
     }
     render() {
+      if (this.destroyed) return;
       const started = performance.now();
       const height = this.host.clientHeight || 320; const start = Math.max(0, Math.floor(this.host.scrollTop / this.itemHeight) - this.overscan);
       let end = Math.min(this.items.length, Math.ceil((this.host.scrollTop + height) / this.itemHeight) + this.overscan);
@@ -250,7 +253,7 @@
       this.metrics.renders++; this.metrics.peakNodes = Math.max(this.metrics.peakNodes, this.nodes.size);
       this.metrics.lastRenderMs = Number(elapsed.toFixed(3)); this.metrics.maxRenderMs = Math.max(this.metrics.maxRenderMs, elapsed);
     }
-    destroy() { this.resizeObserver?.disconnect(); this.nodes.clear(); this.host.replaceChildren(); }
+    destroy() { this.destroyed = true; this.host.removeEventListener('scroll', this.onScroll); this.resizeObserver?.disconnect(); this.items = []; this.nodes.clear(); this.host.replaceChildren(); }
     snapshot() { return { ...this.metrics, maxRenderMs: Number(this.metrics.maxRenderMs.toFixed(3)), items: this.items.length, domNodes: this.nodes.size, maxDomNodes: this.maxDomNodes }; }
   }
 
@@ -429,6 +432,35 @@
     addCommand({ id: 'view:settings', label: 'View: filters, columns and density', keywords: 'layout compact table preferences', run: openViewSettings });
     addCommand({ id: 'diagnostics:download', label: 'Download: admin diagnostics', keywords: 'performance support report logs', run: () => diagnostics.download() });
   }
+  function decorateNavigation() {
+    const paths = {
+      dashboard: '<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+      accounts: '<path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-3.87M15 3.13a4 4 0 0 1 0 7.75"/><circle cx="9" cy="7" r="4"/>',
+      characters: '<circle cx="12" cy="7" r="4"/><path d="M4 21v-2a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v2"/>',
+      studio: '<path d="m12 3 9 5-9 5-9-5 9-5Zm-9 9 9 5 9-5M3 16l9 5 9-5"/>',
+      assets: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m21 15-5-5L5 21"/>',
+      scriptstudio: '<path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 20"/>',
+      isoeditor: '<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Zm6-3v15m6-12v15"/>',
+      'ai-graphs': '<circle cx="5" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="m6 7 5 10m7-10-5 10M7 5h10"/>',
+      simulators: '<path d="M9 3h6m-5 0v6L4 19a1.3 1.3 0 0 0 1 2h14a1.3 1.3 0 0 0 1-2L14 9V3M7 15h10"/>',
+      platform: '<path d="M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01M12 7h5M12 17h5"/>',
+      operations: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+      logs: '<path d="M5 3h14v18H5zM8 7h8M8 11h8M8 15h5"/>',
+      docs: '<path d="M12 5v16m0-16C9 3 6 3 2 4v15c4-1 7-1 10 2 3-3 6-3 10-2V4c-4-1-7-1-10 1Z"/>',
+    };
+    document.querySelectorAll('body > nav button[data-tab]').forEach((button) => {
+      const icon = paths[button.dataset.tab];
+      if (!icon || button.querySelector('svg')) return;
+      button.insertAdjacentHTML('afterbegin', `<svg class="admin-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">${icon}</svg>`);
+    });
+    const header = document.querySelector('body > header');
+    if (header && typeof ResizeObserver === 'function') {
+      const observer = new ResizeObserver(() => {
+        document.documentElement.style.setProperty('--admin-header-height', `${header.getBoundingClientRect().height}px`);
+      });
+      observer.observe(header);
+    }
+  }
   function currentViewKey() { return `${location.pathname}:${location.hash || '#default'}`; }
   function applyViewPreferences() {
     document.documentElement.dataset.adminDensity = preference('layout.density', 'comfortable');
@@ -560,6 +592,7 @@
   function boot() {
     if (!state.booted) { diagnostics.start(); state.booted = true; }
     collectNavigationCommands();
+    decorateNavigation();
     installModalAccessibility();
     document.addEventListener('keydown', (event) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'k') { event.preventDefault(); openPalette(); }

@@ -271,6 +271,17 @@ assert.equal(
 );
 assert.equal(fidgetInterruptedByRun.action, Action.Run);
 
+const staticPoseInterruptedByRun = new MobileAnimation();
+staticPoseInterruptedByRun.setAction(4, {
+  oneShot: true, staticFrame: 0, priority: ANIMATION_PRIORITY.Server,
+});
+assert.equal(staticPoseInterruptedByRun.setAction(Action.Run), true,
+  'movement cancels a fixed server pose rather than sliding in Stand forever');
+staticPoseInterruptedByRun.setContext({ run: true, moveDurationMs: 200 });
+staticPoseInterruptedByRun._frameCount = 6;
+staticPoseInterruptedByRun.tick(0.09);
+assert.equal(staticPoseInterruptedByRun.frame, 1, 'the run cycle resumes after a fixed server pose');
+
 assets.configureMobileAtlas({
   shardSize: 64,
   bodies: {},

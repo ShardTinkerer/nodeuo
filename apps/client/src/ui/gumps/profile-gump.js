@@ -9,7 +9,7 @@ import { ScrollArea } from '../controls/scroll-area.js';
 import { TextInput } from '../controls/text-input.js';
 import { Button, ButtonAction } from '../controls/button.js';
 import { net } from '../../net/net-client.js';
-import { buildGumpResponse, buildProfileUpdate } from '../../net/outgoing.js';
+import { buildProfileUpdate } from '../../net/outgoing.js';
 
 export class ProfileGump extends WindowGump {
   /** @param {{serial:number, header:string, title:string, body:string,
@@ -25,24 +25,26 @@ export class ProfileGump extends WindowGump {
 
     // Body is multi-line; render as a wrapped Label-set inside a
     // ScrollArea so long bios don't overflow the gump.
-    const scroll = new ScrollArea({ width: 376, height: 220 });
-    this.addContent(scroll, 12, 50);
     const body = String(info.body || '').replace(/\r/g, '');
-    const lines = body.split('\n');
-    let y = 0;
-    for (const line of lines) {
-      const lbl = new Label(line, { fontSize: 11, hue: 0xfff0c0 });
-      lbl.setPosition(0, y);
-      scroll.add(lbl);
-      y += 16;
+    if (!info.editable) {
+      const scroll = new ScrollArea({ width: 376, height: 220 });
+      this.addContent(scroll, 12, 50);
+      const lines = body.split('\n');
+      let y = 0;
+      for (const line of lines) {
+        const lbl = new Label(line, { fontSize: 11, hue: 0xfff0c0 });
+        lbl.setPosition(0, y);
+        scroll.add(lbl);
+        y += 16;
+      }
+      scroll.setContentSize?.(360, y);
     }
-    scroll.setContentSize?.(360, y);
 
     if (info.editable) {
       // Small text-input + save button so the player can edit their
       // own profile body. Server reads back via 0xB8 buttonId=1.
       this._editor = new TextInput({
-        width: 376, height: 60, multiLine: true, maxLength: 1024, text: body,
+        width: 376, height: 220, multiLine: true, maxLength: 1024, text: body,
       });
       this.addContent(this._editor, 12, 50);
       const save = new Button({
@@ -59,7 +61,6 @@ export class ProfileGump extends WindowGump {
         // save path doesn't listen to — text dropped silently.
         try { net.send(buildProfileUpdate(this.info.serial, this._editor.value)); }
         catch { /* socket transient */ }
-        void buildGumpResponse;     // kept imported for sibling gumps
         this.close();
       };
       this.add(save);

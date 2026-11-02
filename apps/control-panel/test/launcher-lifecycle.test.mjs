@@ -15,9 +15,17 @@ const SOURCE_DIR = resolve(HERE, '..', 'src');
 const source = readFileSync(resolve(SOURCE_DIR, 'main.cjs'), 'utf8');
 const nodeRequire = createRequire(import.meta.url);
 
-function createLauncher() {
+function createLauncher({ platform = process.platform } = {}) {
   const handlers = new Map();
   const children = [];
+  const signals = [];
+  const childProcess = Object.create(process);
+  Object.defineProperty(childProcess, 'platform', { value: platform });
+  childProcess.kill = (pid, signal) => {
+    signals.push({ pid, signal });
+    const entry = children.find(({ child }) => child.pid === -pid);
+    if (entry) stopFakeChild(entry.child);
+  };
   const electron = {
     app: { whenReady: () => ({ then() {} }), on() {}, quit() {} },
     BrowserWindow: class {},
@@ -47,13 +55,14 @@ function createLauncher() {
   vm.runInNewContext(source, {
     require: fakeRequire,
     __dirname: SOURCE_DIR,
-    process,
+    process: childProcess,
     console,
     Buffer,
+    URL,
     setTimeout,
     clearTimeout,
   }, { filename: resolve(SOURCE_DIR, 'main.cjs') });
-  return { handlers, children };
+  return { handlers, children, signals };
 }
 
 async function listen(server, port = 0, host = '127.0.0.1') {
@@ -137,6 +146,29 @@ test('LAN game bind disables development account creation and bridge target is l
   assert.equal(children[1].options.env.UO_BRIDGE_ALLOW, '127.0.0.1:2594');
 });
 
+test('launcher validates the character-slot limit before probing or starting a shard', async () => {
+  for (const slots of ['0', '8', '1.5', 'invalid', '']) {
+    const { handlers, children } = createLauncher();
+    const result = await handlers.get('start-service')(null, {
+      id: 'server', envOverride: { UO_CHARACTER_SLOTS: slots }, options: {},
+    });
+    assert.equal(result.ok, false);
+    assert.match(result.error, /UO_CHARACTER_SLOTS/);
+    assert.equal(children.length, 0);
+  }
+  for (const slots of ['1', '7']) {
+    const probe = net.createServer();
+    const port = await listen(probe);
+    await new Promise((resolve) => probe.close(resolve));
+    const { handlers, children } = createLauncher();
+    const result = await handlers.get('start-service')(null, {
+      id: 'server', envOverride: { UO_PORT: String(port), UO_CHARACTER_SLOTS: slots }, options: {},
+    });
+    assert.equal(result.ok, true);
+    assert.equal(children[0].options.env.UO_CHARACTER_SLOTS, slots);
+  }
+});
+
 test('launcher stops a server through its private control token and preserves it on rejection', async () => {
   const probe = net.createServer();
   const port = await listen(probe);
@@ -196,4 +228,52 @@ test('launcher uses the configured IPv6 loopback address for graceful shutdown',
   } finally {
     await new Promise((resolve) => control.close(resolve));
   }
+});
+
+test('concurrent start requests spawn a service only once', async () => {
+  const probe = net.createServer();
+  const port = await listen(probe);
+  await new Promise((resolve) => probe.close(resolve));
+  const { handlers, children } = createLauncher();
+  const start = () => handlers.get('start-service')(null, {
+    id: 'server', envOverride: { UO_PORT: String(port) }, options: {},
+  });
+  const results = await Promise.all([start(), start()]);
+  assert.equal(results.filter((result) => result.ok).length, 1);
+  assert.equal(children.length, 1);
+  assert.match(results.find((result) => !result.ok).error, /already running/);
+});
+
+test('stop all cancels a queued launch before spawning a process', async () => {
+  const { handlers, children } = createLauncher();
+  const start = handlers.get('start-service')(null, { id: 'deps-install', options: {} });
+  const stop = handlers.get('stop-all')();
+  assert.equal((await start).ok, false);
+  assert.equal((await stop).ok, true);
+  assert.equal(children.length, 0);
+});
+
+test('admin readiness probe supports IPv6 loopback and rejects external targets', async (context) => {
+  const listener = createServer((_request, response) => response.end('ready'));
+  let port;
+  try { port = await listen(listener, 0, '::1'); }
+  catch { context.skip('IPv6 loopback is unavailable'); return; }
+  try {
+    const { handlers } = createLauncher();
+    const probe = handlers.get('probe-http');
+    assert.equal((await probe(null, { url: `http://[::1]:${port}/healthz` })).ok, true);
+    assert.equal((await probe(null, { url: 'https://example.com/' })).ok, false);
+  } finally {
+    await new Promise((resolve) => listener.close(resolve));
+  }
+});
+
+test('Unix shutdown targets the service process group so pnpm children cannot outlive the launcher', async () => {
+  const { handlers, children, signals } = createLauncher({ platform: 'linux' });
+  const started = await handlers.get('start-service')(null, { id: 'deps-install', options: {} });
+  assert.equal(started.ok, true);
+  assert.equal(children[0].options.detached, true);
+  const stopped = await handlers.get('stop-service')(null, { id: 'deps-install' });
+  assert.equal(stopped.ok, true);
+  assert.deepEqual(signals, [{ pid: -children[0].child.pid, signal: 'SIGTERM' }]);
 });

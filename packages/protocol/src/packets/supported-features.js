@@ -20,25 +20,29 @@ export const ClientFlags = Object.freeze({
   SeventhChar: 0x01000,
   Roleplay:    0x02000,
   EleventhAge: 0x04000,
-  SA:          0x08000,
-  HS:          0x10000,
-  Gothic:      0x20000,
-  Rustic:      0x40000,
-  Jungle:      0x80000,
-  Shadowguard: 0x100000,
-  TOL:         0x200000,
-  EJ:          0x400000,
+  TrialAccount: 0x04000,
+  LiveAccount: 0x08000,
+  SA:          0x10000,
+  HS:          0x20000,
+  Gothic:      0x40000,
+  Rustic:      0x80000,
+  Jungle:      0x100000,
+  Shadowguard: 0x200000,
+  TOL:         0x400000,
+  EJ:          0x800000,
 });
 
 export const DEFAULT_FEATURES =
   ClientFlags.T2A | ClientFlags.ReNaissance | ClientFlags.ThirdDawn |
   ClientFlags.LBR | ClientFlags.AOS | ClientFlags.SE | ClientFlags.ML |
-  ClientFlags.SA | ClientFlags.SixthChar | ClientFlags.SeventhChar;
+  ClientFlags.LiveAccount | ClientFlags.SA | ClientFlags.SixthChar | ClientFlags.SeventhChar;
 
-/** @param {number} [flags] */
-export function supportedFeatures(flags = DEFAULT_FEATURES) {
-  const w = new PacketWriter(5);
+/** @param {number} [flags]
+ * @param {{ extended?: boolean }} [options] 6.0.14.2+ uses a 32-bit mask. */
+export function supportedFeatures(flags = DEFAULT_FEATURES, { extended = true } = {}) {
+  const w = new PacketWriter(extended ? 5 : 3);
   w.writeU8(0xB9);
-  w.writeU32(flags >>> 0);
+  if (extended) w.writeU32(flags >>> 0);
+  else w.writeU16(flags & 0xffff);
   return w.bytes();
 }

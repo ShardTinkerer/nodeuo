@@ -54,6 +54,7 @@ import { tooltips } from '../managers/tooltip-manager.js';
 import { Checkbox } from './controls/checkbox.js';
 import { TextInput } from './controls/text-input.js';
 import { assets } from '../assets/asset-manager.js';
+import { paletteHueToRgb } from './hue-color.js';
 
 /** Tokenize a single command body (the part between '{' and '}'). */
 function tokenize(body) {
@@ -563,29 +564,4 @@ export function parseGumpLayout({ layout, textLines, serverSerial, gumpSerial, x
   recalculateBounds();
   g.setActivePage(0);
   return g;
-}
-
-/** Resolve a UO 16-bit hue index to the bright end of its real hues.mul
- *  palette. Text controls use a solid colour (rather than the 32-step item
- *  shader), matching ClassicUO's convention of sampling the final palette
- *  colour. The previous hash-based placeholder turned standard hues such as
- *  1152/1153 into low-contrast pink, making server gumps unreadable. */
-function paletteHueToRgb(hue) {
-  if (hue <= 0) return 0xfff0c0;
-  if ((hue | 0) === 0x7fff) return 0xffffff;
-  const index = ((hue | 0) & 0x3fff) - 1;
-  const entry = assets.huesMeta?.hues?.[index];
-  const color16 = entry?.tableEnd || entry?.tableStart;
-  if (Number.isFinite(color16) && color16 > 0) {
-    const r5 = (color16 >>> 10) & 0x1f;
-    const g5 = (color16 >>> 5) & 0x1f;
-    const b5 = color16 & 0x1f;
-    const r = (r5 << 3) | (r5 >>> 2);
-    const g = (g5 << 3) | (g5 >>> 2);
-    const b = (b5 << 3) | (b5 >>> 2);
-    return (r << 16) | (g << 8) | b;
-  }
-  // Asset-light tests and third-party shards may omit hues.json. Preserve a
-  // readable neutral rather than inventing a random colour.
-  return 0xfff0c0;
 }

@@ -91,7 +91,7 @@ const samples = [
     0x00, 0x08, ...asciiBytes('Welcome', true),
   ]) },
   { name: 'legacy-messenger-control', pkt: new Uint8Array([0xBB, 0, 0, 0, 1, 0, 0, 0, 2]) },
-  { name: 'servuo-drop-approved-status', pkt: new Uint8Array([0x29, 0x00]) },
+  { name: 'servuo-drop-approved', pkt: new Uint8Array([0x29]) },
   { name: 'servuo-close-vendor', pkt: variable(0x3B, [0x40, 0x00, 0x12, 0x34]) },
   { name: 'servuo-open-url', pkt: variable(0xA5, asciiBytes('https://shard.example/status', true)) },
   { name: 'servuo-tip-window', pkt: variable(0xA6, [0x00, 0x00, 0x00, 0x10, 0x01, 0x00, 0x03, ...asciiBytes('Tip')]) },
@@ -175,7 +175,7 @@ season.off();
 assert.deepEqual(season.value, { season: 2, playSound: false, legacy: true });
 
 const drag = once('drag:approved');
-net.handlers.get(0x29)(samples.find((s) => s.name === 'servuo-drop-approved-status').pkt);
+net.handlers.get(0x29)(samples.find((s) => s.name === 'servuo-drop-approved').pkt);
 drag.off();
 assert.deepEqual(drag.value, undefined);
 

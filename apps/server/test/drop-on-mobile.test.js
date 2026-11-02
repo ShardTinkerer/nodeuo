@@ -61,7 +61,7 @@ describe('drop-on-mobile', () => {
 
   it('drop-on-self bounces with reason 0x01 and clears held', () => {
     handlers[0x08](alState, dropPacket(item.serial, 0, 0, 0, alice.serial));
-    // 0x29 false ack + 0x27 bounce
+    // Rejections use the standard 0x27 bounce packet.
     expect(alState.sentPackets.some((p) => p[0] === 0x27)).toBe(true);
     expect(alState.heldItem).toBe(null);
     // Item back on the ground at Alice's feet (parent=null).
@@ -116,8 +116,8 @@ describe('drop-on-mobile', () => {
     handlers[0x08](alState, dropPacket(item.serial, 0, 0, 0, npc.serial));
     expect(hookSawItem).toBe(item);
     expect(alState.heldItem).toBe(null);
-    // dropAck(true) was sent (0x29 with ok byte).
-    expect(alState.sentPackets.some((p) => p[0] === 0x29 && p[1] === 0x00)).toBe(true);
+    // Drop approval is a single byte; no status may leak into the stream.
+    expect(alState.sentPackets.some((p) => p[0] === 0x29 && p.length === 1)).toBe(true);
     mobileDragDrop.unregister(npc.serial);
   });
 

@@ -35,6 +35,7 @@ import * as diagnostics from '../systems/operational-diagnostics.js';
 import { sharedPacketTemplates } from './packet-template-cache.js';
 import { checkpointNodeUOResume, sendNodeUOFeature, trySendNodeUOEntityDelta, trySendNodeUOEntityRemoved } from './handlers/nodeuo-modern.js';
 import { ConnectionBandwidthBudget, nodeUOTrafficClass } from './connection-bandwidth.js';
+import { classicPacketForClient } from './classic-packet-compatibility.js';
 
 /** Convert historical script-side UI sentinels into a typed JSON command.
  * Classic UO peers receive a human-readable compatibility notice instead. */
@@ -171,7 +172,7 @@ export class NetState {
     /** @type {{ major:number, minor:number, revision:number, patch:number } | null} */
     this.clientVersion = null;
     /** DropReq is 15 bytes for >=6.0.1.7 clients, 14 bytes before that. */
-    this.dropReqSize = 15;
+    this.dropReqSize = this.transportKind === 'tcp' ? 14 : 15;
     /** @type {import('../world/world.js').Mobile | null} */
     this.mobile = null;
     /** @type {import('../world/items.js').Item | null} */
@@ -216,6 +217,7 @@ export class NetState {
 
     ws.binaryType = 'arraybuffer';
     ws.on('message', (data, isBinary) => {
+      if (this._closed) return;
       if (!isBinary) {
         if (!this.nodeUOJsonTransport) return;
         const text = typeof data === 'string' ? data : data?.toString?.('utf8');
@@ -223,7 +225,13 @@ export class NetState {
         this.nodeUOJsonStats.received++;
         this.nodeUOJsonStats.framesReceived++;
         this.nodeUOJsonStats.bytesReceived += Buffer.byteLength(text);
-        this.ctx.handleNodeUOText?.(this, text);
+        // Match the binary dispatcher: a script/feature failure must not
+        // escape an EventEmitter callback and terminate the shard process.
+        try { this.ctx.handleNodeUOText?.(this, text); }
+        catch (error) {
+          console.error(`[net#${this.id}] NodeUO handler threw:`, error);
+          diagnostics.handlerError();
+        }
         return;
       }
       this._feed(new Uint8Array(data instanceof ArrayBuffer ? data : data.buffer, data.byteOffset ?? 0, data.byteLength ?? data.length));
@@ -362,6 +370,9 @@ export class NetState {
     }
 
     for (const pkt of packets) {
+      // A handler may reject the session and close it. Remaining packets
+      // coalesced into the same TCP/WS read must never run after cleanup.
+      if (this._closed) break;
       const op = pkt[0];
       diagnostics.recordPacketReplay('rx', pkt, this);
       diagnostics.recordSimulationInput(this, pkt);
@@ -377,18 +388,25 @@ export class NetState {
         continue;
       }
       const startedAt = performance.now();
+      const reportFailure = (error) => {
+        console.error(`[net#${this.id}] handler 0x${op.toString(16)} threw:`, error);
+        diagnostics.packet('rx', op, pkt.length, performance.now() - startedAt, true, this);
+        diagnostics.handlerError();
+      };
       try {
-        handler(this, pkt);
-        diagnostics.packet('rx', op, pkt.length, performance.now() - startedAt, false, this);
+        const result = handler(this, pkt);
+        if (result && typeof result.then === 'function') {
+          Promise.resolve(result).then(() => {
+            diagnostics.packet('rx', op, pkt.length, performance.now() - startedAt, false, this);
+          }, reportFailure);
+        } else diagnostics.packet('rx', op, pkt.length, performance.now() - startedAt, false, this);
       } catch (e) {
         // Gameplay handlers can throw on edge-case data (mis-formed packets,
         // bugs in script-registered commands, etc.). Losing the entire
         // connection for any of those is too harsh — just log and keep
         // going so the player doesn't get kicked mid-command. If the
         // session is genuinely broken, subsequent ops will fail too.
-        console.error(`[net#${this.id}] handler 0x${op.toString(16)} threw:`, e);
-        diagnostics.packet('rx', op, pkt.length, performance.now() - startedAt, true, this);
-        diagnostics.handlerError();
+        reportFailure(e);
       }
     }
 
@@ -439,6 +457,7 @@ export class NetState {
       this._scheduleCosmeticFlush();
       return;
     }
+    packet = classicPacketForClient(this, packet);
     if (this.ctx.config.logPackets) {
       console.log(`[net#${this.id}] >> 0x${packet[0].toString(16).padStart(2, '0')} (${packet.length} bytes) stage=${this.stage}`);
     }
@@ -665,10 +684,11 @@ export class NetState {
   /** Encode several already-built UO packets into one transport write. Packet
    * boundaries remain in the UO byte stream; only WS/syscall overhead changes. */
   sendBatch(packets) {
-    const rows = (packets ?? []).filter((packet) => packet?.length);
+    let rows = (packets ?? []).filter((packet) => packet?.length);
     if (rows.length === 0) return false;
     if (rows.length === 1) { this.send(rows[0]); return true; }
     if (this._closed || this.ws.readyState !== 1) return false;
+    rows = rows.map((packet) => classicPacketForClient(this, packet));
     const pending = Number(this.ws.bufferedAmount) || 0;
     const bytes = rows.reduce((sum, packet) => sum + packet.length, 0);
     if (pending + bytes > this.backpressureLimits.hard) {

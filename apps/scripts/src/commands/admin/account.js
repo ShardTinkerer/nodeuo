@@ -9,6 +9,8 @@
 // All but the read form require Admin. Read form requires GM (so a GM
 // can audit which characters belong to whom).
 
+import { mobileBySerial } from '../../_entities.js';
+
 export default function (api) {
   const { commands } = api;
   const accounts = api.ctx?.accounts;
@@ -29,7 +31,19 @@ export default function (api) {
       `  jailed:     ${acc.jailed ? 'yes' : 'no'}`,
     ];
     if (acc.mobileSerial) {
-      lines.push(`  mobileSerial: 0x${(acc.mobileSerial >>> 0).toString(16).padStart(8, '0')}`);
+      lines.push(`  last character: 0x${(acc.mobileSerial >>> 0).toString(16).padStart(8, '0')}`);
+    }
+    const slots = Array.isArray(acc.characters) ? acc.characters : [];
+    const limit = api.ctx?.config?.characterSlots ?? 5;
+    lines.push(`  characters: ${slots.filter(Boolean).length} (creation limit: ${limit})`);
+    for (let slot = 0; slot < slots.length; slot++) {
+      const character = slots[slot];
+      if (!character) continue;
+      const serial = character.mobileSerial >>> 0;
+      const mobile = mobileBySerial(api, serial);
+      const status = (mobile?.client && !mobile.client._closed ? 'online' : 'offline')
+        + (slot >= limit ? ', preserved above creation limit' : '');
+      lines.push(`  slot ${slot + 1}: ${mobile?.name ?? character.name ?? '?'} (0x${serial.toString(16).padStart(8, '0')}, ${status})`);
     }
     for (const ln of lines) ctx.state.sendSystemMessage(ln);
   }

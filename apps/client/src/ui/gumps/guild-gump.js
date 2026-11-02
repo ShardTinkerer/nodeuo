@@ -58,6 +58,7 @@ export class GuildGump extends WindowGump {
         width: 90, height: 22,
         label, action: ButtonAction.Activate,
       });
+      b.selected = m === this._mode;
       b.setPosition(x, 30);
       b.onClick = () => this._switchMode(m);
       this.add(b);

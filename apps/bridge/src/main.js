@@ -80,6 +80,7 @@ const ORIGIN_ALLOWLIST = (process.env.UO_BRIDGE_ORIGINS ?? '')
   .map((s) => s.trim())
   .filter(Boolean);
 const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+const LOGIN_PACKET_LENGTHS = Object.freeze({ 0xEF: 21, 0x80: 62, 0x91: 65 });
 if (!LOOPBACK_HOSTS.has(HOST) && ALLOWLIST.length === 0) {
   throw new Error('Public bridge bind requires UO_BRIDGE_ALLOW with explicit target host:port entries.');
 }
@@ -94,6 +95,18 @@ function allowedOrigin(rawOrigin) {
   } catch {
     return false;
   }
+}
+
+function initialClientPacketHasSeed(bytes) {
+  if (bytes.length < 5 || !LOGIN_PACKET_LENGTHS[bytes[4]]) return false;
+  if (!LOGIN_PACKET_LENGTHS[bytes[0]]) return true;
+  // A relay's random key may itself begin with a login opcode. A valid
+  // game handoff repeats that four-byte seed in the 0x91 auth-key field;
+  // raw 65-byte 0x91 must still receive the synthetic preamble.
+  if (bytes[4] === 0x91) {
+    return bytes.length >= 69 && bytes.readUInt32BE(0) === bytes.readUInt32BE(5);
+  }
+  return bytes.length === LOGIN_PACKET_LENGTHS[bytes[4]] + 4;
 }
 // Wire-level debug: when set, log the first bytes of each decompressed chunk
 // from server→client. Used to diagnose framing drift. Off by default — noisy.
@@ -446,20 +459,23 @@ function bridge(ws, host, port, fromAddr) {
       : Array.isArray(data)
         ? Buffer.concat(data.map((d) => (Buffer.isBuffer(d) ? d : Buffer.from(d))))
         : Buffer.from(data);
+    if (closed || buf.length === 0) return;
+    const prefixedLogin = !seedSent && initialClientPacketHasSeed(buf);
+    const opcode = prefixedLogin ? buf[4] : buf[0];
     // Sniff for the first 0x91 (GameServerLogin). After the *next* TCP read,
     // server starts compressing. We flip the flag the moment we forward 0x91
     // upstream; ServUO won't send compressed bytes before it has processed
     // 0x91, so any plain bytes still in flight are already past us.
-    if (!sawGameLogin && (buf[0] === 0x91
-        || (!seedSent && buf.length >= 5 && buf[4] === 0x91))) {
+    if (!sawGameLogin && opcode === 0x91) {
       sawGameLogin = true;
       serverHuffman = true;
       console.log(`${tag} client sent 0x91 — enabling huffman decompression`);
     }
     if (DEBUG) {
-      const n = Math.min(buf.length, 32);
-      const hex = Array.from(buf.subarray(0, n)).map((b) => b.toString(16).padStart(2, '0')).join(' ');
-      console.log(`${tag} ws→tcp ${buf.length}B op=0x${buf[0].toString(16).padStart(2, '0')} | ${hex}`);
+      const sensitive = opcode === 0x80 || opcode === 0x91;
+      const hex = sensitive ? '[login payload redacted]'
+        : Array.from(buf.subarray(0, Math.min(buf.length, 32))).map((b) => b.toString(16).padStart(2, '0')).join(' ');
+      console.log(`${tag} ws→tcp ${buf.length}B op=0x${opcode.toString(16).padStart(2, '0')} | ${hex}`);
     }
     // Prepend the bare 4-byte seed before the very first byte we forward
     // to ServUO. Required by `Server/Network/Encryption.cs::DetermineClientType` —
@@ -472,10 +488,7 @@ function bridge(ws, host, port, fromAddr) {
     let toSend = buf;
     if (!seedSent) {
       seedSent = true;
-      const looksLikeAlreadyPrefixed =
-        buf.length >= 5 &&
-        (buf[4] === 0xEF || buf[4] === 0x80 || buf[4] === 0x91);
-      if (!looksLikeAlreadyPrefixed) {
+      if (!prefixedLogin) {
         toSend = Buffer.concat([bareSeed, buf]);
         if (DEBUG) {
           console.log(`${tag} prepended bare seed ${Array.from(bareSeed).map((b) => b.toString(16).padStart(2, '0')).join(' ')} for ServUO Encryption.DetermineClientType`);
@@ -487,7 +500,9 @@ function bridge(ws, host, port, fromAddr) {
   ws.on('close', () => {
     console.log(`${tag} ws closed`);
     finish('ws closed');
-    try { tcp.end(); } catch { /* ignore */ }
+    // There is no downstream consumer left. end() alone lets a target that
+    // never sends FIN retain a socket (and the whole bridge session) forever.
+    try { tcp.destroy(); } catch { /* ignore */ }
   });
   ws.on('error', (err) => {
     console.warn(`${tag} ws error: ${err.message}`);

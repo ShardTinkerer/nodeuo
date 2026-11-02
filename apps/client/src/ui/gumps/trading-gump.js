@@ -17,6 +17,7 @@
 import { Graphics } from 'pixi.js';
 import { WindowGump } from './window-gump.js';
 import { Label } from '../controls/label.js';
+import { CroppedText } from '../controls/cropped-text.js';
 import { Button, ButtonAction } from '../controls/button.js';
 import { Checkbox } from '../controls/checkbox.js';
 import { ItemPic } from '../controls/item-pic.js';
@@ -30,6 +31,8 @@ import { tooltips } from '../../managers/tooltip-manager.js';
 
 const PANE_W = 200;
 const PANE_H = 240;
+const PANE_TOP = 88;
+const FOOTER_Y = PANE_TOP + PANE_H + 8;
 const ROW_H  = 36;
 
 class TradeRow extends Control {
@@ -110,7 +113,7 @@ export class TradingGump extends WindowGump {
   constructor(info) {
     super({
       title: `Trade with ${info.partnerName || 'Partner'}`,
-      width: PANE_W * 2 + 24, height: PANE_H + 80, x: 80, y: 80,
+      width: PANE_W * 2 + 24, height: PANE_TOP + PANE_H + 88, x: 80, y: 80,
     });
     this.containerSerial = info.containerSerial >>> 0;
     this.otherSerial     = info.otherSerial     >>> 0;
@@ -159,10 +162,10 @@ export class TradingGump extends WindowGump {
     this.add(themHdr);
 
     this._ourPane = new ScrollArea({ width: PANE_W, height: PANE_H });
-    this.addContent(this._ourPane, 8, 44);
+    this.addContent(this._ourPane, 8, PANE_TOP);
 
     this._theirPane = new ScrollArea({ width: PANE_W, height: PANE_H });
-    this.addContent(this._theirPane, PANE_W + 16, 44);
+    this.addContent(this._theirPane, PANE_W + 16, PANE_TOP);
     this._viewButton = new Button({
       normalGumpId: 0, pressedGumpId: 0, width: 64, height: 20,
       label: this._viewMode === 'grid' ? 'Grid' : 'List', flat: true,
@@ -181,38 +184,45 @@ export class TradingGump extends WindowGump {
 
   _buildFooter() {
     this._ourCheck = new Checkbox({ checked: false });
-    this._ourCheck.setPosition(8, PANE_H + 50);
+    this._ourCheck.setPosition(8, FOOTER_Y);
     this._ourCheck.onToggle = (v) => this._sendAccept(v);
     this.add(this._ourCheck);
     this._ourCheckLabel = new Label('I accept', { fontSize: 12, hue: 0xfff0c0 });
-    this._ourCheckLabel.setPosition(32, PANE_H + 51);
+    this._ourCheckLabel.setPosition(32, FOOTER_Y + 1);
     this._ourCheckLabel.acceptMouseInput = false;
     this.add(this._ourCheckLabel);
 
-    this._theirState = new Label('Partner: WAITING', { fontSize: 11, hue: 0xc0a070 });
-    this._theirState.setPosition(PANE_W + 16, PANE_H + 52);
+    this._theirState = new Label('Partner: WAITING', { fontSize: 11, hue: 0xc0a070, maxWidth: 172 });
+    this._theirState.setPosition(140, FOOTER_Y + 1);
     this.add(this._theirState);
 
-    this._warning = new Label('Offers change acceptance automatically.', { fontSize: 9, hue: 0xe3b95c });
-    this._warning.setPosition(8, PANE_H + 72);
+    this._warning = new Label('Offers change acceptance automatically.', {
+      fontSize: 10, hue: 0xe3b95c, maxWidth: PANE_W, wordWrap: true, lineHeight: 16,
+    });
+    this._warning.setPosition(8, FOOTER_Y + 32);
     this.add(this._warning);
     if (this.transactionId) {
-      const audit = new Label(`Trade ${this.transactionId.slice(0, 20)}`, { fontSize: 9, hue: 0x8fa7c8 });
-      audit.setPosition(PANE_W + 16, PANE_H + 72);
+      const audit = new CroppedText(`Trade ${this.transactionId.slice(0, 20)}`, {
+        width: PANE_W - 12, height: 32, fontSize: 10, hue: 0x8fa7c8,
+      });
+      audit.setPosition(PANE_W + 16, FOOTER_Y + 32);
       this.add(audit);
     } else if (this.valuation != null) {
-      const estimate = new Label(`Server estimate: ${this.valuation}`, { fontSize: 9, hue: 0x8fa7c8 });
-      estimate.setPosition(PANE_W + 16, PANE_H + 72);
+      const estimate = new CroppedText(`Server estimate: ${this.valuation}`, {
+        width: PANE_W - 12, height: 32, fontSize: 10, hue: 0x8fa7c8,
+      });
+      estimate.setPosition(PANE_W + 16, FOOTER_Y + 32);
       this.add(estimate);
     }
 
     const cancel = new Button({
       normalGumpId: 0x0FA8, pressedGumpId: 0x0FAA,
       buttonId: 0, action: ButtonAction.Activate,
-      width: 80, height: 22, label: 'Cancel',
+      width: 80, height: 24, label: 'Cancel',
     });
-    cancel.setPosition(PANE_W * 2 - 80, PANE_H + 50);
+    cancel.setPosition(PANE_W * 2 - 80, FOOTER_Y);
     cancel.onClick = () => this._cancel();
+    this._cancelButton = cancel;
     this.add(cancel);
   }
 
@@ -336,15 +346,19 @@ export class TradingGump extends WindowGump {
     // update → labels stacked up to 6+ overlapping "Gold: 0" lines.
     // Now: cache the labels and call `setText` on existing instances.
     if (!this._ourGoldLbl) {
-      this._ourGoldLbl = new Label(`Gold: ${this.ourGold}`, { fontSize: 11, hue: 0xffe080 });
-      this._ourGoldLbl.setPosition(80, 28);
+      this._ourGoldLbl = new CroppedText(`Gold: ${this.ourGold}`, {
+        width: PANE_W - 16, height: 18, fontSize: 11, hue: 0xffe080,
+      });
+      this._ourGoldLbl.setPosition(8, 48);
       this.add(this._ourGoldLbl);
     } else {
       this._ourGoldLbl.setText(`Gold: ${this.ourGold}`);
     }
     if (!this._theirGoldLbl) {
-      this._theirGoldLbl = new Label(`Gold: ${this.otherGold}`, { fontSize: 11, hue: 0xffe080 });
-      this._theirGoldLbl.setPosition(PANE_W + 88, 28);
+      this._theirGoldLbl = new CroppedText(`Gold: ${this.otherGold}`, {
+        width: PANE_W - 16, height: 18, fontSize: 11, hue: 0xffe080,
+      });
+      this._theirGoldLbl.setPosition(PANE_W + 16, 48);
       this.add(this._theirGoldLbl);
     } else {
       this._theirGoldLbl.setText(`Gold: ${this.otherGold}`);
@@ -353,15 +367,19 @@ export class TradingGump extends WindowGump {
     // previously ignored).
     const plat = (this.ourPlatinum | 0);
     const theirPlat = (this.otherPlatinum | 0);
-    if (plat || theirPlat) {
+    if (plat || theirPlat || this._ourPlatLbl) {
       if (!this._ourPlatLbl) {
-        this._ourPlatLbl = new Label(`Plat: ${plat}`, { fontSize: 11, hue: 0xa0c0ff });
-        this._ourPlatLbl.setPosition(180, 28);
+        this._ourPlatLbl = new CroppedText(`Plat: ${plat}`, {
+          width: PANE_W - 16, height: 18, fontSize: 11, hue: 0xa0c0ff,
+        });
+        this._ourPlatLbl.setPosition(8, 66);
         this.add(this._ourPlatLbl);
       } else this._ourPlatLbl.setText(`Plat: ${plat}`);
       if (!this._theirPlatLbl) {
-        this._theirPlatLbl = new Label(`Plat: ${theirPlat}`, { fontSize: 11, hue: 0xa0c0ff });
-        this._theirPlatLbl.setPosition(PANE_W + 188, 28);
+        this._theirPlatLbl = new CroppedText(`Plat: ${theirPlat}`, {
+          width: PANE_W - 16, height: 18, fontSize: 11, hue: 0xa0c0ff,
+        });
+        this._theirPlatLbl.setPosition(PANE_W + 16, 66);
         this.add(this._theirPlatLbl);
       } else this._theirPlatLbl.setText(`Plat: ${theirPlat}`);
     }

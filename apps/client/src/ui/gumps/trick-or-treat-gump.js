@@ -40,6 +40,7 @@ export class TrickOrTreatGump extends WindowGump {
         width: 14, height: 14,
         label: '+', action: ButtonAction.Activate,
       });
+      b.enabled = can;
       b.setPosition(12, y);
       if (can) b.onClick = () => { this._redeem(c.key); this.close(); };
       this.add(b);

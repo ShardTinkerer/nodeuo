@@ -42,12 +42,10 @@ export class UserMarkerGump extends WindowGump {
       const sw = new Button({
         normalGumpId: 0, pressedGumpId: 0,
         buttonId: 0, action: ButtonAction.Activate,
-        width: 22, height: 22, label: ' ',
+        width: 22, height: 22, label: '', flat: true, backgroundColor: c,
       });
       sw.setPosition(cx, 110);
       sw.onClick = () => { this._marker.color = c; };
-      // tint via label color
-      sw._label?.setStyleColor?.(c);
       this.add(sw);
       cx += 26;
     }

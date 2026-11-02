@@ -6,7 +6,7 @@ import { tileDataTable } from '../world/movement.js';
 import { invalidateLosCache } from '../world/los.js';
 import { NodeUOFeature, NodeUOJsonKind } from '@uo/nodeuo-protocol';
 import { sendNodeUOFeature } from '../net/handlers/nodeuo-modern.js';
-import { parseSerial } from './route-helpers.js';
+import { parseSerial, safeJoin } from './route-helpers.js';
 
 export function registerWorldEditRoutes(routes, {
   scriptsDir, saveDir, scriptRuntime, world, mapProvider, sharedCtx, queryInt, registerUndoableMutation,
@@ -21,8 +21,8 @@ export function registerWorldEditRoutes(routes, {
       && x >= 0 && y >= 0 && x < width && y < height;
   };
   function _confineToData(rel) {
-    const full = path.resolve(DATA_ROOT, rel);
-    if (!full.startsWith(DATA_ROOT + path.sep) && full !== DATA_ROOT) {
+    const full = safeJoin(DATA_ROOT, rel);
+    if (!full) {
       throw new Error('path escapes data/ subtree');
     }
     return full;

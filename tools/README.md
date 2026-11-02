@@ -129,6 +129,7 @@ speeches,multimap,unifont
 | `UO_HOST` | server bind host | `127.0.0.1`; set explicitly for LAN |
 | `UO_PORT` | server WebSocket port | `2593` |
 | `UO_TCP_PORT` | raw TCP listener | unset except TCP launchers, then `2594` |
+| `UO_CHARACTER_SLOTS` | character creation limit per account, integer `1..7`; existing higher slots are preserved | `5` |
 | `UO_ADMIN_HOST` | admin bind host | `127.0.0.1` |
 | `UO_ADMIN_PORT` | admin port | `2596` |
 | `UO_ADMIN_USER` | admin auth | `admin` |

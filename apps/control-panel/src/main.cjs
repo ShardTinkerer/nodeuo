@@ -38,6 +38,7 @@ const DEFAULTS = Object.freeze({
   UO_BRIDGE_PORT:     '2595',
   UO_BRIDGE_DEFAULT:  '',                 // empty = open relay; client picks target
   UO_SHARD_NAME:      'UO-Node',
+  UO_CHARACTER_SLOTS: '5',
   UO_HUFFMAN:         '1',
   UO_DEV_AUTO_ACCEPT: '1',
   KTX2_TOKTX:         '',                 // optional absolute path to toktx.exe
@@ -205,6 +206,9 @@ const running = new Map();
 
 let mainWin = null;
 let quittingAfterServices = false;
+let startQueue = Promise.resolve();
+let pendingStarts = 0;
+let stopAllPromise = null;
 
 function createWindow() {
   mainWin = new BrowserWindow({
@@ -221,6 +225,11 @@ function createWindow() {
     },
   });
   mainWin.loadFile(path.join(__dirname, 'renderer.html'));
+  // The privileged preload belongs only to the local launcher document.
+  // Open external links through the narrow HTTP(S) IPC action instead.
+  mainWin.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWin.webContents.on('will-navigate', (event) => event.preventDefault());
+  mainWin.webContents.on('will-attach-webview', (event) => event.preventDefault());
   if (CONTROL_PANEL_SMOKE) {
     mainWin.webContents.once('did-finish-load', async () => {
       try {
@@ -283,7 +292,7 @@ app.on('window-all-closed', () => {
 });
 
 app.on('before-quit', (event) => {
-  if (quittingAfterServices || running.size === 0) return;
+  if (quittingAfterServices || (running.size === 0 && pendingStarts === 0)) return;
   event.preventDefault();
   void stopAll().then((result) => {
     if (!result.ok) {
@@ -376,7 +385,7 @@ function probeLoopbackHttp(rawUrl, timeoutMs = 1_500) {
   try { url = new URL(String(rawUrl ?? '')); }
   catch { return Promise.resolve({ ok: false, error: 'invalid URL' }); }
   if (!['http:', 'https:'].includes(url.protocol)
-      || !['127.0.0.1', 'localhost', '::1'].includes(url.hostname)) {
+      || !['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
     return Promise.resolve({ ok: false, error: 'only loopback HTTP probes are allowed' });
   }
   const client = url.protocol === 'https:' ? https : http;
@@ -427,7 +436,18 @@ function getPreflightStatus(sourcePath, toktxPath) {
   };
 }
 
-async function startService(id, envOverride, options = {}) {
+function startService(id, envOverride, options = {}) {
+  if (stopAllPromise) return Promise.resolve({ ok: false, error: 'Services are stopping. Try again when shutdown finishes.' });
+  pendingStarts++;
+  // Port probing and graceful swaps await I/O. Serialize starts so two quick
+  // clicks cannot spawn duplicate children or race over the same game port.
+  const result = startQueue.then(() => performStartService(id, envOverride, options));
+  startQueue = result.catch(() => {}).finally(() => { pendingStarts--; });
+  return result;
+}
+
+async function performStartService(id, envOverride, options = {}) {
+  if (stopAllPromise) return { ok: false, error: 'Services are stopping.' };
   const s = SERVICES[id];
   if (!s) return { ok: false, error: `Unknown service: ${id}` };
   if (running.has(id)) return { ok: false, error: `${s.label} is already running.` };
@@ -436,6 +456,11 @@ async function startService(id, envOverride, options = {}) {
   }
   const env = { ...process.env, ...(s.env || {}), ...envOverride };
   if (id === 'server' || id === 'admin') {
+    const slots = Number(env.UO_CHARACTER_SLOTS ?? DEFAULTS.UO_CHARACTER_SLOTS);
+    if (!Number.isInteger(slots) || slots < 1 || slots > 7) {
+      return { ok: false, error: 'UO_CHARACTER_SLOTS must be an integer from 1 to 7.' };
+    }
+    env.UO_CHARACTER_SLOTS = String(slots);
     env.UO_CONTROL_TOKEN = randomBytes(32).toString('hex');
     const local = (host) => ['127.0.0.1', '::1', 'localhost'].includes(String(host).toLowerCase());
     const publicGameBind = !local(env.UO_HOST)
@@ -519,7 +544,7 @@ async function startService(id, envOverride, options = {}) {
         continue;
       }
       emitLog(id, `[launcher] co-start: bringing up "${otherId}" alongside "${id}"`);
-      const started = await startService(otherId, envOverride);
+      const started = await performStartService(otherId, envOverride);
       if (!started.ok) return started;
     }
   }
@@ -642,11 +667,13 @@ async function startService(id, envOverride, options = {}) {
   // service definitions. User-selected paths and extraction flags go to node
   // directly, so cmd.exe cannot reinterpret them as shell commands.
   const shell = process.platform === 'win32' && s.cmd === 'pnpm';
+  if (stopAllPromise) return { ok: false, error: 'Services are stopping.' };
   const proc = spawn(s.cmd, args, {
     cwd: REPO_ROOT,
     env,
     shell,
     windowsHide: true,
+    detached: process.platform !== 'win32',
   });
   running.set(id, { proc, env, ports: servicePorts });
   emitLog(id, `[launcher] starting ${s.cmd} ${args.join(' ')} (cwd=${REPO_ROOT})`);
@@ -833,7 +860,10 @@ async function stopService(id) {
       const killer = spawn('taskkill', ['/pid', String(entry.proc.pid), '/f', '/t'], { windowsHide: true });
       killer.on('error', (error) => emitLog(id, `[launcher] taskkill failed: ${error.message}\n`, true));
     } else {
-      try { entry.proc.kill('SIGTERM'); } catch { /* ignore */ }
+      try { process.kill(-entry.proc.pid, 'SIGTERM'); }
+      catch (error) {
+        if (error.code !== 'ESRCH') emitLog(id, `[launcher] process group shutdown failed: ${error.message}\n`, true);
+      }
     }
     const exited = await waitForProcessExit(entry.proc, 8_000);
     return exited ? { ok: true } : { ok: false, error: `${SERVICES[id].label} did not exit.` };
@@ -867,9 +897,14 @@ function killByPort(port) {
 }
 
 /** Stop every tracked service. UI exposes a "Stop all" button. */
-async function stopAll() {
-  const results = await Promise.all([...running.keys()].map((id) => stopService(id)));
-  return { ok: results.every((result) => result.ok), results };
+function stopAll() {
+  if (stopAllPromise) return stopAllPromise;
+  stopAllPromise = (async () => {
+    await startQueue;
+    const results = await Promise.all([...running.keys()].map((id) => stopService(id)));
+    return { ok: results.every((result) => result.ok), results };
+  })().finally(() => { stopAllPromise = null; });
+  return stopAllPromise;
 }
 
 function emitLog(id, chunk, isErr = false) {

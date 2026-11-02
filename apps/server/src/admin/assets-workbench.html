@@ -31,7 +31,7 @@ html.embedded .side{display:none}
 <main id="main"><div class="empty"><div class="landing"><h2>Two layers, one asset ID space</h2><p>Definitions can use native or custom graphics in exactly the same way. Custom IDs may be new or intentionally replace a native ID.</p><div class="layer-cards"><article class="layer-card"><span class="origin native">ULTIMA</span><h3>Extracted baseline</h3><p>MUL/UOP extraction owns atlas files and decoded manifests only.</p></article><article class="layer-card custom"><span class="origin custom">CUSTOM</span><h3>Persistent extension</h3><p>Your gumps, items and mobile animation frames survive every re-export.</p></article></div></div></div></main>
 <script>
 'use strict';
-const state={catalog:null,kind:null,entries:[],selected:null,offset:0,limit:80,total:0,filtered:0,mtime:0,overrides:{},animationTimer:null,animationSnapshot:null,animationAction:0,animationDirection:0,animationFrame:0};
+const state={catalog:null,kind:null,entries:[],selected:null,offset:0,limit:80,total:0,filtered:0,mtime:0,overrides:{},animationTimer:null,animationSnapshot:null,animationAction:0,animationDirection:0,animationFrame:0,entriesRevision:0,selectionRevision:0};
 const $=(id)=>document.getElementById(id);
 const escapeHtml=(value)=>String(value??'').replace(/[&<>"']/g,(c)=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 function toast(message,type='good'){const el=document.createElement('div');el.className=`toast ${type}`;el.textContent=message;document.body.append(el);setTimeout(()=>el.remove(),3600)}
@@ -46,10 +46,32 @@ function renderTools(){$('tools').innerHTML=state.catalog.editors.map((tool)=>`<
 function countHint(module){const n=module.count??(module.kind==='land'?module.landCount:module.kind==='static'?module.staticCount:module.fontCount);return `${Number.isFinite(n)?n:size(module.size)}${module.customCount?` +${module.customCount}`:''}`}
 function renderModules(){$('modules').innerHTML=state.catalog.modules.map((m)=>`<button class="module ${m.present?'':'missing'} ${m.kind===state.kind?'active':''}" data-kind="${escapeHtml(m.kind)}"><span class="dot">●</span><b>${escapeHtml(m.label)}</b><span>${escapeHtml(countHint(m))}</span></button>`).join('');$('modules').querySelectorAll('[data-kind]').forEach((button)=>button.onclick=()=>selectKind(button.dataset.kind))}
 async function selectKind(kind){if(state.animationTimer){clearInterval(state.animationTimer);state.animationTimer=null}state.kind=kind;state.offset=0;state.selected=null;renderModules();await loadEntries()}
-async function loadEntries(){if(!state.kind)return;$('rows').innerHTML='<div class="empty">Loading outside the world tick…</div>';try{const q=encodeURIComponent($('query').value.trim()),source=encodeURIComponent($('source-filter').value);const data=await request('GET',`/api/assets/editor/entries/${encodeURIComponent(state.kind)}?offset=${state.offset}&limit=${state.limit}&q=${q}&source=${source}`);Object.assign(state,{entries:data.entries,total:data.total,filtered:data.filtered,mtime:data.mtime});renderRows();renderPager();if(data.entries.length)await selectEntry(data.entries[0].id)}catch(error){$('rows').innerHTML=`<div class="empty">${escapeHtml(error.message)}</div>`;toast(error.message,'error')}}
+async function loadEntries(){
+  if(!state.kind)return;
+  const kind=state.kind,revision=++state.entriesRevision;
+  state.selectionRevision++;
+  $('rows').innerHTML='<div class="empty">Loading outside the world tick…</div>';
+  try{
+    const q=encodeURIComponent($('query').value.trim()),source=encodeURIComponent($('source-filter').value);
+    const data=await request('GET',`/api/assets/editor/entries/${encodeURIComponent(kind)}?offset=${state.offset}&limit=${state.limit}&q=${q}&source=${source}`);
+    if(revision!==state.entriesRevision||kind!==state.kind)return;
+    Object.assign(state,{entries:data.entries,total:data.total,filtered:data.filtered,mtime:data.mtime});renderRows();renderPager();
+    if(data.entries.length)await selectEntry(data.entries[0].id);
+  }catch(error){
+    if(revision!==state.entriesRevision||kind!==state.kind)return;
+    $('rows').innerHTML=`<div class="empty">${escapeHtml(error.message)}</div>`;toast(error.message,'error');
+  }
+}
 function renderRows(){$('rows').innerHTML=state.entries.length?state.entries.map((entry)=>`<button class="row ${String(state.selected?.id)===String(entry.id)?'active':''}" data-id="${escapeHtml(entry.id)}"><code>${escapeHtml(entry.id)}</code><span class="summary">${escapeHtml(summary(entry.value))}</span><span class="origin ${sourceClass(entry.source)}">${sourceLabel(entry.source)}</span></button>`).join(''):'<div class="empty">No results.</div>';$('rows').querySelectorAll('[data-id]').forEach((row)=>row.onclick=()=>selectEntry(row.dataset.id))}
 function renderPager(){const shown=Math.min(state.filtered,state.offset+state.entries.length);$('page').textContent=state.filtered?`${state.offset+1}–${shown} / ${state.filtered}${state.filtered!==state.total?` (${state.total} total)`:''}`:'0';$('prev').disabled=state.offset<=0;$('next').disabled=state.offset+state.limit>=state.filtered}
-async function selectEntry(id){try{const data=await request('GET',`/api/assets/editor/entry/${encodeURIComponent(state.kind)}/${encodeURIComponent(id)}`);state.selected=data;state.mtime=data.mtime;renderRows();await renderDetail();return true}catch(error){toast(error.message,'error');return false}}
+async function selectEntry(id){
+  const kind=state.kind,revision=++state.selectionRevision;
+  try{
+    const data=await request('GET',`/api/assets/editor/entry/${encodeURIComponent(kind)}/${encodeURIComponent(id)}`);
+    if(revision!==state.selectionRevision||kind!==state.kind)return false;
+    state.selected=data;state.mtime=data.mtime;renderRows();await renderDetail();return true;
+  }catch(error){if(revision===state.selectionRevision&&kind===state.kind)toast(error.message,'error');return false}
+}
 async function openExactId(){const raw=$('query').value.trim();if(!raw)return;const found=await selectEntry(raw);if(!found&&state.kind==='multi')showNewMulti(raw);else if(!found&&customCapable())showCustomAsset({kind:state.kind,id:raw})}
 function graphicKind(kind=state.kind){return ['land','static','gump','texture'].includes(kind)}
 function customCapable(kind=state.kind){return graphicKind(kind)||kind==='animation'}

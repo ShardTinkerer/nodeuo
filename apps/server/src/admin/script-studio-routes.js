@@ -1,8 +1,8 @@
 import fs from 'node:fs';
 import crypto from 'node:crypto';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
 import { flattenScriptTree, safeJoin, walkScriptTree } from './route-helpers.js';
+import { checkModuleSyntax } from './module-syntax.js';
 
 const MAX_SOURCE_BYTES = 1024 * 1024;
 const ACCESS = new Set(['Player', 'Counselor', 'Seer', 'GM', 'Admin']);
@@ -211,17 +211,6 @@ function rotateBackups(file, keep = 5) {
   return path.basename(backup);
 }
 
-async function validateModule(abs, source) {
-  fs.mkdirSync(path.dirname(abs), { recursive: true });
-  const temporary = path.join(path.dirname(abs), `.${path.basename(abs)}.studio-${process.pid}-${Date.now()}.mjs`);
-  fs.writeFileSync(temporary, source, 'utf8');
-  try {
-    const mod = await import(`${pathToFileURL(temporary).href}?validate=${Date.now()}`);
-    if (typeof mod.default !== 'function') throw new Error('script must export a default registration function');
-    return { ok: true, exports: Object.keys(mod) };
-  } finally { try { fs.unlinkSync(temporary); } catch { /* best effort */ } }
-}
-
 function atomicWrite(file, source) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const temporary = `${file}.tmp-${process.pid}-${Date.now()}`;
@@ -298,7 +287,7 @@ export function registerScriptStudioRoutes(routes, { scriptsDir, scriptRuntime, 
     }
     const diagnostics = sourceDiagnostics(rel, source, sharedCtx);
     if (!diagnostics.ok) return { error: 'source validation failed', phase: 'analyze', ...diagnostics };
-    try { await validateModule(absolute, source); }
+    try { await checkModuleSyntax(source); }
     catch (error) { return { error: `validation failed: ${error.message}`, phase: 'validate' }; }
     try {
       const backup = rotateBackups(absolute);
@@ -343,7 +332,7 @@ export function registerScriptStudioRoutes(routes, { scriptsDir, scriptRuntime, 
     const analysis = sourceDiagnostics(rel, source, sharedCtx);
     if (!analysis.ok) return analysis;
     try {
-      const syntax = await validateModule(absolute, source);
+      const syntax = await checkModuleSyntax(source);
       return { ...analysis, syntax, inspection: inspectSource(rel, source), ok: true };
     } catch (error) {
       return { ...analysis, ok: false, diagnostics: [...analysis.diagnostics, {
@@ -371,7 +360,7 @@ export function registerScriptStudioRoutes(routes, { scriptsDir, scriptRuntime, 
         || !fs.existsSync(archived)) return { error: 'invalid archive or destination' };
     if (fs.existsSync(destination) && body?.overwrite !== true) return { error: 'destination already exists', conflict: true };
     const source = fs.readFileSync(archived, 'utf8');
-    try { await validateModule(destination, source); } catch (error) { return { error: `validation failed: ${error.message}` }; }
+    try { await checkModuleSyntax(source); } catch (error) { return { error: `validation failed: ${error.message}` }; }
     const backup = fs.existsSync(destination) ? rotateBackups(destination) : null;
     atomicWrite(destination, source);
     const activation = scriptRuntime?.reloadOne ? await scriptRuntime.reloadOne(rel) : null;

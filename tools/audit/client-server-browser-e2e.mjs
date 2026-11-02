@@ -7,7 +7,7 @@ import { WebSocketServer } from '../../apps/server/node_modules/ws/wrapper.mjs';
 import { chromium } from '../../apps/client/node_modules/playwright/index.mjs';
 import { config as serverConfig } from '../../apps/server/src/config.js';
 import { World } from '../../apps/server/src/world/world.js';
-import { NetState } from '../../apps/server/src/net/net-state.js';
+import { NetState, Stage } from '../../apps/server/src/net/net-state.js';
 import { AuthKeyRegistry } from '../../apps/server/src/net/auth.js';
 import { buildHandlers, refreshSurroundings } from '../../apps/server/src/net/handlers.js';
 import { CommandRegistry } from '../../apps/server/src/net/commands.js';
@@ -76,6 +76,35 @@ const page = await context.newPage();
 const pageErrors = [];
 page.on('pageerror', (error) => pageErrors.push(String(error)));
 const clickTransition = (selector) => page.locator(selector).evaluate((element) => element.click());
+const waitForRenderedWorld = async (position = null) => {
+  await page.waitForFunction((expected) => {
+    const player = globalThis.__uo?.world?.player;
+    const tiles = globalThis.__uo?.gc?.scene?._tiles;
+    if (!player || !tiles || !tiles._visibleChunkKeys?.size) return false;
+    if (expected && (player.x !== expected.x || player.y !== expected.y || player.map !== expected.map)) return false;
+    // TileRenderer exists before its asynchronous chunk population finishes.
+    // Wait for what the screenshot will show, not a fixed disk/GPU delay.
+    return [...tiles._visibleChunkKeys].every((key) => {
+      const chunk = tiles.visuals.get(key);
+      return chunk?.ready && !chunk._landReveal && !chunk._populateError;
+    });
+  }, position, { timeout: 30_000 }).catch(async (error) => {
+    const rendering = await page.evaluate(() => {
+      const tiles = globalThis.__uo?.gc?.scene?._tiles;
+      const player = globalThis.__uo?.world?.player;
+      return {
+        player: player && { x: player.x, y: player.y, map: player.map },
+        chunks: [...(tiles?._visibleChunkKeys ?? [])].map((key) => {
+          const chunk = tiles.visuals.get(key);
+          return { key, ready: chunk?.ready, revealing: !!chunk?._landReveal,
+            error: String(chunk?._populateError ?? '') };
+        }),
+      };
+    });
+    console.error('[audit:world-readiness]', JSON.stringify({ rendering, pageErrors }));
+    throw error;
+  });
+};
 try {
   await page.goto(`${webUrl}?runtimeAudit=1`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#m-account', { timeout: 30_000 });
@@ -105,10 +134,10 @@ try {
   await clickTransition('#cc-finish');
 
   const deadline = Date.now() + 15_000;
-  while (Date.now() < deadline && !states.some((state) => state.mobile && state.stage === 'InWorld')) {
+  while (Date.now() < deadline && !states.some((state) => state.mobile && state.stage === Stage.InWorld)) {
     await new Promise((ok) => setTimeout(ok, 50));
   }
-  const state = states.find((entry) => entry.mobile);
+  const state = states.find((entry) => entry.mobile && entry.stage === Stage.InWorld);
   assert.ok(state?.mobile, 'browser did not create and enter a character');
   assert.equal(state.mobile.name, 'AuditHero');
   // The server can enter InWorld a moment before the browser has completed
@@ -184,20 +213,27 @@ try {
     return hidden;
   });
   assert.equal(playerDebugHidden, true, 'Debug must stay hidden for Player access');
+  await waitForRenderedWorld();
   const before = { x: state.mobile.x, y: state.mobile.y, direction: state.mobile.direction };
   // A fixed first step is not reliable: the canonical New Haven spawn can
   // legitimately have a blocked tile on one side. Exercise the CUO turn-then-
   // walk cadence in every cardinal direction until the server confirms a
-  // coordinate change. This still fails when keyboard input, 0x02 handling,
-  // cadence or all collision resolution is broken; it no longer mistakes one
-  // blocked destination for a movement regression.
+  // coordinate change. Hold through the client's frame-driven walk pump:
+  // a pair of short presses can both arrive before a busy render frame or
+  // movement cooldown has completed. Keyboard input, 0x02 handling, cadence
+  // and collision resolution still have to produce a server-confirmed step.
   const movementKeys = ['ArrowRight', 'ArrowUp', 'ArrowLeft', 'ArrowDown'];
   let after = before;
   for (const key of movementKeys) {
-    await page.keyboard.press(key); // turn (or step when already facing)
-    await page.waitForTimeout(150);
-    await page.keyboard.press(key); // commit the step after the turn delay
-    await page.waitForTimeout(450);
+    await page.keyboard.down(key);
+    try {
+      const movementDeadline = Date.now() + 1_500;
+      while (Date.now() < movementDeadline && state.mobile.x === before.x && state.mobile.y === before.y) {
+        await new Promise((ok) => setTimeout(ok, 50));
+      }
+    } finally {
+      await page.keyboard.up(key);
+    }
     after = { x: state.mobile.x, y: state.mobile.y, direction: state.mobile.direction };
     if (after.x !== before.x || after.y !== before.y) break;
   }
@@ -237,7 +273,7 @@ try {
   state.mobile.map = 1;
   world.sectors?.moveMobile?.(state.mobile);
   refreshSurroundings(state);
-  await page.waitForTimeout(2500);
+  await waitForRenderedWorld({ x: 1914, y: 2861, map: 1 });
 
   // Open a deterministic two-spell book through the same event path used by
   // the 0xBF/0x1B packet. This catches native-art sizing and page-coordinate
@@ -261,11 +297,31 @@ try {
     const book = globalThis.__uo.gc.scene?._ui?.findGump((g) => g.type === 'spellbook');
     if (!book) return false;
     const visit = (control) => {
-      if (control && '_sprite' in control && control.gumpId != null && !control._sprite) return false;
+      if (control && '_sprite' in control && control.gumpId != null
+          && (!control._sprite || control._sprite._uoMissingAsset)) return false;
       return (control?.children ?? []).every(visit);
     };
     return visit(book);
-  }, null, { timeout: 10_000 });
+  }, null, { timeout: 10_000 }).catch(async (error) => {
+    const controls = await page.evaluate(() => {
+      const book = globalThis.__uo.gc.scene?._ui?.findGump((g) => g.type === 'spellbook');
+      const rows = [];
+      const visit = (control) => {
+        if ('_sprite' in control && control.gumpId != null) rows.push({
+          type: control.constructor.name, gumpId: control.gumpId,
+          sprite: !!control._sprite, shimmer: !!control._shimmer,
+          visible: control.visible, nodeVisible: control.node?.visible,
+          destroyed: control.node?.destroyed, showFallback: control._showFallback,
+          page: control.page,
+        });
+        for (const child of control.children ?? []) visit(child);
+      };
+      if (book) visit(book);
+      return rows;
+    });
+    console.error('[audit:spellbook-readiness]', JSON.stringify({ controls, pageErrors }));
+    throw error;
+  });
 
   const visualState = await page.evaluate(() => {
     const scene = globalThis.__uo.gc.scene;

@@ -119,6 +119,11 @@ launchers do not print your configured admin password. For a new
 network-exposed shard, set `UO_BOOTSTRAP_ADMIN_PASSWORD` separately to create
 the first game Admin account.
 
+The server allows five characters per account by default. Set
+`UO_CHARACTER_SLOTS=1` through `7`, or change **Character slots** in the launcher
+settings before starting it. See [character accounts](docs/character-accounts.md)
+for migration and deletion behavior.
+
 ## Optional: Native UO Clients
 
 To connect ClassicUO/Razor/OSI-style clients directly to this server, start the

@@ -4,6 +4,83 @@ All notable NodeUO changes are documented here. Application releases use
 [Semantic Versioning](https://semver.org/). The independently negotiated
 `@uo/nodeuo-protocol` package keeps its own schema-package version.
 
+## [1.1.0] - 2026-11-01
+
+### Fixed
+
+- Resized text buttons use scalable client chrome instead of stretching tiny
+  native icons behind captions. Native server buttons retain their artwork,
+  proportions and response IDs. Pressed/hover textures cannot overwrite newer
+  states, and disabled actions block pointer, keyboard and gamepad activation.
+- Corrected local cancel artwork, selected/disabled states, marker colour
+  swatches and malformed Info Bar button calls. Quest, trade and crafting
+  layouts reserve space for their actions; editable profiles avoid duplicate
+  text layers and the chat-name picker opens correctly.
+- Vendor buy/sell windows keep lists and scroll tracks inside the native
+  parchment, use the artwork's Accept/Clear hotspots, and fit icons and item
+  names to their rows. Filtering, right-click actions and quantity editing
+  preserve the visible selection; pending purchases cannot change the basket
+  or submit twice, and refused stock requests can be retried.
+- Running remains animated when NodeUO position updates include the protocol
+  run bit. Remote position updates interpolate real steps, ready clothing
+  layers keep animating while another atlas page loads, and movement releases
+  a fixed server pose instead of sliding indefinitely in Stand.
+- Classic TCP login redirects to the TCP listener, carries the declared client
+  version across the one-use relay key, and selects legacy or modern feature
+  and character-list packet layouts accordingly.
+- The browser client preserves packet bytes across receive-buffer compaction
+  and decodes Huffman as a stream across fragmented bridge messages.
+- The bridge distinguishes a game seed from packet opcodes even when the last
+  byte of the relay key equals a login opcode.
+- Private WebSocket messages have bounded payloads and handler exceptions are
+  contained within the connection. Existing player accounts are not implicitly
+  promoted by the development administrator name in production.
+- Admin code editing, validation and reload enforce administrator access and
+  recent authentication; revoked access is reflected in open admin sessions.
+- Launcher service starts are serialized, window navigation is constrained,
+  and IPv6 endpoint probes use valid hostnames.
+- Popup menus use correct hue colors, submenu positioning and dismissal;
+  context-menu listeners are released, and the toolbar adapts to narrow views.
+- The shutdown command uses the full runtime shutdown coordinator, honors zero
+  delay, and clears all countdown warnings on abort or script reload.
+- Accounts support 1–7 character slots configured by `UO_CHARACTER_SLOTS`
+  (default 5), including sparse slot selection, authoritative deletion and
+  migration of legacy single-character bindings. Lower limits preserve saved
+  characters in higher slots.
+- Character creation/deletion commit the account and complete entity tree
+  together; allocator high-water metadata prevents deleted serials from being
+  reused after a crash. Invalid slots, duplicate creation and adopting another
+  account's avatar are rejected.
+- Character lists use stored names and match the actual starting cities. The
+  NodeUO client receives exact custom slot limits through a separate selection
+  handshake, while classic clients retain standard binary packets.
+- Mobile removal releases guild/party membership after the world lookup has
+  been removed; roster migration and account administration preserve slot IDs.
+- Invalid legacy bindings are quarantined without claiming or deleting foreign
+  avatars. The legitimate world owner takes precedence over stale account rows.
+  Repeated selection skips unchanged metadata writes; changed selection updates
+  one account instead of rewriting the entire registry.
+- Character deletion checks unresolved property, pets, auctions and active
+  activities. Administrative account deletion refuses non-empty accounts.
+- The experimental game-crypt factory fails explicitly for unsupported profiles
+  instead of returning cipher prototypes that cannot interoperate with UO.
+
+### Changed
+
+- Updated vulnerable development and desktop dependencies, including Electron,
+  Vite, Vitest, Happy DOM, Undici and Minimatch.
+- Production builds reuse unchanged compressed files and perform new compression
+  in a bounded worker pool; dist smoke checks compare decompressed payloads.
+- Application packages share version 1.1.0. The independent NodeUO JSON schema
+  package remains 2.1.0; the classic UO opcode boundary is unchanged.
+- Added regression coverage for classic login variants, streamed receive data,
+  menu lifecycles, administrative permissions and shutdown cancellation.
+- Ignore local `.tmp/` output alongside the existing temporary/artifact paths.
+  In-progress graphics and their generation pipeline are preserved.
+
+Verification and interoperability limits are recorded in
+[the release audit](docs/release-1.1.0-audit.md).
+
 ## [1.0.0] - 2026-09-05
 
 First tagged end-to-end release.
@@ -54,4 +131,5 @@ First tagged end-to-end release.
 - The standard game-system performance audit processes over 300,000 actions per
   second on the release verification host.
 
+[1.1.0]: https://github.com/nerdrip/nodeuo/compare/v1.0.0...v1.1.0
 [1.0.0]: https://github.com/nerdrip/nodeuo/releases/tag/v1.0.0

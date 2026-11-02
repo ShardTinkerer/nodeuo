@@ -1,6 +1,6 @@
 {
   "name": "@uo/client",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "private": true,
   "type": "module",
   "scripts": {
@@ -10,7 +10,7 @@
     "generate:seasons": "node scripts/generate-season-data.mjs",
     "build:smoke": "pnpm run build && pnpm run smoke:dist",
     "preview": "vite preview",
-    "smoke": "pnpm run smoke:dist && pnpm run smoke:startup-ui && pnpm run smoke:ui-parity && pnpm run smoke:screenshot-parity && pnpm run smoke:outgoing && pnpm run smoke:incoming-coverage && pnpm run smoke:servuo-samples && pnpm run smoke:net-handlers && pnpm run smoke:custom-house && pnpm run smoke:targeting-mouse && pnpm run smoke:profile-options && pnpm run smoke:render-profile-options && pnpm run smoke:audit-parity && pnpm run smoke:gump && pnpm run smoke:gump-position-cache && pnpm run smoke:ui-drag-drop && pnpm run smoke:action-bar && pnpm run smoke:gump-layout && pnpm run smoke:gump-catalog && pnpm run smoke:hotkeys && pnpm run smoke:macros && pnpm run smoke:macro-import && pnpm run smoke:speech-keywords && pnpm run smoke:world-text-damage && pnpm run smoke:journal && pnpm run smoke:timer && pnpm run smoke:scroll-flag && pnpm run smoke:text-input && pnpm run smoke:gump-info && pnpm run smoke:paperdoll && pnpm run smoke:race-preview && pnpm run smoke:body-coverage && pnpm run smoke:color-box && pnpm run smoke:tooltip-options && pnpm run smoke:light && pnpm run smoke:light-points && pnpm run smoke:asset-cache && pnpm run smoke:worker-json-recovery && pnpm run smoke:sprite-pool && pnpm run smoke:roof && pnpm run smoke:pathfinder && pnpm run smoke:camera-pan && pnpm run smoke:anim && pnpm run smoke:static-anim && pnpm run smoke:effects && pnpm run smoke:scroll && pnpm run smoke:virtual-list && pnpm run smoke:map-texture-dirty && pnpm run smoke:map-coordinate && pnpm run smoke:perf-budgets && pnpm run smoke:extstats && pnpm run smoke:party && pnpm run smoke:client-perf && pnpm run smoke:runtime-wave2",
+    "smoke": "pnpm run smoke:dist && pnpm run smoke:startup-ui && pnpm run smoke:ui-parity && pnpm run smoke:menus && pnpm run smoke:character-roster && pnpm run smoke:screenshot-parity && pnpm run smoke:outgoing && pnpm run smoke:incoming-coverage && pnpm run smoke:servuo-samples && pnpm run smoke:net-handlers && pnpm run smoke:custom-house && pnpm run smoke:targeting-mouse && pnpm run smoke:profile-options && pnpm run smoke:render-profile-options && pnpm run smoke:audit-parity && pnpm run smoke:gump && pnpm run smoke:gump-position-cache && pnpm run smoke:ui-drag-drop && pnpm run smoke:action-bar && pnpm run smoke:gump-layout && pnpm run smoke:shop && pnpm run smoke:buttons && pnpm run smoke:gump-catalog && pnpm run smoke:hotkeys && pnpm run smoke:macros && pnpm run smoke:macro-import && pnpm run smoke:speech-keywords && pnpm run smoke:world-text-damage && pnpm run smoke:journal && pnpm run smoke:timer && pnpm run smoke:scroll-flag && pnpm run smoke:text-input && pnpm run smoke:gump-info && pnpm run smoke:paperdoll && pnpm run smoke:race-preview && pnpm run smoke:body-coverage && pnpm run smoke:color-box && pnpm run smoke:tooltip-options && pnpm run smoke:light && pnpm run smoke:light-points && pnpm run smoke:asset-cache && pnpm run smoke:worker-json-recovery && pnpm run smoke:sprite-pool && pnpm run smoke:roof && pnpm run smoke:pathfinder && pnpm run smoke:camera-pan && pnpm run smoke:anim && pnpm run smoke:movement-animation && pnpm run smoke:static-anim && pnpm run smoke:effects && pnpm run smoke:scroll && pnpm run smoke:virtual-list && pnpm run smoke:map-texture-dirty && pnpm run smoke:map-coordinate && pnpm run smoke:perf-budgets && pnpm run smoke:extstats && pnpm run smoke:party && pnpm run smoke:client-perf && pnpm run smoke:runtime-wave2",
     "smoke:runtime-wave2": "node scripts/smoke-runtime-wave2.mjs",
     "smoke:wave2-quality": "node scripts/smoke-wave2-quality.mjs",
     "smoke:dist": "node scripts/smoke-dist.mjs",
@@ -52,6 +52,7 @@
     "smoke:render-profile-options": "node scripts/smoke-render-profile-options.mjs",
     "smoke:audit-parity": "node scripts/smoke-audit-parity.mjs",
     "smoke:startup-ui": "node scripts/smoke-startup-ui.mjs",
+    "smoke:menus": "node scripts/smoke-menu-render.mjs",
     "smoke:roof": "node scripts/smoke-roof-autohide.mjs",
     "smoke:camera-pan": "node scripts/smoke-camera-pan.mjs",
     "smoke:anim": "node scripts/smoke-mobile-animation.mjs",
@@ -71,9 +72,13 @@
     "client:body-coverage": "node scripts/body-coverage-report.mjs",
     "client:profile": "node scripts/client-profile.mjs",
     "client:world-audit": "node scripts/audit-world-render.mjs",
-    "smoke:light-render": "node scripts/smoke-light-render.mjs"
-    ,"catalog:gumps": "node scripts/gump-catalog.mjs --write"
-    ,"smoke:gump-catalog": "node scripts/gump-catalog.mjs"
+    "smoke:light-render": "node scripts/smoke-light-render.mjs",
+    "catalog:gumps": "node scripts/gump-catalog.mjs --write",
+    "smoke:gump-catalog": "node scripts/gump-catalog.mjs",
+    "smoke:character-roster": "node scripts/smoke-character-roster.mjs",
+    "smoke:movement-animation": "node scripts/smoke-movement-animation.mjs",
+    "smoke:shop": "node scripts/smoke-shop-render.mjs",
+    "smoke:buttons": "node scripts/smoke-button-render.mjs"
   },
   "dependencies": {
     "@uo/nodeuo-protocol": "workspace:*",
@@ -82,6 +87,6 @@
   },
   "devDependencies": {
     "playwright": "1.60.0",
-    "vite": "^8.1.5"
+    "vite": "^8.1.6"
   }
 }
