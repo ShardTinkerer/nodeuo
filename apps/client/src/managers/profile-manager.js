@@ -139,7 +139,6 @@ const DEFAULTS = Object.freeze({
     disableDefaultHotkeys: false,           // disable F1..F4 default macros
     disableArrowBtn: false,                 // disable arrow-walk
     saveAspectRatio: true,                  // preserve 4:3 viewport
-    enableBlackWhiteEffect: false,          // greyscale dead view
     enableShadows: true,
     shadowsStatics: false,                  // shadows for static art (heavier)
     highlightGameObjects: false,            // outline hovered ground items
@@ -376,7 +375,7 @@ const DEFAULTS = Object.freeze({
     useAlternativeLights: false,      // CUO night-vision alt palette
     useDarkNights:     true,          // dim ambient at night
     lightMaxVisible:   96,            // cap dynamic light sprites per frame
-    lightCullTiles:    14,            // tile radius for point-light candidates
+    lightCullTiles:    24,            // cover the full negotiated update range
     enableDeathScreen: true,          // show "YOU ARE DEAD" banner
     highlightGameObjects: false,      // gold outline on hover
     circleTrans:       false,         // Ctrl+Q transparent-walls legacy

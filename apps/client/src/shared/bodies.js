@@ -93,3 +93,10 @@ export function livingPaperdollBody(body) {
 export function isHumanoidBody(body) {
   return HUMANOID_BODIES.has(body | 0);
 }
+
+// ClassicUO Mobile.IsHuman also covers painted bodies and alternate
+// people animations. A monster can carry loot without wearing its art.
+const EXTRA_WEARERS = new Set([0xb7, 0xb8, 0xb9, 0xba, 0x3db, 0x3df, 0x3e2, 0x2e8, 0x2e9, 0x4e5]);
+export function canRenderWearables(body) {
+  return isHumanoidBody(body) || EXTRA_WEARERS.has(body | 0);
+}

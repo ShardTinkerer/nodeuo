@@ -35,7 +35,7 @@ export function beginSkillUse(state, skillId, command, now = Date.now()) {
   metric.attempts++;
   metric.lastUsedAt = now;
   if (!mob || id < 1 || id > 58 || !command) return reject(id, 'invalid');
-  if (mob.dead || (mob.hp ?? 1) <= 0) return reject(id, 'dead');
+  if (mob.dead || mob.ghost || (mob.hp ?? 1) <= 0) return reject(id, 'dead');
   if (mob.frozen || mob.paralyzed) return reject(id, 'immobilized');
   if (now < (state._nextSkillUseAt ?? 0)) return reject(id, 'cooldown');
 

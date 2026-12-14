@@ -6,6 +6,8 @@ import { handleNodeUOJsonMessage, resetNodeUOModernState } from '../src/net/node
 import { world } from '../src/world/world.js';
 import { net } from '../src/net/net-client.js';
 import { walker } from '../src/managers/walker.js';
+import { profile } from '../src/managers/profile-manager.js';
+import { targetManager } from '../src/managers/target-manager.js';
 import { GameScene } from '../src/scenes/game-scene.js';
 import { registerHandlers } from '../src/net/handlers.js';
 
@@ -43,6 +45,103 @@ beforeEach(() => {
   vi.spyOn(performance, 'now').mockReturnValue(1000);
 });
 afterEach(() => { walker.reset(); vi.restoreAllMocks(); });
+
+describe('local movement cadence and controls', () => {
+  function start() {
+    const player = world.ensureMobile(1);
+    player.isPlayer = true;
+    player.direction = 2;
+    player.x = player.y = 10;
+    world.player = player;
+    const scene = new GameScene({});
+    const send = vi.spyOn(net, 'send').mockReturnValue(true);
+    return { player, scene, send };
+  }
+
+  it('cycles visible enemies, friends and pets at the negotiated range even before HP arrives', () => {
+    const { player, scene } = start();
+    player.map = 0;
+    const mob = (serial, dx, values = {}) => Object.assign(world.ensureMobile(serial), {
+      map: 0, x: player.x + dx, y: player.y, notoriety: 3, ...values,
+    });
+    mob(2, 1, { hp: 0 });
+    mob(3, 5, { map: 1 });
+    mob(4, 8, { body: 0x192 });
+    const ally = mob(5, 21, { notoriety: 2, controlMaster: player.serial });
+    const enemy = mob(6, 24);
+    const close = mob(7, 17);
+    mob(8, 25);
+    const previous = targetManager.lastTarget;
+    try {
+      targetManager.lastTarget = null;
+      world.viewRange = 24;
+      expect(scene._findMacroTarget('enemy')).toBe(enemy);
+      expect(scene._findMacroTarget('friend')).toBe(ally);
+      expect(scene._findMacroTarget('pet')).toBe(ally);
+      targetManager.lastTarget = { serial: close.serial };
+      expect(scene._findMacroTarget('hostile')).toBe(enemy);
+      expect(scene._findMacroTarget('enemy', -1)).toBe(enemy);
+      world.viewRange = 18;
+      expect(scene._findMacroTarget('enemy')).toBe(close);
+      expect(scene._findMacroTarget('pet')).toBeNull();
+    } finally { targetManager.lastTarget = previous; }
+  });
+
+  it('switches held movement on Shift down and up without waiting for key repeats', () => {
+    const { player, scene, send } = start();
+    scene._onKey(new KeyboardEvent('keydown', { key: 'd' }));
+    expect(player.offsetEndAt).toBe(1400);
+    scene._onKey(new KeyboardEvent('keydown', { key: 'Shift', shiftKey: true }));
+    scene._tickHeldKeyWalk(1399);
+    expect(player.x).toBe(11);
+    scene._tickHeldKeyWalk(1400);
+    expect(player.offsetEndAt).toBe(1600);
+    scene._onKeyUp(new KeyboardEvent('keyup', { key: 'Shift' }));
+    scene._tickHeldKeyWalk(1600);
+    expect(player.offsetEndAt).toBe(2000);
+    expect(send.mock.calls.map(([packet]) => packet[1])).toEqual([2, 0x82, 2]);
+  });
+
+  it('applies Shift to an ongoing right-button walk and honours Always run', () => {
+    const { player, scene, send } = start();
+    Object.assign(scene, { _mouseHeld: true, _mouseInside: true, _mouseDx: 50, _mouseDy: 50 });
+    scene._maybeMouseWalk(1000);
+    scene._onKey(new KeyboardEvent('keydown', { key: 'Shift', shiftKey: true }));
+    scene._maybeMouseWalk(1400);
+    scene._onKeyUp(new KeyboardEvent('keyup', { key: 'Shift' }));
+    scene._maybeMouseWalk(1600);
+    vi.spyOn(profile, 'get').mockImplementation(key => key === 'gameplay.alwaysRun');
+    scene._maybeMouseWalk(2000);
+    expect(player.x).toBe(14);
+    expect(send.mock.calls.map(([packet]) => packet[1])).toEqual([2, 0x82, 2, 0x82]);
+  });
+
+  it('advances twice as many tiles running as walking in the same interval', () => {
+    function distance(running) {
+      walker.reset();
+      const { player, scene } = start();
+      for (let now = 1000; now < 3000; now += 20) {
+        scene._sendMove(2, running, now);
+        for (const sequence of scene._pendingMoves.keys()) scene._onMovementAck({ sequence });
+      }
+      return player.x - 10;
+    }
+    expect(distance(false)).toBe(5);
+    expect(distance(true)).toBe(10);
+  });
+
+  it('keeps the first path tile after turning and never walks on a repeated Ctrl+direction', () => {
+    const { player, scene, send } = start();
+    scene._onKey(new KeyboardEvent('keydown', { key: 'd', ctrlKey: true }));
+    expect(send).not.toHaveBeenCalled();
+    scene._autowalk = { dirs: [0, 0], idx: 0 };
+    scene._tickAutowalk(1000);
+    expect(scene._autowalk.idx).toBe(0);
+    scene._tickAutowalk(1080);
+    scene._tickAutowalk(1480);
+    expect(player.y).toBe(8);
+  });
+});
 
 describe('NodeUO position updates preserve locomotion semantics', () => {
   it('masks the local run bit and predicts the next real step instead of repeatedly turning', () => {

@@ -161,11 +161,11 @@ class SystemCursor {
     this._loadingDepth = 0;
     this._unsubLoadStart = bus.on('loading:start', () => {
       this._loadingDepth++;
-      if (this._loadingDepth === 1) this.setOverride('hourglass');
+      if (this._loadingDepth === 1) this._applyHintCss();
     });
     this._unsubLoadEnd = bus.on('loading:end', () => {
       if (this._loadingDepth > 0) this._loadingDepth--;
-      if (this._loadingDepth === 0) this.setOverride(null);
+      if (this._loadingDepth === 0) this._applyHintCss();
     });
     this._unsubCursorReady = bus.on('cursors:ready', () => {
       const name = this._currentName ?? 'default';
@@ -205,7 +205,7 @@ class SystemCursor {
    *  sprite on top and set cursor:none. */
   _applyHintCss() {
     if (!this._el) return;
-    if (this._cursorHint === 'text') {
+    if (!this._override && this._cursorHint === 'text') {
       document.body.style.cursor = 'text';
       this._el.style.display = 'none';
       return;
@@ -243,6 +243,7 @@ class SystemCursor {
    *  viewport, instead of a UO sprite trying to imitate them. */
   _autoNameFor(clientX, clientY) {
     if (this._override) return this._override;
+    if (this._loadingDepth > 0) return 'hourglass';
     // No player → login / character-select / loading. Let the OS
     // pointer drive — no UO sprite.
     if (!world.player) return null;
@@ -273,7 +274,7 @@ class SystemCursor {
       return;
     }
     // Don't paint over the OS I-beam when we're hinted as text-input.
-    if (this._cursorHint === 'text') {
+    if (!this._override && this._cursorHint === 'text') {
       this._el.style.display = 'none';
       this._currentName = name;
       return;
@@ -317,7 +318,7 @@ class SystemCursor {
     this._lastX = e.clientX;
     this._lastY = e.clientY;
     // Text-input hint short-circuit — OS I-beam owns the cursor.
-    if (this._cursorHint === 'text') {
+    if (!this._override && this._cursorHint === 'text') {
       this._el.style.display = 'none';
       return;
     }

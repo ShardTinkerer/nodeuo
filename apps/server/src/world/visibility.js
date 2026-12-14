@@ -1,7 +1,7 @@
 // Visibility helpers — who sees whom and who sees what.
 //
 // The UO client has an "update range" of about 18 tiles (configurable via
-// 0xC8 SetUpdateRange). For MVP we use a fixed radius and Chebyshev distance.
+// 0xC8 SetUpdateRange). Measure each viewer's radius in Chebyshev distance.
 //
 // History note: these used to walk `world.mobiles` / `world.items` linearly
 // because at MVP scale (a few hundred entries) it was simpler and matched
@@ -17,6 +17,11 @@ import { runtimeGovernor } from '../systems/runtime-governor.js';
 import { legacyNearbyClients, legacyNearbyItems, legacyNearbyMobiles } from './visibility-compat.js';
 
 export const UPDATE_RANGE = 18;
+// 0xC8 changes the visual window, never interaction, AI or speech ranges.
+export const MAX_UPDATE_RANGE = 24;
+export function clientUpdateRange(state) {
+  return Math.max(UPDATE_RANGE, Math.min(MAX_UPDATE_RANGE, state?.updateRange | 0));
+}
 const WORLD_CACHE_IDS = new WeakMap();
 let NEXT_WORLD_CACHE_ID = 1;
 

@@ -57,30 +57,28 @@ export function effectiveSkill(mob, skillId) {
   return typeof str === 'number' ? normalizeSkillValue(str) : 0;
 }
 
-/**
- * The highest-rated weapon skill on this mobile. Monsters typically have no
- * skills dict at all; in that case we fall back to a body-based estimate
- * (`mob.weaponSkill ?? 50`) so they're not auto-defeated by every player.
- */
-export function effectiveWeaponSkill(mob) {
-  if (!mob) return 0;
-  // A wielded weapon always selects its authored combat skill. The old
-  // "highest weapon skill" shortcut let a 120 Swords character fire a bow
-  // with Swords instead of Archery and made weapon swaps meaningless.
-  const wieldedSkill = Number(mob._weapon?.skill);
-  if (Number.isFinite(wieldedSkill) && wieldedSkill >= 0) {
-    const selected = effectiveSkill(mob, wieldedSkill);
-    if (selected > 0) return selected;
-  }
-  if (mob.skills) {
-    let best = 0;
+/** Use the same skill for an attack roll and its training roll. */
+export function primaryWeaponSkillId(mob) {
+  const wielded = Number(mob?._weapon?.skill);
+  if (WEAPON_SKILL_LIST.includes(wielded)) return wielded;
+  let bestId = WEAPON_SKILLS.WRESTLING;
+  let best = 0;
+  if (mob?.skills) {
     for (const id of WEAPON_SKILL_LIST) {
       const v = effectiveSkill(mob, id);
-      if (v > best) best = v;
+      if (v > best) { best = v; bestId = id; }
     }
-    if (best > 0) return best;
   }
-  return mob.weaponSkill ?? 0;
+  return bestId;
+}
+
+export function effectiveWeaponSkill(mob) {
+  if (!mob) return 0;
+  const id = primaryWeaponSkillId(mob);
+  const skill = effectiveSkill(mob, id);
+  // An untrained bow must not borrow a swordsman's rating. Creature
+  // templates without an explicit skill table can still use weaponSkill.
+  return skill || (mob.skills && Number(mob._weapon?.skill) === id ? 0 : (mob.weaponSkill ?? 0));
 }
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));

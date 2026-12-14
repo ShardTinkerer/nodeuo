@@ -329,12 +329,16 @@ export class PaperdollGump extends Gump {
       }
       this._virtues = this.add(virtueBadge);
       const view = this._viewToggle = this.add(new PaperdollAction({
-        label: expanded ? 'Classic' : 'Gear', width: expanded ? 68 : 61, height: expanded ? 24 : 18,
+        label: expanded ? 'Classic' : 'Gear', width: !expanded && originals ? 64 : 68, height: 24,
         symbol: expanded ? 'classic' : 'list', quiet: expanded,
         tooltip: expanded ? 'Use the classic paperdoll' : 'Show equipment slots and vitals',
       }));
       view.setLayoutId(prefix + 'action-view');
-      view.setPosition(expanded ? 14 : 184, expanded ? 15 : 256);
+      // The originals frame has a free top action slot. The classic
+      // frame has room in its much taller name plaque instead.
+      if (expanded) view.setPosition(14, 15);
+      else if (originals) view.setPosition(185, 15);
+      else view.setPosition(151, 271);
       view.onClick = (button = 0) => { if (!button) this._switchView(expanded); };
       if (expanded) {
         const close = this.add(new PaperdollAction({
@@ -505,7 +509,7 @@ export class PaperdollGump extends Gump {
     this._title.setText(titleText);
     if (this._chrome || this._viewToggle) {
       const { x, y, w, h } = this._chrome?.name ?? (assets.graphicsVersion === 'originals'
-        ? { x: 39, y: 274, w: 143, h: 13 } : { x: 24, y: 278, w: 206, h: 20 });
+        ? { x: 39, y: 274, w: 184, h: 13 } : { x: 26, y: 271, w: 125, h: 24 });
       const scale = Math.min(1, (w - 14) / Math.max(1, this._title.width));
       this._title.node.scale.set(scale);
       this._title.setPosition(Math.round(x + (w - this._title.width * scale) / 2),

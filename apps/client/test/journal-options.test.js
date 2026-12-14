@@ -52,7 +52,10 @@ describe('Settings', () => {
     values.set('audio.master', .7);
     values.set('audio.combatMusic', false);
     const panel = active = new OptionsGump();
-    expect(optionsCatalog().flatMap(tab => tab.rows)).toHaveLength(246);
+    const options = optionsCatalog().flatMap(tab => tab.rows);
+    expect(options).toHaveLength(247);
+    expect(options.filter(row => row.path === 'graphics.blackWhiteOnDeath')).toHaveLength(1);
+    expect(options.some(row => row.path === 'graphics.enableDeathScreen')).toBe(true);
     panel._search.setValue('master volume');
     const slider = panel._tabContent.find(c => typeof c.value === 'number');
     slider.onMouseDown(0, 0);

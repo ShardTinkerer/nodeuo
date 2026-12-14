@@ -47,6 +47,45 @@ export function skillCapFor(mob, skillId) {
   return Math.min(SKILL_CAP_SINGLE_MAX, consumed);
 }
 
+const STATS = ['str', 'dex', 'int'];
+const STAT_VITALS = { str: 'hp', dex: 'stam', int: 'mana' };
+
+// Skill entries in skills.json carry one primary stat. The standard
+// ServUO player chance is 5%. Stat locks use the wire values 0/1/2.
+// Only award permanent points against base stats, never temporary buffs.
+export function tryGainStat(mob, primary, rng = Math.random) {
+  const stat = primary?.toLowerCase?.();
+  if (!STATS.includes(stat) || !mob?.isPlayer || mob.dead || mob.ghost || mob.hp <= 0) return null;
+  if ((mob.statLocks?.[stat] ?? 0) !== 0 || rng() >= 0.05) return null;
+  const base = { str: mob.str, dex: mob.dex, int: mob.int };
+  for (const effect of mob.effects ?? []) {
+    if (effect.name === 'trinsic-petal') base.str -= 5;
+    const offsets = effect.data?.statDeltas;
+    if (offsets) for (const key of STATS) base[key] -= offsets[key] ?? 0;
+  }
+  const total = base.str + base.dex + base.int;
+  const cap = mob.statCap ?? 225;
+  if (!Number.isFinite(total) || total > cap || base[stat] + 1 > (mob.statCaps?.[stat] ?? 100)) return null;
+  const donor = total + 1 > cap
+    ? STATS.find(key => mob.statLocks?.[key] === 1 && base[key] >= 11)
+    : null;
+  if (total + 1 > cap && !donor) return null;
+  function adjust(key, delta) {
+    mob[key] += delta;
+    const vital = STAT_VITALS[key];
+    const max = vital + 'Max';
+    if (!Number.isFinite(mob[max])) return;
+    // Preserve equipment and race bonuses. STR contributes 1 HP per
+    // two points, DEX and INT contribute 1 stamina and mana per point.
+    const change = key === 'str' ? Math.floor((base[key] + delta) / 2) - Math.floor(base[key] / 2) : delta;
+    mob[max] = Math.max(1, mob[max] + change);
+    if (mob[vital] > mob[max]) mob[vital] = mob[max];
+  }
+  if (donor) adjust(donor, -1);
+  adjust(stat, 1);
+  return { stat, donor };
+}
+
 /**
  * Bell-curve probability that a single use of `skillId` should bump the
  * value by 1. `difficulty` is the perceived task hardness on the same
@@ -127,7 +166,10 @@ export function tryGainWithDecay(mob, skillId, difficulty, rng = Math.random) {
   const cur = effectiveSkill(mob, skillId);
   const cap = skillCapFor(mob, skillId);
   const lock = mob.skillLocks?.[skillId];
-  if (cur >= cap || lock === 'locked' || lock === 'down') { metric.capped++; return null; }
+  if (cur >= cap || lock === 'locked' || lock === 'down' || lock === 1 || lock === 2) {
+    metric.capped++;
+    return null;
+  }
   let chance = gainChance(cur, difficulty, cap);
   // Power Hour — `mob._powerHourUntil` set by consuming a Power Hour
   // scroll. 1.5× gain multiplier while active. ServUO ML-era event,
@@ -196,7 +238,7 @@ function decayForGain(mob, excludeSkillId, cost) {
   const ids = Object.keys(mob.skills).map(Number).sort((a, b) => a - b);
   for (const id of ids) {
     if (id === Number(excludeSkillId)) continue;
-    if (locks[id] !== 'down') continue;
+    if (locks[id] !== 'down' && locks[id] !== 1) continue;
     const v = normalizeSkillValue(mob.skills[id] ?? mob.skills[String(id)] ?? 0);
     if (v < cost) continue;
     mob.skills[id] = roundSkill(v - cost);

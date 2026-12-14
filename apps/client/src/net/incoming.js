@@ -702,59 +702,53 @@ export function decodeCharMoveAnim(pkt) {
   return { serial, action };
 }
 
-/** 0xDF BuffDebuff (VAR). Adds / removes a status icon on the player.
- *
- * Layout (CUO `PacketHandlers.BuffDebuff`):
- *   u8 op
- *   u16 length
- *   u32 serial          (always world.player; server resends per buff)
- *   u16 iconId          (0..0x3EE BuffIconType)
- *   u16 action          (0x01 = add, 0x00 = remove, 0x02 = update)
- *   u16 unknown1        (0)
- *   u16 timer/duration  (seconds) — only on add
- *   u8  unknown2 (×3)
- *   u32 titleCliloc     — only on add
- *   u32 secondaryCliloc — only on add
- *   u32 unknown3
- *   u16 titleArgsLen    — UCS-2 BE chars
- *   ...titleArgs        UTF-16 BE, no trailer
- *   u16 secondaryArgsLen
- *   ...secondaryArgs */
+function buffArgument(r) {
+  let value = '';
+  while (r.remaining >= 2) {
+    const code = r.readU8() | (r.readU8() << 8);
+    if (!code) break;
+    value += String.fromCharCode(code);
+  }
+  return value.replace(/^\t/, '');
+}
+
+/** 0xDF BuffDebuff. Classic servers repeat the icon after the source
+ * header. Retain the short, length-prefixed format for older shards. */
 export function decodeBuffDebuff(pkt) {
   const r = packetReader(pkt);
-  r.readU8();
-  r.readU16();
+  r.skip(3);
   const serial = r.readU32();
-  const icon   = r.readU16();
+  const icon = r.readU16();
   const action = r.readU16();
   const out = { serial, icon, action, op: action };
-  if (action !== 0x01) return out;
-  if (r.remaining < 2) return out;
-  r.readU16();                      // unknown1
-  out.duration = r.readU16();       // seconds
-  if (r.remaining >= 3) { r.readU8(); r.readU8(); r.readU8(); }
+  if (!action || r.remaining < 4) return out;
+  if (pkt.length >= 40 && ((pkt[15] << 8) | pkt[16]) === icon) {
+    r.skip(12);
+    out.duration = r.readU16();
+    r.skip(3);
+    out.titleCliloc = r.readU32();
+    out.secondaryCliloc = r.readU32();
+    r.skip(4);
+    if (r.remaining >= 4) {
+      r.skip(4);
+      out.title = buffArgument(r);
+    }
+    if (r.remaining >= 2) {
+      r.skip(2);
+      out.secondary = buffArgument(r);
+    }
+    return out;
+  }
+  r.skip(2);
+  out.duration = r.readU16();
+  if (r.remaining >= 3) r.skip(3);
   if (r.remaining >= 4) out.titleCliloc = r.readU32();
   if (r.remaining >= 4) out.secondaryCliloc = r.readU32();
-  if (r.remaining >= 4) r.readU32(); // unknown3
-  if (r.remaining >= 2) {
-    const titleLen = r.readU16();
-    let title = '';
-    for (let i = 0; i < titleLen && r.remaining >= 2; i++) {
-      const c = r.readU16();
-      if (c === 0) break;
-      title += String.fromCharCode(c);
-    }
-    out.title = title;
-  }
-  if (r.remaining >= 2) {
-    const sndLen = r.readU16();
-    let snd = '';
-    for (let i = 0; i < sndLen && r.remaining >= 2; i++) {
-      const c = r.readU16();
-      if (c === 0) break;
-      snd += String.fromCharCode(c);
-    }
-    out.secondary = snd;
+  if (r.remaining >= 4) r.skip(4);
+  for (const key of ['title', 'secondary']) {
+    if (r.remaining < 2) break;
+    const size = r.readU16();
+    out[key] = r.readUnicodeFixed(Math.min(size, r.remaining >>> 1));
   }
   return out;
 }
@@ -1756,7 +1750,7 @@ export function decodeNewHealthbarUpdate(pkt) {
 }
 
 /** 0x2C DeathStatusResponse — 2 bytes. Action code:
- *    0x00 = normal death (becomes ghost), 0x01 = manifest, 0x02 = resurrect. */
+ *    0x00 starts death, 0x02 ends the animation. The body determines resurrection. */
 export function decodeDeathStatus(pkt) {
   return { action: pkt[1] | 0 };
 }

@@ -1,63 +1,66 @@
-// Canonical UO 0xDF BuffInfo packet (ServUO AddBuffPacket/RemoveBuffPacket).
-// This packet is part of the standard protocol and must never carry a
-// NodeUO-specific layout: desktop clients frame it by its u16 length.
-
+// 0xDF uses a repeated icon header, seconds at byte 23 and little-endian
+// cliloc arguments. See ServUO Scripts/Misc/BuffIcons.cs, AddBuffPacket.
 import { PacketWriter } from '../buffer.js';
 
-const ACTION_REMOVE = 0;
-const ACTION_ADD = 1;
 const PLAIN_STRING_CLILOC = 1042971;
 
-function writeUnicode(w, value) {
-  const text = String(value ?? '').slice(0, 128);
-  w.writeU16(text.length);
-  for (let i = 0; i < text.length; i++) w.writeU16(text.charCodeAt(i));
+function writeArgs(w, value, first = false) {
+  w.writeU16(value ? 1 : 0);
+  if (first) w.writeU16(0);
+  if (value) {
+    w.writeU8(9); // leading tab in UTF-16LE
+    w.writeU8(0);
+    for (let i = 0; i < value.length; i++) {
+      const code = value.charCodeAt(i);
+      w.writeU8(code & 255);
+      w.writeU8(code >>> 8);
+    }
+  }
+  w.writeU16(0);
 }
 
-/**
- * @param {Object} p
- * @param {number} p.serial
- * @param {number} p.icon standard BuffIcon enum value
- * @param {number} [p.duration] seconds
- * @param {number} [p.remainingMs] compatibility input converted to seconds
- * @param {string} [p.name] plain title passed through cliloc 1042971
- * @param {string} [p.kind] plain secondary description
- */
+function bounded(value) {
+  return String(value ?? '').replaceAll('\0', '').slice(0, 128).replace(/[\uD800-\uDBFF]$/, '');
+}
+
 export function buffAdd({
   serial, icon = 0x3E9, duration, remainingMs = 0,
   name = 'Status effect', kind = 'buff',
   titleCliloc = PLAIN_STRING_CLILOC,
   secondaryCliloc = PLAIN_STRING_CLILOC,
 } = {}) {
-  const seconds = Math.max(0, Math.min(0xffff,
-    duration == null ? Math.ceil((remainingMs | 0) / 1000) : duration | 0));
-  const title = String(name ?? '').slice(0, 128);
-  const secondary = String(kind ?? '').slice(0, 128);
-  const size = 34 + title.length * 2 + secondary.length * 2;
-  const w = new PacketWriter(size);
+  const title = bounded(name);
+  const secondary = bounded(kind);
+  const w = new PacketWriter(58 + 2 * (title.length + secondary.length));
   w.writeU8(0xDF);
-  w.writeU16(size);
-  w.writeU32(serial >>> 0);
-  w.writeU16(icon & 0xffff);
-  w.writeU16(ACTION_ADD);
   w.writeU16(0);
-  w.writeU16(seconds);
-  w.writeU8(0); w.writeU8(0); w.writeU8(0);
-  w.writeU32(titleCliloc >>> 0);
-  w.writeU32(secondaryCliloc >>> 0);
+  w.writeU32(serial >>> 0);
+  w.writeU16(icon);
+  w.writeU16(1);
   w.writeU32(0);
-  writeUnicode(w, title);
-  writeUnicode(w, secondary);
+  w.writeU16(icon);
+  w.writeU16(1);
+  w.writeU32(0);
+  w.writeU16(Math.max(0, Math.min(0xffff, duration ?? Math.ceil(remainingMs / 1000))));
+  w.writeU16(0);
+  w.writeU8(0);
+  w.writeU32(titleCliloc);
+  w.writeU32(secondaryCliloc);
+  w.writeU32(0);
+  writeArgs(w, title, true);
+  writeArgs(w, secondary);
+  if (secondary) w.writeU32(0);
+  w.setU16At(1, w.offset);
   return w.bytes();
 }
 
-/** @param {{serial:number,icon?:number}} p */
 export function buffRemove({ serial, icon = 0x3E9 } = {}) {
-  const w = new PacketWriter(11);
+  const w = new PacketWriter(15);
   w.writeU8(0xDF);
-  w.writeU16(11);
+  w.writeU16(15);
   w.writeU32(serial >>> 0);
-  w.writeU16(icon & 0xffff);
-  w.writeU16(ACTION_REMOVE);
+  w.writeU16(icon);
+  w.writeU16(0);
+  w.writeU32(0);
   return w.bytes();
 }

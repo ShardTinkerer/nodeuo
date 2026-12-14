@@ -99,6 +99,7 @@ export function skillIdForSchool(school) {
     case 'ninjitsu':      return SKILL_NINJITSU;
     case 'spellweaving':  return SKILL_SPELLWEAVING;
     case 'mysticism':     return SKILL_MYSTICISM;
+    case 'bard-mastery':  return 30;
     default:              return SKILL_MAGERY;
   }
 }
@@ -157,6 +158,16 @@ export function healthUpdateFor(api, mob) {
   });
 }
 
+// 0xC8 changes the view radius without increasing spell range.
+function* observersOf(api, world, mob) {
+  if (mob.hidden || mob.mounted || mob.visible === false) return;
+  for (const viewer of clientsNear(api, world, mob, 24, mob)) {
+    const radius = Math.max(18, Math.min(24, viewer.client?.updateRange | 0));
+    if (Math.max(Math.abs(viewer.x - mob.x), Math.abs(viewer.y - mob.y)) > radius) continue;
+    yield viewer;
+  }
+}
+
 /**
  * BUGFIX #69 (PHASE DA): broadcast a health update to BOTH the mob's
  * own client AND every nearby observer. Mass-heal spells like Arch
@@ -171,7 +182,7 @@ export function broadcastHealthUpdate(api, world, mob) {
     serial: mob.serial, current: mob.hp ?? 0, max: mob.hpMax ?? 50,
   });
   if (mob.client) mob.client.send(pkt);
-  for (const m of clientsNear(api, world, mob, 18, mob)) {
+  for (const m of observersOf(api, world, mob)) {
     m.client.send(pkt);
   }
 }
@@ -332,6 +343,7 @@ export const SPELL_MANTRAS = Object.freeze({
  */
 export function broadcastBodyChange(api, world, mob) {
   if (!mob || !world) return;
+  mob.bodyId = mob.body;
   if (mob.client && api.protocol?.mobileUpdate) {
     mob.client.send(api.protocol.mobileUpdate({
       serial: mob.serial, body: mob.body, hue: mob.hue ?? 0,
@@ -348,7 +360,7 @@ export function broadcastBodyChange(api, world, mob) {
     flags: mob.flags ?? 0,
     notoriety: mob.notoriety ?? 1,
   });
-  for (const m of clientsNear(api, world, mob, 18, mob)) {
+  for (const m of observersOf(api, world, mob)) {
     // Subject already got the richer mobileUpdate.
     m.client.send(moving);
   }
@@ -384,7 +396,7 @@ function _skillRaw(mob, id) {
  *
  * Formulas (calibrated for the 0..120 scale we use; loosely modelled on
  * ServUO's `Spell.GetDamageScalar`):
- *   bonusMul = 1 + evalInt / 500     // +20% at 100 EvalInt, +24% at 120
+ *   bonusMul = (30 + floor(9 * evalInt / 10)) / 100
  *   reduction = floor(resist / 10)   // at 100 Resist, -10 dmg flat
  *   final = max(floor(base/2), base * bonusMul - reduction)
  *
@@ -427,11 +439,9 @@ export function applySpellDamage(api, target, baseDmg, caster, spell) {
     } catch { /* advisory */ }
   }
 
-  // Audit #40 P2 #10 — ServUO `Spell.GetNewAosDamage:231-235` scales by
-  // `(30 + 9*EvalInt/100) / 100` so 100 EI = ×1.39, 120 EI = ×1.408.
-  // Was: `1 + evalInt/500` → ×1.20 / ×1.24 — every spell dealt ~14%
-  // less damage than canon at GM.
-  let bonusMul = (30 + 9 * evalInt / 100) / 100;
+  // ServUO GetDamageFixed uses tenths. Our normalized 100.0 corresponds
+  // to a fixed value of 1000 and a base damage scale of 120%.
+  let damagePct = 30 + Math.floor(9 * evalInt / 10);
   // Arcane Focus (Spellweaving) — caster's `_arcaneFocusLevel` (1..5)
   // multiplies spell damage. Expires when `_arcaneFocusUntil` passes.
   // Audit #37 P1 #1: prefer the canonical `_arcaneFocusLevel` field
@@ -439,7 +449,7 @@ export function applySpellDamage(api, target, baseDmg, caster, spell) {
   // legacy `_arcaneFocus` for backward compat with old saves.
   const _focus = (caster?._arcaneFocusLevel | 0) || (caster?._arcaneFocus | 0);
   if ((caster?._arcaneFocusUntil ?? 0) > Date.now() && _focus > 1) {
-    bonusMul *= 1 + (_focus * 0.05);
+    damagePct = damagePct * (100 + 5 * _focus) / 100;
   } else if (caster?._arcaneFocusUntil) {
     caster._arcaneFocusLevel = 0; caster._arcaneFocus = 0;
     caster._arcaneFocusUntil = 0;
@@ -458,9 +468,9 @@ export function applySpellDamage(api, target, baseDmg, caster, spell) {
   const sdiRaw = (attrBag.spellDamageIncrease | 0) + reaperSdi + mysticSdi;
   const isPvP = !!target?.client && !!caster?.client && target !== caster;
   const sdi = Math.min(isPvP ? 15 : 100, sdiRaw);
-  if (sdi > 0) bonusMul *= 1 + sdi / 100;
+  if (sdi > 0) damagePct = damagePct * (100 + sdi) / 100;
   const focusingOffset = spellFocusingOffset(api, caster, target);
-  if (focusingOffset) bonusMul *= Math.max(0, 1 + focusingOffset / 100);
+  if (focusingOffset) damagePct = damagePct * Math.max(0, 100 + focusingOffset) / 100;
   // Audit #30 P2 #6 — AOS Inscribe (skill 24) bonus + Int flat add.
   // ServUO `Spell.cs::GetDamageScalar`: scribe contributes
   // `min(10, inscribe/10)` flat damage; Int adds `int/10` flat. An
@@ -474,12 +484,12 @@ export function applySpellDamage(api, target, baseDmg, caster, spell) {
   // +25 % damage, then consumes the flag. ServUO `EvilOmen.cs:107` +
   // `AOS.cs:230`. Was: 11-mana spell with no consumer.
   const evilOmen = (target?.evilOmenUntil ?? 0) > Date.now();
-  if (evilOmen) bonusMul *= 1.25;
+  if (evilOmen) damagePct = damagePct * 125 / 100;
   // Hard 120 spell-damage cap — Stygian Dragon era ServUO clamp;
   // protects against runaway buffed crits one-shotting players.
   const SPELL_DAMAGE_CAP = 120;
-  const final = Math.min(SPELL_DAMAGE_CAP,
-    Math.max(half, Math.floor(baseDmg * bonusMul) + flatBonus - reduction));
+  const raw = Math.min(SPELL_DAMAGE_CAP,
+    Math.max(half, Math.floor(baseDmg * damagePct / 100) + flatBonus - reduction));
   if (evilOmen) target.evilOmenUntil = 0;     // single-use consume
 
   // Offensive action breaks hide on both ends — the caster gives away their
@@ -496,6 +506,7 @@ export function applySpellDamage(api, target, baseDmg, caster, spell) {
   // module supplies `damageType` (e.g. `{ fire: 100 }`); default is
   // 100% physical for backward compat with custom shard spells.
   const dmgType = spell?.damageType ?? null;
+  const final = elementalDamage(api, target, raw, dmgType);
   api.combat.damage(api.world, target, final, caster, dmgType);
 
   // Skill gains: caster trains EvalInt, target trains Resist. Difficulty
@@ -507,6 +518,13 @@ export function applySpellDamage(api, target, baseDmg, caster, spell) {
   if (target?.skills && target !== caster && award) award(target, SKILL_RESIST, difficulty);
 
   return final;
+}
+
+// Combat records the damage type for hit reactions. Weapon attacks have
+// already applied their resistance split, so spell effects do it here.
+export function elementalDamage(api, target, raw, damageType) {
+  if (!damageType || !api.attributes?.applyResistanceTyped) return raw;
+  return Math.max(1, api.attributes.applyResistanceTyped(raw, damageType, target));
 }
 
 /** Echo a targeted necromancy hit through an active Conduit field. */
@@ -588,7 +606,8 @@ export function applyStatBuff(api, target, name, delta, durationMs) {
   api.statusEffects.apply(target, {
     name,
     durationMs,
-    data: { delta, curseResists: isCurse },
+    data: { delta, curseResists: isCurse, statDeltas: { str: delta, dex: delta, int: delta },
+      resistDeltas: isCurse ? { physical: -10, fire: -10, cold: -10, poison: -10, energy: -10 } : null },
     onRemove(mob) {
       mob.str = (mob.str ?? 0) - delta;
       mob.dex = (mob.dex ?? 0) - delta;
@@ -603,10 +622,12 @@ export function applyStatBuff(api, target, name, delta, durationMs) {
                   && !mob._resistOverlay.cold && !mob._resistOverlay.poison
                   && !mob._resistOverlay.energy;
         if (all0) mob._resistOverlay = null;
-        else mob._resBagDirty = true;
+        mob._resBagDirty = true;
       }
+      api.combat?.refreshStatus?.(mob);
     },
   });
+  api.combat?.refreshStatus?.(target);
 }
 
 /**
@@ -618,9 +639,13 @@ export function applySingleStatBuff(api, target, name, stat, delta, durationMs) 
   api.statusEffects.apply(target, {
     name,
     durationMs,
-    data: { stat, delta },
-    onRemove(mob) { mob[stat] = (mob[stat] ?? 0) - delta; },
+    data: { stat, delta, statDeltas: { [stat]: delta } },
+    onRemove(mob) {
+      mob[stat] = (mob[stat] ?? 0) - delta;
+      api.combat?.refreshStatus?.(mob);
+    },
   });
+  api.combat?.refreshStatus?.(target);
 }
 
 /**

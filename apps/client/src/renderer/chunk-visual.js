@@ -13,9 +13,9 @@ import {
 import { seasonManager } from '../managers/season-manager.js';
 import { profile as profileManager } from '../managers/profile-manager.js';
 import { lightPoints, staticLightSpec } from './light-points.js';
-import { originalsStaticFixtureLight, originalsSwitchableFixtureLight } from './originals-static-fixture-light.js';
+import { originalsFreshGreenLadybugLight, originalsStaticFixtureLight, originalsSwitchableFixtureLight } from './originals-static-fixture-light.js';
 import { isNoDrawStatic, landEntry, staticEntry } from '../shared/tiledata.js';
-import { FLAG_PARTIAL_HUE, FLAG_WET } from '../shared/tiledata-flags.js';
+import { FLAG_IMPASSABLE, FLAG_PARTIAL_HUE, FLAG_WET } from '../shared/tiledata-flags.js';
 import { isAnimdataStaticGraphic } from './static-animation.js';
 import { DoorTileIndex } from './door-tile-index.js';
 import { isOriginalsAcidPlane, isOriginalsPoolPaver, isOriginalsPoolPlane, isShorelineStatic,
@@ -26,11 +26,30 @@ import {
   tallTileKey as _tallTileKey, tallStaticBounds,
 } from './tall-structure.js';
 
-function releaseRenderObject(displayObject) {
+export function releaseRenderObject(displayObject) {
   if (!displayObject) return;
+  // The light follows the sprite's lease, including cancelled chunk loads,
+  // changes to an unlit graphic and individual components of multis.
+  if (displayObject._lightId) {
+    lightPoints.remove(displayObject._lightId);
+    displayObject._lightId = null;
+  }
   if (displayObject instanceof Sprite) releaseSprite(displayObject);
   else if (displayObject._uoLandMeshPool) releaseLandMesh(displayObject);
   else { try { displayObject.destroy(); } catch { /* ignore */ } }
+}
+
+export function registerFixtureLight(sprite, id, x, y, z, dynamic = false) {
+  const flags = staticEntry(assets.tiledata, id)?.flags ?? 0;
+  const version = assets.graphicsVersion;
+  const tex = sprite.texture;
+  const switched = originalsSwitchableFixtureLight(id, version, tex, flags);
+  if (switched === null) return;
+  const spec = switched
+    ?? (dynamic ? originalsFreshGreenLadybugLight(id, version, tex, flags, true) : null)
+    ?? originalsStaticFixtureLight(id, version, tex, flags)
+    ?? staticLightSpec(id);
+  if (spec) sprite._lightId = lightPoints.add({ x, y, z, ...spec, sprite });
 }
 
 const poolPaverKey = (x, y, z) => (z * CHUNK_SIZE + y) * CHUNK_SIZE + x;
@@ -162,8 +181,12 @@ export function _isFieldGraphic(id) {
   return g >= FIELD_GRAPHIC_MIN && g <= FIELD_GRAPHIC_MAX;
 }
 
-export function _isFoliageFlags(flags) {
-  return ((flags | 0) & 0x40) !== 0 || ((flags | 0) & FLAG_FOLIAGE) !== 0;
+export function _isFoliageFlags(flags, id) {
+  // 0x40 means impassable. Only use it within the classic vegetation
+  // bank, where tree trunks have no foliage flag. Lamp posts and walls
+  // must not turn into stumps when the vegetation controls are enabled.
+  return (flags & FLAG_FOLIAGE) !== 0
+    || ((flags & FLAG_IMPASSABLE) !== 0 && id >= 0x0c8f && id <= 0x0dac);
 }
 
 export function _fieldMode() {
@@ -179,8 +202,8 @@ export function _shouldAnimateStaticGraphic(id) {
 export function _profileStaticGraphic(id, flags) {
   const raw = id | 0;
   if (isNoDrawStatic(assets.tiledata, raw)) return 0;
-  if (profileManager?.get?.('ui.hideVegetation') === true && _isFoliageFlags(flags)) return 0;
-  if (profileManager?.get?.('ui.treeToStumps') === true && _isFoliageFlags(flags)) {
+  if (profileManager?.get?.('ui.hideVegetation') === true && _isFoliageFlags(flags, raw)) return 0;
+  if (profileManager?.get?.('ui.treeToStumps') === true && _isFoliageFlags(flags, raw)) {
     const seasonal = seasonManager.remapStatic(raw);
     return seasonal !== raw ? seasonal : FOLIAGE_STUMP_GRAPHIC;
   }
@@ -648,10 +671,9 @@ export class ChunkVisual {
       // stairs entirely — they're floor-level navigation tiles that
       // never need the cut-off treatment, and they were vanishing the
       // moment the player walked beneath any roof.
-      // ALSO skip low walls (it.z < 5): bridge stone supports register
-      // as walls but live below ground level — fading them detached
-      // the bridge planks from their pillars when the player crossed.
-      if (!isBridge && !(isWall && it.z < 5) && (it.z >= 5 || isRoof || isWall || height >= 5)) {
+      // Keep above-ground walls in the light index, including those
+      // standing at Z=0. Submerged bridge supports stay out of roof cuts.
+      if (!isBridge && !(isWall && it.z < 5 && (it.z < 0 || height < 8)) && (it.z >= 5 || isRoof || isWall || height >= 5)) {
         this._tallStatics.push({
           sprite: sp,
           z: it.z,
@@ -667,9 +689,8 @@ export class ChunkVisual {
         });
       }
       // Foliage tracking — CUO `CheckIfBehindATree` fades trees covering
-      // the player. tiledata Foliage flag = 0x40 OR Translucent 0x20004.
-      // We treat anything with the foliage / translucent bits as fadeable.
-      const isFoliage = _isFoliageFlags(flags);
+      // the player. Never include generic impassable objects here.
+      const isFoliage = _isFoliageFlags(flags, it.id);
       if (isFoliage && it.z >= 0) {
         this._foliage.push({ sprite: sp, x: wx, y: wy, z: it.z });
       }
@@ -933,21 +954,7 @@ export class ChunkVisual {
     }
     // Register a point light for known emitters (torches, fireplaces,
     // lava, etc.). Stored on the sprite so chunk eviction can release.
-    const switchableSpec = originalsSwitchableFixtureLight(id, assets.graphicsVersion, tex, flags);
-    const litSpec = switchableSpec === undefined
-      ? originalsStaticFixtureLight(id, assets.graphicsVersion, tex, flags) ?? staticLightSpec(id)
-      : switchableSpec;
-    if (litSpec) {
-      sp._lightId = lightPoints.add({
-        x: wx, y: wy, z: z | 0,
-        radius: litSpec.radius, color: litSpec.color,
-        lightIndex: litSpec.lightIndex,
-        screenOffsetY: litSpec.screenOffsetY,
-        flicker: litSpec.flicker,
-        pulse: litSpec.pulse,
-        pulseSpeed: litSpec.pulseSpeed,
-      });
-    }
+    if (!this._destroyed) registerFixtureLight(sp, id, wx, wy, z);
     return sp;
   }
 
@@ -1018,12 +1025,6 @@ export class ChunkVisual {
     this._tallStaticsByTile.clear();
     this._foliage.length = 0;
     for (const sp of this._sprites) {
-      // Release any registered point light so the lightPoints registry
-      // doesn't accumulate stale entries from evicted chunks.
-      if (sp?._lightId) {
-        try { lightPoints.remove(sp._lightId); } catch { /* ignore */ }
-        sp._lightId = null;
-      }
       // Sprites and stretched-land meshes have separate bounded pools.
       if (sp?._uoWaterOverlay) sp._uoWaterOverlay = null;
       releaseRenderObject(sp);

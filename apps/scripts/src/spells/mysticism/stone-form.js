@@ -13,7 +13,7 @@ export default {
   cast(api, ctx) {
     const m = ctx.sender;
     if (m._origBody) return ctx.state.sendSystemMessage('You are already transformed.');
-    m._origBody = m.body; m.body = 0x2EE;
+    m._origBody = m.body; m.body = 705;
     const mys = skillValue(m, 56);
     const sec = Math.max(skillValue(m, 51), skillValue(m, 57));
     const resBonus = Math.max(2, Math.min(8, Math.floor((mys + sec) / 24)));
@@ -36,6 +36,7 @@ export default {
     broadcastBodyChange(api, api.world, m);
     api.statusEffects?.apply?.(m, {
       name: 'stone-form', durationMs: 120_000,
+      data: { resistDeltas: { physical: resBonus, fire: resBonus, cold: resBonus, poison: resBonus, energy: resBonus } },
       onRemove(mob) {
         if (mob._origBody == null) return;
         mob.body = mob._origBody;

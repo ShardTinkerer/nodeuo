@@ -9,7 +9,7 @@
 // them. Behaviors can mutate `mob.x/y/direction` and broadcast through
 // `ctx.broadcastMove(mob)` / `ctx.broadcastSpeech(mob, text)`.
 
-import { nearbyClients } from './visibility.js';
+import { clientUpdateRange, inRange, MAX_UPDATE_RANGE, nearbyClients } from './visibility.js';
 import { resolveStep } from './movement.js';
 import { PathfindingGovernor } from './pathfind.js';
 import { dispatchTileWalkEvents } from './item-scripts.js';
@@ -598,12 +598,18 @@ export class AIScheduler {
     const removePacket = this.deps.removeEntityPacket?.(mobSerial);
     const previous = mob._lastAiMoveFrom ?? this._lastBroadcastPositions.get(mobSerial);
     mob._lastAiMoveFrom = null;
-    const currentViewers = Array.from(nearbyClients(this.world, mob, mob));
+    const currentViewers = [];
+    if (!mob.hidden && !mob.mounted && mob.visible !== false) {
+      for (const viewer of nearbyClients(this.world, mob, mob, MAX_UPDATE_RANGE)) {
+        if (inRange(viewer, mob, clientUpdateRange(viewer.client))) currentViewers.push(viewer);
+      }
+    }
     const currentViewerSerials = new Set(currentViewers.map((viewer) => viewer.serial >>> 0));
     if (previous) {
-      for (const oldViewer of nearbyClients(this.world, previous, mob)) {
+      for (const oldViewer of nearbyClients(this.world, previous, mob, MAX_UPDATE_RANGE)) {
         if (currentViewerSerials.has(oldViewer.serial >>> 0)) continue;
         const state = oldViewer.client;
+        if (!inRange(oldViewer, previous, clientUpdateRange(state)) && !state?._visibleMobiles?.has(mobSerial)) continue;
         if (removePacket) {
           try { state?.send?.(removePacket); } catch { /* ignore */ }
         }
@@ -615,6 +621,7 @@ export class AIScheduler {
       }
     }
     this._lastBroadcastPositions.set(mobSerial, {
+      nodeUOWorldLayer: mob.nodeUOWorldLayer,
       x: mob.x | 0,
       y: mob.y | 0,
       z: mob.z | 0,
@@ -683,7 +690,7 @@ export function stepMobile(mob, direction, world = null) {
   }
   const [dx, dy] = DIRECTION_DELTAS[direction & 7];
   const facing = direction & 7;
-  const previous = { x: mob.x | 0, y: mob.y | 0, z: mob.z | 0, map: mob.map ?? 1 };
+  const previous = { x: mob.x | 0, y: mob.y | 0, z: mob.z | 0, map: mob.map ?? 1, nodeUOWorldLayer: mob.nodeUOWorldLayer };
   mob._lastAiMoveFrom = previous;
   if ((mob.direction & 7) !== facing) {
     mob.direction = facing;

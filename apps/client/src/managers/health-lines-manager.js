@@ -23,7 +23,7 @@ import { bus } from '../core/event-bus.js';
 const BAR_W = 32;
 const BAR_H = 3;
 const FALLBACK_HEAD_Y = -77;
-const NEAR_TILES = 18;      // ClientViewRange default
+
 
 const COLOR_BG       = 0x000000;
 const COLOR_FRAME    = 0x4a3a18;
@@ -85,6 +85,7 @@ export class HealthLinesManager {
     }
     const map = player.map ?? world.mapId ?? 1;
     const bars = this._bars;
+    const range = world.viewRange || 18;
     let barCount = 0;
     let hash = 0x811c9dc5 | 0;
     const mix = (v) => {
@@ -104,7 +105,7 @@ export class HealthLinesManager {
       // Cull by tile distance — server already only sends nearby mobs
       // but a freshly logged-out mob may linger.
       const dx = Math.abs(m.x - player.x), dy = Math.abs(m.y - player.y);
-      if (dx > NEAR_TILES || dy > NEAR_TILES) return;
+      if (dx > range || dy > range) return;
       const spX = worldToScreenX(m.x, m.y);
       const spY = worldToScreenY(m.x, m.y, m.z);
       const sx = Math.round(spX + (m.offsetX | 0)) - (BAR_W >> 1);
@@ -134,10 +135,10 @@ export class HealthLinesManager {
       mix(m.serial | 0); mix(sx); mix(sy); mix(w); mix(fill); mix(forced ? 1 : 0);
     };
     if (typeof world.forEachMobileNear === 'function') {
-      world.forEachMobileNear(player.x, player.y, map, NEAR_TILES, true, visitMobile);
+      world.forEachMobileNear(player.x, player.y, map, range, true, visitMobile);
     } else {
       const nearby = world.mobilesNear
-        ? world.mobilesNear(player.x, player.y, map, NEAR_TILES, true)
+        ? world.mobilesNear(player.x, player.y, map, range, true)
         : world.mobiles.values();
       for (const m of nearby) visitMobile(m);
     }

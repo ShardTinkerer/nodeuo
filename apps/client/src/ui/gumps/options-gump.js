@@ -450,7 +450,8 @@ export function optionsCatalog() {
 
   toggle('Enable shadows', 'experimental.enableShadows', 1);
   toggle('Statics cast shadows', 'experimental.shadowsStatics', 1);
-  toggle('Black & white when dead', 'experimental.enableBlackWhiteEffect', 1);
+  toggle('Black & white when dead', 'graphics.blackWhiteOnDeath', 1);
+  toggle('Show death banner', 'graphics.enableDeathScreen', 1);
   toggle('Highlight game objects', 'experimental.highlightGameObjects', 1);
   toggle('Custom light override', 'light.custom', 1);
   slider('Light override level', 'light.level', 1, { min: 0, max: 30, step: 1, integer: true });

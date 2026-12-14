@@ -315,11 +315,13 @@ export class World {
   constructor() {
     /** @type {Mobile | null} */
     this.player = null;
+    this.playerGhost = false;
     /** @type {Map<number, Mobile>} */
     this.mobiles = new Map();
     /** @type {Map<number, Item>} */
     this.items = new Map();
     this.mapId = 1;
+    this.viewRange = 18;
     this.mapWidth = 6144;
     this.mapHeight = 4096;
     this.lightLevel = 0;
@@ -440,6 +442,10 @@ export class World {
     this._resetEpoch = ((this._resetEpoch | 0) + 1) >>> 0;
     Object.assign(this, {
       player: null,
+      playerGhost: false,
+      deathMusic: false,
+      lastMusicId: null,
+      viewRange: 18,
       lightLevel: 0,
       lastLightPacketAt: 0,
       localWeather: null,

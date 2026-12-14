@@ -76,7 +76,7 @@ export { getSpell, registerSpell, unregisterSpell, allSpells, spellsBySchool };
  * @property {string} name
  * @property {string} school
  * @property {number} skillId
- * @property {number} minSkill   required skill × 10
+ * @property {number} minSkill   required skill on the runtime 0..120 scale
  * @property {number} mana
  * @property {number} [tithing]      Chivalry-only
  * @property {number[]|number} [reagents] Optional authored reagent ids or
@@ -116,7 +116,7 @@ function castSpellCore(ctx) {
   const def = getSpell(ctx.spellId);
   if (!def) return { ok: false, reason: 'unknown-spell' };
   const c = ctx.caster;
-  if (!c || (c.hp ?? 0) <= 0) return { ok: false, reason: 'dead' };
+  if (!c || c.ghost || c.dead || (c.hp ?? 0) <= 0) return { ok: false, reason: 'dead' };
 
   const skill = effectiveSkill(c, def.skillId);
   const isScroll = !!ctx.scroll;
@@ -179,6 +179,9 @@ function castSpellCore(ctx) {
   const targetPoint = def.requiresTarget ? targetWorldPoint(ctx.world, ctx.target) : null;
   if (def.requiresTarget && !targetPoint) return { ok: false, reason: 'missing-target' };
   if (targetPoint) {
+    if (!targetStillExists(ctx.world, ctx.target) || (def.targetKind === 'object' && !ctx.target.serial)) {
+      return { ok: false, reason: 'invalid-target' };
+    }
     if ((targetPoint.map ?? c.map) !== c.map) return { ok: false, reason: 'different-map' };
     const distance = Math.max(
       Math.abs(targetPoint.x - (c.x | 0)),
@@ -204,8 +207,7 @@ function castSpellCore(ctx) {
   // ctx.scroll: scroll cast bypasses BOTH mana cost AND reagent
   // consumption (the scroll itself is the cost; the dispatcher is
   // expected to consume the scroll item). Mirrors ServUO `Spell.OnScrollCast`.
-  const isStaff = ctx.accessLevel === 'GM' || ctx.accessLevel === 'Admin'
-    || ctx.accessLevel === 'Administrator';
+  const isStaff = isStaffSkill;
   // Spellweaving cumulative cost — cast charge stacks (manaCostFor inflates).
   // Audit #30 P1 #2 — apply AOS Lower Mana Cost (cap 40 %) and Mind Rot
   // (Necromancy debuff, +50 % cost). Previously only `[cast` chat command
@@ -213,12 +215,16 @@ function castSpellCore(ctx) {
   // so full LMC-40 gear had zero effect through the gump. ServUO
   // `Spell.cs::ScaleMana` runs unconditionally.
   let manaCost = def.school === 'spellweaving' ? spellweavingCost(c, def.mana) : def.mana;
+  let reagentReduction = 0;
   try {
     const attrs = effectiveAttributes(c) ?? {};
-    const lmc = Math.min(40, attrs.lowerManaCost | 0);
+    reagentReduction = Math.max(0, Math.min(100, attrs.lowerReagentCost | 0));
+    const lmc = Math.max(0, Math.min(40, attrs.lowerManaCost | 0));
     let mul = 1 - lmc / 100;
     if ((c._mindRotUntil ?? 0) > Date.now()) mul *= 1.5;
-    manaCost = Math.max(1, Math.floor(manaCost * mul));
+    // Free stances and mastery wrappers (which pay their own move cost)
+    // must not require or spend a phantom point of mana.
+    manaCost = manaCost > 0 ? Math.max(1, Math.floor(manaCost * mul)) : 0;
   } catch { /* attributes optional for unit tests */ }
   manaCost = specializationManaCost(c, manaCost);
   if (!isStaff && !isScroll) {
@@ -231,15 +237,14 @@ function castSpellCore(ctx) {
     if (def.tithing && (c.tithingPoints ?? 0) < def.tithing) {
       return { ok: false, reason: 'low-tithing' };
     }
-    // Reagent gate — magery + necromancy consume one of each reagent
-    // from the caster's backpack. Atomic: refuses cast and charges
-    // nothing if any reagent is missing. Schools without reagents
-    // (chivalry/bushido/ninjitsu/spellweaving/mysticism) pass through.
-    if (!tryConsumeReagents(ctx.world, c, def.id)) {
+    // One LRC roll per cast. If it fails, check and consume every
+    // ingredient atomically before charging mana or tithing.
+    const waiveReagents = reagentReduction > 0 && Math.random() * 100 < reagentReduction;
+    if (!waiveReagents && !tryConsumeReagents(ctx.world, c, def.id)) {
       c.client?.sendSystemMessage?.('You lack the reagents for this spell.');
       return { ok: false, reason: 'no-reagents' };
     }
-    if (!usesTithing) {
+    if (!usesTithing && manaCost > 0) {
       c.mana -= manaCost;
       pushMana(c);
     }
@@ -250,7 +255,7 @@ function castSpellCore(ctx) {
   // runtime skill scale:
   //   p = (skill - (minSkill - 25)) / 50,   clamped to [0.5, 1]
   const floor = def.minSkill - 25;
-  const successChance = isStaff
+  const successChance = isStaff || !def.skillId
     ? 1
     : Math.min(1, Math.max(0.5, (skill - floor) / 50));
   if (Math.random() > successChance) {
@@ -259,7 +264,7 @@ function castSpellCore(ctx) {
     // BUGFIX #115 (PHASE HA): refund only when costs were actually
     // charged. GM+ bypass-cost path skipped the c.mana -= def.mana
     // line, so applying the +half refund put their mana ABOVE manaMax.
-    if (!isStaff && !isScroll && !(def.school === 'chivalry' && def.tithing)) {
+    if (manaCost > 0 && !isStaff && !isScroll && !(def.school === 'chivalry' && def.tithing)) {
       c.mana += Math.floor(manaCost / 2);
       pushMana(c);
     }
@@ -322,7 +327,7 @@ function castSpellCore(ctx) {
     // this guard the timer fires `def.effect(ctx)` on a stale mob ref
     // and lifedrain spells crash on `caster.hp += dmg` for a deleted
     // mob.
-    if (!ctx.world?.mobiles?.has?.(c.serial)) {
+    if (ctx.world?.mobiles?.get?.(c.serial) !== c) {
       c._castTimer = null;
       c._castDef = null;
       c._castManaRefund = 0;
@@ -346,7 +351,7 @@ function castSpellCore(ctx) {
         return;
       }
     }
-    if ((c.hp ?? 0) <= 0) {
+    if (c.ghost || c.dead || (c.hp ?? 0) <= 0) {
       c._castTimer = null;
       c._castDef = null;
       return;
@@ -356,7 +361,12 @@ function castSpellCore(ctx) {
     // active" and short-circuits cleanly. `_castDef` is cleared AFTER
     // so spell-school taggers (e.g. spellweaving record) still see it.
     c._castTimer = null;
-    try { def.effect(ctx); }
+    try {
+      def.effect(ctx);
+      if (!isStaff && !isScroll && def.skillId && def.trainingDifficulty != null) {
+        ctx.deps?.awardSkill?.(c, def.skillId, def.trainingDifficulty);
+      }
+    }
     catch (e) { console.error(`[spell] ${def.name} effect threw:`, e); }
     c._castDef = null;
     if (def.school === 'spellweaving') recordSpellweavingCast(c);
@@ -364,7 +374,8 @@ function castSpellCore(ctx) {
   // ctx.instant: scroll cast — short-circuit the cast bar entirely.
   // ServUO `ScrollHandlers` calls Spell.OnScrollCast which sets
   // CastDelayBase = 0 for scroll casts. Mirror by skipping the timer.
-  if (def.delayMs > 0 && !ctx.instant) {
+  const delayMs = ctx.castDelayMs ?? specializationCastTimeMs(c, def.delayMs);
+  if (delayMs > 0 && !ctx.instant) {
     // Track the pending cast so a damage hit can disturb it (ServUO
     // Spell.Disturb). Casters can only have one active cast bar at a
     // time — clear any prior one defensively.
@@ -373,7 +384,7 @@ function castSpellCore(ctx) {
     c._castManaRefund = (isStaff || isScroll || (def.school === 'chivalry' && def.tithing))
       ? 0
       : Math.floor(manaCost / 2);
-    c._castTimer = setTimeout(runEffect, specializationCastTimeMs(c, def.delayMs));
+    c._castTimer = setTimeout(runEffect, delayMs);
   } else {
     runEffect();
   }

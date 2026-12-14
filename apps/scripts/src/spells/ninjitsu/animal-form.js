@@ -20,7 +20,12 @@ export default {
     broadcastSound(api, api.world, m, 0x216);
     api.statusEffects?.apply?.(m, {
       name: 'animal-form', durationMs: 120_000,
-      onRemove(mob) { if (mob._origBody != null) { mob.body = mob._origBody; delete mob._origBody; } },
+      onRemove(mob) {
+        if (mob._origBody == null) return;
+        mob.body = mob._origBody;
+        delete mob._origBody;
+        broadcastBodyChange(api, api.world, mob);
+      },
     });
   },
 };

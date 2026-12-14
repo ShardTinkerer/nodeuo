@@ -36,7 +36,7 @@ import { originalMobileFit, originalSupplementalMobileFit, originalsFitDescripto
 import { GARGOYLE_FLIGHT_FRAME_COUNT, originalsGargoyleFlightAction } from '../assets/originals-fit-supplemental-actions.js';
 import { pickLayerOrder } from './mobile-layer-order.js';
 import { LAYER_HAIR, LAYER_HELM, LAYER_ROBE, isHeadCoveredByRobe } from '../shared/layers.js';
-import { BODY_ELF_FEMALE, BODY_ELF_MALE } from '../shared/bodies.js';
+import { BODY_ELF_FEMALE, BODY_ELF_MALE, canRenderWearables } from '../shared/bodies.js';
 
 // Shared shadow indices buffer — every MobileSprite reuses it (Pixi only
 // reads it on geometry construction). Saves an allocation per mob.
@@ -377,8 +377,9 @@ class MobileSprite {
     // promotes Idle/Walk to the *Armed* groups. Without this the
     // ridden character animated as "running alongside" the mount and
     // war-mode walk used the peaceful idle gait.
-    const oneHanded = mob.equipment?.get?.(1);
-    const twoHanded = mob.equipment?.get?.(2);
+    const wearsGear = !mob.isDead && canRenderWearables(mob.body);
+    const oneHanded = wearsGear && mob.equipment?.get?.(1);
+    const twoHanded = wearsGear && mob.equipment?.get?.(2);
     const armed = !!(oneHanded || twoHanded);
     // 2H detection: layer 2 is the "TwoHanded" wear slot but it's also
     // the shield slot. Mirror CUO Mobile.IsTwoHanded — only treat the
@@ -390,7 +391,7 @@ class MobileSprite {
       : 0;
     const armed2H = !!twoHanded && (tlFlags & 0x2) !== 0;
     this._anim.setContext({
-      isMounted: !!mob.isMounted,
+      isMounted: wearsGear && !!mob.isMounted,
       // Mobile.warMode is the field name in world.js (set from
       // FLAG_WARMODE in the 0x77 / 0x78 decoder). My initial port
       // read mob.inWarMode which never existed — every mobile read as
@@ -510,7 +511,7 @@ class MobileSprite {
     // Pre-resolve every equipment layer's texture sync into reusable staging
     // arrays. Missing transient layers are retried without stopping the body.
     const animDir   = this._anim.direction;
-    const fitted = (resolved || supplemental !== null) && !sitting
+    const fitted = wearsGear && (resolved || supplemental !== null) && !sitting
       ? this._resolveOriginalWearableFit(mob, renderBody, supplemental, tribalPaint ? paintReference : undefined) : null;
     if (fitted && supplemental !== null) {
       this._anim._frameCount = GARGOYLE_FLIGHT_FRAME_COUNT;
@@ -521,10 +522,11 @@ class MobileSprite {
     const activeFit = fitted?.fit ?? null;
     const fitChanged = (this._originalWearableFit ?? null) !== activeFit;
     if (resolved) {
-      const eqHash = equipHash(mob);
-      if (fitChanged || eqHash !== this._equipHash || this._equipRefreshPending) {
+      const eqHash = wearsGear ? equipHash(mob) : 0;
+      if (this._wearer !== renderBody || fitChanged || eqHash !== this._equipHash || this._equipRefreshPending) {
+        this._wearer = renderBody;
         this._equipHash = eqHash;
-        try { this._equipRefreshPending = !this._refreshEquipment(mob, fitted?.layers); } catch (e) {
+        try { this._equipRefreshPending = !this._refreshEquipment(mob, fitted?.layers, wearsGear); } catch (e) {
           if (!this._eqWarned) { console.warn('[mobile] equip refresh', e); this._eqWarned = true; }
           this._equipRefreshPending = fitChanged;
         }
@@ -650,7 +652,7 @@ class MobileSprite {
       // destroy the sprite. Hidden = no mount visual either (the
       // entire mob is masked with the dim filter below).
       try {
-        if (mob.isMounted && !mob.hidden && !mob.isDead) {
+        if (wearsGear && mob.isMounted && !mob.hidden) {
           this._refreshMount(mob, dt);
         } else if (this._mountSprite) {
           // A2 — return to pool instead of destroying so the mount
@@ -1022,8 +1024,14 @@ class MobileSprite {
       this._anim.frame, this._anim._frameCount, equipment, false, file, mob.isMounted);
   }
 
-  _refreshEquipment(mob, fittedLayers) {
-    if (!mob?.equipment) return true;
+  _refreshEquipment(mob, fittedLayers, wearsGear) {
+    if (!wearsGear || !mob?.equipment) {
+      // 0x20/0x77 change appearance without unequipping anything. Drop
+      // the previous sprites as soon as the new body texture is ready.
+      for (const sp of this._equipSprites.values()) releaseSprite(sp);
+      this._equipSprites.clear();
+      return true;
+    }
     // Build the replacement set off-screen. Clearing the currently visible
     // set first meant a war/peace switch removed every robe/torch while its
     // new atlas page streamed, then recreated it a few frames later.
@@ -1264,7 +1272,7 @@ export class MobileRenderer {
     }
     this._seenStamp = seenStamp;
     // Camera-bound culling: skip the per-frame tick for any mobile that
-    // sits more than 18 tiles + 4 margin away from the player. Outside
+    // sits beyond the largest negotiated view radius. Outside
     // that radius the server hasn't sent us up-to-date 0x77 anyway, so
     // we'd be ticking a stale sprite. Cuts roughly 30 % off the
     // mob-renderer cost in dense cities (50+ NPCs in vendor squares)
@@ -1272,7 +1280,7 @@ export class MobileRenderer {
     const player = world.player;
     const px = player ? player.x : 0;
     const py = player ? player.y : 0;
-    const CULL_RADIUS = 22;
+    const CULL_RADIUS = Math.max(24, Math.min(64, world.viewRange | 0));
     const noColorOutOfRange = profile.get('graphics.noColorObjectsOutOfRange') === true;
     const colorRange = Math.max(1, (world.viewRange | 0) || 18);
     const map = player?.map ?? world.mapId ?? 1;

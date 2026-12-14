@@ -48,8 +48,8 @@ export const BUFF_ICONS = Object.freeze({
   AnimalForm: 0x40A, Polymorph: 0x40B, Invisibility: 0x40C, Paralyze: 0x40D,
   Poison: 0x40E, Bleed: 0x40F, Clumsy: 0x410, FeebleMind: 0x411, Weaken: 0x412,
   Curse: 0x413, MassCurse: 0x414, Agility: 0x415, Cunning: 0x416, Strength: 0x417,
-  Bless: 0x418, Sleep: 0x41A, StoneForm: 0x41B, SpellPlague: 0x41C,
-  Spellweaving: 0x420, ManaShield: 0x42E,
+  Bless: 0x418, Sleep: 0x419, StoneForm: 0x41A, SpellPlague: 0x41B,
+  Spellweaving: 0x420, ManaShield: 0x47A,
 });
 
 const BUFF_ICON_BY_NORMALIZED_NAME = new Map(
@@ -158,7 +158,11 @@ function tickMob(mob, world, now) {
   // Iterate a snapshot — tick handlers may mutate the list (e.g. by
   // removing the effect when the mob dies).
   const snap = mob.effects.slice();
-  for (const eff of snap) {
+  for (let index = 0; index < snap.length; index++) {
+    const eff = snap[index];
+    // A previous pulse can kill the target, dispel an effect or replace
+    // it with a new instance. Never tick or expire the stale instance.
+    if (mob.effects?.[index] !== eff && !mob.effects?.includes(eff)) continue;
     if (now >= eff.expiresAt) {
       remove(mob, eff.name, world);
       continue;

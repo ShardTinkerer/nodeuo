@@ -89,6 +89,8 @@ import * as skillMods from './world/skill-mods.js';
 import * as attributes from './world/attributes.js';
 import { extendTargeting } from './world/targeting.js';
 import * as statusEffects from './status-effects.js';
+import { sendStatusIcon } from './net/status-icons.js';
+import { canQueryMobile, MAX_UPDATE_RANGE } from './net/handlers/query-visibility.js';
 import * as protocol from '@uo/protocol';
 import { NODEUO_JSON_SUBPROTOCOL, NodeUOFeature, NodeUOJsonKind, NodeUONavalMessage } from '@uo/nodeuo-protocol';
 import { sendNodeUOFeature } from './net/handlers/nodeuo-modern.js';
@@ -883,7 +885,9 @@ const scriptRuntime = await loadScripts(scriptsDir, {
   regions, corpse, spawner, loot, monsters, npcs, skills, houses, query, ops, game,
   itemScripts: itemScriptsApi,
   names: namesApi,
-  skillGain, skillMods, attributes,
+  // Crafting and utility scripts use tryGain directly. Keep its numeric
+  // return value and notify the owner of both gains and atrophy.
+  skillGain: { ...skillGain, tryGain: combat.awardSkill }, skillMods, attributes,
   statusEffects,
   spellComposer,
   specializations: specializationsSystem,
@@ -1353,7 +1357,7 @@ const peerlessBossTimer = every('peerless-bosses', 250, () => {
         combat.damage(world, target, amount, { attacker, damageType: dmgType });
       },
       applyEffect: (target, name, durationMs) => {
-        statusEffects.add?.(target, { name, durationMs, expiresAt: Date.now() + durationMs });
+        statusEffects.apply(target, { name, durationMs });
       },
       applyHealOverTime: (target, total, durationMs) => {
         const ticks = 5;
@@ -1460,13 +1464,6 @@ const plantsTimer = every('plants', 60 * 60 * 1000, () => {
 });
 plantsTimer.unref();
 
-// Push buff/debuff gain + loss to the affected player's client so their
-// HUD can render active-effect badges. NPC mobs (no `.client`) are skipped —
-// nothing's watching their effect list yet. Classifying a few effects as
-// debuffs is a thin table here rather than a field on the effect itself
-// because scripts just push `{ name, durationMs, ... }` and don't think
-// about UI taxonomy.
-const DEBUFF_NAMES = new Set(['poison', 'curse', 'paralyze', 'weaken', 'clumsy', 'feeblemind']);
 // PHASE CP — flag-bit mappings for canon UO mood overheads. Bit 0x01
 // = paralyze (frozen), 0x04 = poisoned, 0x40 = warmode. The client
 // reads these from 0x77 / 0x78 and paints icon overlays on the
@@ -1502,8 +1499,8 @@ statusEffects.setListener((mob, action, eff) => {
       const lvl = action === 'add' ? ((eff.data?.level | 0) + 1) : 0;
       try {
         const pkt = protocol.healthbarPoison(mob.serial, lvl);
-        for (const m of query.clientsNear(mob, 18)) {
-          m.client.send(pkt);
+        for (const m of query.clientsNear(mob, MAX_UPDATE_RANGE)) {
+          if (canQueryMobile(m.client, mob)) m.client.send(pkt);
         }
       } catch (e) {
         console.error('[mood] healthbar poison broadcast failed:', e);
@@ -1520,8 +1517,8 @@ statusEffects.setListener((mob, action, eff) => {
           direction: mob.direction ?? 0, hue: mob.hue ?? 0,
           flags: mob.flags ?? 0, notoriety: mob.notoriety ?? 1,
         });
-        for (const m of query.clientsNear(mob, 18)) {
-          m.client.send(moving);
+        for (const m of query.clientsNear(mob, MAX_UPDATE_RANGE)) {
+          if (canQueryMobile(m.client, mob)) m.client.send(moving);
         }
       } catch (e) {
         console.error('[mood] flag broadcast failed:', e);
@@ -1530,21 +1527,7 @@ statusEffects.setListener((mob, action, eff) => {
   }
   if (!mob?.client?.send) return;
   try {
-    if (action === 'add') {
-      const remaining = Math.max(0, (eff.expiresAt ?? 0) - Date.now());
-      mob.client.send(protocol.buffAdd({
-        serial: mob.serial,
-        icon: eff.icon ?? statusEffects.buffIconForEffect(eff.name),
-        name: eff.name,
-        kind: DEBUFF_NAMES.has(eff.name) ? 'debuff' : 'buff',
-        remainingMs: remaining,
-      }));
-    } else {
-      mob.client.send(protocol.buffRemove({
-        serial: mob.serial,
-        icon: eff.icon ?? statusEffects.buffIconForEffect(eff.name),
-      }));
-    }
+    sendStatusIcon(mob.client, mob, action, eff);
   } catch (e) {
     console.error('[buff] failed to notify client:', e);
   }

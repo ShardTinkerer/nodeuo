@@ -37,6 +37,7 @@ import {
   buildAsciiSpeechAck,
   buildChatJoinConf,
   buildClientType,
+  buildClientViewRange,
   buildClientVersion,
   buildHuePickerResponse,
   buildResyncRequest,
@@ -49,7 +50,7 @@ import { walker } from '../managers/walker.js';
 import { profile } from '../managers/profile-manager.js';
 import { DIR_DX, DIR_DY, DIR_MASK, DIR_RUNNING_BIT, directionFromDelta } from '../shared/directions.js';
 import { isDeadBody } from '../shared/bodies.js';
-import { applyWorldItemInfo, captureNameFromSingleClick, u16, u32 } from './packet-state.js';
+import { applyWorldItemInfo, captureNameFromSingleClick, playerGhostState, u16, u32 } from './packet-state.js';
 import { resetNodeUOModernState } from './nodeuo-modern.js';
 import { assets } from '../assets/asset-manager.js';
 
@@ -108,23 +109,12 @@ function _applyMobilePacketFields(m, info) {
   // changes. Without clearing this latch a resurrected character stayed
   // greyed out and untargetable after an earlier 0xAF death action.
   m.dead = isDeadBody(info.body);
+  if (m.serial === world.player?.serial) {
+    // Some shards rebuild self with just 0x20 after removing the old body.
+    if (m !== world.player) { m.isPlayer = true; world.player = m; }
+    playerGhostState(m.dead);
+  }
   if (info.notoriety != null) m.notoriety = info.notoriety;
-}
-
-function _clearMobileEquipment(m) {
-  let hadEquipment = false;
-  if (m.equipment) {
-    for (const eq of m.equipment.values()) {
-      hadEquipment = true;
-      if (eq?.serial != null) world._equipIndex.delete((eq.serial >>> 0));
-    }
-  }
-  if (m.equipment?.clear && m.equipment?.set) m.equipment.clear();
-  else m.equipment = new Map();
-  if (hadEquipment) {
-    m._equipmentRevision = ((m._equipmentRevision | 0) + 1) >>> 0;
-    m._equipmentHashRevision = -1;
-  }
 }
 
 /** @param {import('./net-client.js').NetClient} net */
@@ -225,6 +215,8 @@ export function registerHandlers(net) {
     m.body = info.body; m.x = info.x; m.y = info.y; m.z = info.z;
     m.direction = info.direction; m.isPlayer = true;
     world.player = m;
+    m.dead = isDeadBody(info.body);
+    playerGhostState(m.dead);
     world.mapWidth = info.mapWidth;
     world.mapHeight = info.mapHeight;
     world.moveSequence = 0;
@@ -240,6 +232,7 @@ export function registerHandlers(net) {
     // paperdoll layers (Bracelet of Binding, Crimson Cincture).
     try {
       net.send(buildClientType());
+      net.send(buildClientViewRange(24));
       if (world.player?.serial) net.send(buildSkillsRequest(world.player.serial));
     } catch { /* best effort */ }
   });
@@ -249,27 +242,8 @@ export function registerHandlers(net) {
   net.on(0x77, (pkt) => {
     const info = decodeMobileMoving(pkt);
     const m = world.ensureMobile(info.serial);
-    // Polymorph / form-change: when the body graphic changes, every
-    // equipped layer becomes irrelevant (creature bodies don't even
-    // have a layer-table). Without this clear the cape / armor etc.
-    // overlays kept rendering on top of the new body — a skeleton in
-    // a cloak. Server's broadcastBodyChange only ships body+flags via
-    // 0x77/0x20, never re-emits 0x78 with the new equipment list.
-    // Polymorph wipe — but NEVER for the local player. The server
-    // sometimes broadcasts a self 0x77 with body=400 right after an
-    // animation-tagged 0x77 (cast anim restart, mount/dismount,
-    // war-mode toggle). Wiping the player's `equipment` Map there
-    // dropped the cached backpack ref, then any subsequent code path
-    // that read `world.player.equipment.get(21)` saw `undefined` and
-    // threw mid-batch — killing every following packet handler in the
-    // same WebSocket message and freezing the game right after a
-    // targeting cancel. The actual polymorph push for the SUBJECT
-    // comes through 0x20 (handled below), not 0x77.
-    const isSelf77 = world.player && info.serial === world.player.serial;
-    if (info.body !== m.body && m.body !== 0 && !isSelf77) {
-      // Drop reverse-index entries for the equipment we're about to wipe.
-      _clearMobileEquipment(m);
-    }
+    // A compact update carries no inventory. The renderer suppresses
+    // incompatible layers while the form is active, then reuses them.
     // Compute the tile-step delta BEFORE we overwrite x/y so the
     // sprite can lerp from the old tile to the new one. Skip the
     // first sighting (no prior position → no slide) and any update
@@ -330,13 +304,6 @@ export function registerHandlers(net) {
   net.on(0x78, (pkt) => {
     const info = decodeMobileIncoming(pkt);
     const m = world.ensureMobile(info.serial);
-    if ((world.player?.serial >>> 0) === (info.serial >>> 0) && world.player !== m) {
-      // Player death uses RemoveEntity → MobileIncoming(ghost). Rebind
-      // the singleton to the freshly rebuilt Mobile or the renderer and
-      // walker continue reading the removed, living object forever.
-      m.isPlayer = true;
-      world.player = m;
-    }
     const oldX = m.x, oldY = m.y, oldMap = m.map ?? 1;
     // 0x78 is normally a full equipment snapshot, but a large amount of
     // ServUO-style content uses an empty equipment tail merely to refresh a
@@ -360,13 +327,6 @@ export function registerHandlers(net) {
     const info = decodeMobileUpdate(pkt);
     const m = world.ensureMobile(info.serial);
     const oldX = m.x, oldY = m.y, oldMap = m.map ?? 1;
-    // Same body-change wipe as 0x77 — 0x20 is the channel server uses
-    // to push polymorph / wraith-form / horrific-beast to the SUBJECT
-    // (mobileUpdate goes to the caster's own client, mobileMoving to
-    // observers). Both paths must clear stale equipment.
-    if (info.body !== m.body && m.body !== 0) {
-      _clearMobileEquipment(m);
-    }
     // Teleport detection — 0x20 is the channel server uses to SNAP
     // the player to a new tile (admin TP, [tele, [go, recall, moongate,
     // resync). Without resetting walker state the in-flight pre-TP
@@ -611,7 +571,10 @@ export function registerHandlers(net) {
     // Audit #33 P2.3 — stash the last music id so a 0xBC season packet
     // with playSound=1 can re-trigger the same track. CUO routes both
     // through `World.OldMusicIndex`.
-    if (Number.isFinite(info?.musicId)) world.lastMusicId = info.musicId;
+    if (Number.isFinite(info?.musicId)) {
+      world.lastMusicId = info.musicId;
+      world.deathMusic = false;
+    }
     bus.emit('atmosphere:music', info);
   });
   net.on(0x54, (pkt) => bus.emit('audio:sfx',          decodePlaySound(pkt)));
@@ -1053,6 +1016,7 @@ export function registerHandlers(net) {
       serial: info.serial,
       running: !!info.running,
     });
+    if (info.serial === world.player?.serial) playerGhostState(true);
     bus.emit('mobile:death', info);
     // Audit #35 F8 — CUO `PacketHandlers.cs:3745-3748` honours
     // `Profile.AutoOpenCorpses` here: when the dying mobile is within
@@ -1160,6 +1124,7 @@ export function registerHandlers(net) {
   });
   net.on(0xDF, (pkt) => {
     const info = decodeBuffDebuff(pkt);
+    if (world.player && info.serial !== world.player.serial) return;
     bus.emit('buff:icon', info);
     // Actions: 0x00 = remove, 0x01 = add, 0x02 = update (refresh
     // duration / cliloc args on an existing entry). CUO PacketHandlers
@@ -1502,6 +1467,7 @@ export function registerHandlers(net) {
           const setDeadState = (dead) => {
             const mob = world.mobiles.get(serial >>> 0);
             if (mob) mob.dead = !!dead;
+            if (mob && mob === world.player) playerGhostState(mob.isDead);
             bus.emit('mobile:death-state', { serial, dead: !!dead });
           };
           const emitStatLocks = (bits) => {
@@ -1675,14 +1641,11 @@ export function registerHandlers(net) {
   net.on(0x2C, (pkt) => {
     const info = decodeDeathStatus(pkt);
     bus.emit('player:death-status', info);
-    // Audit #35 F4 — CUO `PacketHandlers.DeathScreen` on `action !== 1`:
-    // resets weather, plays DeathMusic (id 42, looped), and requests
-    // war-mode off. Was: bare bus emit only. Without this, ghost walked
-    // through ongoing rain + region music kept playing + warmode flag
-    // stayed lit (defender could swing as a ghost on next reconnect).
-    if (info.action !== 0x01) {
+    if (info.action === 0x00) {
+      playerGhostState(true);
       world.localWeather = null;
       bus.emit('atmosphere:weather', { kind: 0xFE, particles: 0, temperature: 0 });
+      world.deathMusic = true;
       bus.emit('atmosphere:music', { musicId: 42 });
       if (world.player?.warMode) {
         try {

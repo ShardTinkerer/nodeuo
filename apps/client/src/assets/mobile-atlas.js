@@ -2,6 +2,10 @@ import { EXACT_MOUNT_BODIES } from '../shared/mount-data.js';
 
 /** Safety substitutions for stale/incomplete UO animation archives. */
 export const BODY_FALLBACK = Object.freeze({
+  // Some classic installs represent a ghost entirely with the death
+  // shroud (item 0x204e, animation 970). Prefer native ghost clips
+  // when present. Never leave the last living/polymorphed pose on screen.
+  0x192: 970, 0x193: 970, 0x25f: 970, 0x260: 970, 0x2b6: 970, 0x2b7: 970,
   52: 51, 29: 211, 81: 80, 106: 12, 142: 42, 143: 42,
   235: 234, 236: 277, 239: 241, 260: 24, 268: 780,
   // Stygian Abyss / Mondain post-AOS bodies.

@@ -13,6 +13,7 @@ This directory keeps documentation that is larger than the root quickstart.
 | [../tools/README.md](../tools/README.md) | Windows/Linux launchers, ports, environment variables |
 | [reference-sources.md](reference-sources.md) | local ServUO/ClassicUO trees and reproducible parity audits |
 | [character-accounts.md](character-accounts.md) | configurable account slots, legacy migration, durable creation and deletion |
+| [movement-and-vitals.md](movement-and-vitals.md) | walking, running, weight, stamina, regeneration and staff exemptions |
 
 ## Engine And Scripting
 

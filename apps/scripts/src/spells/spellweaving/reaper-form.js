@@ -1,4 +1,4 @@
-import { aura, broadcastEffect, broadcastSound } from '../_helpers.js';
+import { aura, broadcastEffect, broadcastSound, broadcastBodyChange } from '../_helpers.js';
 // Audit #37 P1 #6 — ServUO `ReaperForm.DoEffect`:
 //   resist offsets: +5 phys / +5 cold / +5 pois / +5 nrgy / -25 fire
 //   SwingSpeedIncrease + 10
@@ -10,11 +10,8 @@ export default {
   cast(api, ctx) {
     const m = ctx.sender;
     if (m._origBody) return ctx.state.sendSystemMessage('You are already transformed.');
-    m._origBody = m.body; m.body = 0x4D;
-    if (m.client && api.protocol?.mobileUpdate) m.client.send(api.protocol.mobileUpdate({
-      serial: m.serial, body: m.body, hue: m.hue, flags: m.flags,
-      x: m.x, y: m.y, z: m.z, direction: m.direction,
-    }));
+    m._origBody = m.body; m.body = 0x11D;
+    broadcastBodyChange(api, api.world, m);
     broadcastEffect(api, api.world, m, aura(api, m, { itemId: 0x3779, hue: 0x4D }));
     broadcastSound(api, api.world, m, 0x5BC);
     // Resist overlay — merges with any prior overlay so Magic Reflect
@@ -35,6 +32,7 @@ export default {
     m._reaperWalkOnly = true; // movement handler reader
     api.statusEffects?.apply?.(m, {
       name: 'reaper-form', durationMs: 90_000,
+      data: { resistDeltas: { physical: 5, fire: -25, cold: 5, poison: 5, energy: 5 } },
       onRemove(mob) {
         if (mob._origBody != null) { mob.body = mob._origBody; delete mob._origBody; }
         mob._reaperForm = false;
@@ -56,6 +54,7 @@ export default {
           mob._resistOverlay = null;
         }
         mob._resBagDirty = true;
+        broadcastBodyChange(api, api.world, mob);
       },
     });
   },

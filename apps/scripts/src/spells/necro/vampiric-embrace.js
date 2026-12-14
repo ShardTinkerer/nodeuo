@@ -28,7 +28,7 @@ export default {
     // Lich Form / Wraith Form prevents two transformations from fighting
     // over the shared `_origBody` rollback slot.
     caster._origBody = caster.body;
-    caster._origHue = caster.hue;
+    caster._origHue = caster.hue ?? 0;
     caster.body = vampiricBody(caster);
     caster.hue  = 0x847E;
     try { broadcastBodyChange(api, api.world, caster); } catch { /* test stub */ }
@@ -43,6 +43,7 @@ export default {
     api.statusEffects?.apply?.(caster, {
       name: 'vampiric-embrace',
       durationMs: 180_000,
+      data: { resistDeltas: { fire: -25 } },
       onRemove(mob) {
         if (mob._origBody != null) { mob.body = mob._origBody; delete mob._origBody; }
         if (mob._origHue  != null) { mob.hue  = mob._origHue;  delete mob._origHue; }
@@ -53,7 +54,7 @@ export default {
                     && !mob._resistOverlay.cold && !mob._resistOverlay.poison
                     && !mob._resistOverlay.energy;
           if (all0) mob._resistOverlay = null;
-          else mob._resBagDirty = true;
+          mob._resBagDirty = true;
         }
         mob._vampImmunePoison = false;
         try { broadcastBodyChange(api, api.world, mob); } catch { /* ignore */ }

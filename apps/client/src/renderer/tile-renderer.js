@@ -18,9 +18,7 @@ import {
   acquireSprite, landMeshPool, releaseSprite, spriteLeaseValid,
 } from './sprite-pool.js';
 import { profile as profileManager } from '../managers/profile-manager.js';
-import { lightPoints, staticLightSpec } from './light-points.js';
 import { isDormantOriginalCommunicationCrystal } from './originals-communication-crystal.js';
-import { originalsCandleWorkshopLight, originalsFreshGreenLadybugLight, originalsSwitchableFixtureLight } from './originals-static-fixture-light.js';
 import { houseCustomization, HouseCustomState } from '../managers/house-customization-manager.js';
 import { houseManager } from '../managers/house-manager.js';
 import { isNoDrawStatic, staticEntry } from '../shared/tiledata.js';
@@ -53,6 +51,7 @@ import {
   ROOF_DEBUG_LABEL_STYLE,
   STATIC_ANIM_TICK_MS,
   WorldItemSprite,
+  registerFixtureLight, releaseRenderObject,
   _chunkIntersectsViewport,
   _chunkTransitionsTick,
   _cotAlphaFor,
@@ -161,8 +160,18 @@ export class TileRenderer {
     this._houseDraftGeneration = 0;
     this._customHouseSprites = new Map();
     this._customHouseGenerations = new Map();
+    // Both classic equipment/container packets and modern parent deltas
+    // can reparent a ground item without a separate 0x1D removal.
+    const detachWorldItem = ({ serial }) => {
+      if (this.items.has(serial >>> 0)) this._removeItem(serial);
+    };
     this._unsubs = [
       bus.on('item:placed',    (it) => this._enqueueMount(it)),
+      bus.on('mobile:equip', detachWorldItem),
+      bus.on('container:item-update', detachWorldItem),
+      bus.on('container:contents', ({ items }) => {
+        for (const item of items ?? []) detachWorldItem(item);
+      }),
       bus.on('entity:removed', ({ serial }) => {
         this._removeItem(serial);
         this._clearCustomHouse(serial);
@@ -586,6 +595,10 @@ export class TileRenderer {
    *  itself is the "snap"). */
   _enqueueMount(it) {
     if (!it) return;
+    if (it.parent) {
+      if (this.items.has(it.serial >>> 0)) this._removeItem(it.serial);
+      return;
+    }
     this._itemRangeColorRevision = ((this._itemRangeColorRevision | 0) + 1) >>> 0;
     this._mountQueue.push(it);
     if (this._mountDrainScheduled) return;
@@ -596,6 +609,7 @@ export class TileRenderer {
       const end = Math.min(start + BATCH, this._mountQueue.length);
       for (let i = start; i < end; i++) {
         const next = this._mountQueue[i];
+        if (next.parent || world.items.get(next.serial >>> 0) !== next) continue;
         // _mountItem is async (texture loads). Fire-and-forget is
         // fine — failures are swallowed and the next RAF will
         // continue draining.
@@ -616,10 +630,8 @@ export class TileRenderer {
     this._streamScheduler.schedule('items:mount', drain, { priority: 1, owner: this });
   }
 
-  /** Classify a static sprite for indoor / roof-cut visibility tracking.
-   *  Mirrors the chunk path's `_tallStatics` filter (see populate(): the
-   *  `if (!isBridge && !(isWall && it.z < 5) …)` block). Returns an
-   *  entry object when the tile should be tracked, else null. */
+  /** Classify a static sprite for light occlusion and roof cuts.
+   *  Mirrors the chunk path's `_tallStatics` filter. */
   _classifyTall(tileId, wx, wy, wz, sprite, opts = {}) {
     const tdEntry = staticEntry(assets.tiledata, tileId);
     const flags   = tdEntry?.flags ?? 0;
@@ -632,7 +644,7 @@ export class TileRenderer {
     const isTransparent = (flags & (FLAG_TRANSLUCENT | FLAG_TRANSPARENT | FLAG_FOLIAGE)) !== 0;
     const isBridge      = (flags & FLAG_BRIDGE)     !== 0 || role === 'stair';
     if (isBridge) return null;
-    if (isWall && wz < 5) return null;
+    if (isWall && wz < 5 && (wz < 0 || height < 8)) return null;
     if (!(wz >= 5 || isRoof || isWall || height >= 5)) return null;
     void isBackground;
     return {
@@ -758,13 +770,6 @@ export class TileRenderer {
       vis = new WorldItemSprite(it.serial);
       this.items.set(it.serial, vis);
     } else {
-      if ((vis._originalsCandleWorkshopLight || vis._originalsFreshGreenLadybugLight || vis._originalsSwitchableFixtureLight) && vis._lightId) {
-        lightPoints.remove(vis._lightId);
-        vis._lightId = null;
-        vis._originalsCandleWorkshopLight = false;
-        vis._originalsFreshGreenLadybugLight = false;
-        vis._originalsSwitchableFixtureLight = false;
-      }
       vis.destroy();
     }
     const mountGeneration = (vis.mountGeneration = ((vis.mountGeneration | 0) + 1) >>> 0);
@@ -827,6 +832,7 @@ export class TileRenderer {
           sp._worldY = wy | 0;
           if (isFirstSeen) this._playItemSpawnShimmer(sp);
           vis.children.push(sp);
+          registerFixtureLight(sp, t.id, wx, wy, wz, true);
           const tall = this._classifyTall(t.id, wx, wy, wz, sp, {
             sourceSerial: it.serial,
             bounds,
@@ -903,42 +909,8 @@ export class TileRenderer {
         sp._worldY = it.y | 0;
         vis.sprite = sp;
         if (isFirstSeen && !it._swingPending) this._playItemSpawnShimmer(sp);
-        // Static-light registration — forges, sconces, street lanterns,
-        // braziers etc. that arrive as ITEMS (placed by [decorate /
-        // doorgen / xmlspawners) need to register with `lightPoints`
-        // so the LightOverlay subtracts a glow around them at night.
-        // Previously only baked-into-the-map STATICS got light (the
-        // tile-renderer chunk path at line ~493 calls staticLightSpec);
-        // items missed entirely, leaving forges and street lamps dark at night.
-        const lightId = it.itemId | 0;
-        const lightFlags = staticEntry(assets.tiledata, lightId)?.flags;
-        const candleSpec = originalsCandleWorkshopLight(lightId, assets.graphicsVersion, sp.texture, lightFlags);
-        const ladybugSpec = originalsFreshGreenLadybugLight(lightId, assets.graphicsVersion, sp.texture, lightFlags, true);
-        const switchableSpec = originalsSwitchableFixtureLight(lightId, assets.graphicsVersion, sp.texture, lightFlags);
-        const litSpec = switchableSpec === undefined ? candleSpec ?? ladybugSpec ?? staticLightSpec(lightId) : switchableSpec;
-        if (switchableSpec === null && vis._lightId) {
-          lightPoints.remove(vis._lightId);
-          vis._lightId = null;
-        }
-        if (litSpec) {
-          // Release any prior light id when re-mounting (item update,
-          // hue change). _dynamicTalls clear above handles tall sprites
-          // but the light id lives on `vis`.
-          if (vis._lightId) {
-            try { lightPoints.remove(vis._lightId); } catch { /* ignore */ }
-          }
-          vis._lightId = lightPoints.add({
-            x: it.x, y: it.y, z: it.z | 0,
-            radius: litSpec.radius, color: litSpec.color,
-            lightIndex: litSpec.lightIndex,
-            screenOffsetY: litSpec.screenOffsetY,
-            flicker: litSpec.flicker,
-            pulse: litSpec.pulse,
-            pulseSpeed: litSpec.pulseSpeed,
-          });
-          vis._originalsCandleWorkshopLight = Boolean(candleSpec);
-          vis._originalsFreshGreenLadybugLight = Boolean(ladybugSpec);
-          vis._originalsSwitchableFixtureLight = Boolean(switchableSpec);
+        if (!isDormantOriginalCommunicationCrystal(it.itemId, assets.graphicsVersion, sp.texture, it.flags)) {
+          registerFixtureLight(sp, it.itemId, it.x, it.y, it.z, true);
         }
         // Wave 16: showcase glass effect. itemId 0x10A6 is the
         // server-side display case sprite. Render it semi-transparent
@@ -1252,7 +1224,7 @@ export class TileRenderer {
     const key = Number(serial) >>> 0;
     if (!key) return;
     this._customHouseGenerations.set(key, (this._customHouseGenerations.get(key) ?? 0) + 1);
-    for (const sprite of this._customHouseSprites.get(key) ?? []) releaseSprite(sprite);
+    for (const sprite of this._customHouseSprites.get(key) ?? []) releaseRenderObject(sprite);
     this._customHouseSprites.delete(key);
     this._deleteDynamicTalls((key | 0x80000000) >>> 0);
   }
@@ -1299,6 +1271,7 @@ export class TileRenderer {
       sprite.zIndex = depthKey(x, y, z, LAYER_ITEM);
       this.parent.addChild(sprite);
       sprites.push(sprite);
+      registerFixtureLight(sprite, graphic, x, y, z, true);
       const tall = this._classifyTall(graphic, x, y, z, sprite, {
         sourceSerial: key, bounds,
       });
@@ -1427,10 +1400,6 @@ export class TileRenderer {
     this._deleteDynamicTalls(s);
     const vis = this.items.get(s);
     if (!vis) return;
-    if (vis._lightId) {
-      try { lightPoints.remove(vis._lightId); } catch { /* ignore */ }
-      vis._lightId = null;
-    }
     vis.destroy();
     this.items.delete(s);
   }
@@ -2030,10 +1999,9 @@ export class TileRenderer {
    *  because this prune was clobbering them every camera-pan jump. */
   _pruneDistantItems(centerX, centerY) {
     const FAR = 30;
-    for (const [serial, vis] of this.items) {
+    for (const serial of this.items.keys()) {
       const it = world.items?.get?.(serial);
-      if (!it) { vis.destroy(); this.items.delete(serial); continue; }
-      if (it.parent) continue;          // contained / equipped — leave alone
+      if (!it || it.parent) { this._removeItem(serial); continue; }
       if (Math.abs(it.x - centerX) <= FAR && Math.abs(it.y - centerY) <= FAR) continue;
       // Out-of-range ground item: drop the local sprite + door-index
       // entry, but PRESERVE the `world.items` entry. The server's
@@ -2042,9 +2010,7 @@ export class TileRenderer {
       // send it. Until then the entry stays so a future
       // `streamVisibilityDelta` re-send (after walk-back-in-range)
       // can re-mount the sprite from the same entry.
-      doorTileIndex.unregister(serial);
-      vis.destroy();
-      this.items.delete(serial);
+      this._removeItem(serial);
     }
   }
 

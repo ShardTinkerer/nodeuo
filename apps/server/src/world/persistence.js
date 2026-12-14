@@ -40,6 +40,7 @@ import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { isMobileSerial, isItemSerial } from './serial.js';
 import { persistentItemParent } from './character-inventory.js';
+import { trackRegenEffects } from './regen-effects.js';
 import { restoreWards } from '../systems/housing/wards.js';
 import { restoreSeals } from '../systems/housing/ward-trials.js';
 import { CURRENT_SNAPSHOT_VERSION, migrateSnapshot } from './persistence-migrations.js';
@@ -229,7 +230,7 @@ const MOBILE_EXT_KEYS = [
   // stat scrolls (`[statscroll str 25`) mutated the field but every
   // server restart silently reset it to 100/100/100, so a player's
   // 250-stat-point grind round-trip-evaporated. Same bug class as #24.
-  'statCaps',
+  'statCaps', 'statCap', 'statLocks',
   'stabled', 'activeQuests', 'mlQuests', '_chainQuests', 'masteryUnlocked', 'fame',
   'kills', 'karma', 'criminalUntil',
   // ServUO AnkhOfSacrificeComponent: players can lock karma gains and
@@ -776,8 +777,48 @@ function copyExtensions(source, keys) {
   return out;
 }
 
+// Timed effects own in-memory rollback callbacks. A snapshot must retain
+// the underlying stats, not bonuses/debuffs that would otherwise last
+// forever after the callbacks disappear. Never touch the live overlay.
+function stripTimedDeltas(row, effects) {
+  for (const effect of effects ?? []) {
+    const stats = effect.data?.statDeltas;
+    if (stats) {
+      for (const key of ['str', 'dex', 'int']) {
+        if (stats[key]) row[key] -= stats[key];
+      }
+    }
+    const offsets = effect.data?.resistDeltas;
+    if (offsets && row._resistOverlay) {
+      const base = { ...row._resistOverlay };
+      for (const [key, value] of Object.entries(offsets)) base[key] = (base[key] ?? 0) - value;
+      row._resistOverlay = Object.values(base).some(Boolean) ? base : null;
+      row._resBagDirty = true;
+    }
+    if (effect.name === 'corpse-skin') {
+      delete row._corpseSkinOverlayApplied;
+      delete row._corpseSkinMalus;
+    }
+  }
+}
+
+function normalizePlayerBody(row, transformed) {
+  if (transformed && row._origBody != null) {
+    row.body = row.bodyId = row._origBody;
+    if (row._origHue != null) row.hue = row._origHue;
+    for (const key of ['_origBody', '_origHue', '_vampFireDelta', '_vampImmunePoison',
+      '_reaperForm', '_reaperSSI', '_reaperSDI', '_reaperWalkOnly', '_stoneForm',
+      '_stoneFormWalkOnly', '_stoneFormDmgBonus', 'lichFormUntil', 'wraithFormUntil']) delete row[key];
+  }
+  // Older saves could contain the living bodyId alongside the ghost flag.
+  if (row.ghost && row.body !== 0x192 && row.body !== 0x193) {
+    const female = row.sex === 1 || [0x191, 0x25E, 0x29B].includes(row.body);
+    row.body = row.bodyId = female ? 0x193 : 0x192;
+  }
+}
+
 export function serializeMobile(m) {
-  return {
+  const row = {
     serial: m.serial, name: m.name, body: m.bodyId ?? m.body, hue: m.hue,
     x: m.x, y: m.y, z: m.z, direction: m.direction, map: m.map,
     flags: m.flags, notoriety: m.notoriety,
@@ -796,6 +837,11 @@ export function serializeMobile(m) {
     ...(m.petTrainingAbilities?.length ? copyExtensions(m, ['armor', 'resists', 'attackInterval']) : {}),
     ...copyExtensions(m, MOBILE_EXT_KEYS),
   };
+  if (m.effects?.length) stripTimedDeltas(row, m.effects);
+  if (row.ghost || row._origBody != null) {
+    normalizePlayerBody(row, m.isPlayer || m.accountName || m.client || m.polymorphed);
+  }
+  return row;
 }
 
 export function serializeItem(it) {
@@ -1128,6 +1174,8 @@ export function restoreWorld(world, snap) {
   world._bosses?.clear?.();
   world._peerlessBosses?.clear?.();
   world._mobsWithEffects?.clear?.();
+  world._regenEffects?.clear?.();
+  world._regenBudgetState = null;
   world._xmlAttachmentEntities?.clear?.();
   world._xmlAttachmentIndexReady = false;
   world._plants?.clear?.();
@@ -1175,9 +1223,13 @@ export function restoreWorld(world, snap) {
       body: restoredBodyId,
       client: null,
     };
+    if (restoredMob.ghost || restoredMob._origBody != null) {
+      normalizePlayerBody(restoredMob, m.isPlayer || m.accountName);
+    }
     Object.defineProperty(restoredMob, '_world', {
       value: world, writable: true, configurable: true, enumerable: false,
     });
+    trackRegenEffects(restoredMob);
     // Wave 13: re-wrap vendor Maps that copyExtensions flattened to
     // plain objects on save. Without this, `_customerHistory.get` and
     // `_haggledBy.get` on a vendor that survived a save→load throw

@@ -220,6 +220,9 @@ export default function register(api) {
         ctx.state.sendSystemMessage('You dismount.');
         return;
       }
+      if (mob.ghost || mob.dead || (mob.hp ?? 1) <= 0 || mob._origBody != null) {
+        return ctx.state.sendSystemMessage('You cannot mount in your current form.');
+      }
       const remountAt = Number(mob._dismountedUntil) || 0;
       if (remountAt > Date.now()) {
         const seconds = Math.max(1, Math.ceil((remountAt - Date.now()) / 1000));

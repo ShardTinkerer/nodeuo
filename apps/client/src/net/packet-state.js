@@ -1,4 +1,17 @@
 import { world } from '../world/world.js';
+import { bus } from '../core/event-bus.js';
+
+// DeathStatus(2) also terminates ServUO's death sequence while the
+// player is still a ghost. Only a living body confirms resurrection.
+export function playerGhostState(dead) {
+  if (world.playerGhost === dead) return;
+  world.playerGhost = dead;
+  bus.emit('player:ghost', { dead });
+  if (!dead && world.deathMusic) {
+    world.deathMusic = false;
+    bus.emit('atmosphere:music', { musicId: world.lastMusicId ?? 0xffff });
+  }
+}
 
 /** Big-endian u32 read at byte offset `o`. Used by the 0xBF subop fan-out
  *  where `payload` is the bytes AFTER the `op + len + subop` header. */

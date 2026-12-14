@@ -1,48 +1,37 @@
 import { describe, it, expect } from 'vitest';
 import { buffAdd, buffRemove } from '../src/packets/buff-info.js';
-import { PacketReader } from '../src/buffer.js';
 
-function unicode(r) {
-  const length = r.readU16();
-  let value = '';
-  for (let i = 0; i < length; i++) value += String.fromCharCode(r.readU16());
-  return value;
-}
-
-function parse(pkt) {
-  const r = new PacketReader(pkt);
-  const op = r.readU8(); const len = r.readU16(); const serial = r.readU32();
-  const icon = r.readU16(); const action = r.readU16();
-  if (action === 0) return { op, len, serial, icon, action };
-  r.readU16();
-  const duration = r.readU16();
-  r.readU8(); r.readU8(); r.readU8();
-  const titleCliloc = r.readU32(); const secondaryCliloc = r.readU32(); r.readU32();
-  return { op, len, serial, icon, action, duration, titleCliloc, secondaryCliloc, title: unicode(r), secondary: unicode(r) };
-}
-
-describe('canonical 0xDF BuffInfo', () => {
-  it('encodes standard field order and bounded unicode arguments', () => {
-    const p = buffAdd({ serial: 0x1234, icon: 0x418, name: 'bless', kind: 'buff', remainingMs: 60_000 });
-    const x = parse(p);
-    expect(x).toMatchObject({
-      op: 0xDF, len: p.length, serial: 0x1234, icon: 0x418, action: 1,
-      duration: 60, titleCliloc: 1042971, secondaryCliloc: 1042971,
-      title: 'bless', secondary: 'buff',
-    });
+describe('0xDF BuffInfo', () => {
+  it('matches the ServUO AddBuffPacket layout without arguments byte for byte', () => {
+    const packet = buffAdd({ serial: 0x1234, icon: 0x418, name: '', kind: '', duration: 60,
+      titleCliloc: 0x123456, secondaryCliloc: 0x987654 });
+    expect([...packet]).toEqual([
+      0xdf, 0, 50, 0, 0, 0x12, 0x34, 4, 0x18, 0, 1, 0, 0, 0, 0,
+      4, 0x18, 0, 1, 0, 0, 0, 0, 0, 60, 0, 0, 0,
+      0, 0x12, 0x34, 0x56, 0, 0x98, 0x76, 0x54,
+      0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]);
   });
 
-  it('encodes the canonical fixed remove packet', () => {
-    const p = buffRemove({ serial: 0x1234, icon: 0x40E });
-    expect(p.length).toBe(11);
-    expect(parse(p)).toEqual({ op: 0xDF, len: 11, serial: 0x1234, icon: 0x40E, action: 0 });
+  it('uses terminated little-endian cliloc arguments after the timer and repeated icon', () => {
+    const p = buffAdd({ serial: 0x1234, icon: 0x418, name: 'Łuk', kind: 'buff', remainingMs: 59_999 });
+    const view = new DataView(p.buffer, p.byteOffset, p.byteLength);
+    expect(view.getUint16(1)).toBe(p.length);
+    expect(view.getUint16(23)).toBe(60);
+    expect(view.getUint32(28)).toBe(1042971);
+    expect(view.getUint32(32)).toBe(1042971);
+    expect([...p.slice(40, 56)]).toEqual([0, 1, 0, 0, 9, 0, 0x41, 1, 117, 0, 107, 0, 0, 0, 0, 1]);
   });
 
-  it('clamps negative duration and caps long strings', () => {
+  it('includes the reserved four bytes in a removal', () => {
+    expect([...buffRemove({ serial: 0x1234, icon: 0x40e })])
+      .toEqual([0xdf, 0, 15, 0, 0, 0x12, 0x34, 4, 14, 0, 0, 0, 0, 0, 0]);
+  });
+
+  it('clamps durations and bounds arguments', () => {
     const p = buffAdd({ serial: 1, name: 'a'.repeat(300), remainingMs: -500 });
-    const x = parse(p);
-    expect(x.duration).toBe(0);
-    expect(x.title).toHaveLength(128);
-    expect(x.len).toBe(p.length);
+    expect(p).toHaveLength(58 + 2 * (128 + 4));
+    expect([...p.slice(23, 25)]).toEqual([0, 0]);
+    expect([...buffAdd({ remainingMs: 3_000_000_000 }).slice(23, 25)]).toEqual([255, 255]);
   });
 });

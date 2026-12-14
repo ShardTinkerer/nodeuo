@@ -48,6 +48,7 @@ export default {
     api.statusEffects?.apply?.(target, {
       name: 'corpse-skin',
       durationMs,
+      data: { resistDeltas: { physical: 10, fire: -malus, cold: 10, poison: -malus } },
       onRemove(mob) {
         const cur = mob._resistOverlay ?? {};
         mob._resistOverlay = {

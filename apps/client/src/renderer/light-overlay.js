@@ -84,15 +84,13 @@ export function darknessOverlayColor(level, useAlternativeLights = false) {
 // uniform reduction of the global darkness rect. Earlier our overlay
 // subtracted `personalLightLevel` from `overall` (line ~135), which
 // brightened the ENTIRE viewport when a torch was lit. Personal
-// light is now handled by `light-points.js#syncPersonalLight` which
-// attaches a moving disc to the player serial; this module no longer
-// modifies darkness based on it. The variable below is kept (and
-// imported by light-points.js) so the disc strength stays in sync
-// with 0x4E packets.
+// light is handled by light-points.js. Cache the latest packet on the
+// current character in case it arrives before the scene is mounted.
 export let personalLightLevel = 0;
 bus.on('atmosphere:personal-light', ({ serial, level }) => {
-  if (serial !== world.player?.serial) return;
+  if (!world.player || serial !== world.player.serial) return;
   personalLightLevel = Math.max(0, Math.min(30, level | 0));
+  world.player.personalLightLevel = personalLightLevel;
 });
 
 export class LightOverlay {
@@ -169,22 +167,10 @@ export class LightOverlay {
     this._apertureTexture?.destroy(true);
   }
 
-  /** Per-frame; cheap (only redraws when level / viewport changed).
-   *  `viewX/Y` is the screen-space origin of the gameplay rect (set by
-   *  camera.setViewport) and `viewW/H` its size — the dim rect is
-   *  clamped to that rectangle so it never paints over the chrome
-   *  outside the play area. */
-  tick(viewX, viewY, viewW, viewH, apertures = null) {
-    if (this._skipLighting) {
-      if (this._lastSkippedLighting !== true) {
-        this._gfx.visible = false;
-        this._seasonGfx.visible = false;
-        this._lastSkippedLighting = true;
-        this._lastLevel = -1;
-      }
-      return;
-    }
-    this._lastSkippedLighting = false;
+  // Both render passes need the same darkness, including the player's
+  // custom slider, synthetic nights, caves and the animated transition.
+  advanceLightLevel(now = performance.now()) {
+    if (this._skipLighting) return 0;
     let overall = Math.max(0, Math.min(30, world.lightLevel | 0));
     // Day/night cycle — CUO `World.SetLightLevel` is server-pushed once
     // per real-time hour. When the shard never pushes 0x4F and the user
@@ -231,14 +217,28 @@ export class LightOverlay {
     }
     // Ease server/admin changes over a short interval. The target remains
     // authoritative; only the visual overlay interpolates between packets.
-    const now = performance.now();
     if (this._displayLevel == null) this._displayLevel = overall;
-    const dt = this._lastTickAt ? Math.min(100, now - this._lastTickAt) : 16;
+    const dt = this._lastTickAt ? Math.max(0, Math.min(100, now - this._lastTickAt)) : 16;
     this._lastTickAt = now;
     const blend = 1 - Math.exp(-dt / 420);
     this._displayLevel += (overall - this._displayLevel) * blend;
     if (Math.abs(overall - this._displayLevel) < 0.01) this._displayLevel = overall;
-    overall = this._displayLevel;
+    return this._displayLevel;
+  }
+
+  /** Draw inside the game viewport. The scene shares its interpolated
+   *  light level with the point lights before submitting the apertures. */
+  tick(viewX, viewY, viewW, viewH, apertures = null, overall = this.advanceLightLevel()) {
+    if (this._skipLighting) {
+      if (this._lastSkippedLighting !== true) {
+        this._gfx.visible = false;
+        this._seasonGfx.visible = false;
+        this._lastSkippedLighting = true;
+        this._lastLevel = -1;
+      }
+      return;
+    }
+    this._lastSkippedLighting = false;
     const apertureItems = apertures?.items ?? apertures ?? [];
     const apertureCount = Math.min(MAX_APERTURES, Math.max(0, apertures?.count ?? apertureItems.length ?? 0));
     const apertureRevision = apertureCount > 0 ? (apertures?.revision ?? 0) : 0;

@@ -9,6 +9,7 @@ import { TypedSpatialRegistry } from '../systems/runtime-governor.js';
 import { HotEntityStore } from './hot-entity-store.js';
 import { EntityDirty, InterestManager } from './interest-management.js';
 import { MultiSpatialIndex } from './multi-spatial-index.js';
+import { trackRegenEffects } from './regen-effects.js';
 
 /**
  * @typedef {Object} Point3
@@ -88,6 +89,7 @@ export class World {
     this._pets = new Set();
     this._combatMobiles = new Set();
     this._mobsWithEffects = new Set();
+    this._regenEffects = new Set();
     this._tickingMobiles = new Set();
     this._xmlAttachmentEntities = new Set();
     this._xmlAttachmentIndexReady = false;
@@ -420,6 +422,7 @@ export class World {
     Object.defineProperty(m, '_world', {
       value: this, writable: true, configurable: true, enumerable: false,
     });
+    trackRegenEffects(m, data);
     this.mobiles.set(serial, m);
     this.hotMobiles.upsert(m);
     this.interest.mark(serial, EntityDirty.Created | EntityDirty.All, 'mobile');
@@ -445,6 +448,7 @@ export class World {
     this._pets?.delete?.(serial);
     this._combatMobiles?.delete?.(serial);
     this._mobsWithEffects?.delete?.(serial);
+    this._regenEffects.delete(serial);
     this._tickingMobiles?.delete?.(serial);
     this._xmlAttachmentEntities?.delete?.(serial);
     this.clearPropertySubject(serial);

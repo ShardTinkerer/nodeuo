@@ -7,7 +7,7 @@
 //   • Cannot logout instantly (server holds the connection 30 s)
 //   • Cannot recall / sacred-journey / gate-travel
 //   • Pets can't be stabled with the trainer
-//   • The client shows the "Heat of Battle" buff icon (0x426)
+//   • The client shows the "Heat of Battle" buff icon (0x45F)
 //
 // This module is the canonical setter; `combat.damage` calls `stamp`
 // on the attacker+victim pair, and gameplay gates above check
@@ -16,7 +16,7 @@
 
 const COMBAT_DURATION_MS = 120_000;        // ServUO heat-of-battle = 2 min
 
-const BUFF_ICON_HEAT_OF_BATTLE = 0x426;     // ServUO BuffIcon.HeatOfBattleStatus
+const BUFF_ICON_HEAT_OF_BATTLE = 0x45F;     // ServUO BuffIcon.HeatOfBattleStatus
 
 /** Stamp both the attacker and the victim with a fresh combat window.
  *  Safe to call repeatedly — refreshing the expiry is the desired
@@ -40,14 +40,13 @@ export function stamp(world, attacker, victim) {
   let added = 0;
   for (const m of [attacker, victim]) {
     if (!m) continue;
-    const wasInCombat = (m._combatUntil ?? 0) > now;
+    const previous = m._combatUntil ?? 0;
+    const wasInCombat = previous > now;
     m._combatUntil = expires;
     world?._combatMobiles?.add?.(m.serial);
-    if (!wasInCombat) {
-      added++;
-      // Send the buff icon to the player so their buff bar shows the
-      // "In Combat" indicator immediately. Mobs without a client (NPCs,
-      // pets) just track the stamp internally.
+    if (!wasInCombat) added++;
+    // Send at most once per second, including extensions of a live timer.
+    if (!wasInCombat || Math.floor(previous / 1000) !== Math.floor(expires / 1000)) {
       _emitBuffOn(world, m, expires);
     }
   }
@@ -134,17 +133,12 @@ export function sweepExpired(world, now = Date.now()) {
 function _emitBuffOn(world, mob, expiresAt) {
   if (!mob?.client) return;
   const protocol = world?._protocol;
-  if (!protocol?.buffDebuff) return;
+  if (!protocol?.buffAdd) return;
   try {
-    const remaining = Math.max(1, Math.floor((expiresAt - Date.now()) / 1000));
-    mob.client.send(protocol.buffDebuff({
-      serial: mob.serial >>> 0,
-      type: BUFF_ICON_HEAT_OF_BATTLE,
-      action: 1,                            // add
-      timeLeftSec: remaining,
-      titleCliloc: 1153807,                 // "Heat of Battle"
-      bodyCliloc:  1153808,
-      argCliloc:   '',
+    mob.client.send(protocol.buffAdd({
+      serial: mob.serial, icon: BUFF_ICON_HEAT_OF_BATTLE,
+      remainingMs: Math.max(1, expiresAt - Date.now()),
+      titleCliloc: 1153801, secondaryCliloc: 1153827, name: '', kind: '',
     }));
   } catch { /* advisory */ }
 }
@@ -152,12 +146,8 @@ function _emitBuffOn(world, mob, expiresAt) {
 function _emitBuffOff(world, mob) {
   if (!mob?.client) return;
   const protocol = world?._protocol;
-  if (!protocol?.buffDebuff) return;
+  if (!protocol?.buffRemove) return;
   try {
-    mob.client.send(protocol.buffDebuff({
-      serial: mob.serial >>> 0,
-      type: BUFF_ICON_HEAT_OF_BATTLE,
-      action: 0,                            // remove
-    }));
+    mob.client.send(protocol.buffRemove({ serial: mob.serial, icon: BUFF_ICON_HEAT_OF_BATTLE }));
   } catch { /* advisory */ }
 }

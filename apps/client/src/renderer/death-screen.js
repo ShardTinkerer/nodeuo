@@ -1,12 +1,6 @@
-// DeathScreen — fullscreen "YOU ARE DEAD" overlay + desaturate filter
-// while the local player is dead. Mirrors ClassicUO `GameScene.CheckDeathScreen`
-// + `EnableBlackWhiteEffect` semantics.
-//
-// Triggered by:
-//   - 0xAF DisplayDeathAction with serial == player → start
-//   - 0x2C DeathStatusResponse action == 0x02 (resurrect) → end
-//   - mobile body change to a non-ghost graphic → end (defensive)
-
+// The short death notification and the persistent ghost view have
+// independent lifetimes. Keep the HUD and menus in colour throughout.
+import { world } from '../world/world.js';
 import { Graphics, ColorMatrixFilter } from 'pixi.js';
 import { bus } from '../core/event-bus.js';
 import { profile } from '../managers/profile-manager.js';
@@ -16,8 +10,8 @@ import { profile } from '../managers/profile-manager.js';
 const SHOW_MS = 1500;
 
 export class DeathScreen {
-  /** @param {{ stage: Container }} args */
-  constructor({ stage }) {
+  constructor({ stage, layers = [] }) {
+    this.layers = layers;
     this.stage = stage;
     this._active = false;
     this._endsAt = 0;
@@ -30,57 +24,51 @@ export class DeathScreen {
     this._dimmer.visible = false;
     this._banner.visible = false;
     this._filter = new ColorMatrixFilter();
+    this._filter.desaturate();
+    this._tickSub = null;
     this._unsubs = [
-      // Audit #35 F5 — self-death triggers from 0x2C, not 0xAF. CUO's
-      // 0xAF handler early-returns for the local player; the canonical
-      // self-death trigger is `DeathStatusResponse action != 0x01`.
-      // Was: subscribed to `mobile:death` and filtered for player.serial
-      // (which never fired because 0xAF DOES emit self-death in our
-      // wire path; behaviour was actually correct-by-accident, but the
-      // event semantics were wrong and the timer ran 2.67× too long).
-      // Now: drive show() from `player:death-status` action !== 0x01.
-      bus.on('player:death-status', ({ action }) => {
-        // 0x02 = resurrect / manifest as alive again. 0x00 = manifest
-        // as ghost (we keep the desaturate filter on for the ghost
-        // walk; the banner has already faded by then).
-        if (action === 0x02) this.hide();
-        else if (action !== 0x01) this.show();
+      bus.on('player:ghost', ({ dead }) => dead ? this.show() : this.hide()),
+      bus.on('net:session-reset', () => this.hide()),
+      bus.on('profile:changed', ({ path }) => {
+        if (path === 'graphics.blackWhiteOnDeath') this._syncFilter();
       }),
     ];
+    // A login as a ghost often completes before GameScene.load().
+    if (world.playerGhost || world.player?.isDead) this.show(false);
+  }
+
+  _syncFilter() {
+    const enabled = this._active && profile.get('graphics.blackWhiteOnDeath') !== false;
+    for (const layer of this.layers) {
+      if (!layer || layer.destroyed) continue;
+      const filters = layer.filters ?? [];
+      if (enabled === filters.includes(this._filter)) continue;
+      layer.filters = enabled ? [...filters, this._filter] : filters.filter(f => f !== this._filter);
+    }
+  }
+
+  show(banner = true) {
+    if (this._active) return;
+    this._active = true;
+    this._syncFilter();
+    if (!banner || profile.get('graphics.enableDeathScreen') === false) return;
+    this._endsAt = performance.now() + SHOW_MS;
+    this._tickSub = bus.on('frame:tick', (now) => this._tick(now));
+    this._draw();
+  }
+
+  _dismissBanner() {
+    this._dimmer.visible = false;
+    this._banner.visible = false;
+    if (this._dom) this._dom.style.display = 'none';
+    this._tickSub?.();
     this._tickSub = null;
   }
 
-  show() {
-    if (this._active) return;
-    this._active = true;
-    this._endsAt = performance.now() + SHOW_MS;
-    if (!this._tickSub) this._tickSub = bus.on('frame:tick', (now) => this._tick(now));
-    this._draw();
-    // Audit #46 P2 — gate desaturate by `graphics.blackWhiteOnDeath`
-    // profile flag (CUO `EnableBlackWhiteEffect`). Was unconditional →
-    // user couldn't opt out via OptionsGump. When the flag is false,
-    // only the dimmer + banner render (no global desaturate).
-    const wantBW = profile?.get?.('graphics.blackWhiteOnDeath') !== false;
-    if (!wantBW) return;
-    if (this.stage.parent && Array.isArray(this.stage.parent.filters)) {
-      if (!this.stage.parent.filters.includes(this._filter)) {
-        this.stage.parent.filters = [...this.stage.parent.filters, this._filter];
-      }
-    } else if (this.stage.parent) {
-      this.stage.parent.filters = [this._filter];
-    }
-    this._filter.desaturate();
-  }
   hide() {
-    if (!this._active) return;
     this._active = false;
-    this._dimmer.visible = false;
-    this._banner.visible = false;
-    this._tickSub?.();
-    this._tickSub = null;
-    if (this.stage.parent?.filters) {
-      this.stage.parent.filters = this.stage.parent.filters.filter((f) => f !== this._filter);
-    }
+    this._dismissBanner();
+    this._syncFilter();
   }
 
   _draw() {
@@ -115,20 +103,14 @@ export class DeathScreen {
 
   _tick(now) {
     if (!this._active) return;
-    if (now >= this._endsAt) {
-      this._dimmer.visible = false;
-      this._banner.visible = false;
-      if (this._dom) this._dom.style.display = 'none';
-      this._tickSub?.();
-      this._tickSub = null;
-    }
+    if (now >= this._endsAt) this._dismissBanner();
   }
 
   destroy() {
+    this.hide();
     for (const u of this._unsubs) u();
     this._unsubs.length = 0;
-    this._tickSub?.();
-    this._tickSub = null;
+    this._filter.destroy();
     if (this._dom) { this._dom.remove(); this._dom = null; }
     try { this._dimmer.destroy(); } catch { /* noop */ }
     try { this._banner.destroy(); } catch { /* noop */ }

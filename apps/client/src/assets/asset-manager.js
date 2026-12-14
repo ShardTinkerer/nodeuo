@@ -1325,7 +1325,8 @@ class AssetManager {
    *  bodies surface. */
   _mobileFrameMeta(body, action, direction, frame, equipment = false) {
     if (!this.mobilesAtlas) return null;
-    if (this.mobilesAtlas.shards && !this.mobilesAtlas.bodies?.[body | 0]) {
+    if (this.mobilesAtlas.shards && !this.mobilesAtlas.bodies?.[body | 0]
+        && !this.isMobileBodyMetadataReady(body, equipment)) {
       // The renderer remains synchronous; start the deduplicated fetch and let
       // its normal next-frame retry consume the body once the shard lands.
       void this.ensureMobileBody(body, equipment);

@@ -9,7 +9,7 @@
 import { createItem, destroyItem, containerChildren } from './world/items.js';
 import * as itemsMod from './world/items.js';
 import { dispatchItemEvent } from './world/item-scripts.js';
-import { removeEntity, graphicalEffect, EffectKind, deathStatus, deathAction, mobileUpdate, mobileIncoming, healthUpdate, mobileMoving, playerAnimation, playSound, worldItemSA } from '@uo/protocol';
+import { removeEntity, graphicalEffect, EffectKind, deathStatus, deathAction, mobileUpdate, mobileIncoming, healthUpdate, manaUpdate, staminaUpdate, mobileMoving, playerAnimation, playSound, worldItemSA } from '@uo/protocol';
 import { recordKill } from './notoriety.js';
 import { recordFactionKill } from './systems/pvp/factions.js';
 import { awardVirtue, valorForKill } from './systems/rewards/virtues.js';
@@ -20,6 +20,8 @@ import { effectiveSkill, normalizeSkillValue } from './combat-formulas.js';
 import { dispatch as dispatchXmlAttachment } from './systems/world/xml-attachments.js';
 import { buildDeathRecap, deathRecapMessages } from './systems/death-recap.js';
 import { bodyForRace, raceForBody } from './systems/race.js';
+import { remove as removeEffect } from './status-effects.js';
+import { clientUpdateRange, inRange, MAX_UPDATE_RANGE, nearbyClients } from './world/visibility.js';
 
 /** @type {((kind:string) => any) | null} */
 let _monstersGetter = null;
@@ -146,6 +148,9 @@ export function killMobile(world, mob, killer = null) {
     const scalar = Math.max(0.1, Math.min(1, sw / 240 + focus / 100));
     mob.hp = Math.max(1, Math.floor((mob.hpMax ?? 50) * scalar));
     mob.ghost = false;
+    world.markMobileVitals?.(mob);
+    const restored = healthUpdate({ serial: mob.serial, current: mob.hp, max: mob.hpMax ?? 50 });
+    broadcastInRange(world, mob, (client) => client.send(restored));
     if (mob.client?.sendSystemMessage) {
       mob.client.sendSystemMessage('The Gift of Life restores you.');
     }
@@ -210,7 +215,15 @@ export function killMobile(world, mob, killer = null) {
     }
     mob._charmedUntil = 0;
     mob._charmedBy = 0;
-    if (Array.isArray(mob.effects)) mob.effects.length = 0;
+    // Effects own their stat deltas, transformations and buff-bar removal.
+    // Resolve cleanup in reverse order before selecting the corpse body.
+    mob.hp = 0;
+    if (Array.isArray(mob.effects)) {
+      for (const effect of mob.effects.slice().reverse()) removeEffect(mob, effect.name, world);
+    }
+    mob._despairUntil = mob._etherealBurstUntil = mob._invigorateUntil = 0;
+    mob._regenAcc = null;
+    mob._stepStaminaUnits = mob._staminaRecoveryAt = 0;
     // BH #13 B7 — clear any in-flight cast so the runEffect setTimeout
     // doesn't fire `def.effect(ctx)` on the now-dead caster (caster
     // lifedrain → write to corpse). Also drop the mana-refund stash so
@@ -264,7 +277,7 @@ export function killMobile(world, mob, killer = null) {
       // Try the monster registry first; fall back to the mob itself so
       // tests that don't wire `_monstersGetter` still see HP-based valor
       // without needing a registry stub.
-      const cfg = _monstersGetter?.(mob.kind) ?? mob;
+      const cfg = _monstersGetter?.(mob.kind) ?? { hp: mob.hpMax ?? mob.hp, valor: mob.valor };
       const valor = valorForKill(cfg);
       if (valor > 0) awardVirtue(killer, 'valor', valor);
     } catch { /* ignore — virtue is a side-effect, not critical */ }
@@ -276,7 +289,7 @@ export function killMobile(world, mob, killer = null) {
   if (killer && killer.controlMaster && !mob.client) {
     try {
       killer._world = world;
-      const cfg = _monstersGetter?.(mob.kind) ?? mob;
+      const cfg = _monstersGetter?.(mob.kind) ?? { hp: mob.hpMax ?? mob.hp, petXp: mob.petXp };
       const xp = petXpForKill(cfg);
       if (xp > 0) awardPetXp(killer, xp);
     } catch { /* training is a nice-to-have */ }
@@ -291,9 +304,7 @@ export function killMobile(world, mob, killer = null) {
       direction: killer.direction, hue: killer.hue,
       flags: killer.flags, notoriety: killer.notoriety,
     });
-    for (const other of world.mobiles.values()) {
-      if (other.client) other.client.send(moving);
-    }
+    broadcastInRange(world, killer, (client) => client.send(moving));
   }
   const corpse = createItem(world, {
     itemId: CORPSE_ITEM_ID,
@@ -306,6 +317,7 @@ export function killMobile(world, mob, killer = null) {
     amount: mob.body ?? 0, // ClassicUO uses amount to render corpse body
   });
   trackCorpse(world, corpse);
+  if (mob.nodeUOWorldLayer) corpse.nodeUOWorldLayer = mob.nodeUOWorldLayer;
   corpse.spawnedAt = Date.now();
   corpse.sourceKind = mob.kind ?? mob.creatureKind ?? null;
   corpse.sourceDefinitionId = mob.definitionId ?? mob.kind ?? null;
@@ -506,15 +518,18 @@ export function killMobile(world, mob, killer = null) {
     // Player death: turn into a ghost and keep them in the world so they can
     // walk around and eventually be resurrected. Tag the mobile so spell/combat
     // tick code can treat them differently.
-    // Detect gender from the live body id rather than a `mob.female` flag
-    // that we never set anywhere. 0x0191 = human female; 0x0193 = already a
-    // female ghost (defensive fallback if killMobile were ever re-entered).
-    const isFemale = mob.body === 0x0191 || mob.body === 0x0193 || mob.sex === 1;
+    // Preserve the living race before replacing both body fields with
+    // the shared ghost form (also read by snapshots and world deltas).
+    mob.race ??= raceForBody(mob.body);
+    const isFemale = mob.sex === 1 || mob.body === 0x0193 || mob.body === bodyForRace(mob.race, true);
     const ghostBody = isFemale ? GHOST_BODY_FEMALE : GHOST_BODY_MALE;
     mob.ghost = true;
-    mob.body = ghostBody;
-    mob.hp = 0;
+    mob.body = mob.bodyId = ghostBody;
+    mob.hp = mob.mana = mob.stam = 0;
+    mob._regenAcc = null;
     mob.flags = (mob.flags ?? 0) & ~0x40; // clear warmode
+    world.markEntityProperties?.(mob, 'mobile');
+    world.markMobileVitals?.(mob);
     mob.client.combatant = 0;
     mob.client.send(deathStatus(0x00));
     // Bug fix — the dying client also needs a fresh mobileIncoming so
@@ -534,6 +549,8 @@ export function killMobile(world, mob, killer = null) {
       flags: mob.flags, x: mob.x, y: mob.y, z: mob.z, direction: mob.direction,
     }));
     mob.client.send(healthUpdate({ serial: mob.serial, current: 0, max: mob.hpMax ?? 50 }));
+    mob.client.send(manaUpdate({ serial: mob.serial, current: 0, max: mob.manaMax ?? 50 }));
+    mob.client.send(staminaUpdate({ serial: mob.serial, current: 0, max: mob.stamMax ?? 50 }));
     const recap = buildDeathRecap(mob, killer);
     // The rich gump is an optional view. Every client receives the same
     // concise recap via ordinary UO UnicodeMessage packets below.
@@ -714,9 +731,13 @@ export function resurrectMobile(world, mob, resurrector = null) {
     const restoredFemale = isFemale || (mob.sex == null && mob.bodyId === bodyForRace(livingRace, true));
     mob.body = mob.bodyId = bodyForRace(livingRace, restoredFemale);
   } else {
-    mob.body = isFemale ? 0x0191 : 0x0190;
+    mob.body = mob.bodyId = isFemale ? 0x0191 : 0x0190;
   }
   mob.hp = Math.max(1, Math.floor((mob.hpMax ?? 50) / 2));
+  mob.stam = mob.stamMax ?? 50;
+  mob.mana = 0;
+  world.markEntityProperties?.(mob, 'mobile');
+  world.markMobileVitals?.(mob);
   if (mob.client) {
     mob.client.send(deathStatus(0x02));
     mob.client.send(mobileUpdate({
@@ -726,6 +747,8 @@ export function resurrectMobile(world, mob, resurrector = null) {
     mob.client.send(healthUpdate({
       serial: mob.serial, current: mob.hp, max: mob.hpMax ?? 50,
     }));
+    mob.client.send(manaUpdate({ serial: mob.serial, current: mob.mana, max: mob.manaMax ?? 50 }));
+    mob.client.send(staminaUpdate({ serial: mob.serial, current: mob.stam, max: mob.stamMax ?? 50 }));
     mob.client.sendSystemMessage?.('You have been resurrected.');
   }
   // BUGFIX #66 (PHASE CX): the previous mobileIncoming sent an empty
@@ -750,6 +773,8 @@ export function resurrectMobile(world, mob, resurrector = null) {
     direction: mob.direction, hue: mob.hue ?? 0, flags: mob.flags ?? 0,
     notoriety: mob.notoriety ?? 1, equipment,
   });
+  // The owner's ghost packet cleared every layer, including the backpack.
+  mob.client?.send(incoming);
   // BUGFIX #75 (PHASE DG): observer health bars stayed on ghost values
   // after res. mobileIncoming carries body/hue but not hp — without an
   // explicit healthUpdate broadcast, party members' bars showed 0/50
@@ -809,25 +834,17 @@ export function decayCorpse(world, corpseSerial) {
   // the removeEntity broadcast can apply a visibility gate. The
   // previous loop fired removeEntity to EVERY connected client on
   // every corpse decay (every 30 s sweeper) — N×M packets per tick
-  // for free. Filter by map + 18 tile radius like every other UO
-  // proximity broadcast.
+  // for free. Use the same viewer range and layer as the corpse spawn.
   const corpseItem = world.items?.get?.(corpseSerial);
   const center = corpseItem ? {
-    x: corpseItem.x, y: corpseItem.y, map: corpseItem.map,
+    x: corpseItem.x, y: corpseItem.y, map: corpseItem.map, nodeUOWorldLayer: corpseItem.nodeUOWorldLayer,
   } : null;
   for (const child of [...containerChildren(world, corpseSerial)]) {
     destroyItem(world, child.serial);
   }
   untrackCorpse(world, corpseSerial);
   destroyItem(world, corpseSerial);
-  for (const m of world.mobiles.values()) {
-    if (!m.client) continue;
-    if (center) {
-      if (m.map !== center.map) continue;
-      if (Math.abs(m.x - center.x) > 18 || Math.abs(m.y - center.y) > 18) continue;
-    }
-    m.client.send(removeEntity(corpseSerial));
-  }
+  if (center) broadcastInRange(world, center, (client) => client.send(removeEntity(corpseSerial)));
 }
 
 // ServUO `Corpse.cs:421 m_DefaultDecayTime = TimeSpan.FromMinutes(7)`.
@@ -859,11 +876,8 @@ export function sweepDecayedCorpses(world) {
 }
 
 function broadcastInRange(world, origin, fn) {
-  for (const m of world.mobiles.values()) {
-    if (!m.client) continue;
-    const dx = Math.abs(m.x - origin.x);
-    const dy = Math.abs(m.y - origin.y);
-    if (dx <= 18 && dy <= 18) fn(m.client);
+  for (const viewer of nearbyClients(world, origin, null, MAX_UPDATE_RANGE)) {
+    if (inRange(viewer, origin, clientUpdateRange(viewer.client))) fn(viewer.client);
   }
 }
 

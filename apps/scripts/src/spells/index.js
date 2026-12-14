@@ -81,6 +81,10 @@ for (const entry of _CAST_ENTRIES) {
     ...row,                              // id, name (proper-case), school, …
     slug:        mod.name,               // 'magic-arrow' — for lookups
     cast:        mod.cast,
+    canCast:     mod.canCast,
+    // Effects call applySpellDamage(..., this). Keep the authored element
+    // on that receiver when combining script behaviour and JSON metadata.
+    damageType:  mod.damageType ?? row.damageType,
     // Per-spell file's `needsTarget` is the legacy field name (cast.js
     // reads it). JSON uses `requiresTarget`. Per-spell files were
     // stripped of metadata, so the JSON value is the source of truth
@@ -155,10 +159,10 @@ function _buildScriptApi(rootApi) {
   };
 }
 
-function _buildScriptCtx(caster, target = null) {
+function _buildScriptCtx(caster, target = null, options = null) {
   const sysMsg = (line) => caster.client?.sendSystemMessage?.(line);
   const state = caster.client ?? { sendSystemMessage: sysMsg };
-  return { sender: caster, state, target };
+  return { sender: caster, state, target, options };
 }
 
 /** Default export consumed by ScriptRuntime — registers every spell into
@@ -178,7 +182,10 @@ export default function register(rootApi) {
       school:   spell.school,
       skillId:  spell.skillId,
       minSkill: spell.minSkill,
+      canCast: spell.canCast,
+      trainingDifficulty: spell.skillId ? (spell.minSkill + spell.maxSkill) / 2 : null,
       mana:     spell.mana,
+      damageType: spell.damageType,
       delayMs:  spell.delayMs,
       soundId:  spell.soundId,
       tithing:  spell.tithe,
@@ -216,7 +223,7 @@ export default function register(rootApi) {
               },
             },
           };
-          spell.cast(callApi, _buildScriptCtx(ctx.caster, ctx.target), ctx.target);
+          spell.cast(callApi, _buildScriptCtx(ctx.caster, ctx.target, ctx.options), ctx.target);
         } catch (e) {
           rootApi.log?.(`spell ${spell.name} effect threw: ${e?.message ?? e}`);
           if (globalThis.process?.env?.DEBUG_SPELL_THROW) console.error(`[spell ${spell.name}]`, e);

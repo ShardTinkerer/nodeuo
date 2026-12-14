@@ -55,6 +55,7 @@ import { inRange, nearbyClients, nearbyMobiles, nearbyItems } from '../world/vis
 import { castSpell as castSpellDispatch, getSpell, disturbCast } from '../systems/spells/index.js';
 import { runtimeGovernor } from '../systems/runtime-governor.js';
 import { has as hasEffect } from '../status-effects.js';
+import { restoreStatusIcons } from './status-icons.js';
 import { stamp as stampAggression } from '../aggression.js';
 import { lineOfSight } from '../world/los.js';
 import {
@@ -79,11 +80,11 @@ import { assignRace, isPaperdollBody } from '../systems/race.js';
 import { dispatchItemEvent, dispatchTileWalkEvents } from '../world/item-scripts.js';
 import {
   hitChance, rollDamage, swingDelayMs, damageRiders, onHitProcs,
-  effectiveSkill, effectiveWeaponSkill,
+  effectiveSkill, effectiveWeaponSkill, primaryWeaponSkillId,
   applyConfidenceParryStamina,
   Race, raceOf, WEAPON_SKILLS, SKILL_TACTICS, SKILL_ANATOMY, SKILL_PARRYING,
 } from '../combat-formulas.js';
-import { tryGain, tryGainWithDecay } from '../skill-gain.js';
+import { tryGain, tryGainWithDecay, tryGainStat } from '../skill-gain.js';
 import { canDamage as canDamageYoung } from '../systems/young-player.js';
 import { recordDamage } from '../world/damage-tracking.js';
 import { flagCriminal } from '../notoriety.js';
@@ -519,10 +520,15 @@ function karmaTitleFor(mob) {
  * positional args, which silently failed AND left the client's cast
  * lock armed (every subsequent cast looked ignored).
  */
-export function dispatchCastFromMacro(state, spellId) {
+export function dispatchCastFromMacro(state, spellId, options = null) {
   const def = getSpell(spellId);
   if (!def) {
     state.sendSystemMessage?.(`Unknown spell (${spellId}).`);
+    return;
+  }
+  const caster = state.mobile;
+  if (!caster || caster.ghost || caster.dead || (caster.hp ?? 0) <= 0) {
+    state.sendSystemMessage?.('You cannot cast while dead.');
     return;
   }
   const world = state.ctx?.world;
@@ -537,11 +543,12 @@ export function dispatchCastFromMacro(state, spellId) {
     if (!result?.ok) state.sendSystemMessage?.(result?.error ?? 'You need an Arcane Schema Codex.');
     return;
   }
-  if (!isStaffCast && (state.mobile?._castReadyAt ?? 0) > Date.now()) {
+  if (caster._castTimer || (!isStaffCast && (caster._castReadyAt ?? 0) > Date.now())) {
     state.sendSystemMessage?.('You must wait a moment before casting again.');
     return;
   }
   const deps = {
+    awardSkill,
     damage: (w, v, n, opts) => {
       if (!state.ctx?.handlers) return;
       const attacker = (opts && typeof opts === 'object' && opts.attacker) || state.mobile;
@@ -580,8 +587,9 @@ export function dispatchCastFromMacro(state, spellId) {
   //   (Protection spell active subtracts 2 from the effective cap)
   // The old `recentlyPvP ? 2 : 4` was a uniform-school heuristic that let
   // mages stack FC4 in PvE, halving cast times beyond intent.
-  const attrs = state.ctx?.attributes ?? null;
-  let fcRaw = attrs?.effective?.(state.mobile)?.fasterCasting | 0;
+  const attributes = state.ctx?.attributes;
+  const attrs = attributes?.effectiveAttributes?.(caster) ?? attributes?.effective?.(caster);
+  let fcRaw = attrs?.fasterCasting | 0;
   // Essence of Wind subtracts FC for `_essenceWindFCMalus` points
   // (typically focusLevel + 1). Acts as a soft cast-time slow.
   if ((state.mobile?._essenceWindUntil ?? 0) > Date.now()) {
@@ -600,15 +608,16 @@ export function dispatchCastFromMacro(state, spellId) {
   // ServUO `Spell.GetCastDelay` applies before clamping.
   if (state.mobile && hasEffect(state.mobile, 'protection')) fcCap = Math.max(0, fcCap - 2);
   const fc = Math.max(0, Math.min(fcCap, fcRaw));
-  const fcrRaw = attrs?.effective?.(state.mobile)?.fasterCastRecovery | 0;
+  const fcrRaw = attrs?.fasterCastRecovery | 0;
   const fcr = Math.max(0, Math.min(6, fcrRaw));
-  const scaledDelay = Math.max(0, (def.delayMs | 0) - fc * 250);
+  const scaledDelay = specializations.castTimeMs(caster, Math.max(0, (def.delayMs | 0) - fc * 250));
   // 1 s base recovery, reduced 150 ms per FCR point (min 250 ms). Stamp
   // BEFORE setTimeout so a fast click while the cursor is up still hits
   // the FCR gate at the top of this function.
   // Custom graph spells may carry a longer server-approved cooldown.
   const recoveryMs = Math.max(250, 1000 - fcr * 150, def.cooldownMs | 0);
-  if (state.mobile) state.mobile._castReadyAt = Date.now() + scaledDelay + recoveryMs;
+  caster._castReadyAt = Date.now() + scaledDelay + recoveryMs;
+  const castId = caster._castId = ((caster._castId ?? 0) + 1) >>> 0;
   if (state.supportsNodeUO?.(NodeUOFeature.CooldownBars)) {
     const payload = {
         id: `spell:${spellId}`,
@@ -640,9 +649,15 @@ export function dispatchCastFromMacro(state, spellId) {
       try { combat.playSoundNear(world, state.mobile, def.soundId); }
       catch { /* non-fatal */ }
     }
+    const sameCast = () => !state._closed && caster._castId === castId && state.mobile === caster
+      && world?.mobiles?.get(caster.serial) === caster && caster.hp > 0 && !caster.ghost && !caster.dead;
     const fireTarget = () => {
+      caster._castTimer = null;
+      caster._castDef = null;
+      if (!sameCast()) return;
       const cursorKind = def.targetKind === 'location' ? 1 : 0;
       targeting.request(state, (picked) => {
+        if (!sameCast()) return;
         if (!picked) {
           state.sendSystemMessage?.('Targeting cancelled.');
           return;
@@ -653,7 +668,7 @@ export function dispatchCastFromMacro(state, spellId) {
             ?? world?.items?.get?.(picked.serial >>> 0)
             ?? null;
         }
-        if (!target && Number.isFinite(picked.x) && Number.isFinite(picked.y)) {
+        if (!target && !picked.serial && cursorKind === 1 && Number.isFinite(picked.x) && Number.isFinite(picked.y)) {
           target = {
             x: picked.x | 0, y: picked.y | 0, z: picked.z | 0,
             map: state.mobile.map ?? 1,
@@ -675,14 +690,19 @@ export function dispatchCastFromMacro(state, spellId) {
         if (!r.ok && r.reason && state.sendSystemMessage) {
           state.sendSystemMessage(`Cast failed: ${r.reason}.`);
         }
-      }, { kind: cursorKind });
+      }, { kind: cursorKind, targetSerial: options?.targetSerial });
     };
-    if (scaledDelay > 0) setTimeout(fireTarget, scaledDelay);
-    else fireTarget();
+    if (scaledDelay > 0) {
+      // Preparation has not charged mana yet. A hit can still interrupt
+      // it through the same timer as a self-targeted cast.
+      caster._castManaRefund = 0;
+      caster._castDef = def;
+      caster._castTimer = setTimeout(fireTarget, scaledDelay);
+    } else fireTarget();
     return;
   }
   const r = castSpellDispatch({
-    caster: state.mobile, target: null, world, spellId, deps,
+    caster, target: null, world, spellId, deps, options, castDelayMs: scaledDelay,
     accessLevel: state.account?.accessLevel,
   });
   if (!r.ok && r.reason && state.sendSystemMessage) {
@@ -1219,7 +1239,7 @@ export function refreshSurroundings(state, { priority = 0 } = {}) {
   const nextItems = new Set();
   const nextMobiles = new Set();
   const visibilityRange = adaptiveVisibilityRange(state, { priority });
-  const nearbyMobSnapshot = Array.from(nearbyMobiles(state.ctx.world, mob, mob, visibilityRange))
+  const nearbyMobSnapshot = Array.from(nearbyMobiles(state.ctx.world, mob, mob, clientUpdateRange(state)))
     .filter(other => canQueryMobile(state, other));
   const items = Array.from(nearbyItems(state.ctx.world, mob, visibilityRange))
     .filter(item => !hidesPublicInterior(state, item));
@@ -1330,7 +1350,9 @@ function streamVisibilityDelta(state, mob, prevX, prevY, priority = 2) {
   } catch (e) { console.warn('[visibility] item stream threw:', e?.message); }
   if (itemPackets.length) sendPacketBatch(state, itemPackets);
   try {
-    for (const other of nearbyMobiles(world, mob, mob, visibilityRange)) {
+    // Contracting the item budget must not despawn visible NPCs, only
+    // for the next AI step to introduce the very same mobile again.
+    for (const other of nearbyMobiles(world, mob, mob, clientUpdateRange(state))) {
       if (!canQueryMobile(state, other)) continue;
       const s = other.serial >>> 0;
       nextM.add(s);
@@ -1835,6 +1857,7 @@ function finishEnterWorld(state, mob) {
     state.send(extExtendedStats(mob.serial, sl.str | 0, sl.dex | 0, sl.int | 0));
   }
   state.send(loginComplete());
+  restoreStatusIcons(state, mob);
   // Private features are offered only to a browser transport that selected
   // `nodeuo.json.v2`. Desktop/OSI/ServUO-compatible sessions stay on the
   // unmodified classic UO packet set.
@@ -2022,7 +2045,8 @@ function handleExtendedCommand(state, pkt) {
     // u8 lock (0=up, 1=down, 2=locked). Always for the player mobile.
     if (r.remaining < 2) return;
     const stat = r.readU8();
-    const lock = r.readU8() & 0x03;
+    const lock = r.readU8();
+    if (lock > 2) return;
     const mob = state.mobile;
     if (!mob) return;
     mob.statLocks ??= { str: 0, dex: 0, int: 0 };
@@ -2403,23 +2427,15 @@ function handleExtendedCommand(state, pkt) {
     // pre-filled, skipping the cursor step. ServUO
     // `Misc/ProtocolExtensions.cs::OnTargetedSpell`. Layout:
     //   u16 sub=0x002D, u16 spellId, u32 targetSerial
-    // We arm a one-shot pending-target on the caster, then dispatch
-    // the spell — when the spell wants a target it consumes our stash
-    // instead of opening a cursor.
+    // Keep the intended target with this cast through the preparation
+    // delay. Other skill/item cursors must not consume it.
     if (r.remaining < 6) return;
     const spellId = r.readU16();
     const targetSerial = r.readU32() >>> 0;
-    const mob = state.mobile;
-    if (!mob) return;
-    mob._pendingMacroTargetSerial = targetSerial;
     try {
-      dispatchCastFromMacro(state, spellId);
+      dispatchCastFromMacro(state, spellId, { targetSerial });
     } catch (e) {
       console.error('[ext 0x2D TargetedSpell] failed:', e.message);
-    } finally {
-      // Clear after one cast attempt — the spell's target-picker either
-      // consumed it or it's gone stale.
-      delete mob._pendingMacroTargetSerial;
     }
     return;
   }
@@ -2495,7 +2511,7 @@ const handleWearItemForce = null;
 function pushMovementHint(state, load = null) {
   if (!state?.mobile || !state.supportsNodeUO?.(NodeUOFeature.MovementHints)) return;
   const next = load ?? encumbrance(state.ctx.world, state.mobile, false);
-  const signature = `${next.weight}:${next.capacity}:${Math.round(next.paceMultiplier * 1000)}:${next.overloaded ? 1 : 0}`;
+  const signature = `${next.weight}:${next.capacity}:${Math.round(next.paceMultiplier * 1000)}:${next.overloaded ? 1 : 0}:${next.staminaCost}`;
   if (state._lastMovementHint === signature) return;
   state._lastMovementHint = signature;
   sendNodeUOEvent(state, {
@@ -2560,7 +2576,14 @@ function handleMovementReq(state, pkt) {
   const mob = state.mobile;
   const isGhost = !!mob.ghost;
   const load = encumbrance(state.ctx.world, mob, running);
-  if (!isGhost) pushMovementHint(state, load);
+  if (isGhost) {
+    // Drop a previously negotiated overload delay on the first ghost step.
+    load.paceMultiplier = 1;
+    load.staminaCost = 0;
+    load.overloaded = false;
+    load.over = 0;
+  }
+  pushMovementHint(state, load);
 
   // Movement sequence ring-counter — ServUO uses an 8-bit sequence
   // number that increments per step (wraps 1..255, skip 0). We track
@@ -2580,23 +2603,26 @@ function handleMovementReq(state, pkt) {
   }
   state._lastMoveSeq = sequence;
 
-  // Speed-hack guard — ServUO `Mobile.OnBeforeMove` enforces a
-  // minimum delta between successive steps. Walking ~400 ms, running
-  // ~200 ms. Pure-turn requests (different facing, same tile) are
-  // exempt — only actual steps tick the timer. GM/Admin bypass for
-  // testing. Soft-reject with snap-back (legit lag also trips this).
-  // Bug-hunt #2 C1.
+  // The *previous accepted step* controls when the next one may start.
+  // Using the incoming pace rejected a legal walk 200ms after a run and
+  // allowed the next run to cut a 400ms walk in half. Turns and blocked
+  // movement must not stamp a fresh cooldown or trigger movement effects.
   const accessLevel = state.account?.accessLevel;
   const isStaffMove = accessLevel === 'GM' || accessLevel === 'Admin' || accessLevel === 'Seer';
+  const now = Date.now();
+  let minDelta = 0;
   if (!isStaffMove && (mob.direction & 0x07) === facing) {
-    const now = Date.now();
-    const last = mob._lastMoveAt ?? 0;
-    const mounted = !!mob.mountedFrom;
+    if (now < (state._nextStepAt ?? 0)) {
+      trace('move', `net#${state.id} REJECT speed: ${state._nextStepAt - now}ms early`);
+      rejectMovement(state, sequence, 'speed');
+      return;
+    }
+    const mounted = !isGhost && !!mob.mountedFrom;
     const sprinting = mounted && running && (mob._mountSprintUntil ?? 0) > now;
     const baseDelta = mounted ? (running ? (sprinting ? 65 : 90) : 180) : (running ? 180 : 380);
     const pace = !isGhost && state.supportsNodeUO?.(NodeUOFeature.MovementHints)
       ? load.paceMultiplier : 1;
-    let minDelta = Math.round(baseDelta * pace);
+    minDelta = Math.round(baseDelta * pace);
     const slowedUntil = Math.max(
       Number(mob._slowedUntil) || 0,
       Number(mob.slowedUntil) || 0,
@@ -2605,12 +2631,6 @@ function handleMovementReq(state, pkt) {
     if ((Number(mob._chillSlowUntil) || 0) > now) {
       minDelta = Math.max(minDelta, Number(mob._chillStepMs) || 600);
     }
-    if (last && (now - last) < minDelta) {
-      trace('move', `net#${state.id} REJECT speed-hack: dt=${now - last}ms minDelta=${minDelta}ms`);
-      rejectMovement(state, sequence, 'speed');
-      return;
-    }
-    mob._lastMoveAt = now;
   }
 
   // Paralyzed players can't turn or move. Reject the request so the client
@@ -2662,11 +2682,17 @@ function handleMovementReq(state, pkt) {
 
   // ServUO WeightOverloading: an overloaded player pays a steep stamina
   // cost per attempted step and cannot move when that would reach zero.
-  // At ordinary load SA drains one stamina every ten accepted steps.
+  // Use hundredths for ordinary movement. Pathfinder's 20% discount
+  // otherwise disappears when rounding the cost of each single tile.
+  let costUnits = 0;
   if (!isStaff && !isGhost) {
-    const overloadCost = specializations.staminaCost(mob, load.staminaCost);
-    if (load.overloaded && ((mob.stam ?? 0) - overloadCost) <= 0) {
+    const units = Math.round(load.staminaCost * 100);
+    costUnits = (mob._stepStaminaUnits | 0)
+      + (running && mob.specializations?.allocations ? specializations.staminaCost(mob, units) : units);
+    if (load.overloaded && (mob.stam ?? 0) <= Math.floor(costUnits / 100)) {
+      mob._stepStaminaUnits = 0;
       mob.stam = 0;
+      state.ctx.world.markMobileVitals?.(mob);
       state.send(staminaUpdate({ serial: mob.serial, current: 0, max: mob.stamMax ?? 50 }));
       rejectMovement(state, sequence, 'overloaded');
       if (!mob._overloadMessageAt || Date.now() - mob._overloadMessageAt > 3000) {
@@ -2727,6 +2753,8 @@ function handleMovementReq(state, pkt) {
   mob.y = ny;
   mob.z = nz;
   mob.direction = direction;
+  mob._lastMoveAt = now;
+  state._nextStepAt = now + minDelta;
   // Archery draw reset — ServUO `BaseRanged.OnSwingMobile` re-arms the
   // draw timer whenever the wielder moves. Combat tick gates ranged
   // swings on `_archeryDrawUntil`. Cheap stamp, no allocation.
@@ -2781,17 +2809,16 @@ function handleMovementReq(state, pkt) {
       flags: mob.flags ?? 0, notoriety: mob.notoriety,
     }));
   }
-  // ServUO/SA cadence: ordinary travel costs one stamina per ten steps;
-  // overload uses WeightOverloading.GetStamLoss on every step.
+  // Debit only accepted displacements. Pause passive regeneration while
+  // actually running, never on turns or a failed attempt at zero stamina.
   if (!isStaff && !isGhost && (mob.stam ?? 0) > 0) {
-    mob._stepsTaken = ((mob._stepsTaken | 0) + 1) >>> 0;
-    const baseCost = load.overloaded
-      ? load.staminaCost
-      : ((mob._stepsTaken % 10) === 0 ? 1 : 0);
-    const cost = specializations.staminaCost(mob, baseCost);
+    if (running) mob._staminaRecoveryAt = now + 1000;
+    mob._stepStaminaUnits = costUnits % 100;
+    const cost = Math.floor(costUnits / 100);
     const before = mob.stam | 0;
     mob.stam = Math.max(0, before - cost);
     if (mob.stam !== before) {
+      state.ctx.world.markMobileVitals?.(mob);
       state.send(staminaUpdate({
         serial: mob.serial, current: mob.stam, max: mob.stamMax ?? 50,
       }));
@@ -4519,6 +4546,10 @@ function handleStatusReq(state, pkt) {
     state.send(staminaUpdate({ serial: mob.serial,
       current: mob.stam ?? 50, max: mob.stamMax ?? 50 }));
   }
+  sendMobileStatus(state, mob, isSelf);
+}
+
+function sendMobileStatus(state, mob, isSelf) {
   const statusLoad = isSelf ? encumbrance(state.ctx.world, mob) : null;
   state.send(mobileStatus({
     serial: mob.serial, name: mob.name,
@@ -4626,15 +4657,12 @@ export const targeting = {
   /**
    * @param {import('./net-state.js').NetState} state
    * @param {(picked: {kind:number,id:number,flags:number,serial:number,x:number,y:number,z:number,graphic:number} | null) => void} cb
-   * @param {{kind?:number, flags?:number, maxRange?:number, timeoutMs?:number}} [opts]
+   * @param {{kind?:number, flags?:number, maxRange?:number, timeoutMs?:number, targetSerial?:number}} [opts]
    */
   request(state, cb, opts = {}) {
-    // 0xBF 0x2D TargetedSpell macro: client armed a target serial on
-    // the caster before the spell call. Fulfil the request immediately
-    // from that stash so the cursor never opens.
-    const pre = state.mobile?._pendingMacroTargetSerial;
+    // 0xBF 0x2D TargetedSpell macro.
+    const pre = opts.targetSerial;
     if (pre) {
-      delete state.mobile._pendingMacroTargetSerial;
       const world = state.ctx?.world;
       const m = world?.mobiles?.get(pre);
       const it = m ? null : world?.items?.get(pre);
@@ -5875,20 +5903,6 @@ function handleAttackReq(state, pkt) {
   });
 }
 
-// Pick the skill id of the mob's *strongest* weapon skill — that's the
-// one that drove `effectiveWeaponSkill` and is therefore the one a hit
-// should reward. Falls back to Wrestling for skill-less monsters so a
-// `tryGain` call at least no-ops cleanly.
-function primaryWeaponSkillId(mob) {
-  let bestId = WEAPON_SKILLS.WRESTLING;
-  let bestVal = -1;
-  for (const id of Object.values(WEAPON_SKILLS)) {
-    const v = effectiveSkill(mob, id);
-    if (v > bestVal) { bestVal = v; bestId = id; }
-  }
-  return bestId;
-}
-
 // Friendly names for the gain-notification system message. Covers only
 // the skills we currently award gains for; if more get wired up later,
 // add them here. Anything not in the map falls back to "your skill".
@@ -5898,21 +5912,31 @@ const SKILL_NAME_FOR_GAIN = {
   [SKILL_PARRYING]: 'Parrying',
   [WEAPON_SKILLS.WRESTLING]: 'Wrestling',
   [WEAPON_SKILLS.SWORDSMANSHIP]: 'Swordsmanship',
-  [WEAPON_SKILLS.MACEFIGHTING]: 'Mace Fighting',
+  [WEAPON_SKILLS.MACE_FIGHTING]: 'Mace Fighting',
   [WEAPON_SKILLS.FENCING]: 'Fencing',
   [WEAPON_SKILLS.ARCHERY]: 'Archery',
+  [WEAPON_SKILLS.THROWING]: 'Throwing',
   26: 'Magery',
+  27: 'Resisting Spells',
+  30: 'Musicianship',
+  50: 'Necromancy',
+  52: 'Chivalry',
+  53: 'Bushido',
+  54: 'Ninjitsu',
+  55: 'Spellweaving',
+  56: 'Mysticism',
 };
 
 /**
  * Try to train a skill and notify the owner of every changed value.
  * The training engine commits the gain and any atrophy in the same roll.
  */
-function awardSkill(mob, skillId, difficulty) {
-  const result = tryGainWithDecay(mob, skillId, difficulty);
-  if (!result) return;
-  if (!mob.client) return;
-  const label = SKILL_NAME_FOR_GAIN[skillId] ?? 'a skill';
+function awardSkill(mob, skillId, difficulty, rngOrMax) {
+  const result = tryGainWithDecay(mob, skillId, difficulty, rngOrMax);
+  if (!result) return null;
+  if (!mob.client?.send) return result.value;
+  const entry = mob.client.ctx?.skills?.get?.(skillId);
+  const label = entry?.name ?? SKILL_NAME_FOR_GAIN[skillId] ?? 'skill';
   // Hue 0x59 is the canonical ServUO/CUO skill-advance blue — matches
   // OSI's "You feel that you have advanced…" line so it visibly
   // separates from regular system messages.
@@ -5940,6 +5964,17 @@ function awardSkill(mob, skillId, difficulty) {
   }));
   if (result.decay) sendChange(result.decay.id, result.decay.value);
   sendChange(skillId, result.value);
+  if (entry?.primary) {
+    const gain = tryGainStat(mob, entry.primary);
+    if (gain) {
+      mob.client.ctx.world?.markMobileVitals?.(mob);
+      mob.client.ctx.world?.markEntityProperties?.(mob, 'mobile');
+      combat.refreshStatus(mob);
+      const loss = gain.donor ? `, ${gain.donor.toUpperCase()} -1` : '';
+      mob.client.sendSystemMessage?.(`${entry.primary} +1${loss}.`, 0x59);
+    }
+  }
+  return result.value;
 }
 
 function isWorldLike(value) {
@@ -6117,6 +6152,10 @@ export const combat = {
   // raw form for callers that want to handle notification themselves.
   tryGain,
   awardSkill,
+  refreshStatus(mob) {
+    const state = mob?.client;
+    if (state?.mobile === mob && state?.ctx?.world) sendMobileStatus(state, mob, true);
+  },
   /**
    * Apply (tracked) damage to a mobile, broadcast 0x0B to nearby viewers and
    * update health on the target's own status bar.
@@ -6132,7 +6171,9 @@ export const combat = {
     const damageType = normalized.damageType ?? 'physical';
     const damageTypeName = normalized.damageTypeName ?? 'physical';
     const damageOptions = normalized.options;
-    if (!mob) return 0;
+    // Delayed damage and effect cleanup can race the lethal hit. Never
+    // consume another shield or dispatch a second death for that life.
+    if (!mob || mob.ghost || (mob.hp ?? 1) <= 0) return 0;
     // BUGFIX #81 (PHASE DM): clamp damage at 0. Negative amounts would
     // have HEALED the victim (hp - (-5) = hp + 5) — every damage path
     // that ever passed a stale negative number (e.g. armor reduction
@@ -6393,7 +6434,8 @@ export const combat = {
       serial: mob.serial, current: mob.hp, max: mob.hpMax ?? 50,
     });
     const dmg = damagePacket({ serial: mob.serial, amount });
-    for (const c of nearbyClients(world, mob, mob)) {
+    for (const c of nearbyClients(world, mob, mob, MAX_UPDATE_RANGE)) {
+      if (!inRange(c, mob, clientUpdateRange(c.client))) continue;
       if (!trySendNodeUOCombatDamage(c.client, { target: mob, source: attacker, amount, damageType: damageTypeName })) {
         c.client.send(dmg); c.client.send(hp);
       }
@@ -6529,7 +6571,7 @@ export const combat = {
       if (!state || state.stage !== Stage.InWorld) continue;
       const combatant = state.combatant >>> 0;
       if (!combatant) continue;
-      if ((mob.flags & 0x40) === 0) { state.combatant = 0; continue; }
+      if (mob.ghost || (mob.hp ?? 0) <= 0 || (mob.flags & 0x40) === 0) { state.combatant = 0; continue; }
       const target = world.mobiles.get(combatant);
       if (!target || target === mob || (target.hp ?? 0) <= 0) {
         state.combatant = 0; continue;
@@ -6584,6 +6626,15 @@ export const combat = {
         Number(mob._nextAttackAt) || 0,
       );
       if (attackReadyAt > now) continue;
+      // Check fatigue before looking up or consuming ammo. A tired archer
+      // can otherwise lose a whole stack while waiting for one point.
+      if ((mob.stam ?? 0) < 3) {
+        if (now >= (state._fatigueNoticeAt ?? 0)) {
+          mob.client?.sendSystemMessage?.('You are too tired to swing.');
+          state._fatigueNoticeAt = now + 3000;
+        }
+        continue;
+      }
       // Ranged weapons require ammunition. Consume one arrow/bolt
       // from the wielder's pack; if none, abort the swing.
       if (weaponRange > 1) {
@@ -6679,14 +6730,9 @@ export const combat = {
           catch { /* item already gone */ }
         }
       }
-      // BUGFIX #107 (PHASE FK): swings used to be free of stamina cost.
-      // ServUO drains 1-3 stamina per swing. Without it, exhausted
-      // players could swing indefinitely. Abort if below 3.
-      if ((mob.stam ?? 0) < 3) {
-        mob.client?.sendSystemMessage?.('You are too tired to swing.');
-        continue;
-      }
+      // Pay for a genuine swing, including misses.
       mob.stam = Math.max(0, (mob.stam ?? 0) - 3);
+      world.markMobileVitals?.(mob);
       if (mob.client) {
         mob.client.send(staminaUpdate({
           serial: mob.serial, current: mob.stam, max: mob.stamMax ?? 50,
@@ -6861,7 +6907,7 @@ export const combat = {
       // charges clear the poison so the wielder must re-apply.
       const wpnItem = world.items.get(mob._weaponSerial >>> 0);
       const statusEff = state.ctx?.statusEffects;
-      if (wpnItem?.poison && (wpnItem.poison.charges | 0) > 0
+      if (target.hp > 0 && wpnItem?.poison && (wpnItem.poison.charges | 0) > 0
           && Math.random() < 0.5 && statusEff?.apply) {
         const lvl = (wpnItem.poison.level | 0);
         wpnItem.poison.charges -= 1;
@@ -6894,7 +6940,7 @@ export const combat = {
           }));
         }
       }
-      this.animate(world, target, 0x14 /* TakeHit */, { frameCount: 5 });
+      if (target.hp > 0) this.animate(world, target, 0x14 /* TakeHit */, { frameCount: 5 });
       // PHASE EB: parry skill gain when defender's parry was the active
       // defensive skill (and the defender survived the swing). The
       // gain only fires on hits (a miss already ran the weapon-skill

@@ -110,8 +110,11 @@ describe('spell effects and regeneration audit', () => {
       _mysticTransformUntil: Date.now() + 10_000, _mysticTransformDmgBonus: 20,
     };
     const target = { skills: {} };
-    expect(applySpellDamage(api, target, 100, transformed, { circle: 1 }))
-      .toBeGreaterThan(applySpellDamage(api, target, 100, plain, { circle: 1 }));
+    // Keep the sample below the 120 damage ceiling so both increments
+    // remain observable at 100 Eval Int (120% of base damage).
+    expect(applySpellDamage(api, target, 50, plain, { circle: 1 })).toBe(72);
+    expect(applySpellDamage(api, target, 50, transformed, { circle: 1 })).toBe(90);
+    expect(applySpellDamage(api, target, 100, transformed, { circle: 1 })).toBe(120);
   });
 });
 

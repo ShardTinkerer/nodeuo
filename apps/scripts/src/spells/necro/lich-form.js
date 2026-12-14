@@ -30,6 +30,7 @@ export default {
     broadcastBodyChange(api, api.world, caster);
     api.statusEffects?.apply?.(caster, {
       name: 'lich-form', durationMs: 120_000,
+      data: { resistDeltas: { fire: -10, cold: 10, poison: 10 } },
       onRemove(mob) {
         if (mob._origBody == null) return;
         mob.body = mob._origBody;

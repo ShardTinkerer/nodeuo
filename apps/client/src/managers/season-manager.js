@@ -6,7 +6,6 @@
 // defaults. This avoids destructive broad foliage-to-stump replacement.
 
 import { bus } from '../core/event-bus.js';
-import { world } from '../world/world.js';
 import { SEASON_STATIC_REMAP, SEASON_LAND_REMAP } from '../data/season-data.js';
 
 export const Season = Object.freeze({
@@ -17,35 +16,18 @@ class SeasonManager {
   constructor() {
     this.season = Season.Summer;
     this._installed = false;
-    this._savedSeason = null;       // remembered when the player dies
   }
 
   install() {
     if (this._installed) return;
     this._installed = true;
     bus.on('atmosphere:season', (info) => {
+      // Only a shard season packet changes the tile set. DeathScreen
+      // greys the loaded world without tearing down and streaming it twice.
       if (info && Number.isFinite(info.season) && info.season !== this.season) {
         this.season = Math.max(0, Math.min(4, info.season | 0));
         bus.emit('season:changed', { season: this.season });
       }
-    });
-    // Audit #30 P2 #6 — CUO `PacketHandlers.cs::Death` flips the world
-    // to Desolation when the player dies and restores the prior season
-    // on resurrect. Without this, ghosts walk through cheery summer.
-    bus.on('mobile:death', ({ serial }) => {
-      if (!world.player || (serial >>> 0) !== world.player.serial) return;
-      if (this.season === Season.Desolation) return;
-      this._savedSeason = this.season;
-      this.season = Season.Desolation;
-      bus.emit('season:changed', { season: this.season });
-    });
-    bus.on('player:death-status', ({ action }) => {
-      // 0x02 = manifest alive (resurrect). Restore whatever season was
-      // active before the death flip.
-      if (action !== 0x02 || this._savedSeason == null) return;
-      this.season = this._savedSeason;
-      this._savedSeason = null;
-      bus.emit('season:changed', { season: this.season });
     });
   }
 

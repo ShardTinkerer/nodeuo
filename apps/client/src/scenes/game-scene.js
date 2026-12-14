@@ -74,6 +74,7 @@ import { PartyGump }     from '../ui/gumps/party-gump.js';
 import { PartyHealthSidebarGump } from '../ui/gumps/party-health-sidebar.js';
 import { TextEntryDialogGump } from '../ui/gumps/text-entry-dialog-gump.js';
 import { HealthBarGump }       from '../ui/gumps/health-bar-gump.js';
+import { activeIcons } from '../managers/active-icons-manager.js';
 import { BuffGump }            from '../ui/gumps/buff-gump.js';
 import { TradingGump }         from '../ui/gumps/trading-gump.js';
 import { TopBarGump, TOP_INSET, ZOOM_STRIP } from '../ui/gumps/top-bar-gump.js';
@@ -382,7 +383,7 @@ export class GameScene extends Scene {
     this._terrainAtmosphere = new TerrainAtmosphere(this.gc.worldOverlay, (x, y, z) => this._worldScreenPoint(x,y,z));
     this._weather = new Weather(this.gc.worldOverlay);
     if (world.localWeather) this._weather.set(world.localWeather);
-    this._deathScreen = new DeathScreen({ stage: this.gc.ui });
+    this._deathScreen = new DeathScreen({ stage: this.gc.ui, layers: [this.gc.world, this.gc.worldOverlay] });
     /** local toggle synced from 0x72. */
     this._warMode = false;
 
@@ -705,16 +706,23 @@ export class GameScene extends Scene {
       g._toggleKey = key;
       this._ui.addGump(g);
     });
-    // Auto-open the buff bar on the first incoming buff icon. Once open
-    // it stays open until the player closes it; new buffs slot in.
-    this._sub('buff:add',         () => {
+    // A login burst can include 0xDF before the scene is mounted.
+    const syncEffects = () => {
       if (!this._ui) return;
-      const existing = this._ui.findGump((g) => g._toggleKey === 'buffs');
-      if (existing) return;
-      const g = new BuffGump();
-      g._toggleKey = 'buffs';
-      this._ui.addGump(g);
+      const existing = this._ui.findGump(g => g._toggleKey === 'buffs');
+      if (!activeIcons.count || profile.get('combat.buffIcons') === false) {
+        existing?.close();
+      } else if (existing) {
+        existing.sync();
+      } else {
+        this._ui.addGump(new BuffGump());
+      }
+    };
+    this._sub('active-icons:changed', syncEffects);
+    this._sub('profile:changed', ({ path }) => {
+      if (path === 'combat.buffIcons' || path === 'combat.buffBarTime') syncEffects();
     });
+    syncEffects();
     this._sub('chat:cliloc',      (m)    => {
       const text = assets.cl(m.cliloc, m.args);
       this._appendJournal(`${m.name || '?'}: ${text}`);
@@ -1385,44 +1393,8 @@ export class GameScene extends Scene {
     // Mirrors CUO's `TargetNextEnemy` / `TargetNextFriend` macros where
     // notoriety drives the ally/enemy split.
     const cycleTarget = ({ kind, dir }) => {
-      if (!world.player) return;
-      const me = world.player;
-      const inRing = (m) => {
-        if (m === me) return false;
-        if ((m.hp ?? 0) <= 0) return false;
-        if (m.map !== me.map) return false;
-        if (Math.max(Math.abs(m.x - me.x), Math.abs(m.y - me.y)) > 18) return false;
-        const noto = m.notoriety ?? 1;
-        if (kind === 'friend') return noto === 1 || noto === 2;
-        if (kind === 'enemy')  return noto >= 3;
-        return true;
-      };
-      const last = (this._lastTargetNext ?? targetManager.lastTarget?.serial ?? 0) >>> 0;
-      let first = null;
-      let final = null;
-      let nextHigher = null;
-      let prevLower = null;
-      const visit = (m) => {
-        if (!inRing(m)) return undefined;
-        const serial = m.serial >>> 0;
-        if (!first || serial < (first.serial >>> 0)) first = m;
-        if (!final || serial > (final.serial >>> 0)) final = m;
-        if (serial > last && (!nextHigher || serial < (nextHigher.serial >>> 0))) nextHigher = m;
-        if (serial < last && (!prevLower || serial > (prevLower.serial >>> 0))) prevLower = m;
-        return undefined;
-      };
-      // Stable serial-ordered ring so prev/next are deterministic.
-      if (world.forEachMobileNear) {
-        world.forEachMobileNear(me.x, me.y, me.map ?? world.mapId ?? 1, 18, true, visit);
-      } else {
-        const nearby = world.mobilesNear
-          ? world.mobilesNear(me.x, me.y, me.map ?? world.mapId ?? 1, 18, true)
-          : world.mobiles.values();
-        for (const m of nearby) visit(m);
-      }
-      const next = dir === -1 ? (prevLower ?? final) : (nextHigher ?? first);
+      const next = this._findMacroTarget(kind, dir);
       if (!next) return;
-      this._lastTargetNext = next.serial >>> 0;
       // Audit #41 client P1 #6 — `setLastSerial` is undefined; the
       // canonical field is `lastTarget`. Stamp via the canonical setter so
       // attack-last / cast-last-on-last route to the freshly-picked mob.
@@ -1572,37 +1544,7 @@ export class GameScene extends Scene {
       this._mouseHeld = false;
     });
     this._sub('macro:cycle', ({ kind }) => {
-      // Walk visible mobiles in serial order and pick the next one
-      // matching the requested category. Wrap around.
-      const me = world.player;
-      if (!me) return;
-      const isMatch = (m) => {
-        const noto = m.notoriety ?? 1;
-        if (kind === 'hostile')    return noto >= 3;
-        if (kind === 'beneficial') return noto === 1 || noto === 2;
-        return true;     // 'object' = any
-      };
-      const last = targetManager?.lastTarget?.serial >>> 0;
-      let first = null;
-      let nextHigher = null;
-      const visit = (m) => {
-        if (!m || m === me || (m.hp ?? 0) <= 0 || m.map !== me.map) return undefined;
-        if (Math.abs(m.x - me.x) > 18 || Math.abs(m.y - me.y) > 18) return undefined;
-        if (!isMatch(m)) return undefined;
-        const serial = m.serial >>> 0;
-        if (!first || serial < (first.serial >>> 0)) first = m;
-        if (serial > last && (!nextHigher || serial < (nextHigher.serial >>> 0))) nextHigher = m;
-        return undefined;
-      };
-      if (world.forEachMobileNear) {
-        world.forEachMobileNear(me.x, me.y, me.map ?? world.mapId ?? 1, 18, true, visit);
-      } else {
-        const nearby = world.mobilesNear
-          ? world.mobilesNear(me.x, me.y, me.map ?? world.mapId ?? 1, 18, true)
-          : world.mobiles.values();
-        for (const m of nearby) visit(m);
-      }
-      const next = nextHigher ?? first;
+      const next = this._findMacroTarget(kind);
       if (next) {
         targetManager.lastTarget = { serial: next.serial };
         bus.emit('combat:target', { serial: next.serial });
@@ -1622,28 +1564,8 @@ export class GameScene extends Scene {
       }
     });
     this._sub('macro:target-pet', () => {
-      // Pick the first pet within 18 tiles owned by the player.
-      const me = world.player;
-      if (!me) return;
-      let found = null;
-      const visit = (m) => {
-        if (m === me) return undefined;
-        if (m.controlMaster !== me.serial) return undefined;
-        if (m.map !== me.map) return undefined;
-        if (Math.abs(m.x - me.x) > 18 || Math.abs(m.y - me.y) > 18) return undefined;
-        found = m;
-        return false;
-      };
-      if (world.forEachMobileNear) {
-        world.forEachMobileNear(me.x, me.y, me.map ?? world.mapId ?? 1, 18, true, visit);
-      } else {
-        const nearby = world.mobilesNear
-          ? world.mobilesNear(me.x, me.y, me.map ?? world.mapId ?? 1, 18, true)
-          : world.mobiles.values();
-        for (const m of nearby) {
-          if (visit(m) === false) break;
-        }
-      }
+      if (!world.player) return;
+      const found = this._findMacroTarget('pet');
       if (found) {
         targetManager.lastTarget = { serial: found.serial };
         bus.emit('chat:system', { text: `Target: ${found.name ?? 'pet'}.` });
@@ -1854,6 +1776,7 @@ export class GameScene extends Scene {
     this._effects?.destroy();
     this._worldText?.destroy();
     this._light?.destroy();
+    lightPoints.destroy();
     this._multiGhost?.destroy();
     this._spellRangePreview?.destroy();
     this._navalRangePreview?.destroy();
@@ -2015,12 +1938,13 @@ export class GameScene extends Scene {
     // night overlay never bleeds past the play area into the chrome
     // beside / below the canvas, and so it always sits inside the
     // visible game rect even when the user drag-resizes it.
-    lightPoints.tick(now);
+    const lightLevel = this._light?.advanceLightLevel(now);
+    lightPoints.tick(now, lightLevel);
     this._terrainAtmosphere?.tick(now, this._weather?.precipitation);
     this._light?.tick(
       camera.viewX | 0, camera.viewY | 0,
       camera.viewW | 0, camera.viewH | 0,
-      lightPoints.visibleApertures?.(),
+      lightPoints.visibleApertures?.(), lightLevel,
     );
     this._healthLines?.draw(now);
     if (nameOverheadManager.hasActive?.()) nameOverheadManager.tick(now);
@@ -3103,6 +3027,31 @@ export class GameScene extends Scene {
     this._dcPoint = null;
   }
 
+  /** Cycle by serial without sorting or allocating an array of nearby mobiles.
+   *  A classic shard may not send HP before the first status request. */
+  _findMacroTarget(kind, dir = 1) {
+    const me = world.player;
+    if (!me) return null;
+    const map = me.map ?? world.mapId ?? 1;
+    const range = world.viewRange || 18;
+    const last = targetManager.lastTarget?.serial >>> 0;
+    const backwards = dir === -1;
+    let wrap = null;
+    let next = null;
+    world.forEachMobileNear(me.x, me.y, map, range, false, m => {
+      if (m === me || m.isDead || (m.hp != null && m.hp <= 0)) return;
+      const noto = m.notoriety ?? 1;
+      if ((kind === 'friend' || kind === 'beneficial') && noto !== 1 && noto !== 2) return;
+      if ((kind === 'enemy' || kind === 'hostile') && noto < 3) return;
+      if (kind === 'pet' && m.controlMaster !== me.serial) return;
+      const serial = m.serial >>> 0;
+      if (!wrap || (backwards ? serial > wrap.serial : serial < wrap.serial)) wrap = m;
+      if (backwards ? serial >= last : serial <= last) return;
+      if (!next || (backwards ? serial > next.serial : serial < next.serial)) next = m;
+    });
+    return next ?? wrap;
+  }
+
   _sendWorldUse(serial) {
     const value = serial >>> 0;
     const now = performance.now();
@@ -3226,8 +3175,10 @@ export class GameScene extends Scene {
       return;
     }
     if (!walker.canStep(now)) return;
-    const dir = aw.dirs[aw.idx++];
-    this._sendMove(dir, false, now);
+    // A turn consumes a packet, not a tile of the path.
+    const result = this._sendMove(aw.dirs[aw.idx], false, now);
+    if (result === 'walk') aw.idx++;
+    if (result === 'blocked') this._cancelAutowalk();
   }
 
   /** Convert a screen-space click to the world tile beneath. Uses the
@@ -3318,10 +3269,7 @@ export class GameScene extends Scene {
     const DEAD_ZONE_PX = TILE_HALF_W * 0.6;
     if (r2 < DEAD_ZONE_PX * DEAD_ZONE_PX) return;
 
-    // Run modifiers. Auto-run kicks in past ~2.5 tile
-    // half-widths (~55 px), matching CUO retail's "anywhere past your
-    // own feet circle = run". Was 5 tiles (110 px) which forced a wide
-    // drag before run engaged. Shift still forces immediate run.
+    // Near the character, holding Shift promotes a walk to a run.
     const movementMode = resolveMouseRunState(r2, this._mouseAutoRun, this._mouseShift);
     this._mouseAutoRun = movementMode.autoRun;
     const run = movementMode.run;
@@ -3339,6 +3287,12 @@ export class GameScene extends Scene {
   _onKey = (e) => {
     if (e.__uoUiHandled) return;
     if (document.activeElement instanceof HTMLInputElement) return;
+    if (e.key === 'Shift') {
+      // Do not wait for an OS key repeat or another right click.
+      if (this._heldDirs?.size) this._heldDirsRun = true;
+      if (this._mouseHeld) this._mouseShift = true;
+      return;
+    }
 
     if (e.altKey && e.shiftKey && e.code === 'KeyF' && !e.ctrlKey && !e.metaKey && !e.repeat) {
       e.preventDefault();
@@ -3469,8 +3423,8 @@ export class GameScene extends Scene {
     // step on the second same-direction press); we just need to skip
     // adding the dir to `_heldDirs` so the per-frame pump doesn't
     // immediately turn it into a walk.
-    if (e.ctrlKey && world.player && (world.player.direction & 7) !== (dir & 7)) {
-      this._sendMove(dir, false);
+    if (e.ctrlKey) {
+      if (world.player && (world.player.direction & 7) !== (dir & 7)) this._sendMove(dir, false);
       return;
     }
     // Track held direction so the per-frame `_tickHeldKeyWalk` keeps
@@ -3490,6 +3444,10 @@ export class GameScene extends Scene {
   };
 
   _onKeyUp = (e) => {
+    if (e.key === 'Shift') {
+      this._heldDirsRun = this._mouseShift = !!e.shiftKey;
+      return;
+    }
     const dir = DIR_KEYS[e.key];
     if (dir == null) return;
     this._heldDirs?.delete(dir);
@@ -3578,10 +3536,12 @@ export class GameScene extends Scene {
   _sendMove(direction, run, now = performance.now()) {
     const p = world.player;
     if (!p) return;
+    direction &= 0x07;
+    run = !!(run || profile.get('gameplay.alwaysRun') || macroManager.alwaysRun);
     // Walker manages the seq + fast-walk-key + 5-step in-flight cap.
     // `directionOnly` flips when the first step in a new facing is just
     // a turn (CUO Mobile.cs:743-779).
-    const directionOnly = p.direction !== direction;
+    const directionOnly = (p.direction & 0x07) !== direction;
     // Mounted players step 2× faster — CUO `MovementSpeed.cs`. Pass
     // through to walker so the canStep throttle matches what the
     // server expects, otherwise mounted runs trigger 0x21 reject thrash.
@@ -3595,7 +3555,7 @@ export class GameScene extends Scene {
     const dirByte = direction | (run ? 0x80 : 0x00);
 
     // PREDICT — apply the step locally before the network round-trip.
-    if (p.direction !== direction) {
+    if (directionOnly) {
       // CUO walking semantics (Mobile.cs:743-779): the first step in
       // a new facing is just a turn. The avatar pivots in place and
       // commits to walk on the next same-direction step.
@@ -3613,13 +3573,11 @@ export class GameScene extends Scene {
       // has the authoritative statics + NPC occupancy.
       const mapId = p.map ?? world.mapId ?? 1;
       if (isLocallyBlocked(p.x + dx, p.y + dy, oldZ, mapId)) {
-        // Still consume the sequence so seq numbering stays linear;
-        // emit a turn-only step instead. Avoid `_pendingMoves` since
-        // we never sent the 0x02.
+        // No packet was sent. Reuse its token and sequence on the next step.
         movementStats.localBlocks++;
         recordMovementTrace('local-block', { x: p.x + dx, y: p.y + dy, z: oldZ, dir: direction }, now);
         walker.releaseToTurn?.(reservation);
-        return;
+        return 'blocked';
       }
       const newZ = resolveLocalStandingZ(p.x + dx, p.y + dy, oldZ, mapId);
       p.x = oldX + dx;
@@ -3658,6 +3616,7 @@ export class GameScene extends Scene {
       kind: this._pendingMoves.get(seq)?.kind ?? 'unknown',
       delayMs: reservation.delayMs,
     }, now);
+    return directionOnly ? 'turn' : 'walk';
   }
 
   _onMovementAck({ sequence, notoriety }) {

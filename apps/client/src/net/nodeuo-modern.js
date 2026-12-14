@@ -13,6 +13,8 @@ import {
 } from '@uo/nodeuo-protocol';
 import { bus } from '../core/event-bus.js';
 import { world } from '../world/world.js';
+import { playerGhostState } from './packet-state.js';
+import { isDeadBody } from '../shared/bodies.js';
 import { readClock, weatherFromTimeline } from '../world/sky.js';
 import { walker } from '../managers/walker.js';
 import { profile } from '../managers/profile-manager.js';
@@ -291,6 +293,7 @@ function applyWorldEntity(entity, { interpolate = false } = {}) {
         { definitionId: 'definitionId', bodyId: 'bodyId', artId: 'body', hue: 'hue', flags: 'flags', notoriety: 'notoriety' });
       if (entity.bodyId !== undefined) mob.body = entity.bodyId;
       else if (entity.artId !== undefined) mob.bodyId = entity.artId;
+      if (entity.bodyId !== undefined || entity.artId !== undefined) mob.dead = isDeadBody(mob.body);
     }
     if (entity.mask & NodeUOWorldField.Vitals) assignDefined(mob, entity, {
       hp: 'hp', hpMax: 'hpMax', mana: 'mana', manaMax: 'manaMax',
@@ -312,6 +315,10 @@ function applyWorldEntity(entity, { interpolate = false } = {}) {
         poisoned: !!(entity.statusBits & 4), frozen: !!(entity.statusBits & 8),
         invulnerable: !!(entity.statusBits & 16),
       });
+    }
+    if (isSelf && (entity.mask & (NodeUOWorldField.Appearance | NodeUOWorldField.Status))) {
+      if (world.player !== mob) { mob.isPlayer = true; world.player = mob; }
+      playerGhostState(mob.isDead);
     }
     const moved = old.x !== mob.x || old.y !== mob.y || old.z !== mob.z;
     const mapChanged = (old.map ?? world.mapId) !== (mob.map ?? world.mapId);

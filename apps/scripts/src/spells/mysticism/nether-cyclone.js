@@ -14,6 +14,9 @@ export default {
       const noto = m.notoriety ?? 1; if (noto === 1 || noto === 2) continue;
       api.combat.damage(api.world, m, dmg, caster);
       m.mana = Math.max(0, (m.mana ?? 0) - 5);
+      if (m.client && api.protocol.manaUpdate) {
+        m.client.send(api.protocol.manaUpdate({ serial: m.serial, current: m.mana, max: m.manaMax ?? m.mana }));
+      }
     }
   },
 };

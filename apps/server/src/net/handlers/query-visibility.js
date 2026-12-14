@@ -1,12 +1,7 @@
 // Classic serial-based queries must see the same facet, layer and real
 // object as the requesting player. A remembered serial isn't visibility.
-import { inRange, inWorldLayer, UPDATE_RANGE } from '../../world/visibility.js';
-
-// ServUO Core.GlobalUpdateRange / GlobalMaxUpdateRange defaults.
-export const MAX_UPDATE_RANGE = 24;
-export function clientUpdateRange(state) {
-  return Math.max(UPDATE_RANGE, Math.min(MAX_UPDATE_RANGE, state?.updateRange | 0));
-}
+import { inRange, inWorldLayer, clientUpdateRange } from '../../world/visibility.js';
+export { clientUpdateRange, MAX_UPDATE_RANGE } from '../../world/visibility.js';
 
 // 0xFB is a per-viewer presentation preference. It must never grant access
 // to a private house, override a veil, or hide the building itself.

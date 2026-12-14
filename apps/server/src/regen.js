@@ -8,6 +8,7 @@
 
 import { healthUpdate, manaUpdate, staminaUpdate } from '@uo/protocol';
 import { effectiveSkill, racialManaRegenMul } from './combat-formulas.js';
+import { hasActiveRegenEffect } from './world/regen-effects.js';
 
 const SKILL_MEDITATION = 47;
 const SKILL_FOCUS      = 51;
@@ -103,6 +104,24 @@ function hpPerSecond(mob) { return (_hpFn ?? hpPerSecondDefault)(mob); }
 function manaPerSecond(mob) { return (_manaFn ?? manaPerSecondDefault)(mob); }
 function stamPerSecond(mob) { return (_stamFn ?? stamPerSecondDefault)(mob); }
 
+// Runtime damage must pass through the same shields, observer broadcasts
+// and death pipeline as an ordinary hit. Keep a direct fallback for worlds
+// without a combat module (e.g. isolated script and preview environments).
+function pulseDamage(world, mob, amount, damageType, changed) {
+  const before = mob.hp;
+  if (world._combat?.damage) {
+    const damage = world._combat.damage(world, mob, amount, damageType);
+    if (damage > 0) changed.hp = false; // combat already published final HP
+  } else {
+    mob.hp = Math.max(0, before - amount);
+    changed.hp = mob.hp !== before;
+    if (mob.hp === 0) world._corpse?.killMobile?.(world, mob);
+  }
+  if (mob.hp < before) {
+    try { _onDoTDamage?.(world, mob, before - mob.hp); } catch { /* advisory */ }
+  }
+}
+
 /**
  * Walk every mobile in the world, accumulating fractional regen on
  * `_regenAcc` and rolling whole-unit gains into hp/mana/stam. Sends
@@ -113,7 +132,11 @@ function stamPerSecond(mob) { return (_stamFn ?? stamPerSecondDefault)(mob); }
  * @param {number} elapsedMs  ms since the previous tick (for fractional accumulation)
  */
 export function regenTick(world, elapsedMs) {
-  const seconds = elapsedMs / 1000;
+  tickMobiles(world, world.mobiles.values(), elapsedMs);
+}
+
+function tickMobiles(world, mobiles, elapsedMs, batch = null) {
+  const elapsedSeconds = elapsedMs / 1000;
   const now = Date.now();
   // 1-Hz callback runs against world.mobiles.values() (~11.7k after
   // createworld). 99 % of those NPCs sit at full pools with no DoT,
@@ -121,7 +144,17 @@ export function regenTick(world, elapsedMs) {
   // the per-mob math when every relevant condition reads as a no-op.
   // Each kept field is a tagged scalar — the read is essentially free
   // and the early-continue lets the JIT pop the iteration immediately.
-  for (const mob of world.mobiles.values()) {
+  for (const mob of mobiles) {
+    if (mob.ghost || (mob.hp ?? 0) <= 0) continue;
+    let seconds = elapsedSeconds;
+    // On leaving the priority set, the next batch must credit only time
+    // since the last pulse, not a second full cycle of regeneration.
+    const lastPulse = batch?.lastPulse.get(mob);
+    if (lastPulse != null) {
+      seconds = Math.min(seconds, (batch.clockMs - lastPulse) / 1000);
+      batch.lastPulse.delete(mob);
+      if (seconds <= 0) continue;
+    }
     const hpMax = mob.hpMax ?? 50;
     const maMax = mob.manaMax ?? 50;
     const stMax = mob.stamMax ?? 50;
@@ -131,15 +164,18 @@ export function regenTick(world, elapsedMs) {
     // permanently lost the mana. Now we poll on the 1Hz tick and
     // refund whenever the timer has expired but the amount is still
     // stamped on the mob.
+    let refunded = false;
     if (mob._manaDrainAmount && now >= (mob._manaDrainUntil ?? 0)) {
+      const before = mob.mana;
       mob.mana = Math.min(mob.manaMax ?? 50, (mob.mana ?? 0) + mob._manaDrainAmount);
+      refunded = mob.mana !== before;
       mob._manaDrainAmount = 0;
       mob._manaDrainUntil = 0;
     }
     if ((mob.hp ?? 0) >= hpMax
         && (mob.mana ?? 0) >= maMax
         && (mob.stam ?? 0) >= stMax
-        && !mob._regenAcc
+        && !refunded && !mob._regenAcc && !mob.lichFormUntil
         && !mob._bleedUntil && !mob._burnUntil
         && !mob._despairUntil && !mob._etherealBurstUntil && !mob._shadowUntil
         && !mob._invigorateUntil
@@ -165,18 +201,19 @@ export function regenTick(world, elapsedMs) {
     const mortalActive = mob._mortalStrikeUntil && Date.now() < mob._mortalStrikeUntil;
     acc.hp += mortalActive ? 0 : hpPerSecond(mob) * seconds;
     acc.mana += manaPerSecond(mob) * seconds;
-    acc.stam += stamPerSecond(mob) * seconds;
+    if (now >= (mob._staminaRecoveryAt ?? 0)) acc.stam += stamPerSecond(mob) * seconds;
     if (!mortalActive && mob._mortalStrikeUntil) mob._mortalStrikeUntil = 0;
 
-    let changed = { hp: false, mana: false, stam: false };
+    const changed = { hp: false, mana: refunded, stam: false };
 
     if ((mob._despairUntil ?? 0) > now && (mob.hp | 0) > 0) {
       if ((mob._despairNextTickAt ?? 0) <= now) {
         const despair = Math.max(1, (mob._despairDmg | 0) || 10);
-        mob.hp = Math.max(0, (mob.hp | 0) - despair);
         mob._despairNextTickAt = now + 2_000;
-        changed.hp = true;
-        try { _onDoTDamage?.(world, mob, despair); } catch { /* advisory */ }
+        pulseDamage(world, mob, despair, 'energy', changed);
+        // A full regen point accumulated just before a lethal pulse cannot
+        // resurrect the victim or restore mana in the ghost form.
+        if (mob.ghost || mob.hp <= 0) continue;
       }
     } else if (mob._despairUntil) {
       mob._despairUntil = 0;
@@ -272,19 +309,17 @@ export function regenTick(world, elapsedMs) {
     // time. Without it we keep the flat tier.
     // Date.now() > 2^31 → don't use `| 0` (truncates to int32 → negative).
     if ((mob._bleedUntil ?? 0) > now && (mob.hp | 0) > 0) {
-      const bleed = (mob._bleedDmg | 0) || 3;
-      mob.hp = Math.max(0, (mob.hp | 0) - bleed);
-      changed.hp = true;
-      try { _onDoTDamage?.(world, mob, bleed); } catch { /* advisory */ }
+      const bleed = Math.max(1, (mob._bleedDmg | 0) || 3);
+      pulseDamage(world, mob, bleed, 'physical', changed);
+      if (mob.ghost || mob.hp <= 0) continue;
     } else if (mob._bleedUntil) {
       mob._bleedUntil = 0;
       mob._bleedDmg = 0;
     }
     if ((mob._burnUntil ?? 0) > now && (mob.hp | 0) > 0) {
-      const burn = (mob._burnDmg | 0) || 4;
-      mob.hp = Math.max(0, (mob.hp | 0) - burn);
-      changed.hp = true;
-      try { _onDoTDamage?.(world, mob, burn); } catch { /* advisory */ }
+      const burn = Math.max(1, (mob._burnDmg | 0) || 4);
+      pulseDamage(world, mob, burn, 'fire', changed);
+      if (mob.ghost || mob.hp <= 0) continue;
     } else if (mob._burnUntil) {
       mob._burnUntil = 0;
       mob._burnDmg = 0;
@@ -315,26 +350,47 @@ export function regenTick(world, elapsedMs) {
  * preserving the elapsed time for a complete pass, so a 12k-NPC world no
  * longer creates a single 1 Hz spike and does not regenerate more slowly. */
 export function regenTickBudgeted(world, elapsedMs, maxMobiles = 1024) {
+  // Connected players need every 1 Hz pulse even on a 12k NPC shard.
+  // A 12-second batch could erase a whole bleed effect before its first
+  // tick or instantly refund the stamina of an entire run.
+  const indexed = world._onlineMobilesAuthoritative;
   const budget = Math.max(1, maxMobiles | 0);
   let state = world._regenBudgetState;
   if (!state?.iterator) {
     state = world._regenBudgetState = {
       iterator: world.mobiles.values(), cycleElapsedMs: Math.max(0, elapsedMs),
       nextCycleElapsedMs: 0, completedCycles: 0,
+      clockMs: 0, lastPulse: new WeakMap(),
     };
   }
   state.nextCycleElapsedMs += Math.max(0, elapsedMs);
+  state.clockMs += Math.max(0, elapsedMs);
+  const priority = indexed ? Array.from(world.onlineMobiles()) : [];
+  if (world._regenEffects?.size) {
+    for (const serial of world._regenEffects) {
+      const mob = world.mobiles.get(serial);
+      if (!mob || mob.ghost || mob.hp <= 0) world._regenEffects.delete(serial);
+      else if (!indexed || !mob.client) priority.push(mob);
+    }
+  }
+  if (priority.length) {
+    tickMobiles(world, priority, elapsedMs);
+    const now = Date.now();
+    for (const mob of priority) {
+      state.lastPulse.set(mob, state.clockMs);
+      if (!hasActiveRegenEffect(mob, now)) world._regenEffects?.delete(mob.serial);
+    }
+  }
   const selected = [];
   let completed = false;
-  while (selected.length < budget) {
+  for (let scanned = 0; scanned < budget; scanned++) {
     const next = state.iterator.next();
     if (next.done) { completed = true; break; }
+    if (state.lastPulse.get(next.value) === state.clockMs) continue;
     selected.push(next.value);
   }
   if (selected.length) {
-    const view = Object.create(world);
-    view.mobiles = { values: () => selected.values() };
-    regenTick(view, Math.max(1, state.cycleElapsedMs));
+    tickMobiles(world, selected, Math.max(1, state.cycleElapsedMs), state);
   }
   if (completed) {
     state.iterator = world.mobiles.values();
@@ -345,8 +401,6 @@ export function regenTickBudgeted(world, elapsedMs, maxMobiles = 1024) {
   return { processed: selected.length, remaining: !completed, completedCycles: state.completedCycles };
 }
 
-/** Late-bound damage broadcaster — main.js wires this to the
- *  `combat.damage` floating-number broadcast so DoT pulses paint
- *  the same red number above the victim's head. Optional. */
+/** Optional script observer for HP lost to a periodic damage pulse. */
 let _onDoTDamage = null;
 export function setDotBroadcaster(fn) { _onDoTDamage = fn || null; }

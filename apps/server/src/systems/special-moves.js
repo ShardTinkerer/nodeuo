@@ -10,6 +10,7 @@
 
 import { setItemParent } from '../world/items.js';
 import { effectiveSkill } from '../combat-formulas.js';
+import { manaUpdate } from '@uo/protocol';
 
 /**
  * @typedef {Object} SpecialMove
@@ -41,12 +42,18 @@ export function listSpecialMoves()    { return [...moves.values()]; }
 export function invokeMove(world, mob, target, name) {
   const move = moves.get(name);
   if (!move) return { ok: false, reason: 'unknown-move' };
+  if (!mob || mob.dead || mob.ghost || (mob.hp ?? 1) <= 0) return { ok: false, reason: 'dead' };
   if ((mob.mana ?? 0) < (move.mana ?? 0)) return { ok: false, reason: 'low-mana' };
   if (move.canUse && !move.canUse(mob))   return { ok: false, reason: 'no-skill' };
   const cdMap = (mob._moveCooldown ??= {});
   const now = Date.now();
   if (cdMap[name] && now < cdMap[name])  return { ok: false, reason: 'cooldown' };
-  mob.mana = Math.max(0, (mob.mana ?? 0) - (move.mana ?? 0));
+  if (move.mana > 0) {
+    mob.mana -= move.mana;
+    mob.client?.send?.(manaUpdate({
+      serial: mob.serial, current: mob.mana, max: mob.manaMax ?? mob.mana,
+    }));
+  }
   cdMap[name] = now + (move.cooldownMs ?? 5_000);
   try { move.apply(world, mob, target); }
   catch (e) { console.error(`[special-move] ${name}:`, e); }

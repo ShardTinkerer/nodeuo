@@ -6,7 +6,7 @@
 // Strategy:
 //   1. Maintain a registry of "light sources" — { x, y, radius, hue, attached? }
 //      where `attached` may be a serial that pins the light to a moving mobile
-//      (torch in pack, fire-mage robe glow, lantern overhead).
+//      (equipped torch, lantern, personal light).
 //   2. Every frame, update pooled additive sprites for visible sources.
 //      `visibleApertures()` feeds the bounded LightOverlay render texture,
 //      which reveals the world beneath each emitter without triangulation.
@@ -23,11 +23,12 @@ import { camera } from './camera.js';
 import { bus } from '../core/event-bus.js';
 import { profile } from '../managers/profile-manager.js';
 import { loadOriginalsAuxiliary } from '../assets/originals-auxiliary.js';
+import { FLAG_LIGHT_SRC } from '../shared/tiledata-flags.js';
 
 const TILE_PX = 22;          // approx world->screen radius scale per tile
 const HELD_LIGHT_LAYERS = [1, 2]; // one-handed / two-handed equipment layers
 const LAND_COUNT = 0x4000;
-const LIGHT_CULL_TILES = 18;
+const LIGHT_CULL_TILES = 24;
 const LIGHT_MAX_VISIBLE = 160;
 const LIGHT_MAX_APERTURES = 64;
 const LIGHT_DEFAULT_TINT = 0xfff2d0;
@@ -162,7 +163,7 @@ class LightPoints {
     this._parent = null;
     this._equipmentLightIds = new Map();
     this._equipmentLiveMarks = new Map();
-    this._equipmentSpecCache = new Map();
+    this._equipmentSpecCache = new WeakMap();
     this._sourceSectors = new Map();
     this._sourceSectorById = new Map();
     this._attachedSourceIds = new Set();
@@ -173,6 +174,7 @@ class LightPoints {
     this._apertureSignature = '';
     this._sourceSlots = new Map();
     this._sourceSlotIds = [];
+    this._sourceSprites = [];
     this._freeSourceSlots = [];
     this._sourceCapacity = 0;
     this._sourceX = new Float32Array(0);
@@ -188,18 +190,8 @@ class LightPoints {
     this._sourceLightIndex = new Uint32Array(0);
     this._sourceScreenOffsetY = new Float32Array(0);
     this._equipmentScanId = 0;
-    this._lastEquipmentScanAt = 0;
+    this._lastEquipmentScanAt = -Infinity;
     this._syncProfileFlags();
-    this._profileSub = bus.on('profile:changed', ({ path } = {}) => {
-      if (!path || path.startsWith('graphics.')
-          || path.startsWith('light.')
-          || path.startsWith('experimental.')
-          || path.startsWith('debug.')) {
-        this._syncProfileFlags();
-      }
-    });
-    this._profileResetSub = bus.on('profile:reset', () => this._syncProfileFlags());
-    this._profileBoundSub = bus.on('profile:bound', () => this._syncProfileFlags());
     this.equipmentLightStats = {
       scans: 0, cacheHits: 0, cacheMisses: 0,
     };
@@ -221,12 +213,13 @@ class LightPoints {
   _syncProfileFlags() {
     const maxVisible = Number(profile.get('graphics.lightMaxVisible'));
     const cullTiles = Number(profile.get('graphics.lightCullTiles'));
+    const intensity = Number(profile.get('graphics.lightOverlay') ?? 0.5);
+    this._intensity = Number.isFinite(intensity) ? Math.max(0, Math.min(1, intensity)) : 0.5;
     this._skipLighting = profile.get('debug.skipLighting') === true;
     this._useOcclusion = profile.get('light.shadows') !== false
       && profile.get('experimental.enableShadows') !== false
       && profile.get('graphics.shadowsEnabled') !== false;
     this._useColoredLights = profile.get('graphics.useColoredLights') !== false;
-    this._useDarkNights = profile.get('light.useDarkNights') !== false;
     this._noFlicker = profile.get('graphics.noFlicker') === true;
     this._maxVisible = Number.isFinite(maxVisible)
       ? Math.max(16, Math.min(512, maxVisible | 0))
@@ -276,6 +269,7 @@ class LightPoints {
     if (slot === undefined) return;
     this._sourceSlots.delete(id);
     this._sourceSlotIds[slot] = null;
+    this._sourceSprites[slot] = null;
     this._sourceX[slot] = 0;
     this._sourceY[slot] = 0;
     this._sourceZ[slot] = 0;
@@ -306,6 +300,7 @@ class LightPoints {
     this._sourceAttachedSerial[slot] = src.attachedSerial ? (src.attachedSerial >>> 0) : 0;
     this._sourceLightIndex[slot] = src.lightIndex ? (src.lightIndex >>> 0) : 0;
     this._sourceScreenOffsetY[slot] = Number(src.screenOffsetY) || 0;
+    this._sourceSprites[slot] = src.sprite;
   }
 
   _sourceBySlot(slot) {
@@ -362,6 +357,15 @@ class LightPoints {
   _collectCandidateSourceSlots(px, py, radius) {
     const out = this._candidateSourceSlots;
     out.length = 0;
+    // Reserve room in the bounded aperture pass for mobiles, including
+    // NPCs, before filling it with potentially hundreds of lava tiles.
+    for (const id of this._attachedSourceIds) {
+      const slot = this._sourceSlots.get(id);
+      if (slot === undefined) continue;
+      const m = this._attachedMobile(this._sourceAttachedSerial[slot]);
+      if (m && (Math.abs(m.x - px) > radius || Math.abs(m.y - py) > radius)) continue;
+      out.push(slot);
+    }
     const sxLo = ((px - radius) | 0) >> LIGHT_SECTOR_SHIFT;
     const sxHi = ((px + radius) | 0) >> LIGHT_SECTOR_SHIFT;
     const syLo = ((py - radius) | 0) >> LIGHT_SECTOR_SHIFT;
@@ -375,18 +379,6 @@ class LightPoints {
           if (slot !== undefined) out.push(slot);
         }
       }
-    }
-    for (const id of this._attachedSourceIds) {
-      const slot = this._sourceSlots.get(id);
-      if (slot === undefined) continue;
-      const attachedSerial = this._sourceAttachedSerial[slot] >>> 0;
-      const m = this._attachedMobile(attachedSerial);
-      if (m) {
-        const x = m.x | 0;
-        const y = m.y | 0;
-        if (Math.abs(x - px) > radius || Math.abs(y - py) > radius) continue;
-      }
-      out.push(slot);
     }
     return out;
   }
@@ -406,6 +398,18 @@ class LightPoints {
    *  `worldOverlay` layer so the additive sprites composite ON TOP of
    *  the night dim rect). */
   install(parent) {
+    if (this._layer) this.destroy();
+    this._syncProfileFlags();
+    this._profileSub = bus.on('profile:changed', ({ path } = {}) => {
+      if (!path || path.startsWith('graphics.')
+          || path.startsWith('light.')
+          || path.startsWith('experimental.')
+          || path.startsWith('debug.')) {
+        this._syncProfileFlags();
+      }
+    });
+    this._profileResetSub = bus.on('profile:reset', () => this._syncProfileFlags());
+    this._profileBoundSub = bus.on('profile:bound', () => this._syncProfileFlags());
     this._parent = parent;
     this._layer = new Container();
     this._layer.blendMode = 'add';
@@ -427,6 +431,7 @@ class LightPoints {
     // `camera.viewX/viewW/...`. Mounted as a child so transforms
     // sync with the layer's parent space.
     this._clipMask = new Graphics();
+    this._maskW = -1;
     // Explicitly opt out of pointer events on the mask + layer so
     // nothing in the lights pipeline absorbs clicks that should
     // reach gump controls / chat input underneath.
@@ -449,19 +454,22 @@ class LightPoints {
     // Buffer the latest personal level if the packet arrives before
     // `world.player` binds (login race) — apply it on world:login-complete.
     this._pendingPersonalLevel = null;
+    if (world.player?.personalLightLevel > 0) this._syncPersonalLight(world.player.personalLightLevel);
+    this._equipmentSub = bus.on('mobile:equip', ({ layer } = {}) => {
+      if (HELD_LIGHT_LAYERS.includes(layer)) this._lastEquipmentScanAt = -Infinity;
+    });
     this._personalSub = bus.on('atmosphere:personal-light', ({ serial, level }) => {
       if (!world.player) {
-        this._pendingPersonalLevel = level | 0;
+        this._pendingPersonalLevel = { serial, level: level | 0 };
         return;
       }
       if (serial !== world.player.serial) return;
       this._syncPersonalLight(level | 0);
     });
     this._loginSub = bus.on('world:login-complete', () => {
-      if (this._pendingPersonalLevel != null) {
-        this._syncPersonalLight(this._pendingPersonalLevel);
-        this._pendingPersonalLevel = null;
-      }
+      const pending = this._pendingPersonalLevel;
+      if (pending && pending.serial === world.player?.serial) this._syncPersonalLight(pending.level);
+      this._pendingPersonalLevel = null;
     });
   }
 
@@ -472,6 +480,7 @@ class LightPoints {
    *  tile radii. We clamp generously so even max-bright doesn't
    *  light up the entire viewport. */
   _syncPersonalLight(level) {
+    this._lastEquipmentScanAt = -Infinity;
     if (level <= 0) {
       if (this._personalLightId) {
         this._unindexSource(this._personalLightId);
@@ -509,6 +518,7 @@ class LightPoints {
 
   destroy() {
     this._personalSub?.(); this._personalSub = null;
+    this._equipmentSub?.(); this._equipmentSub = null;
     this._loginSub?.();    this._loginSub    = null;
     this._profileSub?.(); this._profileSub = null;
     this._profileResetSub?.(); this._profileResetSub = null;
@@ -518,10 +528,14 @@ class LightPoints {
       this._layer = null;
     }
     this._spritePool.length = 0;
+    this._parent = this._clipMask = this._personalLightId = null;
+    this._lastEquipmentScanAt = -Infinity;
+    this._apertures.length = 0;
+    this._commitApertures();
     this._visibleSlots = 0;
     this._equipmentLightIds.clear();
     this._equipmentLiveMarks.clear();
-    this._equipmentSpecCache.clear();
+    this._equipmentSpecCache = new WeakMap();
     this._sourceSectors.clear();
     this._sourceSectorById.clear();
     this._attachedSourceIds.clear();
@@ -529,6 +543,7 @@ class LightPoints {
     this._candidateSourceSlots.length = 0;
     this._sourceSlots.clear();
     this._sourceSlotIds.length = 0;
+    this._sourceSprites.length = 0;
     this._freeSourceSlots.length = 0;
     this._sources.clear();
   }
@@ -542,12 +557,12 @@ class LightPoints {
    * still has smooth falloff (NOT bullseye rings).
    */
   add({ x, y, z = 0, radius = 4, color = 0xffd070, attachedSerial, lightIndex = 0,
-        screenOffsetY = 0, flicker = 0, pulse = 0, pulseSpeed = 0 }) {
+        screenOffsetY = 0, flicker = 0, pulse = 0, pulseSpeed = 0, sprite = null }) {
     const n = this._nextId++;
     const id = n;
     const src = {
       x, y, z, radius, color, attachedSerial, lightIndex, screenOffsetY,
-      flicker, pulse, pulseSpeed,
+      flicker, pulse, pulseSpeed, sprite,
       phase: (n * 2.399963229728653) % (Math.PI * 2),
     };
     this._sources.set(id, src);
@@ -623,26 +638,16 @@ class LightPoints {
    *  multiply-blend against the world; we composite via additive on top
    *  of the existing dim rect (worldOverlay layering) — perceptually
    *  the same effect at our scale, simpler shader pipeline. */
-  tick(now = performance.now()) {
+  tick(now = performance.now(), level = world.lightLevel) {
     if (!this._layer) return;
     const tickStart = performance.now();
     const apertures = this._apertures;
     apertures.length = 0;
-    if (this._skipLighting) {
+    if (this._skipLighting || this._intensity === 0) {
       this._hideAll();
       this._commitApertures();
       this._recordFrameStats(tickStart, 0, 0);
       return;
-    }
-    let level = world.lightLevel | 0;
-    // Match the dungeon-overlay rule in light-overlay.js — if the
-    // player's current region is a cave/dungeon we render at level
-    // 26 regardless of the day-night cycle, so torches + forges glow
-    // at "noon" indoors. Without this branch, `[setlight 0` made
-    // every dungeon lamp invisible.
-    if (this._useDarkNights && world.player
-        && (world.lastRegionKind === 'cave' || world.lastRegionKind === 'dungeon')) {
-      level = Math.max(level, 26);
     }
     const darknessFactor = Math.max(0, Math.min(1, (level - 3) / 8));
     // Daylight short-circuit — hide every pooled sprite, no render.
@@ -655,10 +660,8 @@ class LightPoints {
     }
     this._syncEquipmentLights(now);
     _beginOcclusionFrame(player.x | 0, player.y | 0, player.z | 0);
-    // Audit #46 P3 — occlusion is opt-in via `light.shadows` profile
-    // flag (default true on modern hardware). Wall tiles between the
-    // light and the player dim the contribution; a torch in the next
-    // room glows ~30 % instead of full strength.
+    // Disabling the optional wall-shadow pass must not expose the
+    // contents of a covered building on top of its roof.
     const useOcclusion = this._useOcclusion;
     const useColoredLights = this._useColoredLights;
 
@@ -696,6 +699,8 @@ class LightPoints {
     const candidateCount = candidateSlots.length;
     for (let i = 0; i < candidateSlots.length; i++) {
       const sourceSlot = candidateSlots[i] | 0;
+      const fixture = this._sourceSprites[sourceSlot];
+      if (fixture && (!fixture.parent || !fixture.visible || fixture.destroyed)) continue;
       let x = this._sourceX[sourceSlot];
       let y = this._sourceY[sourceSlot];
       let z = this._sourceZ[sourceSlot];
@@ -717,11 +722,13 @@ class LightPoints {
       let lerpOffX = 0, lerpOffY = 0;
       if (attachedSerial) {
         const m = this._attachedMobile(attachedSerial);
-        if (m) {
-          x = m.x; y = m.y; z = m.z;
-          lerpOffX = m.offsetX | 0;
-          lerpOffY = m.offsetY | 0;
-        }
+        if (!m || m.isDead || m.dead || m.ghost || (m !== player && m.hidden)) continue;
+        if (m !== player && (m.map ?? 1) !== (player.map ?? world.mapId ?? 1)) continue;
+        if (this._equipmentLightIds.get(attachedSerial) === this._sourceSlotIds[sourceSlot]
+            && !this._mobileEquipmentLightSpecCached(m)) continue;
+        x = m.x; y = m.y; z = m.z;
+        lerpOffX = m.offsetX | 0;
+        lerpOffY = m.offsetY | 0;
       }
       // Cull by tile distance to player.
       if (Math.abs(x - playerX) > cullTiles || Math.abs(y - playerY) > cullTiles) continue;
@@ -735,20 +742,9 @@ class LightPoints {
       // (always rendered at the player) — only world-static / attached
       // mobile lights are gated.
       const playerZ = player.z | 0;
-      const isPersonalAttached = (attachedSerial === (world.player?.serial ?? 0));
+      const isPersonalAttached = !!attachedSerial && attachedSerial === (player.serial >>> 0);
       if (!isPersonalAttached && Math.abs((z | 0) - playerZ) > 10) continue;
-      // Per-light occlusion scalar. 1.0 = fully visible, 0.0 = blocked.
-      let occlusionScalar = 1.0;
-      if (useOcclusion && (x !== player.x || y !== player.y)) {
-        occlusionScalar = _rayOcclusion(x, y, playerX, playerY, z, playerZ);
-      }
-      if (occlusionScalar < 0.05) {
-        blockedByOcclusion++;
-        occlusionScalar = 0.28;
-      } else if (occlusionScalar < 0.99) {
-        blockedByOcclusion++;
-      }
-      if (slot >= maxVisible && !attachedSerial) continue;
+      if (slot >= maxVisible && !isPersonalAttached) continue;
 
       // Resolve the per-emitter texture. ClassicUO uses light.mul
       // entry indexed by `lightIndex` from tiledata (`AddLight` line
@@ -779,8 +775,15 @@ class LightPoints {
         || sy + baseRadiusPx < camera.viewY - 4
         || sy - baseRadiusPx > camera.viewY + camera.viewH + 4
       )) continue;
+      // Suppress both the additive sprite and the hole in the night
+      // overlay. The latter alone can light up a roof at full darkness.
+      if (_blockedAt(x, y, z, true)
+          || (useOcclusion && !isPersonalAttached && !_rayOcclusion(x, y, playerX, playerY, z, playerZ))) {
+        blockedByOcclusion++;
+        continue;
+      }
       let scale = targetDiameter / Math.max(8, tex.width);
-      let alpha = occlusionScalar;
+      let alpha = 1;
       if (flicker > 0 && !this._noFlicker) {
         const f = Math.sin(now * 0.011 + phase)
                 + 0.45 * Math.sin(now * 0.027 + phase * 1.7);
@@ -801,14 +804,13 @@ class LightPoints {
           x: sx,
           y: sy,
           radius: Math.max(8, Math.max(tex.width, tex.height) * scale * 0.5),
-          strength: alpha,
+          strength: alpha * Math.min(1, this._intensity * 2),
         };
         if (apertureCount < LIGHT_MAX_APERTURES) {
           apertures.push(aperture);
           apertureCount++;
         } else {
-          // Candidate sectors are visited before attached sources. Keep the
-          // player's held/personal light even in an unusually dense scene.
+          // Keep the player's light even in an unusually dense crowd.
           apertures[LIGHT_MAX_APERTURES - 1] = aperture;
         }
       }
@@ -838,7 +840,9 @@ class LightPoints {
       // texture this is identical to the CUO formula.
       const tint = shade ? 0x000000 : useColoredLights ? color : LIGHT_DEFAULT_TINT;
       if (spr.tint !== tint) spr.tint = tint;
-      const spriteAlpha = isPersonalAttached ? alpha * 0.52 : alpha * 0.46;
+      // The soft aperture already reveals the underlying sprite at up to
+      // 88% daylight. Keep the warm tint below clipping on skin and cloth.
+      const spriteAlpha = alpha * this._intensity * (shade ? 0.92 : isPersonalAttached ? 0.28 : 0.36);
       if (spr.alpha !== spriteAlpha) spr.alpha = spriteAlpha;
       slot++;
     }
@@ -870,7 +874,7 @@ class LightPoints {
   }
 
   _syncEquipmentLights(now) {
-    if (now - (this._lastEquipmentScanAt || 0) < 250) return;
+    if (now - this._lastEquipmentScanAt < 250) return;
     this._lastEquipmentScanAt = now;
     const scanId = ((this._equipmentScanId + 1) >>> 0) || 1;
     this._equipmentScanId = scanId;
@@ -878,9 +882,9 @@ class LightPoints {
     const player = world.player;
     const map = player?.map ?? world.mapId ?? 1;
     const visitMobile = (mob) => {
-      if (!mob || mob.isDead || mob.dead) return;
+      if (!mob || mob.isDead || mob.dead || mob.ghost || (mob !== player && mob.hidden)) return;
       const serial = mob.serial >>> 0;
-      const spec = this._mobileEquipmentLightSpecCached(mob, serial);
+      const spec = this._mobileEquipmentLightSpecCached(mob);
       if (!spec) return;
       if (mob === world.player && this._personalLightId) return;
       this._equipmentLiveMarks.set(serial, scanId);
@@ -909,10 +913,10 @@ class LightPoints {
       }
     };
     if (player && typeof world.forEachMobileNear === 'function') {
-      world.forEachMobileNear(player.x | 0, player.y | 0, map, 18, true, visitMobile);
+      world.forEachMobileNear(player.x | 0, player.y | 0, map, this._lightCullTiles, false, visitMobile);
     } else {
       const mobiles = player && typeof world.mobilesNear === 'function'
-        ? world.mobilesNear(player.x | 0, player.y | 0, map, 18, true)
+        ? world.mobilesNear(player.x | 0, player.y | 0, map, this._lightCullTiles, false)
         : world.mobiles.values();
       for (const mob of mobiles) visitMobile(mob);
     }
@@ -921,11 +925,10 @@ class LightPoints {
       this.remove(lightId);
       this._equipmentLightIds.delete(serial);
       this._equipmentLiveMarks.delete(serial);
-      this._equipmentSpecCache.delete(serial);
     }
   }
 
-  _mobileEquipmentLightSpecCached(mob, serial) {
+  _mobileEquipmentLightSpecCached(mob) {
     if (!mob?.equipment) return null;
     const eqA = mob.equipment.get?.(HELD_LIGHT_LAYERS[0]);
     const eqB = mob.equipment.get?.(HELD_LIGHT_LAYERS[1]);
@@ -933,7 +936,7 @@ class LightPoints {
     const aHue = eqA?.hue | 0;
     const bId = eqB?.itemId | 0;
     const bHue = eqB?.hue | 0;
-    const cached = this._equipmentSpecCache.get(serial);
+    const cached = this._equipmentSpecCache.get(mob);
     if (cached
         && cached.aId === aId && cached.aHue === aHue
         && cached.bId === bId && cached.bHue === bHue) {
@@ -941,7 +944,7 @@ class LightPoints {
       return cached.spec;
     }
     const spec = mobileEquipmentLightSpec(mob);
-    this._equipmentSpecCache.set(serial, { aId, aHue, bId, bHue, spec });
+    this._equipmentSpecCache.set(mob, { aId, aHue, bId, bHue, spec });
     this.equipmentLightStats.cacheMisses++;
     return spec;
   }
@@ -1075,21 +1078,28 @@ function _rayOcclusion(x0, y0, x1, y1, lightZ, playerZ) {
     return cached;
   }
   _occlusionFrameMisses++;
-  // Sample once per crossed tile. The old fixed 6-sample version could
-  // skip a one-tile bank wall, and the z predicate ignored ground-level
-  // walls entirely, so indoor lights leaked outdoors.
+  // Traverse between tile centres. Don't sample the source (wall sconce)
+  // or receiver, or expand the ray by an entire tile on either side:
+  // a lamp standing *beside* a house should still light the street.
   const dx = Math.abs((x1 | 0) - (x0 | 0));
   const dy = Math.abs((y1 | 0) - (y0 | 0));
-  const steps = Math.max(2, Math.min(48, Math.ceil(Math.max(dx, dy))));
+  const stepX = Math.sign(x1 - x0), stepY = Math.sign(y1 - y0);
+  let x = x0 | 0, y = y0 | 0;
+  let ix = 0, iy = 0;
   let blocked = false;
-  for (let i = 1; i < steps; i++) {
-    const t = i / steps;
-    const sx = Math.round(x0 + (x1 - x0) * t);
-    const sy = Math.round(y0 + (y1 - y0) * t);
-    if (_isOccluderNear(sx, sy, Math.min(lightZ, playerZ))) {
+  while (ix < dx || iy < dy) {
+    const crossing = (2 * ix + 1) * dy - (2 * iy + 1) * dx;
+    const t = crossing <= 0 ? (ix + 0.5) / dx : (iy + 0.5) / dy;
+    const z = lightZ + (playerZ - lightZ) * t;
+    // At an exact corner the diagonal is sealed only if both side
+    // neighbours block it.
+    if (crossing === 0 && _blockedAt(x + stepX, y, z) && _blockedAt(x, y + stepY, z)) {
       blocked = true;
       break;
     }
+    if (crossing <= 0) { x += stepX; ix++; }
+    if (crossing >= 0) { y += stepY; iy++; }
+    if ((ix < dx || iy < dy) && _blockedAt(x, y, z)) { blocked = true; break; }
   }
   const scalar = blocked ? 0.0 : 1.0;
   if (targetMatches) _setOcclusionCachedValue(key, scalar);
@@ -1111,55 +1121,30 @@ export function sampleLightOcclusionForTests(x0, y0, x1, y1, lightZ = 0, playerZ
   };
 }
 
-function _isOccluderNear(x, y, baseZ) {
-  if (_isOccluder(x, y, baseZ)) return true;
-  // LOS rays often pass between two wall tiles in isometric art. Check
-  // the direct neighbours so bank/house walls block reliably without
-  // needing expensive per-pixel wall masks.
-  return _isOccluder(x + 1, y, baseZ)
-      || _isOccluder(x - 1, y, baseZ)
-      || _isOccluder(x, y + 1, baseZ)
-      || _isOccluder(x, y - 1, baseZ);
+function _blocksLight(entry, baseZ, overhead) {
+  if (!entry || entry.isTransparent || entry.sprite?.visible === false || entry.sprite?.destroyed) return false;
+  const z = entry.z | 0;
+  // Match the roof cut. A hidden roof inside a building must never
+  // extinguish lamps in the room. Keep raised floors and tables visible.
+  if (overhead) return (entry.isRoof && z >= baseZ + 5) || (entry.isCeilingSurface && z >= baseZ + 15);
+  if (entry.isRoof || entry.isCeilingSurface) return false;
+  const height = entry.height || (entry.isWall ? 20 : 0);
+  const rayZ = baseZ + 8;
+  return height >= 8 && z <= rayZ && z + height >= rayZ;
 }
 
-/** True when a tile at (x,y) has a tall surface static above baseZ. */
-function _isOccluder(x, y, baseZ) {
-  const tr = (typeof globalThis !== 'undefined') && globalThis.__tileRenderer;
-  if (!tr?.dynamicTallsAt && !tr?._dynamicTalls && !tr?.visuals) return false;
-  const blocksAtZ = (t) => {
-    if (!t || t.isTransparent) return false;
-    const z = t.z | 0;
-    const h = Math.max(t.height | 0, t.isWall ? 20 : 0, t.isRoof ? 6 : 0, t.isCeilingSurface ? 6 : 0);
-    const top = z + h;
-    const rayZ = (baseZ | 0) + 8;
-    if (t.isWall) return z <= rayZ + 8 && top >= rayZ;
-    if (t.isRoof || t.isCeilingSurface) return z >= (baseZ | 0) + 4;
-    return h >= 8 && z <= rayZ + 8 && top >= rayZ;
-  };
-  // Check dynamic tall statics (placed multi components).
-  const dynamicEntries = tr.dynamicTallsAt?.(x, y);
-  if (dynamicEntries) {
-    for (const t of dynamicEntries) {
-      if (blocksAtZ(t)) return true;
-    }
-  } else if (tr._dynamicTalls) {
-    for (const entries of tr._dynamicTalls.values()) {
-      for (const t of entries) {
-        if (t.x === x && t.y === y && blocksAtZ(t)) return true;
-      }
-    }
+function _blockedAt(x, y, baseZ, overhead = false) {
+  const tr = globalThis.__tileRenderer;
+  if (!tr) return false;
+  const dynamic = tr.dynamicTallsAt?.(x, y);
+  if (dynamic) for (const t of dynamic) {
+    if (_blocksLight(t, baseZ, overhead)) return true;
   }
-  // Check chunk visuals' tall statics list (faster — already indexed
-  // by chunk).
-  if (tr.visuals) {
-    const key = ((y >> 3) << 16) | ((x >> 3) & 0xffff);
-    const vis = tr.visuals.get(key);
-    const statics = vis?.tallStaticsAt?.(x, y) ?? vis?._tallStatics;
-    if (statics) {
-      for (const t of statics) {
-        if (t.x === x && t.y === y && blocksAtZ(t)) return true;
-      }
-    }
+  const key = ((y >> 3) << 16) | ((x >> 3) & 0xffff);
+  const vis = tr.visuals?.get(key);
+  const statics = vis?.tallStaticsAt?.(x, y) ?? vis?._tallStatics;
+  if (statics) for (const t of statics) {
+    if (t.x === x && t.y === y && _blocksLight(t, baseZ, overhead)) return true;
   }
   return false;
 }
@@ -1167,60 +1152,18 @@ function _isOccluder(x, y, baseZ) {
 export const lightPoints = new LightPoints();
 
 // ---------------------------------------------------------------------------
-// Light-source itemId table. Mirrors ClassicUO `Renderer/LightSource.cs`
-// (which reads `tiledata.HasFlag(LightSource)` in the C# client). We keep
-// the most common emitters as a runtime whitelist so torches/campfires/lava
-// glow before we have a real tiledata light-flag pipeline. Each entry is
-// `[itemId, radius, color]` — radius in tiles, color hex used additively.
+// Fixed palettes for native animations and server-created effects.
+// Keep unlit poses out of each bank, even without tiledata.
 const STATIC_LIGHTS = new Map([
-  // Torches (wall + standing).
-  [0x0A0C, [4, 0xFFB060]], [0x0A0D, [4, 0xFFB060]], [0x0A0E, [4, 0xFFB060]],
-  [0x0A0F, [4, 0xFFB060]], [0x0A10, [4, 0xFFB060]], [0x0A11, [4, 0xFFB060]],
-  [0x0A12, [4, 0xFFB060]], [0x0A13, [4, 0xFFB060]],
-  [0x0A14, [4, 0xFFB060]],
-  // Sconces / wall torches alt graphics
-  [0x0E68, [4, 0xFFB060]], [0x0E69, [4, 0xFFB060]],
-  // Standing lanterns / hand lanterns.
-  [0x0A15, [5, 0xFFD080]], [0x0A19, [5, 0xFFD080]],
-  [0x0A1A, [5, 0xFFD080]], [0x0A1B, [5, 0xFFD080]],
-  [0x0A1C, [5, 0xFFD080]], [0x0A1D, [5, 0xFFD080]],
-  [0x0A22, [5, 0xFFD080]], [0x0A23, [5, 0xFFD080]],
-  [0x0A24, [5, 0xFFD080]],
-  // Street lamps & wall lanterns — ServUO `Items/Lights/WallLantern.cs`
-  // + `Items/Lights/StreetLight.cs`. These IDs aren't in tiledata
-  // FLAG_LIGHT_SRC either, so the auto cross-reference path misses
-  // them. Curated whitelist below covers every common town-light
-  // graphic plus the carpentry-craftable lamp posts.
-  // Iron / brass wall lanterns (single-bulb).
-  [0x0B1F, [5, 0xFFD080]], [0x0B20, [5, 0xFFD080]],
-  [0x0B21, [5, 0xFFD080]], [0x0B22, [5, 0xFFD080]],
-  [0x0B23, [5, 0xFFD080]], [0x0B24, [5, 0xFFD080]],
-  [0x0B25, [5, 0xFFD080]], [0x0B26, [5, 0xFFD080]],
-  // Gargoyle-style wall lanterns.
-  [0x0E2D, [5, 0xFFD080]], [0x0E2E, [5, 0xFFD080]],
-  [0x0E2F, [5, 0xFFD080]], [0x0E30, [5, 0xFFD080]],
-  // Tall lamp posts (carpentry + town deco).
-  [0x0B1A, [6, 0xFFD080]], [0x0B1B, [6, 0xFFD080]],
-  [0x0B1C, [6, 0xFFD080]], [0x0B1D, [6, 0xFFD080]],
-  [0x0B1E, [6, 0xFFD080]],
-  [0x1853, [6, 0xFFD080]], [0x1854, [6, 0xFFD080]],
-  [0x1855, [6, 0xFFD080]], [0x1856, [6, 0xFFD080]],
-  [0x1857, [6, 0xFFD080]], [0x1858, [6, 0xFFD080]],
-  // Wooden lamp posts.
-  [0x0DCC, [6, 0xFFD080]], [0x0DCD, [6, 0xFFD080]],
-  [0x0DCE, [6, 0xFFD080]], [0x0DCF, [6, 0xFFD080]],
-  // Campfire
-  [0x0DE3, [6, 0xFFA040]], [0x0DE4, [6, 0xFFA040]],
-  // Candelabras / candle stands
-  [0x0A26, [3, 0xFFE0A0]], [0x0A27, [3, 0xFFE0A0]],
-  [0x0A28, [3, 0xFFE0A0]], [0x0A29, [3, 0xFFE0A0]],
-  // Skull / Halloween lanterns
-  [0x14F4, [4, 0xFFC060]], [0x14F5, [4, 0xFFC060]],
-  // Fireplaces
-  [0x097F, [5, 0xFFA040]], [0x0980, [5, 0xFFA040]],
-  // Forge embers — Britain Royal Forge + every blacksmith forge tile.
-  [0x0FB1, [4, 0xFF7030]], [0x0FB2, [4, 0xFF7030]],
-  [0x197A, [4, 0xFF7030]], [0x197E, [4, 0xFF7030]],
+  [0x0E68, [4, 0xFFB060]], // glowing rune
+  [0x0A28, [3, 0xFFE0A0]], // lit candle
+  // Lamp posts. The mask is centred on the glass, 16 px from the
+  // top of the 100 / 103 px native sprite. Odd IDs are the dark poses.
+  [0x0B20, [5, 0xFFD080, 2, '', -40]],
+  [0x0B22, [5, 0xFFD080, 2, '', -40]],
+  [0x0B24, [5, 0xFFD080, 2, '', -43]],
+  [0x0DE3, [6, 0xFFA040]], [0x0DE4, [6, 0xFFA040]], // campfire
+  [0x0FB1, [4, 0xFF7030]], [0x197E, [4, 0xFF7030]], // forge
   // Braziers (functional.js declares them as light sources).
   [0x0E31, [5, 0xFFB060]], [0x0E32, [5, 0xFFB060]],
   [0x0E33, [5, 0xFFB060]],
@@ -1234,9 +1177,20 @@ const STATIC_LIGHTS = new Map([
   [0x1FEB, [7, 0x8CB4FF, 2, 'pulse']], // summon moongate alt frame
 ]);
 
+// Three native animation frames per lit fixture.
+for (const base of [0x09FD, 0x0A02, 0x0A07, 0x0A0C, 0x0A0F, 0x0A12]) {
+  for (let id = base; id < base + 3; id++) STATIC_LIGHTS.set(id, [4, 0xFFB060]);
+}
+for (const base of [0x0A15, 0x0A1A, 0x0A22, 0x0E2E]) {
+  for (let id = base; id < base + 3; id++) STATIC_LIGHTS.set(id, [5, 0xFFD080]);
+}
+for (const base of [0x0B1A, 0x1854, 0x1858]) {
+  for (let id = base; id < base + 3; id++) STATIC_LIGHTS.set(id, [3, 0xFFE0A0]);
+}
+for (let id = 0x0B1D; id <= 0x0B1F; id++) STATIC_LIGHTS.set(id, [4, 0xFFD080, 2, '', 12]);
+for (let id = 0x0B26; id <= 0x0B28; id++) STATIC_LIGHTS.set(id, [5, 0xFFD080, 2, '', -36]);
+
 // Lava tile graphics — broader radius, deeper red.
-for (let id = 0x1B7E; id <= 0x1B83; id++) STATIC_LIGHTS.set(id, [3, 0xFF5020]);
-for (let id = 0x1F4E; id <= 0x1F50; id++) STATIC_LIGHTS.set(id, [3, 0xFF5020]);
 for (let id = 0x12EE; id <= 0x134B; id++) STATIC_LIGHTS.set(id, [3, 0xFF5020, 2, 'flicker']);
 for (let id = 0x1A19; id <= 0x1A75; id++) STATIC_LIGHTS.set(id, [3, 0xFF5020, 2, 'flicker']);
 
@@ -1264,6 +1218,7 @@ function _staticLightSpecFromEntry(entry, fallbackMode = '') {
     color: entry[1],
     peak: 31,
     lightIndex: entry[2] ?? 2,
+    screenOffsetY: entry[4] ?? 0,
     ..._dynamicLightParams(mode),
   };
 }
@@ -1295,26 +1250,34 @@ export async function configurePointLightArt(tiledata, lights, manager) {
   _tiledataLightMap = new Map();
   const originals = await loadOriginalPointLightTextures(manager);
   if (!tiledata?.statics) return;
-  const FLAG_LIGHT_SRC = 0x00800000;
   const measuredByLightIndex = new Map();
   for (let id = 0; id < tiledata.statics.length; id++) {
     const entry = tiledata.statics[id];
     if (!entry || (entry.flags & FLAG_LIGHT_SRC) === 0) continue;
-    const index = entry.lightIndex | 0;
+    // Non-wearable map lights encode their light.mul mask in the
+    // layer byte. Equipped lights have an explicit index that wins.
+    const index = (entry.lightIndex | 0) || (entry.layer | 0);
     if (!index) continue;
     const authored = originals?.[index];
     const legacy = _legacyLightEntries?.[index];
     const hasLegacyExtent = legacy?.w > 0 && legacy?.h > 0;
     if (!authored && !hasLegacyExtent) continue;
-    if (!measuredByLightIndex.has(index)) {
+    let extent;
+    if (!entry.lightIndex && hasLegacyExtent) {
+      // The layer-based mask already carries its diameter in world
+      // pixels. Defer decoding the pixels until a visible tile uses it.
+      extent = { radius: Math.max(1, Math.min(20, Math.max(legacy.w, legacy.h) / (TILE_PX * 2))), peak: 31 };
+    } else {
       // Installed extents preserve placement and radius for existing maps.
       // Original pack metadata supplies a radius if there is no legacy bank.
-      const measured = hasLegacyExtent ? measureLightGrid(legacy)
-        : { radius: Math.max(1, Math.min(20, Math.round(authored.radius / 11))), peak: authored.peak };
-      measuredByLightIndex.set(index, measured);
+      extent = measuredByLightIndex.get(index);
+      if (!extent) {
+        extent = hasLegacyExtent ? measureLightGrid(legacy)
+          : { radius: Math.max(1, Math.min(20, Math.round(authored.radius / 11))), peak: authored.peak };
+        measuredByLightIndex.set(index, extent);
+      }
     }
-    const { radius, peak } = measuredByLightIndex.get(index);
-    const spec = [radius, 0xFFC078, peak, index];
+    const spec = [extent.radius, 0xFFC078, extent.peak, index];
     if (!STATIC_LIGHTS.has(id)) _tiledataLightMap.set(id, spec);
     const localId = id >= LAND_COUNT ? id - LAND_COUNT : id;
     if (localId !== id && !tiledata.statics[localId] && !STATIC_LIGHTS.has(localId)) _tiledataLightMap.set(localId, spec);

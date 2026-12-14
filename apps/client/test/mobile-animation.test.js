@@ -8,6 +8,16 @@ import { originalsGargoyleFlightAction } from '../src/assets/originals-fit-suppl
 import { world } from '../src/world/world.js';
 
 describe('native frame cache under fitted art', () => {
+  it('uses the death shroud for missing ghost banks without replacing real ghost art', () => {
+    const manager = new assets.constructor();
+    const shroud = { actions: { 4: { dirs: { 0: [{ w: 42, h: 69 }] } } } };
+    manager.mobilesAtlas = { bodies: { 970: shroud }, aliases: {} };
+    for (const body of [402, 403, 607, 608, 694, 695]) {
+      expect(manager._mobileFrameMeta(body, 4, 0, 0)?.realBody).toBe(970);
+      manager.mobilesAtlas.bodies[body] = { actions: { 4: { dirs: { 0: [{ w: 40, h: 80 }] } } } };
+      expect(manager._mobileFrameMeta(body, 4, 0, 0)?.realBody).toBe(body);
+    }
+  });
   it.each(['sync', 'async'])('discards an evicted frame during a %s return to native art', async (kind) => {
     const anim = new MobileAnimation();
     anim.body = 666;
@@ -41,6 +51,38 @@ describe('native frame cache under fitted art', () => {
 });
 
 describe('worn animation layers during streaming', () => {
+  it.each(['classic', 'originals'])('drops the cape for a horse and restores it without an equipment packet (%s)', version => {
+    const previousGraphics = assets.graphicsVersion;
+    const previousPlayer = world.player;
+    const renderer = new MobileRenderer(new Container());
+    const mob = world.ensureMobile(0x735);
+    const texture = new Texture({ source: Texture.WHITE.source });
+    vi.spyOn(assets, 'mobileFrameTextureSync').mockReturnValue({ texture, w: 24, h: 60, cx: 12, cy: -4, frameCount: 1 });
+    vi.spyOn(assets, 'resolveEquipAnim').mockReturnValue({ animBody: 468, hue: 0 });
+    vi.spyOn(assets, 'prefetchMobileCycle').mockResolvedValue();
+    try {
+      assets.graphicsVersion = version;
+      world.player = Object.assign(mob, { body: 400, map: 1, direction: 4, isPlayer: true });
+      world.equipOnMobile(mob, 20, { itemId: 5397, serial: 0x40000735, hue: 0 });
+      renderer.update(0, 1000);
+      const sprite = renderer.sprites.get(mob.serial);
+      expect(sprite._equipSprites.has(20)).toBe(true);
+      mob.body = 0xc8;
+      renderer.update(0, 1016);
+      expect(sprite._equipSprites.size).toBe(0);
+      expect(mob.equipment.has(20)).toBe(true);
+      mob.body = 400;
+      renderer.update(0, 1032);
+      expect(sprite._equipSprites.get(20).visible).toBe(true);
+    } finally {
+      renderer.destroy();
+      world.removeEntity(mob.serial);
+      world.player = previousPlayer;
+      assets.graphicsVersion = previousGraphics;
+      texture.destroy();
+      vi.restoreAllMocks();
+    }
+  });
   it.each(['originals', 'classic'])('keeps a nearby frame of the same clip in %s', (version) => {
     const previousGraphics = assets.graphicsVersion;
     const previousPlayer = world.player;

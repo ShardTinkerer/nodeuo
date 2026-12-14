@@ -14,6 +14,8 @@ try {
     const loaded = (path) => import(performance.getEntriesByType('resource')
       .find((entry) => new URL(entry.name).pathname === path)?.name ?? path);
     const { LightOverlay } = await loaded('/src/renderer/light-overlay.js');
+    const { lightPoints, staticLightSpec } = await loaded('/src/renderer/light-points.js');
+    const { camera } = await loaded('/src/renderer/camera.js');
     const { world } = await loaded('/src/world/world.js');
     const { profile } = await loaded('/src/managers/profile-manager.js');
     const { seasonManager } = await loaded('/src/managers/season-manager.js');
@@ -57,9 +59,56 @@ try {
     profile.set('debug.skipLighting', true);
     overlay.tick(100, 80, 200, 180, aperture);
     const skipped = sample(230, 160);
+    // Sample a neutral mid-tone sprite in the world at an NPC's position.
+    // This exercises both the night mask and additive pass, including the
+    // actual equipment scanner and camera projection.
+    profile.set('debug.skipLighting', false);
+    profile.set('graphics.noFlicker', true);
+    profile.set('light.shadows', true);
+    Object.assign(camera, { viewX: 100, viewY: 80, viewW: 200, viewH: 180, zoom: 1, cx: 0, cy: 4400 });
+    const npcSprite = new background.constructor(background.texture);
+    npcSprite.tint = 0x888888;
+    npcSprite.position.set(190, 130);
+    npcSprite.width = 20; npcSprite.height = 40;
+    stage.addChildAt(npcSprite, 1);
+    world.player = Object.assign(world.ensureMobile(1), { x: 99, y: 99, map: 1, isPlayer: true });
+    const npc = Object.assign(world.ensureMobile(2), { body: 400, x: 100, y: 100, map: 1 });
+    lightPoints.install(stage);
+    const roof = { x: 101, y: 101, z: 20, isRoof: true, sprite: { visible: true } };
+    const wall = { x: 100, y: 100, z: 0, height: 20, isWall: true, sprite: { visible: false } };
+    globalThis.__tileRenderer = {
+      visuals: new Map([[(12 << 16) | 12, { _tallStatics: [roof] }]]),
+      dynamicTallsAt: (x, y) => x === 100 && y === 100 ? [wall] : [],
+    };
+    const brightness = now => {
+      lightPoints.tick(now, 30);
+      overlay.tick(100, 80, 200, 180, lightPoints.visibleApertures(), 30);
+      return sample(200, 148);
+    };
+    const npcDark = brightness(0);
+    const lamp = lightPoints.add({ x: 101, y: 101, z: 0, ...staticLightSpec(0x0b20) });
+    const covered = brightness(20);
+    roof.sprite.visible = false;
+    const npcLit = brightness(40);
+    profile.set('graphics.lightOverlay', 0);
+    const minimum = brightness(50);
+    profile.set('graphics.lightOverlay', 0.5);
+    wall.sprite.visible = true;
+    const behindWall = brightness(60);
+    lightPoints.remove(lamp);
+    world.equipOnMobile(npc, 2, { itemId: 0x0a22, serial: 33 });
+    const carrying = brightness(300);
+    npc.hidden = true;
+    const hidden = brightness(310);
+    npc.hidden = false;
+    world.removeEntity(npc.serial);
+    const removed = brightness(320);
+    lightPoints.destroy();
+    delete globalThis.__tileRenderer;
     overlay.destroy(); stage.destroy({ children: true });
     times.sort((a, b) => a - b);
     return { center, dark, outside, movedCenter, oldCenter, cached, resourcesReused, poolSize, cleared, skipped,
+      npcDark, covered, npcLit, minimum, behindWall, carrying, hidden, removed,
       p50Ms: times[30], p95Ms: times[57], maxMs: times.at(-1) };
   });
   assert.ok(result.center > result.dark + 100, 'light must reveal the underlying white world');
@@ -70,6 +119,13 @@ try {
   assert.equal(result.poolSize, 64);
   assert.ok(result.cleared < 60, 'removed lights must leave no stale aperture');
   assert.equal(result.skipped, 255, 'skipLighting must clear both darkness and season tint');
+  assert.equal(result.covered, result.npcDark, 'a visible roof must stop both light passes');
+  assert.equal(result.minimum, result.npcDark, 'the intensity slider must control both light passes');
+  assert.equal(result.behindWall, result.npcDark, 'a ground-level wall must block the source');
+  assert.ok(result.npcLit > result.npcDark + 60, 'a street lamp must illuminate a nearby NPC');
+  assert.ok(result.carrying > result.npcDark + 60, 'an NPC carrying a lit lantern must emit light');
+  assert.equal(result.hidden, result.npcDark, 'a hidden NPC must not leak its location');
+  assert.equal(result.removed, result.npcDark, 'a removed NPC must leave no light behind');
   assert.ok(result.maxMs < 100, 'overlapping animated apertures must never triangulate into a long task');
   assert.deepEqual(errors, []);
   console.log('[smoke:light-render] ok', JSON.stringify(result));

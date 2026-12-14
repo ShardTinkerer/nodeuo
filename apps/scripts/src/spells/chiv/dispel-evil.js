@@ -60,6 +60,7 @@ export default {
           const drain = Math.floor(5 * chiv / 100);
           m.stam = Math.max(0, (m.stam ?? 0) - drain);
           m.mana = Math.max(0, (m.mana ?? 0) - drain);
+          api.combat?.refreshStatus?.(m);
           drained++;
         }
         continue;

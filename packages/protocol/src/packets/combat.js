@@ -94,7 +94,8 @@ export function damagePacket({ serial, amount }) {
 
 /**
  * 0x2C Death status / resurrection menu — 2 bytes.
- * action: 0x00 = die (show death screen), 0x02 = resurrect (close it).
+ * 0x00 starts the death screen, 0x02 ends the animation. A living
+ * body update confirms resurrection independently of this packet.
  *
  * @param {number} action
  */

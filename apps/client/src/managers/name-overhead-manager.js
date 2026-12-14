@@ -243,11 +243,12 @@ class NameOverheadManager {
     if (this.allNames && world.player && now >= this._nextAllNamesScanAt) {
       this._nextAllNamesScanAt = now + 250;
       const px = world.player.x, py = world.player.y;
+      const range = world.viewRange || 18;
       const map = world.player.map ?? world.mapId ?? 1;
       const visitMobile = (m) => {
         if (m === world.player) return;
         if ((m.map ?? map) !== map) return;
-        if (Math.abs(m.x - px) > 18 || Math.abs(m.y - py) > 18) return;
+        if (Math.abs(m.x - px) > range || Math.abs(m.y - py) > range) return;
         const noto = m.notoriety ?? 1;
         if (!((this.filter >> noto) & 1)) return;
         if (!this._labels.has(m.serial)) {
@@ -255,10 +256,10 @@ class NameOverheadManager {
         }
       };
       if (typeof world.forEachMobileNear === 'function') {
-        world.forEachMobileNear(px, py, map, 18, true, visitMobile);
+        world.forEachMobileNear(px, py, map, range, true, visitMobile);
       } else {
         const nearby = world.mobilesNear
-          ? world.mobilesNear(px, py, map, 18, true)
+          ? world.mobilesNear(px, py, map, range, true)
           : world.mobiles.values();
         for (const m of nearby) visitMobile(m);
       }

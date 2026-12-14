@@ -7,9 +7,8 @@
 // pileWeight = weight * amount. Container children recurse with weight
 // of the container itself counted once.
 //
-// A mobile's MaxWeight matches ServUO formula:
-//   MaxWeight = (Str * 4) + 40
-// Past that, players walk slower / can't pick up — enforced by callers.
+// The carry limit depends on strength and race. Beyond the allowance
+// players pay an overload penalty and cannot pick up more weight.
 
 import { childrenOf, containerChildrenRecursive } from './items.js';
 import { staticWeightFor } from './movement.js';
@@ -49,8 +48,11 @@ export function mobileTotalWeight(world, mob) {
   // `childrenOf` preserves compatibility with direct-map unit fixtures by
   // falling back to the old scan only when no index exists.
   for (const it of childrenOf(world, mob.serial)) {
+    // Mount graphics (25), vendor stock (26..28) and bank boxes (29)
+    // are parented to the mobile but never carried in its pack.
+    if (it.layer >= 25 && it.layer <= 29) continue;
     sum += pileWeight(it);
-    if (it.gumpId) sum += totalContainerWeight(world, it.serial);
+    if (it.gumpId || it.layer === 21) sum += totalContainerWeight(world, it.serial);
   }
   return sum;
 }
@@ -77,7 +79,7 @@ export function maxWeight(mob) {
  */
 export function canCarry(world, mob, addWeight) {
   if (!Number.isFinite(addWeight) || addWeight <= 0) return true;
-  return (BODY_WEIGHT + mobileTotalWeight(world, mob) + addWeight)
+  return ((mob?.bodyWeight ?? BODY_WEIGHT) + mobileTotalWeight(world, mob) + addWeight)
     <= (maxWeight(mob) + OVERLOAD_ALLOWANCE);
 }
 
@@ -87,7 +89,11 @@ export function encumbrance(world, mob, running = false) {
   const capacity = maxWeight(mob);
   const over = Math.max(0, weight - capacity - OVERLOAD_ALLOWANCE);
   const mounted = !!mob?.mountedFrom;
-  let staminaCost = 0;
+  // Keep the 1 per 10 steps walking baseline. Running costs 0.20..0.50
+  // per tile according to the occupied share of carrying capacity. The
+  // handler accumulates hundredths so the cost survives packet rounding.
+  const normalCost = running ? 20 + Math.min(30, Math.floor(30 * weight / capacity)) : 10;
+  let staminaCost = Math.round(normalCost / (mounted ? 2 : 1)) / 100;
   if (over > 0) {
     staminaCost = 5 + Math.floor(over / 25);
     if (mounted) staminaCost = Math.max(1, Math.floor(staminaCost / 3));

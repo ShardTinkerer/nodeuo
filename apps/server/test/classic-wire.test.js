@@ -20,6 +20,8 @@ import { AuthKeyRegistry } from '../src/net/auth.js';
 import { books, buildHandlers, refreshSurroundings } from '../src/net/handlers.js';
 import { NetState, Stage } from '../src/net/net-state.js';
 import { World } from '../src/world/world.js';
+import { AIScheduler } from '../src/world/ai.js';
+import { runtimeGovernor } from '../src/systems/runtime-governor.js';
 import { CommandRegistry } from '../src/net/commands.js';
 import { createItem } from '../src/world/items.js';
 import { queryTarget } from '../src/net/handlers/query-visibility.js';
@@ -464,6 +466,41 @@ describe('classic right click, profiles and information queries', () => {
 });
 
 describe('classic visibility boundaries', () => {
+  it('respects each observer’s C8 range for moving NPCs and under item budget pressure', () => {
+    const viewer = session();
+    const narrow = session({ world: viewer.world });
+    const npc = viewer.world.createMobile({ name: 'Sage', body: 400, x: 118, y: 100, map: 1 });
+    const ai = new AIScheduler(viewer.world, {
+      mobileMovingPacket: () => Uint8Array.of(0x77),
+      mobileIncomingPacketFor: () => Uint8Array.of(0x78),
+      removeEntityPacket: () => Uint8Array.of(0x1d),
+    });
+    viewer.send(buildClientViewRange(24));
+    refreshSurroundings(narrow.state);
+    ai._broadcastMove(npc);
+    npc.x = 119;
+    ai._broadcastMove(npc);
+    expect(viewer.state._visibleMobiles.has(npc.serial)).toBe(true);
+    expect(narrow.state._visibleMobiles.has(npc.serial)).toBe(false);
+    npc.x = 124;
+    const budget = runtimeGovernor.budgets.visibility;
+    const current = budget.current;
+    try {
+      budget.current = 0;
+      refreshSurroundings(viewer.state, { priority: 1 });
+      expect(viewer.state._visibleMobiles.has(npc.serial)).toBe(true);
+    } finally { budget.current = current; }
+    ai._broadcastMove(npc);
+    npc.x = 125;
+    ai._broadcastMove(npc);
+    expect(viewer.state._visibleMobiles.has(npc.serial)).toBe(false);
+    npc.x = 124;
+    ai._broadcastMove(npc);
+    expect(viewer.state._visibleMobiles.has(npc.serial)).toBe(true);
+    npc.hidden = true;
+    ai._broadcastMove(npc);
+    expect(viewer.state._visibleMobiles.has(npc.serial)).toBe(false);
+  });
   it('synchronizes C8 immediately, including 0x1D when shrinking and no offline or hidden characters', () => {
     const { state, world, packets, send } = session();
     const npc = world.createMobile({ name: 'Sage', body: 400, x: 124, y: 100, map: 1 });

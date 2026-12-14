@@ -15,6 +15,7 @@ class ActiveIconsManager {
     bus.on?.('buff:add',    (b) => this._add(b));
     bus.on?.('buff:remove', (b) => this._remove((b?.icon ?? b?.iconId) ?? b));
     bus.on?.('buff:clear',  () => this.clear());
+    bus.on('net:session-reset', () => this.clear());
     // Audit #37 P1 #3 — the prune `tick()` was defined but never
     // called. Without it expired icons stayed in the set forever and
     // the consumer queries (spell-already-active toggle, top-bar
@@ -35,13 +36,14 @@ class ActiveIconsManager {
     // raw `duration` from the decoder but never derived `expiresAt`,
     // so the prune loop above never fired — icons stacked forever
     // until the server sent an explicit 0xDF action=0x00 remove.
+    const previous = this._icons.get(icon);
     const durationS = b?.duration | 0;
     const expiresAt = b?.expiresAt
-      ?? (durationS > 0 ? performance.now() + durationS * 1000 : 0);
+      ?? (b.duration == null ? previous?.expiresAt ?? 0 : durationS > 0 ? performance.now() + durationS * 1000 : 0);
     this._icons.set(icon, {
-      iconId: icon, name: b.name ?? '',
+      ...previous, ...b, icon, iconId: icon, name: b.name ?? b.title ?? previous?.name ?? '',
       expiresAt,
-      source: b.source ?? '',
+      source: b.source ?? previous?.source ?? '',
     });
     this._refreshNextExpiry();
     bus.emit?.('active-icons:changed');
@@ -66,7 +68,7 @@ class ActiveIconsManager {
     if (now < this._nextExpiryAt) return;
     let changed = false;
     for (const [k, v] of this._icons) {
-      if (v.expiresAt && v.expiresAt > 0 && now > v.expiresAt) {
+      if (v.expiresAt && v.expiresAt > 0 && now >= v.expiresAt) {
         this._icons.delete(k);
         changed = true;
       }
