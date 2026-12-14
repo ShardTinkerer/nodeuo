@@ -8,9 +8,9 @@
 // render to a Pixi Text + Graphics composition, and ignore everything
 // else.
 
-import { Container, Text, Graphics } from 'pixi.js';
+import { CanvasTextMetrics, Container, Text, TextStyle, Graphics } from 'pixi.js';
 import { Control } from '../control.js';
-import { UI_FONT_FAMILY, UI_TEXT_RESOLUTION } from '../text-quality.js';
+import { GUMP_TEXT_RESOLUTION, gumpTextStroke, UI_FONT_FAMILY } from '../text-quality.js';
 
 const ALLOWED_TAGS = new Set(['basefont', 'b', 'i', 'u', 'br', 'a', 'p', 'div', 'span', 'center']);
 
@@ -90,21 +90,23 @@ function decodeEntities(s) {
  *   - `<a href="...">` underlines + highlights the run + records the
  *     link target on the run for click handling.
  */
-export function layoutHtml(tokens, { maxWidth = 320, fontSize = 12, baseColor = 0xfff0c0 } = {}) {
+export function layoutHtml(tokens, { maxWidth = 320, fontSize = 12, baseColor = 0xfff0c0, measure } = {}) {
   const runs = [];
   const stack = [{ color: baseColor, size: fontSize, bold: false, italic: false, underline: false, link: null, center: false }];
   const top = () => stack[stack.length - 1];
-  let x = 0, y = 0, lineH = fontSize + 2;
+  let x = 0, y = 0, lineH = fontSize + 2, centered = false;
   const lineRuns = [];          // current line's runs (for center alignment)
 
   function flushLine() {
-    if (top().center && lineRuns.length) {
+    if (centered && lineRuns.length) {
       const lineW = lineRuns.reduce((acc, r) => Math.max(acc, r.x + r.w), 0);
-      const off = (maxWidth - lineW) / 2;
+      const off = Math.max(0, Math.round((maxWidth - lineW) / 2));
       for (const r of lineRuns) r.x += off;
     }
     y += lineH;
     x = 0;
+    lineH = fontSize + 2;
+    centered = false;
     lineRuns.length = 0;
   }
 
@@ -139,15 +141,17 @@ export function layoutHtml(tokens, { maxWidth = 320, fontSize = 12, baseColor = 
     const words = t.value.split(/(\s+)/);
     for (const word of words) {
       if (!word) continue;
-      const w = approxTextWidth(word, cur.size);
-      if (x + w > maxWidth && word !== ' ') {
-        flushLine();
-      }
+      const metrics = measure?.(word, cur);
+      const w = metrics?.w ?? approxTextWidth(word, cur.size);
+      const h = metrics?.h ?? cur.size + 2;
+      if (x && x + w > maxWidth && word.trim()) flushLine();
+      lineH = Math.max(lineH, h);
+      centered ||= cur.center;
       const run = {
         type: 'text', text: word, x, y,
         color: cur.color, size: cur.size,
         bold: cur.bold, italic: cur.italic, underline: cur.underline,
-        link: cur.link, w, h: cur.size + 2,
+        link: cur.link, w, h,
       };
       runs.push(run);
       lineRuns.push(run);
@@ -175,9 +179,7 @@ function parseColor(c) {
 }
 
 function approxTextWidth(s, size) {
-  // Approximate — Pixi Text would measure precisely but at construction
-  // time we don't have a TextMetrics yet. Average glyph width is ~55% of
-  // the font size for our sans-ish fallback.
+  // Only for standalone layout calls without a browser canvas.
   return Math.ceil(s.length * size * 0.55);
 }
 
@@ -231,8 +233,25 @@ export class HtmlControl extends Control {
     this._underlines.clear();
 
     const tokens = tokenize(text);
+    // Measure using the same face and weight as the visible glyphs. A fixed
+    // average width made wide words collide with the next run and its link.
+    const styles = new Map();
+    const styleFor = run => {
+      const key = `${run.color}|${run.size}|${run.italic}|${run.bold}`;
+      if (!styles.has(key)) styles.set(key, new TextStyle({
+        fill: run.color, fontSize: run.size, fontFamily: UI_FONT_FAMILY,
+        fontStyle: run.italic ? 'italic' : 'normal',
+        fontWeight: run.bold ? 700 : 500,
+        stroke: gumpTextStroke(run.color),
+      }));
+      return styles.get(key);
+    };
     const runs = layoutHtml(tokens, {
-      maxWidth: this._maxWidth, fontSize: this._fontSize, baseColor: this._baseColor,
+      maxWidth: this._maxWidth - (this._scrollable ? 6 : 0), fontSize: this._fontSize, baseColor: this._baseColor,
+      measure(word, run) {
+        const m = CanvasTextMetrics.measureText(word, styleFor(run));
+        return { w: Math.ceil(word.trim() ? m.width : m.maxLineWidth), h: Math.ceil(m.height) };
+      },
     });
     this._runs = runs;
 
@@ -240,20 +259,15 @@ export class HtmlControl extends Control {
     for (const r of runs) {
       const t = new Text({
         text: r.text,
-        style: {
-          fill: r.color, fontSize: r.size,
-          fontFamily: UI_FONT_FAMILY,
-          fontStyle:  r.italic ? 'italic' : 'normal',
-          fontWeight: r.bold ? 'bold' : 'normal',
-        },
-        resolution: UI_TEXT_RESOLUTION,
+        style: styleFor(r),
+        resolution: GUMP_TEXT_RESOLUTION,
         roundPixels: true,
       });
       t.position.set(r.x, r.y);
       this._content.addChild(t);
       this._textObjects.push(t);
       if (r.underline) {
-        this._underlines.rect(r.x, r.y + r.size, r.w, 1).fill({ color: r.color });
+        this._underlines.rect(r.x, r.y + r.h - 1, r.w, 1).fill({ color: r.color });
       }
       totalH = Math.max(totalH, r.y + r.h);
     }

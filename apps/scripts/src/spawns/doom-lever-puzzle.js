@@ -2,20 +2,22 @@
 // Physical landmarks are owned by `[createworld`; the behaviour remains
 // registered on a clean shard without silently repopulating it at boot.
 
-import { allItems, allMobiles } from '../_spatial.js';
+import { allItems, nearbyClients, nearbyItems } from '../_spatial.js';
 import { itemBySerial, mobileBySerial } from '../_entities.js';
 import { canCreateItem, createItem, destroyItemBySerial } from '../_items.js';
 import { registerWorldContentSeed } from '../_world-content.js';
 
 const PUZZLE_KEY = 'doom-entrance';
-const ROOM = { map: 1, cx: 2526, cy: 900, cz: -50, radius: 12 };
+// Lever positions from ServUO's LeverPuzzleController. The NodeUO seal
+// sits on the central tile between the four standing pads.
+const ROOM = { map: 3, cx: 324, cy: 64, cz: -1, radius: 12 };
 const LEVER_TILES = [
-  { x: 2519, y: 895, z: -50 },
-  { x: 2519, y: 897, z: -50 },
-  { x: 2519, y: 899, z: -50 },
-  { x: 2519, y: 901, z: -50 },
+  { x: 316, y: 64, z: 5 },
+  { x: 323, y: 58, z: 5 },
+  { x: 332, y: 63, z: 5 },
+  { x: 323, y: 71, z: 5 },
 ];
-const PORTCULLIS_TILE = { x: 2526, y: 904, z: -50 };
+const PORTCULLIS_TILE = { x: ROOM.cx, y: ROOM.cy, z: ROOM.cz };
 const CONTENT_NAMES = new Set([
   ...LEVER_TILES.map((_, index) => `Doom Lever #${index + 1}`),
   'Doom Gauntlet Seal',
@@ -35,7 +37,7 @@ export default function register(api) {
   let ctrl = null;
   let resealTimer = null;
 
-  const existingAt = (name, tile) => [...allItems(api)].find((item) =>
+  const existingAt = (name, tile) => [...nearbyItems(api, { ...tile, map: ROOM.map }, 0)].find((item) =>
     item.name === name && item.map === ROOM.map && item.x === tile.x &&
     item.y === tile.y && item.z === tile.z);
 
@@ -66,9 +68,7 @@ export default function register(api) {
               amount: 1, x: portcullis.x, y: portcullis.y, z: portcullis.z,
             });
             if (!packet) return;
-            for (const mobile of allMobiles({ world })) {
-              if (!mobile.client || mobile.map !== portcullis.map) continue;
-              if (Math.abs(mobile.x - portcullis.x) > 18 || Math.abs(mobile.y - portcullis.y) > 18) continue;
+            for (const mobile of nearbyClients(api, portcullis)) {
               mobile.client.send(packet);
             }
           };
@@ -98,6 +98,8 @@ export default function register(api) {
     if (opts.facets && !opts.facets.includes(ROOM.map)) return { added: 0 };
     if (!canCreateItem(api, api.world)) return { added: 0, failed: 1 };
     let added = 0;
+    if (ctrl && itemBySerial(api, portcullis?.serial) && levers.length === LEVER_TILES.length &&
+        levers.every(lever => itemBySerial(api, lever.serial))) return { added: 0 };
     levers = LEVER_TILES.map((tile, index) => {
       const name = `Doom Lever #${index + 1}`;
       let lever = existingAt(name, tile);
@@ -108,6 +110,9 @@ export default function register(api) {
         });
         added++;
       }
+      // The secret and solve timer are runtime only. Restore a matching
+      // closed puzzle when the world was saved in the middle of a solve.
+      lever.itemId = 0x108C;
       lever._leverIndex = index;
       lever._leverCtrl = PUZZLE_KEY;
       lever._worldContentSeed = 'doom-lever-puzzle';
@@ -122,6 +127,9 @@ export default function register(api) {
       });
       added++;
     }
+    portcullis.door = { isOpen: false, openId: 0x6589, closedId: 0x6588 };
+    portcullis.itemId = portcullis.door.closedId;
+    portcullis.solid = true;
     portcullis._worldContentSeed = 'doom-lever-puzzle';
     wireController();
     api.log?.('[doom-lever-puzzle] entrance puzzle wired (4 levers + seal)');
@@ -133,7 +141,9 @@ export default function register(api) {
     unregisterController();
     const serials = new Set();
     for (const item of allItems(api)) {
-      if (item._worldContentSeed === 'doom-lever-puzzle' || CONTENT_NAMES.has(item.name)) {
+      if (item._worldContentSeed === 'doom-lever-puzzle' ||
+          (item.map === ROOM.map && !item.movable && CONTENT_NAMES.has(item.name) &&
+           Math.max(Math.abs(item.x - ROOM.cx), Math.abs(item.y - ROOM.cy)) <= ROOM.radius)) {
         serials.add(item.serial >>> 0);
       }
     }

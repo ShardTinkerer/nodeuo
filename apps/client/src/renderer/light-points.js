@@ -16,12 +16,13 @@
 // Emission shapes come from light.mul; moving/personal lights use one
 // shared smooth radial texture. Geometry and sprites are reused.
 
-import { Container, Sprite, Texture, Graphics } from 'pixi.js';
+import { Assets, Container, Sprite, Texture, Graphics, Rectangle } from 'pixi.js';
 import { worldToScreenX, worldToScreenY } from './iso.js';
 import { world } from '../world/world.js';
 import { camera } from './camera.js';
 import { bus } from '../core/event-bus.js';
 import { profile } from '../managers/profile-manager.js';
+import { loadOriginalsAuxiliary } from '../assets/originals-auxiliary.js';
 
 const TILE_PX = 22;          // approx world->screen radius scale per tile
 const HELD_LIGHT_LAYERS = [1, 2]; // one-handed / two-handed equipment layers
@@ -33,13 +34,9 @@ const LIGHT_DEFAULT_TINT = 0xfff2d0;
 const LIGHT_SECTOR_SHIFT = 4; // 16x16 tiles
 const OCCLUSION_CACHE_INITIAL = 256;
 
-// Cache of Pixi textures decoded from `light.mul` (via lights.json). Keyed
-// by lightIndex; populated lazily inside `_loadTiledataLightMap()` once
-// the JSON resolves. ClassicUO `LightsLoader.cs::GetLight()` builds the
-// same per-emitter texture by reading 5-bit signed intensity bytes and
-// expanding to grayscale RGBA — `_buildLightTexture` below does the
-// identical decode.
-const _lightTextures = new Map();
+const _originalLightTextures = new Map();
+const _legacyLightTextures = new Map();
+let _legacyLightEntries;
 // Fallback radial-gradient texture used when a light source has no
 // matching `light.mul` shape (e.g. attached personal-light, curated
 // entries without a lightIndex). Smooth quadratic falloff, NO rings.
@@ -138,9 +135,20 @@ export function lightTextureMode(lightIndex, attachedToPlayer = false) {
   return attachedToPlayer || !lightIndex ? 'radial' : 'mask';
 }
 
+function pointLightTexture(lightIndex, isPersonalAttached) {
+  if (lightTextureMode(lightIndex, isPersonalAttached) === 'radial') return _fallbackRadialTex;
+  const original = _originalLightTextures.get(lightIndex);
+  if (original) return original;
+  if (!_legacyLightTextures.has(lightIndex)) {
+    const entry = _legacyLightEntries?.[lightIndex];
+    _legacyLightTextures.set(lightIndex, entry ? _buildLightTexture(entry) : null);
+  }
+  return _legacyLightTextures.get(lightIndex) || _fallbackRadialTex;
+}
+
 class LightPoints {
   constructor() {
-    /** @type {Map<string, { x:number, y:number, z:number, radius:number, color:number, attachedSerial?:number, lightIndex?:number, flicker?:number, pulse?:number, pulseSpeed?:number, phase?:number }>} */
+    /** @type {Map<string, { x:number, y:number, z:number, radius:number, color:number, attachedSerial?:number, lightIndex?:number, screenOffsetY?:number, flicker?:number, pulse?:number, pulseSpeed?:number, phase?:number }>} */
     this._sources = new Map();
     this._nextId = 1;
     /** Container with `blendMode='add'` that holds one Sprite per
@@ -178,6 +186,7 @@ class LightPoints {
     this._sourceColor = new Uint32Array(0);
     this._sourceAttachedSerial = new Uint32Array(0);
     this._sourceLightIndex = new Uint32Array(0);
+    this._sourceScreenOffsetY = new Float32Array(0);
     this._equipmentScanId = 0;
     this._lastEquipmentScanAt = 0;
     this._syncProfileFlags();
@@ -247,6 +256,7 @@ class LightPoints {
     this._sourceColor = grow(this._sourceColor, Uint32Array);
     this._sourceAttachedSerial = grow(this._sourceAttachedSerial, Uint32Array);
     this._sourceLightIndex = grow(this._sourceLightIndex, Uint32Array);
+    this._sourceScreenOffsetY = grow(this._sourceScreenOffsetY, Float32Array);
     this._sourceCapacity = next;
   }
 
@@ -277,6 +287,7 @@ class LightPoints {
     this._sourceColor[slot] = 0;
     this._sourceAttachedSerial[slot] = 0;
     this._sourceLightIndex[slot] = 0;
+    this._sourceScreenOffsetY[slot] = 0;
     this._freeSourceSlots.push(slot);
   }
 
@@ -294,6 +305,7 @@ class LightPoints {
     this._sourceColor[slot] = (src.color ?? LIGHT_DEFAULT_TINT) >>> 0;
     this._sourceAttachedSerial[slot] = src.attachedSerial ? (src.attachedSerial >>> 0) : 0;
     this._sourceLightIndex[slot] = src.lightIndex ? (src.lightIndex >>> 0) : 0;
+    this._sourceScreenOffsetY[slot] = Number(src.screenOffsetY) || 0;
   }
 
   _sourceBySlot(slot) {
@@ -530,11 +542,11 @@ class LightPoints {
    * still has smooth falloff (NOT bullseye rings).
    */
   add({ x, y, z = 0, radius = 4, color = 0xffd070, attachedSerial, lightIndex = 0,
-        flicker = 0, pulse = 0, pulseSpeed = 0 }) {
+        screenOffsetY = 0, flicker = 0, pulse = 0, pulseSpeed = 0 }) {
     const n = this._nextId++;
     const id = n;
     const src = {
-      x, y, z, radius, color, attachedSerial, lightIndex,
+      x, y, z, radius, color, attachedSerial, lightIndex, screenOffsetY,
       flicker, pulse, pulseSpeed,
       phase: (n * 2.399963229728653) % (Math.PI * 2),
     };
@@ -565,6 +577,7 @@ class LightPoints {
       src.attachedSerial = patch.attachedSerial ? (patch.attachedSerial >>> 0) : undefined;
     }
     if (patch.lightIndex != null) src.lightIndex = patch.lightIndex;
+    if (patch.screenOffsetY != null) src.screenOffsetY = patch.screenOffsetY;
     if (patch.flicker != null) src.flicker = patch.flicker;
     if (patch.pulse != null) src.pulse = patch.pulse;
     if (patch.pulseSpeed != null) src.pulseSpeed = patch.pulseSpeed;
@@ -742,11 +755,9 @@ class LightPoints {
       // 466); we fall back to the smooth radial gradient when the
       // emitter has no .mul shape mapped (personal light from 0x4E,
       // curated entries without an index hint).
-      const textureMode = lightTextureMode(lightIndex, isPersonalAttached);
-      const tex = textureMode === 'mask'
-        ? (_lightTextures.get(lightIndex) || _fallbackRadialTex)
-        : _fallbackRadialTex;
+      const tex = pointLightTexture(lightIndex, isPersonalAttached);
       if (!tex) continue;
+      const shade = tex._uoOriginalAuxiliaryPolarity === 'shade';
 
       const spX = worldToScreenX(x, y);
       const spY = worldToScreenY(x, y, z);
@@ -754,7 +765,7 @@ class LightPoints {
       // attached mobile's light glides through the walk animation
       // instead of snapping to the destination tile on each step.
       const sx = Math.round(ox + (spX + lerpOffX) * zoom);
-      const sy = Math.round(oy + (spY + lerpOffY - 22) * zoom);
+      const sy = Math.round(oy + (spY + lerpOffY - 22 + this._sourceScreenOffsetY[sourceSlot]) * zoom);
       // Scale the native texture so it covers `radius` tiles
       // diametrically. `radius * TILE_PX * 2` is the disc's screen
       // diameter at zoom 1; dividing by the texture's native width
@@ -785,7 +796,7 @@ class LightPoints {
       }
       alpha = Math.max(0, Math.min(1, alpha * darknessFactor));
 
-      if (apertureCount < LIGHT_MAX_APERTURES || isPersonalAttached) {
+      if (!shade && (apertureCount < LIGHT_MAX_APERTURES || isPersonalAttached)) {
         const aperture = {
           x: sx,
           y: sy,
@@ -806,13 +817,14 @@ class LightPoints {
       if (!spr) {
         spr = new Sprite(tex);
         spr.anchor.set(0.5);
-        spr.blendMode = 'add';
         spr.eventMode = 'none';
         this._layer.addChild(spr);
         this._spritePool.push(spr);
       } else if (spr.texture !== tex) {
         spr.texture = tex;
       }
+      const blendMode = shade ? 'normal' : 'add';
+      if (spr.blendMode !== blendMode) spr.blendMode = blendMode;
       if (!spr.visible) spr.visible = true;
       if (spr.x !== sx) spr.x = sx;
       if (spr.y !== sy) spr.y = sy;
@@ -824,7 +836,7 @@ class LightPoints {
       // (Game/Renderer:hued shader, GameScene.cs:1117). Pixi v8 `tint`
       // multiplies RGB channels of the texture — for a pure-greyscale
       // texture this is identical to the CUO formula.
-      const tint = useColoredLights ? color : LIGHT_DEFAULT_TINT;
+      const tint = shade ? 0x000000 : useColoredLights ? color : LIGHT_DEFAULT_TINT;
       if (spr.tint !== tint) spr.tint = tint;
       const spriteAlpha = isPersonalAttached ? alpha * 0.52 : alpha * 0.46;
       if (spr.alpha !== spriteAlpha) spr.alpha = spriteAlpha;
@@ -1161,20 +1173,19 @@ export const lightPoints = new LightPoints();
 // glow before we have a real tiledata light-flag pipeline. Each entry is
 // `[itemId, radius, color]` — radius in tiles, color hex used additively.
 const STATIC_LIGHTS = new Map([
-  // Torches (wall + standing) — 0x0A0C..0x0A15 covers every torch
-  // graphic ServUO ships (lit + unlit pairs).
+  // Torches (wall + standing).
   [0x0A0C, [4, 0xFFB060]], [0x0A0D, [4, 0xFFB060]], [0x0A0E, [4, 0xFFB060]],
   [0x0A0F, [4, 0xFFB060]], [0x0A10, [4, 0xFFB060]], [0x0A11, [4, 0xFFB060]],
   [0x0A12, [4, 0xFFB060]], [0x0A13, [4, 0xFFB060]],
-  [0x0A14, [4, 0xFFB060]], [0x0A15, [4, 0xFFB060]],
+  [0x0A14, [4, 0xFFB060]],
   // Sconces / wall torches alt graphics
   [0x0E68, [4, 0xFFB060]], [0x0E69, [4, 0xFFB060]],
-  // Standing lanterns / hand lanterns
-  [0x0A18, [5, 0xFFD080]], [0x0A19, [5, 0xFFD080]],
+  // Standing lanterns / hand lanterns.
+  [0x0A15, [5, 0xFFD080]], [0x0A19, [5, 0xFFD080]],
   [0x0A1A, [5, 0xFFD080]], [0x0A1B, [5, 0xFFD080]],
   [0x0A1C, [5, 0xFFD080]], [0x0A1D, [5, 0xFFD080]],
   [0x0A22, [5, 0xFFD080]], [0x0A23, [5, 0xFFD080]],
-  [0x0A24, [5, 0xFFD080]], [0x0A25, [5, 0xFFD080]],
+  [0x0A24, [5, 0xFFD080]],
   // Street lamps & wall lanterns — ServUO `Items/Lights/WallLantern.cs`
   // + `Items/Lights/StreetLight.cs`. These IDs aren't in tiledata
   // FLAG_LIGHT_SRC either, so the auto cross-reference path misses
@@ -1203,8 +1214,6 @@ const STATIC_LIGHTS = new Map([
   // Candelabras / candle stands
   [0x0A26, [3, 0xFFE0A0]], [0x0A27, [3, 0xFFE0A0]],
   [0x0A28, [3, 0xFFE0A0]], [0x0A29, [3, 0xFFE0A0]],
-  [0x0A2A, [2, 0xFFE0A0]], [0x0A2B, [2, 0xFFE0A0]],
-  [0x0A2C, [2, 0xFFE0A0]], [0x0A2D, [2, 0xFFE0A0]],
   // Skull / Halloween lanterns
   [0x14F4, [4, 0xFFC060]], [0x14F5, [4, 0xFFC060]],
   // Fireplaces
@@ -1214,7 +1223,7 @@ const STATIC_LIGHTS = new Map([
   [0x197A, [4, 0xFF7030]], [0x197E, [4, 0xFF7030]],
   // Braziers (functional.js declares them as light sources).
   [0x0E31, [5, 0xFFB060]], [0x0E32, [5, 0xFFB060]],
-  [0x0E33, [5, 0xFFB060]], [0x0E34, [5, 0xFFB060]],
+  [0x0E33, [5, 0xFFB060]],
   // Moongates / summoned gates — these are animated statics, but many
   // classic data sets do not tag them as LightSource. Give them a
   // coloured pulsing glow so public gates read like portals at night.
@@ -1259,95 +1268,57 @@ function _staticLightSpecFromEntry(entry, fallbackMode = '') {
   };
 }
 
-// ---------------------------------------------------------------------------
-// Audit rev.4 P2 — full light.mul integration.
-//
-// `STATIC_LIGHTS` above is a curated whitelist (~30 entries) for the most
-// common torches/lanterns. The canonical UO database carries ~100 light
-// emission masks in `light.mul`, indexed by `lightIndex` in `tiledata.mul`
-// per static itemId (every item with `FLAG_LIGHT_SRC` carries a non-zero
-// lightIndex pointing into light.mul).
-//
-// Strategy:
-//   1. Fetch `/assets/lights.json` once at install — caches every entry as
-//      `{ w, h, pixels }` (base64-encoded 0..31 intensity grid).
-//   2. Build `STATIC_LIGHTS_FROM_TILEDATA: Map<itemId, [radius, color]>` by
-//      walking `tiledata.json::statics` for FLAG_LIGHT_SRC (bit 27 of the
-//      low 32 flags), reading `lightIndex`, and looking the entry up in
-//      `lights.json`. Radius is derived from `max(w, h) / 2`.
-//   3. Default color stays warm-amber until we tint per-emitter (lava /
-//      forge keep their curated override above).
-//
-// All lookups still go through `staticLightSpec(itemId)` so call-sites in
-// tile-renderer don't change. If neither lights.json nor tiledata.json is
-// present (dev without extracted assets) the curated map is the fallback.
+let _tiledataLightMap = new Map();
 
-let _tiledataLightMap = null;
-
-async function _loadTiledataLightMap() {
-  if (_tiledataLightMap !== null) return _tiledataLightMap;
-  _tiledataLightMap = new Map();
+async function loadOriginalPointLightTextures(manager) {
+  const atlas = (await loadOriginalsAuxiliary(manager))?.lights;
+  if (!atlas) return null;
   try {
-    const [lights, td] = await Promise.all([
-      fetch('/assets/lights.json').then((r) => r.ok ? r.json() : null).catch(() => null),
-      fetch('/assets/tiledata.json').then((r) => r.ok ? r.json() : null).catch(() => null),
-    ]);
-    if (!lights?.entries || !td?.statics) return _tiledataLightMap;
-    // Audit #46 P1#1 — CUO `TileDataLoader.cs:505`
-    // `LightSource = 0x00800000` (bit 23). Previous mask 0x4000_0000
-    // matched nothing → cross-ref Map stayed empty, only the curated
-    // ~30-entry `STATIC_LIGHTS` whitelist emitted light.
-    const FLAG_LIGHT_SRC = 0x00800000;
-    // Build a Pixi texture for every `light.mul` entry up front. We do
-    // it inside this load because lights.json is what gives us the
-    // pixel grids; tile-renderer queries `staticLightSpec()` at chunk
-    // populate which now also returns `lightIndex` so `tick()` can
-    // pick the right texture (or fall back to the radial gradient).
-    const entries = lights.entries;
-    for (const k of Object.keys(entries)) {
-      const idx = k | 0;
-      if (_lightTextures.has(idx)) continue;
-      const tex = _buildLightTexture(entries[k]);
-      if (tex) _lightTextures.set(idx, tex);
+    const texture = await Assets.load(atlas.file);
+    if (texture.width !== atlas.w || texture.height !== atlas.h) return null;
+    texture.source.scaleMode = 'linear';
+    for (const [id, { x, y, w, h, polarity }] of Object.entries(atlas.cells)) {
+      const frame = new Texture({ source: texture.source, frame: new Rectangle(x, y, w, h) });
+      frame._uoOriginalAuxiliaryFile = atlas.file;
+      frame._uoOriginalAuxiliaryLight = Number(id);
+      frame._uoOriginalAuxiliaryPolarity = polarity;
+      _originalLightTextures.set(Number(id), frame);
     }
-    const measuredByLightIndex = new Map();
-    for (let id = 0; id < td.statics.length; id++) {
-      const s = td.statics[id];
-      if (!s) continue;
-      if (((s.flags | 0) & FLAG_LIGHT_SRC) === 0) continue;
-      const li = s.lightIndex | 0;
-      if (!li) continue;
-      const e = lights.entries[li];
-      if (!e || !e.w || !e.h) continue;
-      // Audit #46 P2 — pixel-grid intensity. CUO `Lights.cs` scans the
-      // emission mask to find the actual cutoff distance + peak
-      // intensity, rather than treating each entry as a full radius
-      // circle. We decode the base64 grid once per lightIndex and compute:
-      //   radius = farthest non-zero pixel distance from center
-      //   peak   = max intensity (0..31)
-      let measured = measuredByLightIndex.get(li);
-      if (!measured) {
-        measured = measureLightGrid(e);
-        measuredByLightIndex.set(li, measured);
-      }
-      const { radius, peak } = measured;
-      // Default warm-amber for ambient torches; if curated map has an
-      // override (e.g. lava red) we leave the curated entry in place.
-      const spec = [radius, 0xFFC078, peak, li];
-      if (!STATIC_LIGHTS.has(id)) {
-        _tiledataLightMap.set(id, spec);
-      }
-      // Some extractor outputs keep only the global static slot
-      // (local id + 0x4000). Mirror that entry to the local graphic id
-      // only when the local slot is absent; otherwise we would turn
-      // unrelated post-AOS global-art lights into classic local ids.
-      const localId = id >= LAND_COUNT ? id - LAND_COUNT : id;
-      if (localId !== id && !td.statics[localId] && !STATIC_LIGHTS.has(localId)) {
-        _tiledataLightMap.set(localId, spec);
-      }
+    return atlas.cells;
+  } catch { return null; }
+}
+
+export async function configurePointLightArt(tiledata, lights, manager) {
+  _originalLightTextures.clear();
+  _legacyLightTextures.clear();
+  _legacyLightEntries = lights?.entries;
+  _tiledataLightMap = new Map();
+  const originals = await loadOriginalPointLightTextures(manager);
+  if (!tiledata?.statics) return;
+  const FLAG_LIGHT_SRC = 0x00800000;
+  const measuredByLightIndex = new Map();
+  for (let id = 0; id < tiledata.statics.length; id++) {
+    const entry = tiledata.statics[id];
+    if (!entry || (entry.flags & FLAG_LIGHT_SRC) === 0) continue;
+    const index = entry.lightIndex | 0;
+    if (!index) continue;
+    const authored = originals?.[index];
+    const legacy = _legacyLightEntries?.[index];
+    const hasLegacyExtent = legacy?.w > 0 && legacy?.h > 0;
+    if (!authored && !hasLegacyExtent) continue;
+    if (!measuredByLightIndex.has(index)) {
+      // Installed extents preserve placement and radius for existing maps.
+      // Original pack metadata supplies a radius if there is no legacy bank.
+      const measured = hasLegacyExtent ? measureLightGrid(legacy)
+        : { radius: Math.max(1, Math.min(20, Math.round(authored.radius / 11))), peak: authored.peak };
+      measuredByLightIndex.set(index, measured);
     }
-  } catch (e) { console.warn('[lights] tiledata link failed', e); }
-  return _tiledataLightMap;
+    const { radius, peak } = measuredByLightIndex.get(index);
+    const spec = [radius, 0xFFC078, peak, index];
+    if (!STATIC_LIGHTS.has(id)) _tiledataLightMap.set(id, spec);
+    const localId = id >= LAND_COUNT ? id - LAND_COUNT : id;
+    if (localId !== id && !tiledata.statics[localId] && !STATIC_LIGHTS.has(localId)) _tiledataLightMap.set(localId, spec);
+  }
 }
 
 /** Decode base64 grid of 0..31 intensities into radius + peak.
@@ -1381,10 +1352,6 @@ export function measureLightGrid(entry) {
     return { radius: tileR, peak };
   } catch { return fallback; }
 }
-
-// Kick the load on module evaluation — install() runs much later but the
-// async fetch is cheap and the result is cached.
-_loadTiledataLightMap();
 
 /** Lookup helper for tile-renderer / mobile-renderer. Returns
  *  `{ radius, color }` or `null` for non-emitters. Order:

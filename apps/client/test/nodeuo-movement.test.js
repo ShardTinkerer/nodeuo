@@ -140,6 +140,34 @@ describe('NodeUO position updates preserve locomotion semantics', () => {
     expect(mobile.hasActiveMoveStep()).toBe(false);
   });
 
+  it.each([666, 667])('applies authoritative takeoff and landing for remote Gargoyle %i', body => {
+    const binary = { handlers: new Map(), on(opcode, handler) { this.handlers.set(opcode, handler); }, send() {} };
+    registerHandlers(binary);
+    const moving = (form, flags) => binary.handlers.get(0x77)(mobileMoving({
+      serial: 2, body: form, x: 10, y: 10, z: 0, direction: 4, flags,
+    }));
+
+    moving(400, 0x10);
+    const remote = world.mobiles.get(2);
+    expect(remote.isFlying).toBeFalsy();
+    expect(remote.flags & 0x10).toBe(0x10);
+
+    moving(body, 0x50);
+    expect(remote.isFlying).toBe(true);
+    expect(remote.warMode).toBe(true);
+    expect(remote.hasActiveMoveStep()).toBe(false);
+
+    moving(body, 0x40);
+    expect(remote.isFlying).toBe(false);
+    expect(remote.warMode).toBe(true);
+
+    moving(body, 0x10);
+    expect(remote.isFlying).toBe(true);
+    moving(401, 0x10);
+    expect(remote.isFlying).toBe(false);
+    expect(remote.flags & 0x10).toBe(0x10);
+  });
+
   it('snaps a first sighting and initial snapshots without inventing a step', () => {
     snapshot([]);
     delta([position(2, { x: 1, y: 0, direction: 0x82 })]);

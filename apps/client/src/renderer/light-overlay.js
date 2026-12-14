@@ -192,7 +192,7 @@ export class LightOverlay {
     // so the client doesn't sit at flat noon forever. Range [4..28] —
     // never quite full dark (so torches stay readable) nor full white.
     const serverLightIsFresh = world.lastLightPacketAt > 0
-      && Date.now() - world.lastLightPacketAt < 60_000;
+      && Date.now() - world.lastLightPacketAt < Math.max(60_000, world.skyClock?.period || 0);
     if (this._dayNightCycle && !this._customLight && !serverLightIsFresh) {
       const period = 1200_000;          // 20 min in ms
       const t = (Date.now() % period) / period;        // 0..1

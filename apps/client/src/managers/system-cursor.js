@@ -167,8 +167,14 @@ class SystemCursor {
       if (this._loadingDepth > 0) this._loadingDepth--;
       if (this._loadingDepth === 0) this.setOverride(null);
     });
-    this._unsubCursorReady = bus.on('cursors:ready', () => this._paint('default'));
-    if (assets.cursorsManifest && assets.cursorsImage?.complete) this._paint('default');
+    this._unsubCursorReady = bus.on('cursors:ready', () => {
+      const name = this._currentName ?? 'default';
+      this._currentName = null;
+      this._paint(name);
+    });
+    if (assets.originalCursorMeta('default') || (assets.cursorsManifest && assets.cursorsImage?.complete)) {
+      this._paint('default');
+    }
   }
 
   uninstall() {
@@ -273,7 +279,8 @@ class SystemCursor {
       return;
     }
     if (this._currentName === name && this._el.style.display !== 'none') return;
-    const atlasName = _atlasKey(name);
+    const dedicated = assets.originalCursorMeta(name);
+    const atlasName = dedicated ? name : _atlasKey(name);
     const canvas = assets.paintCursor(atlasName, SCALE);
     if (!canvas) {
       // Atlas not loaded yet — fall back to a tiny SVG arrow so we
@@ -287,19 +294,16 @@ class SystemCursor {
     } else {
       this._el.innerHTML = '';
       this._el.appendChild(canvas);
+      const original = assets.originalCursorMeta(atlasName);
       const meta = assets.cursorMeta(atlasName);
-      // Hot-spot per cursor type — the extractor stamps each manifest
-      // entry with a blanket centre point; `_hotspotFor` overrides it
-      // with the correct TIP pixel (top-left for default/help/hourglass,
-      // edge for walk-XXX arrows, centre for target reticles).
-      const w = (meta?.w ?? 16) * SCALE;
-      const h = (meta?.h ?? 16) * SCALE;
-      const hot = cursorHotspotFor(name, w, h);
+      const hot = original
+        ? { x: original.hotspotX * SCALE, y: original.hotspotY * SCALE }
+        : cursorHotspotFor(name, (meta?.w ?? 16) * SCALE, (meta?.h ?? 16) * SCALE);
       this._hotX = hot.x;
       this._hotY = hot.y;
     }
     this._currentName = name;
-    const colorFilter = name === 'target-harmful' || name === 'attack'
+    const colorFilter = dedicated ? '' : name === 'target-harmful' || name === 'attack'
       ? 'sepia(1) saturate(7) hue-rotate(315deg)'
       : name === 'target-beneficial' || name === 'target-self'
         ? 'sepia(1) saturate(5) hue-rotate(65deg)'

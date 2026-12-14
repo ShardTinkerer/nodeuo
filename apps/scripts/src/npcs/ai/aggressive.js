@@ -8,7 +8,8 @@
 
 import { applyOutfit } from '../../items/behaviors/clothing-presets.js';
 import { _OUTFIT_TABLE_FOR_TEST as OUTFIT_TABLE } from '../vendors/_spawn.js';
-import { allItems, allMobiles, nearbyClients, sendToClientsNear } from '../../_spatial.js';
+import { allMobiles, nearbyClients, sendToClientsNear } from '../../_spatial.js';
+import { equipped } from '../../_inventory.js';
 import { mobileBySerial } from '../../_entities.js';
 import { createMobile } from '../../_mobiles.js';
 import { stampStealable } from '../../items/definitions/stealable-pool.js';
@@ -76,9 +77,7 @@ function freshAiState(mob, kind, previous = null) {
 }
 
 /** Correct temporary fallback bindings after the remaining AI modules have
- * registered. This is intentionally shard-wide and scheduled only a handful
- * of times during script boot; doing the same full scan after every monster
- * spawn was O(spawns * mobiles) and could also overwrite fresh pet bindings. */
+ * registered. This shard-wide pass runs once per script generation. */
 function reconcileAiBindings(api) {
   let corrected = 0;
   for (const mob of allMobiles(api)) {
@@ -474,8 +473,20 @@ export default function register(api) {
 
   if (api.spawner && api.ctx) {
     api.ctx.spawnFactory = (world, kind, pos) => {
-      // Monster path — hostile mobs from the catalog.
-      if (api.monsters.get(kind)) {
+      // XML can name a non-shop NPC. Use the existing townsfolk factory,
+      // retaining the concrete class for dialog and quest lookups.
+      if (pos?.spawnAs === 'npc') {
+        const npc = api.npcs?.get?.(kind);
+        if (!npc || !api.vendors?.spawnAt) return null;
+        const mob = api.vendors.spawnAt(kind, { ...pos, name: npc.name, title: npc.title ?? '' });
+        if (mob) {
+          mob.kind = mob.definitionId = npc.definitionId;
+          mob.servuoClass = npc.servuoClass;
+        }
+        return mob;
+      }
+      // A few service NPCs (e.g. healers) also have hostile namesakes.
+      if (pos?.spawnAs !== 'vendor' && api.monsters.get(kind)) {
         return spawnAggressive(api, world, kind, pos);
       }
       // Vendor fallback — ServUO XmlSpawner files (`Spawns/trammel.xml`
@@ -553,6 +564,20 @@ export default function register(api) {
     api.log?.(`npcs/aggressive: reattached AI to ${reattached} restored monster(s)${backfilled ? ` (${backfilled} backfilled by name)` : ''}`);
   }
 
+  // Script initialization is synchronous after the imports finish. Wait
+  // one turn for later AI handlers, and coalesce reloads in the same turn.
+  let pending = false;
+  const scheduleReconcile = () => {
+    if (pending || !api.lifecycle?.setTimeout) return;
+    pending = true;
+    api.lifecycle.setTimeout(() => {
+      pending = false;
+      reconcileAiBindings(api);
+    }, 0);
+  };
+  scheduleReconcile();
+  api.lifecycle?.event?.('scripts:reloaded', scheduleReconcile);
+
   return () => {
     api.ai.unregisterBehavior('aggressive');
     api.commands.unregister?.('spawnmob');
@@ -583,15 +608,6 @@ function spawnAggressive(api, world, kind, pos) {
       displayName = api.names?.pickForMob?.({ body: cfg.body });
     }
   }
-
-  // Dynamic imports register AI behaviors throughout the same script-load
-  // pass. Reconcile progressively, then once more after an explicit hot
-  // reload event. Five bounded scans replace the previous scan-per-spawn.
-  const schedule = api.lifecycle?.setTimeout?.bind(api.lifecycle) ?? setTimeout;
-  for (const delay of [0, 100, 250, 500, 1000]) {
-    schedule(() => reconcileAiBindings(api), delay);
-  }
-  api.lifecycle?.event?.('scripts:reloaded', () => reconcileAiBindings(api));
 
   if (!displayName) displayName = cfg.name;
   const mob = createMobile(api, world, {
@@ -636,7 +652,7 @@ function spawnAggressive(api, world, kind, pos) {
   const isBoss = !!cfg.specialAbilities || cfg.loot === 'boss-hoard' || cfg.rare === true;
   const isChampion = cfg.loot === 'champion-hoard';
   if (isBoss || isChampion) {
-    const base = Array.isArray(lootTables) ? lootTables : (lootTables ? [lootTables] : []);
+    const base = Array.isArray(lootTables) ? [...lootTables] : (lootTables ? [lootTables] : []);
     const rare = isChampion ? 'champion-rare-drop' : 'boss-rare-drop';
     if (!base.includes(rare)) base.push(rare);
     lootTables = base;
@@ -687,14 +703,12 @@ function spawnAggressive(api, world, kind, pos) {
       }
     }
   }
-  // Build the equipment payload so the initial mobileIncoming carries
-  // the worn pieces — without this the client renders a frame of nudity
-  // until the next equip update arrives.
+  // Most spawns on a large shard have no observers. Skip the inventory
+  // lookup and both packet builders for them, encode just once otherwise.
+  const observers = [...nearbyClients(api, mob)];
+  if (!observers.length) return mob;
   const equipment = [];
-  const wornItems = api.game?.inventory?.childrenOf?.(mob) ?? allItems({ world });
-  for (const it of wornItems) {
-    if (!api.game?.inventory?.childrenOf && it.parent !== mob.serial) continue;
-    if (!it.layer) continue;
+  for (const it of equipped(api, mob)) {
     equipment.push({
       serial: it.serial, itemId: it.itemId, layer: it.layer, hue: it.hue ?? 0,
     });
@@ -719,7 +733,7 @@ function spawnAggressive(api, world, kind, pos) {
   // wasted bandwidth; a 50-player shard with one spawn meant 50
   // mobileIncoming packets all but one of them dropped on the
   // visibility-cull on the receiving side. Filter at the source.
-  for (const other of nearbyClients(api, mob)) {
+  for (const other of observers) {
     other.client.send(incoming);
     if (healthPkt) other.client.send(healthPkt);
   }

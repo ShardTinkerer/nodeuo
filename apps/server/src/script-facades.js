@@ -2,8 +2,9 @@
 export function createScriptItemsFacade(items, world, properties) {
   return Object.freeze({
     ...items,
-    invalidateProps(serial) {
-      const key = serial >>> 0;
+    invalidateProps(itemOrSerial) {
+      const key = (itemOrSerial?.serial ?? itemOrSerial) >>> 0;
+      if (!key) return 0;
       let nudged = 0;
       for (const state of world.propertyObservers?.(key) ?? []) {
         if (!state?.ctx?.propertyProvider) continue;

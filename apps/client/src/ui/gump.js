@@ -119,8 +119,8 @@ export class Gump extends Control {
     const scale = this._uiManager?.scale || 1;
     const ww = (window.innerWidth  || 1024) / scale;
     const wh = (window.innerHeight || 768) / scale;
-    const w  = this.width  || 100;
-    const h  = this.height || 100;
+    const w = (this.width || 100) * (this.contentScale || 1);
+    const h = (this.height || 100) * (this.contentScale || 1);
     let x = v.x | 0;
     let y = v.y | 0;
     if (w <= ww) x = Math.max(0, Math.min(ww - w, x));

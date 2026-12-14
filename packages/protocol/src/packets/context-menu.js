@@ -1,8 +1,8 @@
 // Context menu packets (right-click in 7.0.x client).
 //
 // - 0xBF 0x14 ContextMenu (S->C): list of menu entries for a target.
-// - 0xBF 0x15 ContextMenuRequest (C->S): client asks for a menu.
-// - 0xBF 0x16 ContextMenuResponse (C->S): client clicked an entry.
+// - 0xBF 0x13 ContextMenuRequest (C->S): client asks for a menu.
+// - 0xBF 0x15 ContextMenuResponse (C->S): client clicked an entry.
 //
 // The format used by SA clients (0x14 version 2):
 //   u16 subcmd 0x0014
@@ -19,7 +19,7 @@ import { PacketWriter } from '../buffer.js';
 
 /**
  * @typedef {Object} ContextEntry
- * @property {number} responseId   value echoed back in 0x16 response
+ * @property {number} responseId   value echoed back in 0x15 response
  * @property {number} cliloc       cliloc number (usually 3006xxx)
  * @property {number} [flags]      bit1 = disabled, bit2 = arrow (submenu), bit4 = colored
  * @property {number} [color]      ARGB short (if flags & 0x20)
@@ -43,7 +43,7 @@ export function displayContextMenu({ serial, entries }) {
   w.writeU8(entries.length & 0xff);
   for (const e of entries) {
     // ServUO DisplayContextMenu + ClassicUO PopupMenuData.Parse mode >= 2:
-    // full 32-bit cliloc FIRST, then the id echoed by 0xBF/0x16.
+    // full 32-bit cliloc FIRST, then the id echoed by 0xBF/0x15.
     w.writeU32(e.cliloc >>> 0);
     w.writeU16(e.responseId & 0xFFFF);
     w.writeU16((e.flags ?? 0) & 0xFFFF);
@@ -53,26 +53,27 @@ export function displayContextMenu({ serial, entries }) {
 }
 
 /**
- * Parse 0xBF 0x15 ContextMenuRequest from the client.
+ * Parse 0xBF 0x13 ContextMenuRequest. Older web clients sent 0x15
+ * without a selection id. Its exact length distinguishes it from a reply.
  * @param {Uint8Array} pkt
  */
 export function readContextMenuRequest(pkt) {
-  if (pkt.length < 9 || pkt[0] !== 0xBF) throw new Error('not a 0xBF packet');
+  if (pkt.length !== 9 || pkt[0] !== 0xBF) throw new Error('invalid context menu request');
   const dv = new DataView(pkt.buffer, pkt.byteOffset, pkt.byteLength);
   const sub = dv.getUint16(3);
-  if (sub !== 0x0015) throw new Error(`0xBF subcmd ${sub.toString(16)} is not 0x0015`);
+  if (dv.getUint16(1) !== 9 || (sub !== 0x0013 && sub !== 0x0015)) throw new Error('invalid context menu request');
   return { serial: dv.getUint32(5) };
 }
 
 /**
- * Parse 0xBF 0x16 ContextMenuResponse from the client.
+ * Parse 0xBF 0x15 ContextMenuResponse (0x16 on older web clients).
  * @param {Uint8Array} pkt
  */
 export function readContextMenuResponse(pkt) {
-  if (pkt.length < 11 || pkt[0] !== 0xBF) throw new Error('not a 0xBF packet');
+  if (pkt.length !== 11 || pkt[0] !== 0xBF) throw new Error('invalid context menu response');
   const dv = new DataView(pkt.buffer, pkt.byteOffset, pkt.byteLength);
   const sub = dv.getUint16(3);
-  if (sub !== 0x0016) throw new Error(`0xBF subcmd ${sub.toString(16)} is not 0x0016`);
+  if (dv.getUint16(1) !== 11 || (sub !== 0x0015 && sub !== 0x0016)) throw new Error('invalid context menu response');
   return {
     serial: dv.getUint32(5),
     responseId: dv.getUint16(9),

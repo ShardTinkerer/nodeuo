@@ -133,7 +133,6 @@ class SpritePool {
       sp.visible = true;
       sp.alpha = 1;
       sp.rotation = 0;
-      sp.scale.set(1, 1);
       sp.pivot.set(0, 0);
       sp.skew.set(0, 0);
       sp.filters = null;
@@ -148,7 +147,12 @@ class SpritePool {
       // set it explicitly after acquire (matches `new Sprite()` semantics).
       sp.anchor.set(0, 0);
       sp.position.set(0, 0);
+      // Pixi keeps explicit sizes across texture assignments. Clear the
+      // previous lease's sizes before binding the new texture.
+      sp.width = 0;
+      sp.height = 0;
       sp.texture = texture ?? Texture.EMPTY;
+      sp.scale.set(1, 1);
     } else {
       this._allocCount++;
       sp = new Sprite(texture ?? Texture.EMPTY);
@@ -274,6 +278,11 @@ class LandMeshPool {
     for (let i = this._free.length - 1; i >= 0; i--) {
       const entry = this._free[i];
       if (entry.reusableAt > now || entry.reusableAfterFrame > frame) continue;
+      // Pixi keeps per-mesh batch state after detaching it. Clipped water
+      // and a regular land tile can lie on opposite sides of its vertex
+      // limit. Keep the vertex count stable across uses so a reused mesh
+      // never switches batch eligibility with the prior GPU state still set.
+      if (entry.mesh.geometry.positions.length !== vertices.length) continue;
       mesh = entry.mesh;
       this._free[i] = this._free[this._free.length - 1];
       this._free.pop();
@@ -287,7 +296,7 @@ class LandMeshPool {
       this._reuses++;
       releaseTexture(mesh.texture); mesh.texture = texture; retainTexture(texture);
       // Keep Pixi's Buffer objects and their typed-array backing stores when
-      // topology is unchanged.  Replacing `.data` while a pooled MeshSimple
+      // buffer shape is unchanged. Replacing `.data` while a pooled MeshSimple
       // still had a render instruction queued could leave the GPU reading
       // the previous allocation for one frame.  A mass remount (season/facet
       // change) then displayed a few land tiles as screen-sized polygons.

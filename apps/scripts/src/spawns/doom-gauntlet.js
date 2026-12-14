@@ -20,7 +20,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
 import { canCreateItem, createItem, destroyItemBySerial } from '../_items.js';
-import { allItems, allMobiles } from '../_spatial.js';
+import { allItems, allMobiles, nearbyItems } from '../_spatial.js';
+import { packItems } from '../_inventory.js';
 import { createMobile } from '../_mobiles.js';
 import { registerWorldContentSeed } from '../_world-content.js';
 import { itemBySerial } from '../_entities.js';
@@ -32,13 +33,13 @@ let __CFG = { darkAltar: {}, darkFather: {}, gauntletKeys: [], doomArtifacts: []
 try { __CFG = JSON.parse(fs.readFileSync(__DATA, 'utf8')); }
 catch (e) { console.warn('[doom-gauntlet] load failed:', e.message); }
 
-const DARK_ALTAR_X   = __CFG.darkAltar.x   ?? 2351;
-const DARK_ALTAR_Y   = __CFG.darkAltar.y   ?? 1255;
-const DARK_ALTAR_Z   = __CFG.darkAltar.z   ?? 0;
-const DARK_ALTAR_MAP = __CFG.darkAltar.map ?? 1;
-const DARK_FATHER_X  = __CFG.darkFather.x  ?? 2350;
-const DARK_FATHER_Y  = __CFG.darkFather.y  ?? 1240;
-const DARK_FATHER_Z  = __CFG.darkFather.z  ?? 0;
+const DARK_ALTAR_X   = __CFG.darkAltar.x   ?? 425;
+const DARK_ALTAR_Y   = __CFG.darkAltar.y   ?? 430;
+const DARK_ALTAR_Z   = __CFG.darkAltar.z   ?? -1;
+const DARK_ALTAR_MAP = __CFG.darkAltar.map ?? 3;
+const DARK_FATHER_X  = __CFG.darkFather.x  ?? 423;
+const DARK_FATHER_Y  = __CFG.darkFather.y  ?? 430;
+const DARK_FATHER_Z  = __CFG.darkFather.z  ?? -1;
 
 const GAUNTLET_KEYS = __CFG.gauntletKeys;
 const BOSS_KIND_TO_KEY = new Map(GAUNTLET_KEYS.map((k) => [k.bossKind, k]));
@@ -47,12 +48,12 @@ const DOOM_ARTIFACTS = __CFG.doomArtifacts;
 /** Walk the item collection for ALL gauntlet keys the player carries. Returns
  *  a Map<keyId, item> so the caller can verify all 10 are present and
  *  consume them on the summon ritual. */
-function findCarriedKeys(world, mob) {
+function findCarriedKeys(api, mob) {
   const out = new Map();
-  for (const it of allItems({ world })) {
-    if (!it._gauntletKey) continue;
-    if (it.parent !== mob.serial) continue;
-    out.set(it._gauntletKey.keyId, it);
+  for (const it of packItems(api, mob)) {
+    const keyId = it._gauntletKey?.keyId;
+    if (!keyId || out.has(keyId)) continue;
+    if (GAUNTLET_KEYS.some((key) => key.keyId === keyId)) out.set(keyId, it);
   }
   return out;
 }
@@ -83,7 +84,7 @@ function spawnKeyDrop(api, world, def, corpse) {
  *  Doom center. Used by `[doom summon` players to trigger the ritual.
  *  Marked `_isDarkAltar` so the use-hook can identify it. */
 function placeDarkAltar(api) {
-  const existing = [...allItems(api)].find((item) =>
+  const existing = [...nearbyItems(api, __CFG.darkAltar, 0)].find((item) =>
     (item._isDarkAltar || item.name === 'Dark Altar') &&
     item.map === DARK_ALTAR_MAP && item.x === DARK_ALTAR_X &&
     item.y === DARK_ALTAR_Y && item.z === DARK_ALTAR_Z);
@@ -116,12 +117,6 @@ function placeDarkAltar(api) {
  *  a Doom artifact on his corpse via the `_onCorpse` hook stamped on
  *  the boss instance. */
 function summonDarkFather(api, mob, carried) {
-  // Consume the keys first so a failed mob create doesn't leave the
-  // caller with both keys + boss alive.
-  for (const key of carried.values()) {
-    try { destroyItemBySerial(api, key.serial); }
-    catch { /* ignore */ }
-  }
   const factory = api.ctx?.spawnFactory ?? api.spawnFactory;
   let boss = null;
   try {
@@ -144,6 +139,7 @@ function summonDarkFather(api, mob, carried) {
     });
   }
   if (!boss) return null;
+  for (const key of carried.values()) destroyItemBySerial(api, key.serial);
   // Stamp the artifact-drop hook + paragon-like aura so the corpse
   // loot path picks it up. Artifact pool is a small subset of the
   // ServUO Doom table (12 major artifacts).
@@ -168,7 +164,7 @@ export default function register(api) {
   let altarItem = null;
   const applyDarkAltar = (opts = {}) => {
     if (opts.facets && !opts.facets.includes(DARK_ALTAR_MAP)) return { added: 0 };
-    const existed = [...allItems(api)].some((item) =>
+    const existed = [...nearbyItems(api, __CFG.darkAltar, 0)].some((item) =>
       (item._isDarkAltar || item.name === 'Dark Altar') &&
       item.map === DARK_ALTAR_MAP && item.x === DARK_ALTAR_X && item.y === DARK_ALTAR_Y);
     altarItem = placeDarkAltar(api);
@@ -210,7 +206,7 @@ export default function register(api) {
   // + the Doom region, then drop the matching gauntlet key on the
   // corpse tile. Same hook also services the Dark Father artifact
   // drop below.
-  api.corpse?.addKillHook?.((_world, victim, killer) => {
+  const removeKillHook = api.corpse?.addKillHook?.((_world, victim, killer) => {
     if (!victim || victim.map !== DARK_ALTAR_MAP) return;
     // Dark Father loot — runs even if the kill happens outside the
     // named region (e.g. boss dragged out by ranged attackers).
@@ -250,13 +246,9 @@ export default function register(api) {
     if (!r || !/Doom/.test(r.name ?? '')) return;
     const def = BOSS_KIND_TO_KEY.get(victim.kind);
     if (!def) return;
-    // Drop the key on the freshly-spawned corpse (best-effort — falls
-    // back to the death tile if no corpse was created).
-    const corpse = [...allItems(api)].find?.((it) =>
-      it.isCorpse && Math.abs((it.x | 0) - (victim.x | 0)) <= 1 &&
-                     Math.abs((it.y | 0) - (victim.y | 0)) <= 1) ?? null;
-    const dropTile = corpse ?? victim;
-    spawnKeyDrop(api, api.world, def, dropTile);
+    // Drop on the victim's tile. A nearby corpse can belong to another
+    // player or even to an entirely different facet at these coordinates.
+    spawnKeyDrop(api, api.world, def, victim);
     api.log?.(`[doom] ${def.bossKind} kill by ${killer?.name ?? '?'} → dropped "${def.name}"`);
   });
 
@@ -269,7 +261,7 @@ export default function register(api) {
       const sub = String(ctx.args[0] ?? '').toLowerCase();
       const mob = ctx.sender;
       if (sub === 'status') {
-        const carried = findCarriedKeys(api.world, mob);
+        const carried = findCarriedKeys(api, mob);
         const have = [...carried.keys()].sort((a, b) => a - b);
         const need = GAUNTLET_KEYS
           .filter((k) => !carried.has(k.keyId))
@@ -307,8 +299,8 @@ export default function register(api) {
           ctx.state.sendSystemMessage('You must stand at the Dark Altar in Doom.');
           return;
         }
-        const carried = findCarriedKeys(api.world, mob);
-        if (carried.size < GAUNTLET_KEYS.length) {
+        const carried = findCarriedKeys(api, mob);
+        if (!GAUNTLET_KEYS.length || carried.size < GAUNTLET_KEYS.length) {
           ctx.state.sendSystemMessage(
             `The altar rejects you — only ${carried.size}/10 keys. Use [doom status to see what you need.`,
           );
@@ -327,6 +319,7 @@ export default function register(api) {
   });
 
   return () => {
+    removeKillHook?.();
     unregisterSeed();
     try { api.commands.unregister('doom'); } catch { /* ignore */ }
   };

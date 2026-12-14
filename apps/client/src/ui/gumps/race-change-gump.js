@@ -15,6 +15,7 @@ import { world } from '../../world/world.js';
 import { net } from '../../net/net-client.js';
 import { buildChangeRaceResponse } from '../../net/outgoing.js';
 import { uiManager } from '../ui-manager.js';
+import { FEMALE_GARGOYLE_HORN_STYLES } from '../../shared/gargoyle-horn-styles.js';
 
 const RACE_ID = { human: 1, elf: 2, gargoyle: 3 };
 const RACES = [
@@ -64,18 +65,6 @@ const HAIR = {
     { id: 0x425E, label: 'Crowned' },
   ],
 };
-const GARGOYLE_HAIR_FEMALE = [
-  { id: 0,      label: 'None' },
-  { id: 0x4261, label: 'Short horns' },
-  { id: 0x4262, label: 'Long horns' },
-  { id: 0x4273, label: 'Curved' },
-  { id: 0x4274, label: 'Twisted' },
-  { id: 0x4275, label: 'Tall' },
-  { id: 0x42B0, label: 'Crown' },
-  { id: 0x42B1, label: 'Swept crown' },
-  { id: 0x42AA, label: 'Frill' },
-  { id: 0x42AB, label: 'Tall frill' },
-];
 const BEARD = {
   human: [
     { id: 0,      label: 'None' },
@@ -127,7 +116,7 @@ function hairListFor(race, sex) {
       : h.id !== 0x2FCC && h.id !== 0x2FD0);
   }
   if (race === 'gargoyle' && sex === 'female') {
-    return [...GARGOYLE_HAIR_FEMALE, ...list.filter((h) => h.id !== 0)];
+    return [...FEMALE_GARGOYLE_HORN_STYLES, ...list.filter((h) => h.id !== 0)];
   }
   return list;
 }

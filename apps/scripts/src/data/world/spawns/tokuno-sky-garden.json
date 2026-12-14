@@ -1,6 +1,6 @@
 {
   "_comment": "Tokuno Sky Garden — Makoto-Jima bonsai courtyard. Hex literals converted to decimal.",
-  "center":              { "x": 800, "y": 1213, "z": 25, "map": 3 },
+  "center":              { "x": 800, "y": 1213, "z": 25, "map": 4 },
   "harvestIntervalMs":   86400000,
   "turnInRatio":         5,
   "bonsaiSpecies": [

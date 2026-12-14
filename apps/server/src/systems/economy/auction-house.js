@@ -16,12 +16,17 @@
 //     nextLotId: number,
 //   }
 
+import { creditGold, notifyInventory, resolveBackpack } from './market-delivery.js';
 import { createItem, destroyItem } from '../../world/items.js';
 import { serializeItem } from '../../world/persistence.js';
 
 const DEFAULT_DURATION_MS = 24 * 60 * 60 * 1000;
 const LISTING_FEE_PCT = 0.02;       // 2 % of starting bid
 const GOLD_ITEM_IDS = new Set([0x0EED, 0x0EEE, 0x0EEF]);
+
+export function listingFee(startingBid) {
+  return Math.ceil(startingBid * LISTING_FEE_PCT);
+}
 
 /** @typedef {Object} AuctionLot
  *  @property {number} id
@@ -47,16 +52,9 @@ function ensureStore(world) {
 
 function directChildren(world, parentSerial) {
   const indexed = world?._childrenByParent?.get?.(parentSerial);
-  if (indexed) return Array.from(indexed, (serial) => world.items.get(serial)).filter(Boolean);
+  if (indexed) return Array.from(indexed, (serial) => world.items.get(serial)).filter(item => item?.parent === parentSerial);
+  if (world?._childrenByParent instanceof Map) return [];
   return Array.from(world?.items?.values?.() ?? []).filter((item) => item.parent === parentSerial);
-}
-
-function resolveBackpack(world, mob) {
-  if (!mob) return null;
-  for (const item of directChildren(world, mob.serial)) {
-    if ((item.layer | 0) === 21) return item;
-  }
-  return null;
 }
 
 function descendants(world, parent) {
@@ -91,7 +89,7 @@ function goldBalance(world, mob) {
   return Math.max(0, mob?.gold | 0);
 }
 
-function debitGold(world, mob, amount) {
+export function debitGold(world, mob, amount) {
   const debit = Math.max(0, Math.trunc(Number(amount) || 0));
   if (!mob || goldBalance(world, mob) < debit) return false;
   const piles = goldPiles(world, mob);
@@ -106,32 +104,15 @@ function debitGold(world, mob, amount) {
     if (have <= remaining) {
       remaining -= have;
       destroyItem(world, pile.serial);
+      notifyInventory(mob, pile, true);
     } else {
       pile.amount = have - remaining;
+      world.markEntityProperties?.(pile, 'item');
       remaining = 0;
+      notifyInventory(mob, pile);
     }
   }
   return remaining === 0;
-}
-
-function creditGold(world, mob, amount) {
-  const credit = Math.max(0, Math.trunc(Number(amount) || 0));
-  if (!mob || credit <= 0) return credit === 0;
-  const pack = resolveBackpack(world, mob);
-  if (!pack) {
-    mob.gold = (mob.gold | 0) + credit;
-    return true;
-  }
-  try {
-    createItem(world, {
-      itemId: 0x0EED, amount: credit, parent: pack.serial,
-      x: 60, y: 60, z: 0, map: mob.map ?? 1,
-      name: 'gold coins', stackable: true,
-    });
-    return true;
-  } catch {
-    return false;
-  }
 }
 
 function deliverItem(world, lot, recipient) {
@@ -139,12 +120,13 @@ function deliverItem(world, lot, recipient) {
   const pack = resolveBackpack(world, recipient);
   if (!pack) return false;
   try {
-    createItem(world, {
+    const delivered = createItem(world, {
       ...lot.item,
       x: 60, y: 60, z: 0, map: recipient.map ?? 1,
       parent: pack.serial, layer: 0, gridX: 60, gridY: 60,
     });
     lot.itemDelivered = true;
+    notifyInventory(recipient, delivered);
     return true;
   } catch {
     return false;
@@ -158,12 +140,23 @@ function deliverItem(world, lot, recipient) {
 export function consign(world, consigner, item, opts = {}) {
   if (!world || !consigner || !item) return { ok: false, reason: 'no-args' };
   const store = ensureStore(world);
-  const startingBid = Math.max(1, opts.startingBid | 0);
-  const buyoutPrice = Math.max(0, opts.buyoutPrice | 0);
+  const startingBid = Number(opts.startingBid ?? 1);
+  const buyoutPrice = Number(opts.buyoutPrice ?? 0);
+  if (!Number.isInteger(startingBid) || startingBid < 1 || startingBid > 0x7fffffff
+      || !Number.isInteger(buyoutPrice) || buyoutPrice < 0 || buyoutPrice > 0x7fffffff) {
+    return { ok: false, reason: 'invalid-price' };
+  }
   if (buyoutPrice > 0 && buyoutPrice < startingBid) return { ok: false, reason: 'buyout-below-starting' };
   const duration = Math.max(1_000, Math.trunc(Number(opts.durationMs ?? DEFAULT_DURATION_MS)));
-  const fee = Math.ceil(startingBid * LISTING_FEE_PCT);
+  const fee = listingFee(startingBid);
   if (world.items?.get?.(item.serial) !== item) return { ok: false, reason: 'item-not-live' };
+  const pack = resolveBackpack(world, consigner);
+  if (pack ? !descendants(world, pack).includes(item) : item.parent !== consigner.serial) {
+    return { ok: false, reason: 'not-in-pack' };
+  }
+  if (item.accountBound || GOLD_ITEM_IDS.has(item.itemId | 0) || directChildren(world, item.serial).length) {
+    return { ok: false, reason: 'not-tradeable' };
+  }
   if (goldBalance(world, consigner) < fee) {
     return { ok: false, reason: `listing-fee-${fee}gp` };
   }
@@ -178,6 +171,7 @@ export function consign(world, consigner, item, opts = {}) {
   delete snapshot.parent;
   if (!debitGold(world, consigner, fee)) return { ok: false, reason: `listing-fee-${fee}gp` };
   destroyItem(world, item.serial);
+  notifyInventory(consigner, item, true);
   const lot = {
     id: store.nextLotId++,
     item: snapshot,
@@ -202,6 +196,7 @@ export function bid(world, mob, lotId, amount) {
   const lot = store.lots.get(lotId | 0);
   if (!lot) return { ok: false, reason: 'no-such-lot' };
   if (lot.status !== 'open') return { ok: false, reason: 'closed' };
+  if (lot.expiresAt <= Date.now()) return { ok: false, reason: 'expired' };
   if (mob.serial === lot.consignerSerial) return { ok: false, reason: 'own-lot' };
   const requested = Math.max(0, Math.trunc(Number(amount) || 0));
   const accepted = lot.buyoutPrice > 0 ? Math.min(requested, lot.buyoutPrice) : requested;

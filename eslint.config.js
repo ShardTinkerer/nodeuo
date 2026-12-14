@@ -86,6 +86,7 @@ export default [
       '**/coverage/**',
       '**/.screenshots/**',
       'apps/client/public/assets/**',
+      'apps/client/public/custom/nodeuo-originals/**',
       'templates/**',
       'saves/**',
       '.mobius-logs/**',

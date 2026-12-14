@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
+import { offerExchange } from '../../quests/_chain-handins.js';
 
 const HERE = path.dirname(url.fileURLToPath(import.meta.url));
 const CHAINS_DATA = path.resolve(HERE, '../../data/world/quest-chains.json');
@@ -15,7 +16,7 @@ try { CHAINS = JSON.parse(fs.readFileSync(CHAINS_DATA, 'utf8')); } catch { /* op
 // Map NPC name → chain ID. Built from the chain.giver field.
 const NPC_TO_CHAIN = {};
 for (const [id, def] of Object.entries(CHAINS)) {
-  NPC_TO_CHAIN[def.giver] = id;
+  (NPC_TO_CHAIN[def.giver] ??= []).push(id);
   // Also bind common aliases (Sage Humbolt for chain stages, etc.)
 }
 
@@ -23,6 +24,8 @@ for (const [id, def] of Object.entries(CHAINS)) {
 // Mirrors what scripts/npcs/templates/regional-npcs.js + townspeople.js
 // register. Add aliases here as new chain givers are introduced.
 const NAME_TO_GIVER = {
+  'the Red Solen Queen':        'red-solen-queen-npc',
+  'the Black Solen Queen':      'black-solen-queen-npc',
   'Uzeraan':                    'uzeraan',
   'Sandra':                     'sandra-of-trinsic',
   'Old Joh':                    'old-joh',
@@ -51,14 +54,22 @@ export default function register(api) {
   function handler(ev) {
     const player = ev.player ?? ev.sender;
     const npc = ev.target;
-    if (!player?.client || !npc) return;
-    const giverTag = NAME_TO_GIVER[npc.name];
+    if (!player?.client || !npc || npc.isPlayer || npc.client || npc.hidden || npc.controlMaster
+      || (player.nodeUOWorldLayer || 'base') !== (npc.nodeUOWorldLayer || 'base')
+      || player.map !== npc.map || Math.max(Math.abs(npc.x-player.x),Math.abs(npc.y-player.y)) > 2) return;
+    const tag = npc.definitionId ?? npc.kind;
+    const giverTag = NAME_TO_GIVER[npc.name] ?? tag;
     const sys = api.systems?.questChains;
     if (giverTag) sys?.recordTalk?.(player, giverTag);
     if (npc.kind && npc.kind !== giverTag) sys?.recordTalk?.(player, npc.kind);
     if (!giverTag) return;
-    const chainId = NPC_TO_CHAIN[giverTag];
-    if (!chainId) return;
+    if (offerExchange(api,player,npc,tag)) return;
+    const available = NPC_TO_CHAIN[giverTag];
+    if (!Array.isArray(available)) return;
+    const chainId = available.find(id => {
+      const progress = sys?.status?.(player,id);
+      return progress && !progress.completed;
+    }) ?? available.find(id=>!sys?.status?.(player,id)) ?? available[0];
     const def = CHAINS[chainId];
     const prog = sys?.status?.(player, chainId);
     const lines = [`${npc.name}: "${def.intro}"`];

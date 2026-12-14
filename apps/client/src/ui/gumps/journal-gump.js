@@ -1,39 +1,27 @@
-// JournalGump (ResizableJournal port) — tabbed message log with type
-// filters and substring search. Mirrors ClassicUO's
-// `Game/UI/Gumps/ResizableJournal.cs`.
-//
-// Tabs (matches CUO):
-//   0 All        — every line
-//   1 System     — sysop / cliloc broadcasts
-//   2 Chat       — player speech (ASCII + Unicode normal/whisper/yell)
-//   3 Combat     — damage / heal / death events
-//   4 Spells     — spell casts overheard
-//
-// We hook MessageManager's `message:journal` (preferred) and fall back
-// to the raw chat:* channels if the manager isn't installed.
-
+// The journal retains the server's original text while filtering and
+// virtualizing wrapped rows. Only the visible range owns Pixi labels.
+import { CanvasTextMetrics, Graphics, TextStyle } from 'pixi.js';
 import { WindowGump } from './window-gump.js';
-import { Label } from '../controls/label.js';
-import { Graphics } from 'pixi.js';
 import { ScrollArea } from '../controls/scroll-area.js';
-import { TextInput } from '../controls/text-input.js';
 import { Control } from '../control.js';
-import { GumpPic } from '../controls/gump-pic.js';
-import { Button } from '../controls/button.js';
 import { bus } from '../../core/event-bus.js';
-import { TextType } from '../../managers/message-manager.js';
+import { MessageType, TextType, messageManager } from '../../managers/message-manager.js';
 import { profile } from '../../managers/profile-manager.js';
 import { hueForTextType } from '../../managers/chat-manager.js';
 import { journalManager } from '../../managers/journal-manager.js';
 import { compileJournalFilter, makeJournalFilterId, normalizeJournalFilters } from '../../shared/journal-filter.js';
+import { contrastRatio } from '../ui-quality.js';
+import { paletteHueToRgb } from '../hue-color.js';
+import { UI_FONT_FAMILY } from '../text-quality.js';
+import { BRASS, GOLD, INK, IVORY, JADE, MUTED, SERIF, caption, drawFolio,
+  drawQuill, folio, FolioButton, FolioInput, rule, visible } from './folio-controls.js';
 
 const MAX_LINES = 512;
-const ROW_PAD = 1;
-const JOURNAL_ROW_FALLBACK_H = 15;
-const JOURNAL_OVERSCAN_ROWS = 4;
-const COMBAT_LINE_RE = /(damage|hit|miss|heal|killed|dies|attacks)/;
-const SPELL_LINE_RE = /(in mani|in vas|kal|por|ort|grav|vas flam|corp por|invocat)/;
-
+const HEADER = 54;
+const FOOTER = 45;
+const CUSTOM_ROW = 95;
+const COMBAT_LINE_RE = /\b(damage|hits?|miss(?:ed|es)?|heal\w*|killed|dies|attacks?)\b/i;
+const SPELL_LINE_RE = /\b(in mani|in vas|kal|por|ort|grav|vas flam|corp por|invocat\w*)\b/i;
 const BASE_TABS = [
   { id: 'all',     label: 'All' },
   { id: 'system',  label: 'System' },
@@ -42,8 +30,6 @@ const BASE_TABS = [
   { id: 'spells',  label: 'Spells' },
 ];
 
-const CUSTOM_ROW_Y = 48;
-const SCROLL_TOP = 72;
 
 function scheduleFrame(fn) {
   if (typeof globalThis.requestAnimationFrame === 'function') {
@@ -54,14 +40,14 @@ function scheduleFrame(fn) {
 }
 
 function makeJournalLine({ name = '?', text = '', hue = 0, textType = TextType.Normal,
-                           time = Date.now(), matchesVendorKeyword = false } = {}) {
+                           time = Date.now(), matchesVendorKeyword = false, type = null } = {}) {
   const safeName = name || '?';
   const safeText = text || '';
   return {
     name: safeName,
     text: safeText,
     hue: hue || 0,
-    textType,
+    textType, type,
     time,
     matchesVendorKeyword: !!matchesVendorKeyword,
     lowerName: String(safeName).toLowerCase(),
@@ -69,239 +55,145 @@ function makeJournalLine({ name = '?', text = '', hue = 0, textType = TextType.N
   };
 }
 
-/** Tab button with canonical UO chrome — uses gump 0x098D as the
- *  background art (108×23 native, the small tab/header strip the
- *  classic client uses on inset panels). Hover + active states swap
- *  to brighter / darker hue tints over the same art instead of the
- *  earlier flat dark-blue Graphics rect that read as "modern dropdown"
- *  not UO. */
-class TabBtn extends Control {
-  constructor(label, onClick, { width = 50 } = {}) {
+
+const TYPE_TO_HUE = new Map([
+  [TextType.System, MessageType.System], [TextType.Guild, MessageType.Guild],
+  [TextType.Alliance, MessageType.Alliance], [TextType.Party, 15],
+]);
+
+function messageHue(line) {
+  if (line.matchesVendorKeyword) return 0x85e8d1;
+  const channel = TYPE_TO_HUE.get(line.textType) ?? line.type ?? MessageType.Regular;
+  const hue = hueForTextType(channel, line.hue);
+  // Keep the chosen chat hue, but soften highly saturated palette colours
+  // against the dark journal paper.
+  const raw = hue > 0xffff ? hue : paletteHueToRgb(hue);
+  const rgb = (raw & 0xfefefe) / 2 + (IVORY & 0xfefefe) / 2;
+  return contrastRatio(rgb, INK) >= 4.5 ? rgb : IVORY;
+}
+
+class ResizeGrip extends Control {
+  constructor(owner) {
     super();
-    this.width = width;
-    this.height = 20;
-    this.acceptMouseInput = true;
-    this._bg = new GumpPic(0x098D, { width: this.width, height: this.height });
-    this._bg.acceptMouseInput = false;
-    this.add(this._bg);
-    this._lbl = new Label(label, { fontSize: 10, hue: 0xfff0c0 });
-    this._lbl.setPosition(10, 4);
-    this._lbl.acceptMouseInput = false;
-    this.add(this._lbl);
-    this._onClick = onClick;
-    this._active = false;
-    this._layoutLabel();
-    this._applyState(false);
+    this.setSize(17, 17);
+    const g = new Graphics();
+    for (const n of [4, 9, 14]) g.moveTo(16 - n, 16).lineTo(16, 16 - n);
+    g.stroke({ width: 1.6, color: BRASS });
+    this.node.addChild(g);
+    this.owner = owner;
   }
-  setActive(on) { this._active = !!on; this._applyState(false); }
-  setLabel(text) { this._lbl.setText?.(text ?? ''); this._layoutLabel(); }
-  _layoutLabel() { this._lbl.setPosition(Math.max(4, ((this.width - this._lbl.width) / 2) | 0), 4); }
-  _applyState(hover) {
-    if (!this._bg?.node) return;
-    // Active = full opacity + warm cream label. Hover = slight
-    // brightening. Idle = dim parchment (the gump art is already
-    // brass-bordered so we just modulate alpha + label hue).
-    if (this._active) {
-      this._bg.node.alpha = 1.0;
-      this._lbl.setHue?.(0xfff070);
-    } else if (hover) {
-      this._bg.node.alpha = 0.92;
-      this._lbl.setHue?.(0xfff0c0);
-    } else {
-      this._bg.node.alpha = 0.7;
-      this._lbl.setHue?.(0xc0a878);
-    }
+  onMouseDown(btn, _x, _y, e) {
+    if (btn !== 0 || !e) return;
+    this._end?.();
+    const { owner } = this;
+    const w = owner.width, h = owner.height;
+    const scale = this.node.getGlobalTransform?.().a || 1;
+    const move = event => owner._resizeTo(w + (event.clientX - e.clientX) / scale,
+      h + (event.clientY - e.clientY) / scale);
+    const end = () => {
+      this._end();
+      owner._persistFilter();
+    };
+    this._end = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', end);
+      window.removeEventListener('blur', end);
+      this._end = null;
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', end);
+    window.addEventListener('blur', end);
   }
-  onMouseEnter() { this._applyState(true); }
-  onMouseLeave() { this._applyState(false); }
-  onClick() { this._onClick?.(); }
+  dispose() { this._end?.(); super.dispose(); }
 }
 
 class JournalFilterEditorGump extends WindowGump {
-  constructor({ filter = null, onSave, onDelete } = {}) {
-    super({ title: filter ? 'Edit Journal Filter' : 'New Journal Filter', width: 360, height: 170, x: 180, y: 120, backgroundId: 0x0A28 });
-    this._filter = filter;
-    this._onSave = onSave;
-    this._onDelete = onDelete;
-
-    this.addContent(new Label('Name', { fontSize: 10, hue: 0xc0b890 }), 14, 32);
-    this._labelInput = new TextInput({
-      width: 120, height: 20, maxLength: 16,
-      text: filter?.label ?? 'Filter',
-      placeholder: 'Filter',
-      fontSize: 10,
-    });
-    this.addContent(this._labelInput, 70, 28);
-
-    this.addContent(new Label('Expression', { fontSize: 10, hue: 0xc0b890 }), 14, 66);
-    this._exprInput = new TextInput({
-      width: 270, height: 20, maxLength: 160,
-      text: filter?.expr ?? 'Contains(bank)',
-      placeholder: 'Contains(bank) && type:chat',
-      fontSize: 10,
-    });
-    this.addContent(this._exprInput, 70, 62);
-
-    const save = new Button({
-      normalGumpId: 0x0481, pressedGumpId: 0x0482,
-      width: 70, height: 22, label: 'Save',
-    });
-    save.setPosition(70, 122);
-    save.onClick = () => {
-      this._onSave?.({
-        id: this._filter?.id,
-        label: this._labelInput.value,
-        expr: this._exprInput.value,
-      });
+  constructor({ filter, onSave, onDelete }) {
+    const title = filter ? 'Edit filter' : 'New filter';
+    super({ title, width: 388, height: 245, x: 180, y: 120 });
+    const g = folio(this, title);
+    drawFolio(g, this.width, this.height, HEADER, FOOTER);
+    drawQuill(g, 19, 20);
+    this.addContent(caption('Name', 13, GOLD), 22, 72);
+    this._labelInput = this.addContent(new FolioInput(266, 'Filter name', filter?.label ?? '', 16), 100, 66);
+    this.addContent(caption('Expression', 13, GOLD), 22, 113);
+    this._exprInput = this.addContent(new FolioInput(266, 'Contains(bank) && type:chat', filter?.expr ?? '', 160), 100, 107);
+    const hint = this.addContent(caption('Try  Contains(bank) && type:chat\nUse && for both conditions or || for either.', 12, MUTED), 22, 148);
+    const save = () => {
+      if (!this._exprInput.value.trim()) { hint.setText('Enter an expression to save this filter.'); return; }
+      onSave({ id: filter?.id, label: this._labelInput.value, expr: this._exprInput.value });
       this.close();
     };
-    this.add(save);
-
-    if (filter && onDelete) {
-      const del = new Button({
-        normalGumpId: 0x047E, pressedGumpId: 0x0480, overGumpId: 0x047F,
-        width: 70, height: 22, label: 'Delete',
-      });
-      del.setPosition(150, 122);
-      del.onClick = () => { this._onDelete?.(); this.close(); };
-      this.add(del);
-    }
-
-    const close = new Button({
-      normalGumpId: 0x047E, pressedGumpId: 0x0480, overGumpId: 0x047F,
-      width: 70, height: 22, label: 'Close',
-    });
-    close.setPosition(240, 122);
-    close.onClick = () => this.close();
-    this.add(close);
+    this._exprInput.onSubmit = save;
+    this.addContent(new FolioButton('Save', 76, save, { hue: JADE }), 292, 207);
+    this.addContent(new FolioButton('Cancel', 76, () => this.close(), { plain: true }), 208, 207);
+    if (filter) this.addContent(new FolioButton('Delete', 76, () => {
+      onDelete();
+      this.close();
+    }, { hue: 0xf3ac94 }), 20, 207);
   }
-
   get type() { return 'journal-filter-editor'; }
 }
 
 export class JournalGump extends WindowGump {
   constructor() {
-    super({ title: 'Journal', width: 460, height: 320, x: 60, y: 60, backgroundId: 0x0A28 });
-    /** @type {{name:string,text:string,hue:number,textType:number,time:number}[]} */
-    this._lines = [];
-    journalManager.forEachHistory?.((m) => {
-      const text = m.text || '';
-      if (!text) return;
-      this._lines.push(makeJournalLine({
-        name: m.name || '?',
-        text,
-        hue: m.hue || 0,
-        textType: m.textType ?? TextType.Normal,
-        time: m.ts ?? Date.now(),
-        matchesVendorKeyword: !!m.matchesVendorKeyword,
-      }));
-    });
-    // Restore last-used tab + search from profile so the gump remembers
-    // user's filter across reopens (CUO `JournalGump` does the same via
-    // Profile.cs::JournalGumpFilter / SearchText).
     const saved = profile.get('ui.journal') ?? {};
+    super({ title: 'Journal', width: 570, height: 420, x: 60, y: 60 });
+    this._lines = [];
+    journalManager.forEachHistory?.(m => {
+      if (m.text) this._lines.push(makeJournalLine({ ...m, time: m.ts ?? Date.now() }));
+    });
+    this._cap();
     this._customFilters = normalizeJournalFilters(saved.customFilters);
-    this._customPredicates = new Map(this._customFilters.map((f) => [f.id, compileJournalFilter(f.expr)]));
+    this._customPredicates = new Map(this._customFilters.map(f => [f.id, compileJournalFilter(f.expr)]));
     this._activeTab = this._knownTab(saved.tab) ? saved.tab : 'all';
-    this._searchQuery = String(saved.query ?? '');
-    this._scrollLocked = !!saved.lock;
-
-    // 5 tabs × 52 stride + 8 lead = 268 ≤ search-x (290). No overlap
-    // between the tab strip and the search input on the right.
-    let cx = 8;
-    this._tabs = BASE_TABS.map((t) => {
-      const b = new TabBtn(t.label, () => this._setTab(t.id));
-      b.setPosition(cx, 26);
-      this.add(b);
-      cx += 52;
-      return { id: t.id, btn: b };
-    });
+    this._searchQuery = String(saved.query ?? '').toLowerCase();
+    this._scrollLocked = saved.lock ?? profile.get('chat.autoScrollJournal') === false;
+    this._newMessages = 0;
+    this._chrome = folio(this, 'Journal');
+    this._search = this.add(new FolioInput(200, 'Find text or speaker…', this._searchQuery, 256));
+    this._search.onChange = value => {
+      this._searchQuery = value.trim().toLowerCase();
+      this._changeView();
+    };
+    this._clear = this.add(new FolioButton('×', 25, () => this._search.setValue(''), { plain: true, size: 18 }));
+    this._tabs = BASE_TABS.map(({ id, label }) => ({ id, btn: this.add(
+      new FolioButton(label, 60, () => this._setTab(id), { plain: true, hue: MUTED, height: 28, size: 13 })) }));
     this._customTabControls = [];
-    this._newFilterBtn = new TabBtn('+', () => this._openFilterEditor(), { width: 26 });
-    this._newFilterBtn.setPosition(8, CUSTOM_ROW_Y);
-    this.add(this._newFilterBtn);
-    this._rebuildCustomTabs();
-    this._syncTabStates();
-
-    this._search = new TextInput({ width: 140, height: 18, placeholder: 'search...', fontSize: 10 });
-    this._search.setPosition(this._w - 170, 26);
-    if (this._searchQuery) this._search.setValue?.(this._searchQuery);
-    this._search._onChange = (v) => { this._searchQuery = v.toLowerCase(); this._persistFilter(); this._scheduleRedraw(); };
-    // TextInput doesn't fire change events natively; we poll on tick.
-    this.add(this._search);
-
-    // Scroll-lock toggle — when on, _redraw() leaves the user's
-    // scrollY untouched even if it'd otherwise auto-follow new lines.
-    // CUO has the same toggle on ResizableJournal (lock icon top-right).
-    const lockBtn = new TabBtn(this._scrollLocked ? '🔒' : '🔓', () => {
-      this._scrollLocked = !this._scrollLocked;
-      lockBtn._lbl.setText?.(this._scrollLocked ? '🔒' : '🔓');
-      this._persistFilter();
-    });
-    lockBtn.width = 24;
-    lockBtn.setPosition(this._w - 28, 26);
-    this.add(lockBtn);
-    this._lockBtn = lockBtn;
-
-    this._scroll = new ScrollArea({ width: this._w - 20, height: this._h - SCROLL_TOP - 10 });
-    this.addContent(this._scroll, 10, SCROLL_TOP);
+    this._newFilterBtn = this.add(new FolioButton('+ Filter', 70, () => this._openFilterEditor(), { hue: GOLD }));
+    this._lockBtn = this.add(new FolioButton('Pause', 78, () => {
+      if (this._scrollLocked) this._jumpLatest();
+      else {
+        this._scrollLocked = true;
+        this._persistFilter();
+        this._redraw();
+      }
+    }));
+    this._latest = this.add(new FolioButton('Latest ↓', 83, () => this._jumpLatest(), { hue: JADE }));
+    this._counter = this.add(caption('', 12, MUTED));
+    this._scroll = this.add(new ScrollArea({ autoHideScrollbar: true }));
     this._rowPool = [];
-    this._rowHeight = JOURNAL_ROW_FALLBACK_H;
+    this._separators = new Graphics();
+    this._scroll.content.addChildAt(this._separators, 0);
     this._scroll.onScroll = () => this._scheduleRedraw();
-
-    // Audit #46 P2 — bottom-right resize grip. Drag to grow/shrink the
-    // journal panel; minimum 360×220, max 1200×900. Persisted via
-    // profile.ui.journal.size so reopens restore the chosen dims.
-    this._resizeHandle = new (class extends Control {
-      constructor(parent) {
-        super();
-        this.width = 14; this.height = 14;
-        this.acceptMouseInput = true;
-        this._parent = parent;
-        this._g = new Graphics();
-        this._g.poly([0, 14, 14, 14, 14, 0]).fill({ color: 0x444444, alpha: 0.6 });
-        this.node.addChild(this._g);
-        this.isDragHandle = false;        // we manage drag manually
-      }
-      onMouseDown(btn, lx, ly) {
-        if (btn !== 0) return;
-        this._dragging = true;
-        this._startX = this._parent._w;
-        this._startY = this._parent._h;
-        this._startMouseX = (this.node.parent?.parent?.x ?? 0) + this.x + lx;
-        this._startMouseY = (this.node.parent?.parent?.y ?? 0) + this.y + ly;
-        const move = (e) => {
-          if (!this._dragging) return;
-          const nw = Math.max(360, Math.min(1200, this._startX + (e.clientX - this._startMouseX)));
-          const nh = Math.max(220, Math.min(900, this._startY + (e.clientY - this._startMouseY)));
-          this._parent._resizeTo(nw, nh);
-        };
-        const up = () => {
-          this._dragging = false;
-          window.removeEventListener('mousemove', move);
-          window.removeEventListener('mouseup', up);
-          this._parent._persistFilter();
-        };
-        window.addEventListener('mousemove', move);
-        window.addEventListener('mouseup', up);
-      }
-    })(this);
-    // Restore saved size before placing the handle so initial layout uses
-    // the persisted dimensions.
-    if (saved.size?.w && saved.size?.h) this._resizeTo(saved.size.w, saved.size.h);
-    this._resizeHandle.setPosition(this._w - 16, this._h - 16);
-    this.add(this._resizeHandle);
-
+    this._empty = this.add(caption('', 14, MUTED, { font: SERIF }));
+    this._resizeHandle = this.add(new ResizeGrip(this));
+    this._resizeTo(saved.size?.w || this.width, saved.size?.h || this.height);
     this._unsubs = [
-      bus.on('message:journal', (m) => this._appendFromManager(m)),
-      bus.on('journal:cleared', () => { this._lines.length = 0; this._scheduleRedraw(); }),
-      // Defensive fallback when MessageManager isn't installed.
-      bus.on('chat:ascii',   (m) => this._appendRaw(m, false)),
-      bus.on('chat:unicode', (m) => this._appendRaw(m, true)),
+      bus.on('message:journal', m => this._appendFromManager(m)),
+      bus.on('journal:cleared', () => { this._lines.length = 0; this._newMessages = 0; this._scheduleRedraw(); }),
+      bus.on('chat:ascii', m => this._appendRaw(m)),
+      bus.on('chat:unicode', m => this._appendRaw(m)),
+      bus.on('profile:changed', ({ path, value }) => {
+        if (path === 'chat.autoScrollJournal') {
+          this._scrollLocked = !value;
+          this._persistFilter();
+          if (value) this._jumpLatest();
+          else this._scheduleRedraw();
+        } else if (path.startsWith('journalPrefs.') || path.startsWith('chat.')) this._scheduleRedraw();
+      }),
     ];
-    this._redraw();
   }
-
   get type() { return 'journal'; }
   dispose() {
     this._destroyed = true;
@@ -318,77 +210,79 @@ export class JournalGump extends WindowGump {
     });
   }
 
+
   _appendFromManager(m) {
-    if (!m?.text) return;
-    // Server-driven gump-bridge markers (`@@OPEN_<NAME>_GUMP@@<payload>`)
-    // travel as system messages through the same bus as regular speech.
-    // scenes/game-scene.js parses them and spawns the matching typed
-    // gump. The marker payload (often a multi-kB recipe blob) is
-    // internal protocol — never user-facing. Filter here too because
-    // this gump subscribes to `message:journal` directly, parallel to
-    // JournalManager._push which has its own copy of this guard.
-    if (typeof m.text === 'string'
-        && m.text.startsWith('@@OPEN_') && m.text.includes('_GUMP@@')) return;
-    this._lines.push(makeJournalLine({
-      name: m.name || '?', text: m.text,
-      hue: m.hue || 0, textType: m.textType ?? TextType.Normal,
-      matchesVendorKeyword: !!m.matchesVendorKeyword,
-      time: Date.now(),
-    }));
+    if (!m?.text || typeof m.text !== 'string') return;
+    if (m.text.startsWith('@@OPEN_') && m.text.includes('_GUMP@@')) return;
+    const line = makeJournalLine({ ...m, time: m.ts ?? Date.now() });
+    this._lines.push(line);
+    if ((this._scrollLocked || !this._atBottom()) && this._matches(line)) this._newMessages++;
     this._cap();
     this._scheduleRedraw();
   }
-  _appendRaw(m, _isUnicode) {
-    if (!m?.text) return;
-    if (m.name === 'You see') return;        // single-click probe response
-    if (typeof m.text === 'string'
-        && m.text.startsWith('@@OPEN_') && m.text.includes('_GUMP@@')) return;
-    let textType = TextType.Normal;
-    if (m.hue === 0xFFFF || m.name === 'SYSTEM') textType = TextType.System;
-    this._lines.push(makeJournalLine({
-      name: m.name || '?', text: m.text, hue: m.hue || 0,
-      textType, time: Date.now(),
-    }));
-    this._cap();
-    this._scheduleRedraw();
+  _appendRaw(m) {
+    // When installed, MessageManager already emitted the normalized line.
+    // Replaying the packet here also bypassed its ignore and privacy filters.
+    if (messageManager._installed || !m?.text || m.name === 'You see') return;
+    const system = m.hue === 0xffff || m.name === 'SYSTEM';
+    this._appendFromManager({ ...m, textType: system ? TextType.System : TextType.Normal });
   }
   _cap() { if (this._lines.length > MAX_LINES) this._lines.splice(0, this._lines.length - MAX_LINES); }
 
-  _setTab(id) {
-    if (!this._knownTab(id)) id = 'all';
-    this._activeTab = id;
-    this._syncTabStates();
+  _changeView() {
+    this._newMessages = 0;
+    this._persistFilter();
+    this._scroll.scrollTo(0);
+    this._follow = !this._scrollLocked;
+    this._redraw();
+  }
+  _jumpLatest() {
+    this._scrollLocked = false;
+    this._follow = true;
     this._persistFilter();
     this._redraw();
   }
-
-  _knownTab(id) {
-    return BASE_TABS.some((t) => t.id === id) || this._customFilters.some((f) => f.id === id);
+  _setTab(id) {
+    this._activeTab = this._knownTab(id) ? id : 'all';
+    this._syncTabStates();
+    this._changeView();
   }
-
+  _knownTab(id) {
+    return BASE_TABS.some(t => t.id === id) || this._customFilters.some(f => f.id === id);
+  }
   _syncTabStates() {
     for (const t of this._tabs) t.btn.setActive(t.id === this._activeTab);
+    visible(this._newFilterBtn, this._customFilters.length < 8);
+    if (this._edit) visible(this._edit, this._activeTab.startsWith('custom:'));
   }
 
-  _rebuildCustomTabs() {
-    for (const t of this._customTabControls) {
-      try { this.remove(t.btn); } catch { /* noop */ }
-    }
+  _rebuildCustomTabs(page = null) {
+    for (const { btn } of this._customTabControls) btn.dispose();
     this._customTabControls = [];
-    this._tabs = this._tabs.filter((t) => !String(t.id).startsWith('custom:'));
-
-    let x = 40;
-    const maxW = Math.max(220, this._w - 210);
-    for (const f of this._customFilters) {
-      if (x + 74 > maxW) break;
-      const b = new TabBtn(f.label, () => this._setTab(f.id), { width: 72 });
-      b.setPosition(x, CUSTOM_ROW_Y);
-      b.onDoubleClick = () => this._openFilterEditor(f.id);
-      this.add(b);
-      const row = { id: f.id, btn: b };
-      this._tabs.push(row);
-      this._customTabControls.push(row);
-      x += 76;
+    this._tabs = this._tabs.slice(0, BASE_TABS.length);
+    this._edit?.dispose();
+    this._edit = null;
+    const count = this._customFilters.length;
+    if (count) {
+      const capacity = Math.max(1, Math.floor((this.width - 144) / 117));
+      const pages = Math.ceil(count / capacity);
+      const active = this._customFilters.findIndex(f => f.id === this._activeTab);
+      const current = page ?? Math.max(0, Math.floor(active / capacity));
+      const add = (btn, x, id) => {
+        this.addContent(btn, x, CUSTOM_ROW);
+        this._customTabControls.push({ btn, id });
+        if (id) this._tabs.push({ id, btn });
+      };
+      let x = 16;
+      for (const f of this._customFilters.slice(current * capacity, (current + 1) * capacity)) {
+        const button = new FolioButton(f.label, 113, () => this._setTab(f.id));
+        button.onDoubleClick = () => this._openFilterEditor(f.id);
+        add(button, x, f.id);
+        x += 117;
+      }
+      if (pages > 1) add(new FolioButton((current + 1) + '/' + pages + '  ›', 55,
+        () => this._rebuildCustomTabs((current + 1) % pages), { plain: true, hue: GOLD }), this.width - 127);
+      this._edit = this.addContent(new FolioButton('Edit', 50, () => this._openFilterEditor(this._activeTab)), this.width - 67, CUSTOM_ROW);
     }
     this._syncTabStates();
   }
@@ -405,6 +299,7 @@ export class JournalGump extends WindowGump {
   }
 
   _saveCustomFilter(next) {
+    if (this._destroyed || (!next?.id && this._customFilters.length >= 8)) return;
     const expr = String(next?.expr ?? '').trim();
     if (!expr) return;
     const label = String(next?.label || 'Filter').trim().slice(0, 16) || 'Filter';
@@ -417,18 +312,17 @@ export class JournalGump extends WindowGump {
     this._customFilters = normalizeJournalFilters(this._customFilters);
     this._customPredicates = new Map(this._customFilters.map((f) => [f.id, compileJournalFilter(f.expr)]));
     this._activeTab = id;
-    this._rebuildCustomTabs();
-    this._persistFilter();
-    this._redraw();
+    this._resizeTo(this.width, this.height);
+    this._changeView();
   }
 
   _deleteCustomFilter(id) {
+    if (this._destroyed) return;
     this._customFilters = this._customFilters.filter((f) => f.id !== id);
     this._customPredicates.delete(id);
     if (this._activeTab === id) this._activeTab = 'all';
-    this._rebuildCustomTabs();
-    this._persistFilter();
-    this._redraw();
+    this._resizeTo(this.width, this.height);
+    this._changeView();
   }
 
   _persistFilter() {
@@ -441,117 +335,138 @@ export class JournalGump extends WindowGump {
     });
   }
 
-  /** Audit #46 P2 — apply a new size from resize-handle drag. */
-  _resizeTo(w, h) {
-    this._w = w | 0;
-    this._h = h | 0;
-    // WindowGump body re-frame.
-    try { this.setSize?.(this._w, this._h); } catch { /* ignore */ }
-    // Reposition layout-anchored controls so they track the new edge.
-    if (this._search) this._search.setPosition(this._w - 170, 26);
-    if (this._lockBtn) this._lockBtn.setPosition(this._w - 28, 26);
-    if (this._scroll) {
-      this._scroll.setSize?.(this._w - 20, this._h - SCROLL_TOP - 10);
-      // setSize may not exist on every ScrollArea variant — fall back
-      // to re-creating its node bounds via private props if present.
-      if (this._scroll._maskW != null) {
-        this._scroll._maskW = this._w - 20;
-        this._scroll._maskH = this._h - SCROLL_TOP - 10;
-        this._scroll.redraw?.();
-      }
+
+  _resizeTo(width, height) {
+    this._follow = !this._scrollLocked && this._atBottom();
+    this._w = Math.min(1200, Math.max(360, Math.round(width) || 570));
+    this._h = Math.min(900, Math.max(220, Math.round(height) || 420));
+    this.setSize(this._w, this._h);
+    this._bg.setSize(this._w, this._h);
+    const w = this._w, h = this._h;
+    const searchW = Math.min(262, w - 228);
+    this._search.placeholder = searchW < 175 ? 'Find…' : 'Find text or speaker…';
+    this._search.resize(searchW);
+    this._search.setPosition(w - searchW - 46, 16);
+    this._clear.setPosition(w - 43, 16);
+    this._newFilterBtn.setPosition(17, h - 38);
+    this._counter.setPosition(this._customFilters.length === 8 ? 18 : 97, h - 33);
+    this._lockBtn.setPosition(w - 111, h - 38);
+    this._latest.setPosition(w - 202, h - 38);
+    this._resizeHandle.setPosition(w - 25, h - 25);
+    for (const [i, tab] of this._tabs.slice(0, 5).entries()) {
+      const span = (w - 30) / 5;
+      tab.btn.setPosition(15 + span * i, 60);
+      tab.btn.width = Math.floor(span) - 2;
+      tab.btn.setLabel(BASE_TABS[i].label);
     }
-    this._rebuildCustomTabs?.();
-    if (this._resizeHandle) this._resizeHandle.setPosition(this._w - 16, this._h - 16);
-    this._redraw?.();
+    this._rebuildCustomTabs();
+    const top = this._customFilters.length ? 128 : 96;
+    this._scroll.setPosition(14, top);
+    this._scroll.setSize(w - 28, h - top - FOOTER - 4);
+    this._redraw();
   }
 
   _matchesTab(line) {
     if (this._activeTab === 'all') return true;
     if (this._activeTab === 'system') return line.textType === TextType.System;
-    if (this._activeTab === 'chat')   return line.textType === TextType.Normal || line.textType === TextType.Party
-                                         || line.textType === TextType.Guild  || line.textType === TextType.Alliance;
-    if (this._activeTab === 'combat') {
-      return COMBAT_LINE_RE.test(line.lowerText ?? String(line.text ?? '').toLowerCase());
-    }
-    if (this._activeTab === 'spells') {
-      return SPELL_LINE_RE.test(line.lowerText ?? String(line.text ?? '').toLowerCase());
-    }
-    const custom = this._customPredicates.get(this._activeTab);
-    if (custom) return !!custom(line);
-    return true;
+    if (this._activeTab === 'chat') return [TextType.Normal, TextType.Party, TextType.Guild, TextType.Alliance].includes(line.textType);
+    if (this._activeTab === 'combat') return line.textType === TextType.Damage || COMBAT_LINE_RE.test(line.lowerText);
+    if (this._activeTab === 'spells') return line.type === MessageType.Spell || SPELL_LINE_RE.test(line.lowerText);
+    return this._customPredicates.get(this._activeTab)?.(line) ?? true;
   }
-
-  _redraw() {
-    // Auto-scroll only when the user was already at (or near) the
-    // bottom. CUO `JournalGump` does the same — appending a new line
-    // shouldn't yank a user who's scrolled up reading history back
-    // down to the latest message. Threshold: within 2 px of max.
-    const viewH = (this._h - SCROLL_TOP - 10);
-    const scrollY = this._scroll?.scrollY ?? 0;
-    const prevMax = Math.max(0, (this._scroll?.contentHeight ?? this._scroll?._contentH ?? 0) - viewH);
-    const wasAtBottom = !this._scroll || scrollY >= (prevMax - 2);
-    const rowH = this._rowHeight || JOURNAL_ROW_FALLBACK_H;
-    const startY = Math.max(0, scrollY - rowH * JOURNAL_OVERSCAN_ROWS);
-    const endY = scrollY + viewH + rowH * JOURNAL_OVERSCAN_ROWS;
-
+  _matches(line) {
     const q = this._searchQuery;
-    let row = 0;
-    let matched = 0;
+    return this._matchesTab(line) && (!q || line.lowerText.includes(q) || line.lowerName.includes(q));
+  }
+  _atBottom() {
+    return this._scroll.scrollY + this._scroll.height >= this._scroll.contentHeight - 2;
+  }
+  _redraw() {
+    const scroll = this._scroll;
+    const follow = this._follow || (!this._scrollLocked && this._atBottom());
+    this._follow = false;
+    const g = this._chrome;
+    drawFolio(g, this.width, this.height, HEADER, FOOTER);
+    drawQuill(g, 18, 19);
+    const searchX = this._search.x;
+    g.circle(searchX - 17, 28, 5).stroke({ color: GOLD, width: 1.5 });
+    g.moveTo(searchX - 13, 32).lineTo(searchX - 9, 36).stroke({ color: GOLD, width: 2 });
+    if (profile.get('journalPrefs.darkMode')) g.rect(12, scroll.y, this.width - 24, scroll.height).fill(0x080f13);
+    rule(g, 18, scroll.y - 3, this.width - 18);
+    const showTime = !profile.get('journalPrefs.hideTimestamps');
+    const authorX = showTime ? 60 : 10;
+    const authorW = Math.min(128, Math.max(74, Math.floor(scroll.contentWidth * .19)));
+    const textX = authorX + authorW + 12;
+    const textW = scroll.contentWidth - textX - 6;
+    const size = Math.max(13, Number(profile.get('ui.minTextPx')) || 0);
+    const lineHeight = size + 5;
+    const layout = textW + '-' + size;
+    if (layout !== this._layout) {
+      this._layout = layout;
+      this._measureStyle = new TextStyle({ fontFamily: UI_FONT_FAMILY, fontSize: size, fontWeight: 500,
+        wordWrap: true, wordWrapWidth: textW, breakWords: true, lineHeight });
+      for (const row of this._rowPool) for (const c of Object.values(row)) c.dispose();
+      this._rowPool = [];
+    }
+    let bottom = 0;
+    const matched = [];
     for (const line of this._lines) {
-      if (!this._matchesTab(line)) continue;
-      if (q && !(line.lowerText ?? '').includes(q) && !(line.lowerName ?? '').includes(q)) continue;
-      const y = matched * rowH;
-      matched++;
-      if (y + rowH < startY || y > endY) continue;
-      // Per-channel hue from profile (chat.speechHue/whisperHue/etc.).
-      // Falls back to the raw packet hue, then the cream default.
-      const raw = line.hue || 0;
-      const channelHue = hueForTextType(line.textType, raw || 0xFFFF);
-      let useHue = (channelHue && channelHue !== 0xFFFF) ? channelHue
-                   : (line.textType === TextType.System ? 0xa0c0e0 : 0xc0b890);
-      // Audit rev.9 P3 #2 — vendor-keyword highlight: messages tagged
-      // by message-manager get a cyan tint so the player sees which
-      // speech NPCs will react to.
-      if (line.matchesVendorKeyword) useHue = 0x60ffff;
-      let lbl = this._rowPool[row];
-      if (!lbl) {
-        lbl = new Label('', { fontSize: 11, hue: useHue, stroke: false });
-        lbl.acceptMouseInput = false;
-        this._rowPool[row] = lbl;
-        this._scroll.add(lbl);
+      if (!this._matches(line)) continue;
+      if (line.layout !== layout) {
+        const lines = CanvasTextMetrics.measureText(line.text, this._measureStyle).lines;
+        line.height = Math.max(32, lines.length * lineHeight + 12);
+        line.layout = layout;
       }
-      lbl.setText?.(`${line.name}: ${line.text}`);
-      lbl.setHue?.(useHue);
-      lbl.visible = true;
-      lbl.node.visible = true;
-      lbl.setPosition(2, y);
-      const measuredRowH = (lbl.height || 13) + ROW_PAD;
-      if (measuredRowH > 0 && measuredRowH !== this._rowHeight) this._rowHeight = measuredRowH;
-      row++;
+      matched.push({ line, y: bottom });
+      bottom += line.height;
     }
-    if (matched === 0) {
-      let lbl = this._rowPool[row];
-      if (!lbl) {
-        lbl = new Label('', { fontSize: 11, hue: 0x808080, stroke: false });
-        lbl.acceptMouseInput = false;
-        this._rowPool[row] = lbl;
-        this._scroll.add(lbl);
+    scroll.setContentHeight(bottom);
+    if (follow) scroll.scrollTo(bottom);
+    const atBottom = this._atBottom();
+    if (atBottom && !this._scrollLocked) this._newMessages = 0;
+    visible(this._clear, !!this._search.value);
+    this._lockBtn.setLabel(this._scrollLocked ? 'Resume' : 'Pause');
+    this._lockBtn.setActive(this._scrollLocked);
+    visible(this._latest, !atBottom || this._newMessages);
+    this._latest.setLabel(this._newMessages ? this._newMessages + ' new ↓' : 'Latest ↓');
+    this._counter.setText(String(matched.length) + (this.width < 430 ? '' : matched.length === 1 ? ' entry' : ' entries'));
+    visible(this._empty, !matched.length);
+    if (!matched.length) {
+      this._empty.setText(this._searchQuery ? 'No entries match this search.' : 'No entries in this view.');
+      this._empty.setPosition((this.width - this._empty.width) / 2, scroll.y + (scroll.height - this._empty.height) / 2);
+    }
+    this._separators.clear();
+    let used = 0;
+    scroll.beginBulkUpdate();
+    for (const { line, y } of matched) {
+      if (y + line.height < scroll.scrollY - 64 || y > scroll.scrollY + scroll.height + 64) continue;
+      let row = this._rowPool[used++];
+      if (!row) {
+        row = {
+          time: scroll.add(caption('', 11, 0x97aaa9)),
+          author: scroll.add(caption('', 13, GOLD, { fontWeight: 600 })),
+          text: scroll.add(caption('', size, IVORY, { maxWidth: textW, lineHeight })),
+        };
+        this._rowPool.push(row);
       }
-      lbl.setText?.(this._searchQuery ? `No journal entry matches "${this._searchQuery}".` : 'No journal entries.');
-      lbl.setHue?.(0x808080);
-      lbl.visible = true;
-      lbl.node.visible = true;
-      lbl.setPosition(2, 4);
-      row++;
+      for (const control of Object.values(row)) visible(control, true);
+      const when = new Date(line.time);
+      row.time.setText(when.toTimeString().slice(0, 5));
+      row.time.setPosition(6, y + 8);
+      visible(row.time, showTime);
+      const system = line.textType === TextType.System;
+      row.author.setText(line.name === '?' && system ? 'System' : line.name);
+      row.author.setHue(system ? 0x9ec4d9 : line.textType === TextType.Damage ? 0xf0a18a : line.textType === TextType.Party ? JADE : GOLD);
+      row.author.node.scale.x = Math.min(1, authorW / Math.max(1, row.author.width));
+      row.author.setPosition(authorX, y + 7);
+      row.text.setText(line.text);
+      row.text.setHue(messageHue(line));
+      row.text.setPosition(textX, y + 6);
+      rule(this._separators, 5, y + line.height - 1, scroll.contentWidth - 3, 0x8c9b8c, .16);
     }
-    for (let i = row; i < this._rowPool.length; i++) {
-      const lbl = this._rowPool[i];
-      if (lbl?.node) lbl.node.visible = false;
+    for (let i = used; i < this._rowPool.length; i++) {
+      for (const control of Object.values(this._rowPool[i])) visible(control, false);
     }
-    const contentH = matched === 0 ? 20 : matched * (this._rowHeight || rowH);
-    this._scroll.setContentHeight(contentH);
-    if (wasAtBottom && !this._scrollLocked) {
-      this._scroll.scrollTo(Math.max(0, contentH - viewH));
-    }
+    scroll.endBulkUpdate();
   }
 }

@@ -45,7 +45,15 @@ export default function register(api) {
       api.targeting.request(ctx.state, (picked) => {
         if (!picked?.serial) return;
         const target = mobileBySerial(api, picked.serial >>> 0);
-        if (!target || target === mob) return;
+        if (!target || target === mob || mob.ghost || target.ghost || target.isPlayer
+            || (ctx.state.mobile && ctx.state.mobile !== mob)) return;
+        if (target.map !== mob.map || (target.nodeUOWorldLayer || 'base') !== (mob.nodeUOWorldLayer || 'base')
+            || Math.max(Math.abs(target.x - mob.x), Math.abs(target.y - mob.y)) > 2) {
+          ctx.state.sendSystemMessage('You must be closer to beg.');
+          return;
+        }
+        const now = Date.now();
+        if (now - (cooldown.get(mob) ?? 0) < COOLDOWN_MS) return;
         // Per-target rate-limit so the same NPC can't be milked.
         let perTarget = lastTargetTimes.get(mob);
         if (!perTarget) { perTarget = new Map(); lastTargetTimes.set(mob, perTarget); }
@@ -85,6 +93,7 @@ export default function register(api) {
           // Walk the target's pack via reverse-index, find a gold pile,
           // and CONSUME from it — no minting. ServUO uses
           // `theirPack.ConsumeUpTo(typeof(Gold), toConsume)`.
+          const reserved = [];
           let toConsume = want;
           const targetPack = findBackpack(api, target);
           if (targetPack) {
@@ -93,15 +102,8 @@ export default function register(api) {
               if (it.itemId !== GOLD_PILE_ID) continue;
               const take = Math.min(it.amount | 0, toConsume);
               if (take <= 0) continue;
-              it.amount -= take;
+              reserved.push({ it, take });
               toConsume -= take;
-              if (it.amount <= 0) {
-                destroyItemBySerial(api, it.serial);
-              } else if (api.items?.updateItem) {
-                api.items.updateItem(api.world, it);
-              } else {
-                try { api.broadcast?.itemUpdate?.(api.world, it); } catch { /* advisory */ }
-              }
             }
           }
           const got = want - toConsume;
@@ -111,6 +113,9 @@ export default function register(api) {
             if (!item) {
               ctx.state.sendSystemMessage('They have nothing you can carry.');
               return;
+            }
+            if (item.itemId === GOLD_PILE_ID && item.amount > 0) {
+              api.systems?.questChains?.recordAction?.(mob, 'special', 'receive-charity');
             }
             ctx.state.sendSystemMessage(`${target.name ?? 'They'} say, "Here, take this..."`);
             adjustKarma(api, mob, -40);
@@ -125,6 +130,15 @@ export default function register(api) {
             ctx.state.sendSystemMessage('You have no backpack for the gold.');
             return;
           }
+          // Commit only after the actual donation exists in the recipient's pack.
+          for (const { it, take } of reserved) {
+            if (it.amount === take) destroyItemBySerial(api, it.serial);
+            else {
+              it.amount -= take;
+              api.world.markEntityProperties?.(it, 'item');
+            }
+          }
+          api.systems?.questChains?.recordAction?.(mob, 'special', 'receive-charity');
           ctx.state.sendSystemMessage(`${target.name ?? 'They'} hand you ${got} gold.`);
           // Begging is a low-honour deed — ServUO awards -40 karma per
           // success (capped). Stops players from skill-grinding it on

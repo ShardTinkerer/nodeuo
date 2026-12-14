@@ -5,17 +5,22 @@ import {
   depthKey, LAYER_LAND, LAYER_STATIC,
 } from './iso.js';
 import { assets } from '../assets/asset-manager.js';
-import { applyHueTo } from './hue-filter.js';
+import { ORIGINALS_FILE } from '../assets/original-art-index.js';
+import { applyHueTo, artworkHueMode } from './hue-filter.js';
 import {
   acquireLandMesh, acquireSprite, releaseLandMesh, releaseSprite,
 } from './sprite-pool.js';
 import { seasonManager } from '../managers/season-manager.js';
 import { profile as profileManager } from '../managers/profile-manager.js';
 import { lightPoints, staticLightSpec } from './light-points.js';
+import { originalsStaticFixtureLight, originalsSwitchableFixtureLight } from './originals-static-fixture-light.js';
 import { isNoDrawStatic, landEntry, staticEntry } from '../shared/tiledata.js';
-import { FLAG_WET } from '../shared/tiledata-flags.js';
+import { FLAG_PARTIAL_HUE, FLAG_WET } from '../shared/tiledata-flags.js';
 import { isAnimdataStaticGraphic } from './static-animation.js';
 import { DoorTileIndex } from './door-tile-index.js';
+import { isOriginalsAcidPlane, isOriginalsPoolPaver, isOriginalsPoolPlane, isShorelineStatic,
+  LAND_MESH_SUBDIVISIONS, SHORELINE_BACK_TILES, shorelineGround, shorelineMesh } from './water-shoreline.js';
+import { indexLavaDecks, isOriginalsLavaPlane, lavaGround, lavaOverlayMesh } from './lava-overlay.js';
 import {
   assignTallStructureBounds, boundsContains as _boundsContains, createTallStructureScratch,
   tallTileKey as _tallTileKey, tallStaticBounds,
@@ -27,6 +32,8 @@ function releaseRenderObject(displayObject) {
   else if (displayObject._uoLandMeshPool) releaseLandMesh(displayObject);
   else { try { displayObject.destroy(); } catch { /* ignore */ } }
 }
+
+const poolPaverKey = (x, y, z) => (z * CHUNK_SIZE + y) * CHUNK_SIZE + x;
 
 export const doorTileIndex = new DoorTileIndex({
   resolveDoorPiece: (itemId) => assets.doorPiece?.(itemId),
@@ -47,7 +54,7 @@ export const GENTLE_ART_SLOPE_DELTA = 8;
 // A four-corner quad has a visible hard diagonal on saddle-shaped terrain.
 // A 4x4 grid is still tiny (25 vertices) but approximates the bilinear UO
 // height field closely enough that hills no longer read as folded cardboard.
-export const LAND_MESH_SUBDIVISIONS = 4;
+export { LAND_MESH_SUBDIVISIONS };
 export const FOLIAGE_STUMP_GRAPHIC = 0x0CCB;
 export const FIELD_GRAPHIC_MIN = 0x398C;
 export const FIELD_GRAPHIC_MAX = 0x399F;
@@ -135,13 +142,19 @@ export function _chunkIntersectsViewport(cx, cy, centerX, centerY, viewport, pad
   const fallbackZ = Number(viewport.centerZ) || 0;
   const wz = assets.landAt(wx | 0, wy | 0)?.z ?? fallbackZ;
   const sx = worldToScreenX(wx, wy) - worldToScreenX(centerX, centerY);
-  const sy = worldToScreenY(wx, wy, wz) - worldToScreenY(centerX, centerY, fallbackZ);
+  const centerYOnScreen = worldToScreenY(centerX, centerY, fallbackZ);
+  const terrainY = worldToScreenY(wx, wy, wz) - centerYOnScreen;
+  const cameraLevelY = worldToScreenY(wx, wy, fallbackZ) - centerYOnScreen;
   const chunkHalf = CHUNK_SIZE * TILE_HALF_W;
   const halfW = viewport.viewW / (2 * zoom);
   const halfH = viewport.viewH / (2 * zoom);
   const elevationAndTallArtPad = 96;
+  const verticalLimit = halfH + chunkHalf + elevationAndTallArtPad + padPx;
+  // Bridges and platforms can sit well above the land sample. Keep chunks
+  // that intersect the view at any elevation between the land and camera.
   return Math.abs(sx) <= halfW + chunkHalf + padPx
-    && Math.abs(sy) <= halfH + chunkHalf + elevationAndTallArtPad + padPx;
+    && Math.min(terrainY, cameraLevelY) <= verticalLimit
+    && Math.max(terrainY, cameraLevelY) >= -verticalLimit;
 }
 
 export function _isFieldGraphic(id) {
@@ -235,6 +248,8 @@ export class ChunkVisual {
     this._animated = [];
     /** Wet static art rendered twice like CUO AnimatedWaterEffect. */
     this._water = [];
+    this.shorelineBackBlocks = null;
+    this.lavaBackBlocks = null;
     /** Tall statics (potential roofs / upper walls) tracked for cut-off
      *  visibility when the player walks indoors.
      *  Each entry: { sprite, z, isRoof, x, y } in world coords. */
@@ -404,6 +419,7 @@ export class ChunkVisual {
 
   async populate() {
     if (this.ready || this._destroyed) return;
+    const facet = assets.currentFacet;
     // Start land and statics I/O together, but never make the visible terrain
     // wait for the heavier static index/data request. The old Promise.all
     // kept entire map holes on screen until doors, roofs and decorations had
@@ -480,6 +496,49 @@ export class ChunkVisual {
 
     const statics = await staticsPromise;
     if (this._destroyed) return;
+    let lavaDecks, poolPavers;
+    if (assets.graphicsVersion === 'originals' && Array.isArray(statics)) {
+      const waterSections = new Map(), lavaSections = new Map();
+      const add = (sections, x, y) => {
+        if (x >= 0 && y >= 0) sections.set((y << 16) | (x & 0xffff), [x, y]);
+      };
+      let hasLava = false;
+      for (const tile of statics) {
+        const shore = isShorelineStatic(tile.id);
+        if (shore || isOriginalsAcidPlane(tile.id) || isOriginalsPoolPlane(tile.id)) {
+          if (tile.x === 0) add(waterSections, this.cx - 1, this.cy);
+          if (shore && tile.x === 0 && tile.y === CHUNK_SIZE - 1) add(waterSections, this.cx - 1, this.cy + 1);
+          if (tile.y === 0) add(waterSections, this.cx, this.cy - 1);
+          if (shore && tile.y === 0 && tile.x === CHUNK_SIZE - 1) add(waterSections, this.cx + 1, this.cy - 1);
+        }
+        if (isOriginalsLavaPlane(tile.id)) {
+          hasLava = true;
+          if (tile.x === 0) add(lavaSections, this.cx - 1, this.cy);
+          if (tile.y === 0) add(lavaSections, this.cx, this.cy - 1);
+        }
+        if (isOriginalsPoolPaver(tile.id)) {
+          (poolPavers ??= new Set()).add(poolPaverKey(tile.x, tile.y, tile.z));
+        }
+      }
+      const sections = new Map([...waterSections, ...lavaSections]);
+      let neighbors = [];
+      if (sections.size) {
+        this.shorelineBackBlocks = new Set(waterSections.keys());
+        this.lavaBackBlocks = new Set(lavaSections.keys());
+        const [settled] = await Promise.all([
+          Promise.allSettled([...lavaSections.values()].map(async ([cx, cy]) => ({
+            cx, cy, statics: await assets.fetchStatics(cx, cy),
+          }))),
+          Promise.allSettled([...sections.values()].map(([x, y]) => assets.fetchBlock(x, y))),
+        ]);
+        neighbors = settled.flatMap(result => result.status === 'fulfilled' ? [result.value] : []);
+      }
+      if (this._destroyed) return;
+      if (hasLava) {
+        lavaDecks = indexLavaDecks([{ cx: this.cx, cy: this.cy, statics }, ...neighbors],
+          id => staticEntry(assets.tiledata, id), CHUNK_SIZE);
+      }
+    }
     const staticPromises = [];
     if (Array.isArray(statics)) {
       for (const it of statics) {
@@ -512,8 +571,9 @@ export class ChunkVisual {
         if (!remappedId) continue;
         const seasonHue = seasonManager.hueTint(it.id);
         const finalHue  = it.hue || seasonHue || 0;
+        const pavedPool = poolPavers && isOriginalsPoolPlane(remappedId) && poolPavers.has(poolPaverKey(it.x, it.y, it.z));
         staticPromises.push(
-          this._mountStaticSprite(remappedId, wx, wy, it.z, finalHue)
+          this._mountStaticSprite(remappedId, wx, wy, it.z, finalHue, lavaDecks, pavedPool, facet)
             .then((sp) => ({ sp, it, wx, wy }))
             .catch(() => ({ sp: null, it, wx, wy })),
         );
@@ -523,6 +583,8 @@ export class ChunkVisual {
     if (this._destroyed) {
       for (const { sp } of staticResults) {
         if (!sp) continue;
+        if (sp._uoWaterOverlay) releaseRenderObject(sp._uoWaterOverlay);
+        sp._uoWaterOverlay = null;
         releaseRenderObject(sp);
       }
       return;
@@ -637,6 +699,8 @@ export class ChunkVisual {
   }
 
   async _mountLandSprite(id, wx, wy, z) {
+    // The map reserves land graphics 0–2 for non-rendered cells.
+    if (id <= 2) return null;
     // Read the 4 corner Z heights for slope warping. Mirrors CUO
     // Land.ApplyStretch (Land.cs:96-162) — each land tile shares its
     // 4 corners with the 3 neighbours to the SE. When all 4 corners
@@ -745,6 +809,17 @@ export class ChunkVisual {
         return sp;
       }
     }
+    // Some flat land IDs are represented only by a texmap. Originals can
+    // sample the authored square on the same diamond at the native elevation.
+    if (!cornersDiffer && hasTexmap && assets.graphicsVersion === 'originals') {
+      const texture = await assets.texmapTexture(texId);
+      if (ORIGINALS_FILE.test(texture?._uoGfxV2File ?? '')) {
+        const mesh = makeStretchedTexmap(texture, centerX, centerY, wx, wy, avgZ, zTop, zRight, zLeft, zBottom);
+        mesh._uoLandTextureMode = 'flat-texmap';
+        mesh.zIndex -= 1; // Preserve the missing art tile's depth bias.
+        return mesh;
+      }
+    }
     // Fallback: colored diamond so we never leave a gap. 1-pixel
     // padding on each axis closes seams between adjacent diamonds when
     // the GPU samples them with anti-aliasing.
@@ -770,19 +845,66 @@ export class ChunkVisual {
     return g;
   }
 
-  async _mountStaticSprite(id, wx, wy, z, hue) {
-    const tex = assets.staticTextureSync?.(id) ?? await assets.staticTexture(id);
+  async _mountStaticSprite(id, wx, wy, z, hue, lavaDecks, pavedPool, facet) {
+    const placedArt = assets.mapStaticPlacementTexture(facet, id, wx, wy, z);
+    const tex = (placedArt && await placedArt) ?? assets.staticTextureSync?.(id) ?? await assets.staticTexture(id);
     if (!tex) return null;
     const centerX = worldToScreenX(wx, wy);
     const centerY = worldToScreenY(wx, wy, z);
-    const sp = acquireSprite(tex);
-    sp.anchor.set(0.5, 1);
-    sp.position.set(centerX, centerY + TILE_HALF_H);
+    const flags = staticEntry(assets.tiledata, id)?.flags ?? 0;
+    let clip;
+    const lava = isOriginalsLavaPlane(id);
+    const wet = (flags & FLAG_WET) !== 0;
+    const acid = wet && isOriginalsAcidPlane(id);
+    const pool = wet && isOriginalsPoolPlane(id);
+    if ((lava || (wet && isShorelineStatic(id)) || acid || pool) && assets.graphicsVersion === 'originals'
+        && ORIGINALS_FILE.test(tex._uoGfxV2File ?? '')) {
+      // The four dark pavers cover the same full diamond at the same Z.
+      // Drop the submerged base and its wave together.
+      if (pool && pavedPool) return null;
+      const landAt = (x, y) => assets.landAt(x, y);
+      const role = landId => landEntry(assets.tiledata, seasonManager.remapLand(landId));
+      const hasTexmap = texId => Boolean(assets.texmapAtlas?.tiles?.[texId]);
+      if (lava) {
+        clip = lavaOverlayMesh(tex.width, tex.height, wx, wy, z,
+          (x, y) => lavaGround(landAt, role, hasTexmap, x, y, z), lavaDecks);
+      } else {
+        // Acid shares the solid-earth and submerged-liquid distinction used
+        // for lava, but has the fixed wet-overlay footprint of the coast.
+        const groundAt = acid ? lavaGround : shorelineGround;
+        const ground = [];
+        for (const [dx, dy] of SHORELINE_BACK_TILES) {
+          const sample = groundAt(landAt, role, hasTexmap, wx + dx, wy + dy, z);
+          if (sample) ground.push({ dx, dy, ...sample });
+        }
+        if (ground.length || (!acid && !pool)) clip = shorelineMesh(tex.width, tex.height, ground, LAND_MESH_SUBDIVISIONS);
+      }
+      if (clip && !clip.indices.length) return null;
+    }
+    const makeSprite = animated => {
+      if (clip) {
+        // The base and wave use the same fixed cutoff. The animated UVs live
+        // in a separate buffer so scrolling them never alters the shoreline.
+        const vertices = animated ? new Float32Array(clip.vertices) : clip.vertices;
+        const uvs = animated ? new Float32Array(clip.uvs) : clip.uvs;
+        const indices = animated ? new Uint32Array(clip.indices) : clip.indices;
+        const mesh = acquireLandMesh(tex, vertices, uvs, indices);
+        mesh.autoUpdate = false;
+        mesh.onRender = null;
+        mesh.position.set(centerX - tex.width / 2, centerY + TILE_HALF_H - tex.height);
+        return mesh;
+      }
+      const sprite = acquireSprite(tex);
+      sprite.anchor.set(0.5, 1);
+      sprite.position.set(centerX, centerY + TILE_HALF_H);
+      return sprite;
+    };
+    const sp = makeSprite(false);
     sp.zIndex = depthKey(wx, wy, z, LAYER_STATIC);
     sp._worldX = wx | 0; sp._worldY = wy | 0; sp._worldZ = z | 0; sp._uoKind = 'static';
-    if (hue && assets.huesTexture && assets.huesMeta) {
-      applyHueTo(sp, hue, 1, assets.huesTexture, assets.huesMeta.count);
-    }
+    const mode = hue ? artworkHueMode(hue, tex, tex._uoGfxV2 && Boolean(flags & FLAG_PARTIAL_HUE)) : 0;
+    if (mode && assets.huesTexture && assets.huesMeta) applyHueTo(sp, hue, mode, assets.huesTexture, assets.huesMeta.count,
+      { premultiplied: Boolean(tex._uoGfxV2) });
     // Track animated statics — `tick(now)` swaps their texture each frame.
     // CRITICAL: gate on tiledata TileFlag.Animation BEFORE consulting
     // animdata. The animdata.mul ships entries for many art ids that are
@@ -799,27 +921,28 @@ export class ChunkVisual {
     // land ids alone does nothing. Keep the base sharp and add a low-alpha
     // centred overlay to get motion without the harsh shoreline overdraw of
     // two fully opaque browser sprites.
-    const flags = staticEntry(assets.tiledata, id)?.flags ?? 0;
-    if ((flags & FLAG_WET) !== 0 && profileManager?.get?.('graphics.animatedWater') !== false) {
-      const overlay = acquireSprite(tex);
-      overlay.anchor.set(0.5, 1);
-      overlay.position.copyFrom(sp.position);
+    if (wet && profileManager?.get?.('graphics.animatedWater') !== false) {
+      const overlay = makeSprite(true);
       overlay.zIndex = sp.zIndex + 0.25;
       overlay.alpha = 0.18;
-      if (hue && assets.huesTexture && assets.huesMeta) {
-        applyHueTo(overlay, hue, 1, assets.huesTexture, assets.huesMeta.count);
-      }
+      if (mode && assets.huesTexture && assets.huesMeta) applyHueTo(overlay, hue, mode, assets.huesTexture, assets.huesMeta.count,
+        { premultiplied: Boolean(tex._uoGfxV2) });
       sp._uoWaterOverlay = overlay;
-      this._water.push({ sprite: sp, overlay, phase: ((wx * 17 + wy * 31) & 63) / 63 });
+      this._water.push({ sprite: sp, overlay, phase: ((wx * 17 + wy * 31) & 63) / 63,
+        clipUVs: clip ? new Float32Array(clip.uvs) : null, lastUVUpdate: -Infinity });
     }
     // Register a point light for known emitters (torches, fireplaces,
     // lava, etc.). Stored on the sprite so chunk eviction can release.
-    const litSpec = staticLightSpec(id);
+    const switchableSpec = originalsSwitchableFixtureLight(id, assets.graphicsVersion, tex, flags);
+    const litSpec = switchableSpec === undefined
+      ? originalsStaticFixtureLight(id, assets.graphicsVersion, tex, flags) ?? staticLightSpec(id)
+      : switchableSpec;
     if (litSpec) {
       sp._lightId = lightPoints.add({
         x: wx, y: wy, z: z | 0,
         radius: litSpec.radius, color: litSpec.color,
         lightIndex: litSpec.lightIndex,
+        screenOffsetY: litSpec.screenOffsetY,
         flicker: litSpec.flicker,
         pulse: litSpec.pulse,
         pulseSpeed: litSpec.pulseSpeed,
@@ -839,10 +962,18 @@ export class ChunkVisual {
       for (const w of this._water) {
         if (!w.overlay || w.overlay.destroyed) continue;
         const phase = t + w.phase * 0.7;
-        w.overlay.scale.set(
-          1 + intensity * (0.045 + Math.sin(phase) * 0.025),
-          1 + intensity * (0.035 + Math.cos(phase) * 0.018),
-        );
+        const scaleX = 1 + intensity * (0.045 + Math.sin(phase) * 0.025);
+        const scaleY = 1 + intensity * (0.035 + Math.cos(phase) * 0.018);
+        if (!w.clipUVs) w.overlay.scale.set(scaleX, scaleY);
+        else if (nowMs - w.lastUVUpdate >= 72) {
+          const buffer = w.overlay.geometry.getBuffer('aUV');
+          for (let i = 0; i < w.clipUVs.length; i += 2) {
+            buffer.data[i] = 0.5 + (w.clipUVs[i] - 0.5) / scaleX;
+            buffer.data[i + 1] = 1 + (w.clipUVs[i + 1] - 1) / scaleY;
+          }
+          buffer.update();
+          w.lastUVUpdate = nowMs;
+        }
         w.overlay.alpha = Math.min(0.35, intensity * (0.14 + (Math.sin(phase * 0.8) + 1) * 0.035));
       }
     }

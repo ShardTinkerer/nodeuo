@@ -3,6 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { NodeUOFeature, NodeUOSpellComposerMessage } from '@uo/nodeuo-protocol';
+import { getItemScript, registerItemScript, unregisterItemScript } from '../src/world/item-scripts.js';
 import { getSpell } from '../src/systems/spells/registry.js';
 import {
   executeSpellGraph,
@@ -154,7 +155,7 @@ describe('visual spell graph composer', () => {
       name: 'Arc Flash', school: 'custom', cooldownMs: 2500,
     });
     const disk = JSON.parse(fs.readFileSync(path.join(dir, 'custom-spells.json'), 'utf8'));
-    expect(disk).toMatchObject({ schemaVersion: 3, spells: [expect.objectContaining({ published: true })] });
+    expect(disk).toMatchObject({ schemaVersion: 4, spells: [expect.objectContaining({ published: true })] });
   });
 
   it('lets a player author novice spells only while carrying a codex', () => {
@@ -200,6 +201,145 @@ describe('visual spell graph composer', () => {
 
     const admin = adminState();
     expect(service.publishDraft(admin, 99, validDraft({ name: 'Admin Energy' })).ok).toBe(true);
+  });
+
+  it('keeps issued editions stable across edits, failed writes and restarts', () => {
+    const { dir, service } = serviceFixture();
+    const admin = adminState();
+    const first = service.publishDraft(admin, 1, noviceDraft()).draft;
+    const second = service.acceptDraft(admin, 2, noviceDraft({ id:first.id, name:'Another name' })).draft;
+    expect(second.spellId).not.toBe(first.spellId);
+    expect(service.getPublished(first.spellId)?.name).toBe('Arc Flash');
+    expect(getSpell(first.spellId)?.name).toBe('Arc Flash');
+    expect(getSpell(second.spellId)).toBeUndefined();
+    const published = service.publishDraft(admin, 3, second).draft;
+    expect(published.spellId).toBe(second.spellId);
+    expect(service.publishDraft(admin, 3, second).draft.spellId).toBe(second.spellId);
+    vi.spyOn(service, 'save').mockImplementationOnce(() => { throw Error('disk full'); });
+    expect(service.publishDraft(admin, 4, { ...second, name:'Failed' }).ok).toBe(false);
+    expect(service.editions.size).toBe(1);
+    expect(service.getPublished(second.spellId)?.name).toBe('Another name');
+    service.dispose();
+    const restored = new SpellComposerService(dir);
+    services.push(restored);
+    expect(restored.drafts.size).toBe(1);
+    expect(restored.getPublished(first.spellId)?.name).toBe('Arc Flash');
+    expect(restored.getPublished(second.spellId)?.name).toBe('Another name');
+    expect(getSpell(first.spellId)?.name).toBe('Arc Flash');
+    expect(getSpell(second.spellId)?.name).toBe('Another name');
+  });
+
+  it('keeps study permissions on issued editions and derives credit only from a learned graph', () => {
+    const {dir,service}=serviceFixture();
+    const author=playerState([], 'TheAuthor');
+    author.mobile.name='Aster';
+    const pupil=playerState([], 'ThePupil');
+    pupil.mobile.name='Celeste';
+    service.open(author.state,{sourceSerial:20});
+    service.open(pupil.state,{sourceSerial:20});
+    const initial=service.publishDraft(author.state,1,noviceDraft({studyAllowed:true,origin:{spellId:123}})).draft;
+    expect(initial).toMatchObject({studyAllowed:false,origin:null});
+    const grant={codexAction:'edition',spellId:initial.spellId,allow:true};
+    const copy={codexAction:'study',name:'Blue flash',graph:{},origin:{spellId:123},studyAllowed:true};
+    pupil.codex.schemaSpells=[initial.spellId];
+    expect(service.acceptDraft(pupil.state,2,grant).ok).toBe(false);
+    expect(service.acceptDraft(pupil.state,2,{...copy,spellId:initial.spellId}).ok).toBe(false);
+    const issued=service.acceptDraft(author.state,1,grant).draft;
+    expect(issued.studyAllowed).toBe(true);
+    expect(issued.spellId).not.toBe(initial.spellId);
+    expect(service.acceptDraft(author.state,1,grant).ok).toBe(false);
+    copy.spellId=issued.spellId;
+    expect(service.acceptDraft(pupil.state,2,copy).ok).toBe(false);
+    const privateEdition=service.publishDraft(author.state,1,{...issued,name:'Private flash'}).draft;
+    expect(privateEdition.studyAllowed).toBe(false);
+    expect(privateEdition.spellId).not.toBe(issued.spellId);
+    pupil.codex.schemaSpells.push(issued.spellId);
+    expect(service.acceptDraft(pupil.state,1,copy).ok).toBe(false);
+    pupil.codex.parent=98;
+    expect(service.acceptDraft(pupil.state,2,copy).ok).toBe(false);
+    pupil.codex.parent=10;
+    const variation=service.acceptDraft(pupil.state,2,copy).draft;
+    expect(variation).toMatchObject({published:false,studyAllowed:false,graph:issued.graph,
+      ownerAccount:'thepupil',creatorName:'Celeste',name:'Blue flash',
+      origin:{spellId:issued.spellId,creatorName:'Aster',name:'Arc Flash',generation:1}});
+    expect(variation.graph).not.toBe(issued.graph);
+    expect(service.acceptDraft(pupil.state,2,copy).ok).toBe(false);
+    expect(service.scribeDraft(pupil.state,2,{spellId:issued.spellId,sourceSerial:20}).ok).toBe(false);
+    const next=service.publishDraft(pupil.state,2,{...variation,origin:null,mana:31,creatorName:'Intruder'});
+    expect(next.ok).toBe(true);
+    expect(pupil.mobile.spellcraft.xp).toBe(0);
+    expect(next.draft).toMatchObject({origin:variation.origin,creatorName:'Celeste',mana:31});
+    expect(issued.mana).toBe(30);
+    const second=service.acceptDraft(pupil.state,2,{...grant,spellId:next.draft.spellId}).draft;
+    author.codex.schemaSpells=[second.spellId];
+    const third=service.acceptDraft(author.state,1,{...copy,spellId:second.spellId,name:'Starlight'}).draft;
+    expect(third.origin).toMatchObject({creatorName:'Celeste',rootCreator:'Aster',generation:2,rootSpellId:issued.spellId});
+    service.dispose();
+    const restored=new SpellComposerService(dir);
+    services.push(restored);
+    expect(restored.getPublished(initial.spellId).studyAllowed).toBe(false);
+    expect(restored.getPublished(issued.spellId).studyAllowed).toBe(true);
+    expect(restored.getPublished(second.spellId).origin).toEqual(variation.origin);
+    expect(restored.drafts.get(third.id).origin).toEqual(third.origin);
+  });
+
+  it('restricts cover and seal to a carried book and rejects forged colors and titles', () => {
+    const {service}=serviceFixture();
+    const sent=[];
+    const {state,codex}=playerState(sent);
+    state.send=vi.fn();
+    state.ctx.world.markEntityProperties=vi.fn();
+    service.open(state,{sourceSerial:20});
+    const binding={codexAction:'binding',cover:'jade',seal:'eye'};
+    expect(service.acceptDraft(state,1,{...binding,cover:'9999'}).ok).toBe(false);
+    expect(service.acceptDraft(state,1,{...binding,seal:'toString'}).ok).toBe(false);
+    codex.boundAccount='other';
+    expect(service.acceptDraft(state,1,binding).ok).toBe(false);
+    codex.boundAccount='player one';
+    expect(service.acceptDraft(state,1,binding).ok).toBe(true);
+    expect(codex).toMatchObject({hue:89,title:'Codex of the Watcher'});
+    expect(state.send.mock.calls.at(-1)[0][0]).toBe(0x25);
+    expect(state.ctx.world.markEntityProperties).toHaveBeenCalledWith(codex,'item');
+    service.open(state,{sourceSerial:20});
+    expect(sent.at(-1).payload.data.codex.binding).toEqual({cover:'jade',seal:'eye'});
+    expect(service.acceptDraft(state,1,binding).ok).toBe(false);
+  });
+
+  it('reveals only learned pages, validates the session, and keeps copy rights with the author', () => {
+    const { service } = serviceFixture();
+    const author = playerState();
+    service.open(author.state, { sourceSerial:20 });
+    const {spellId} = service.publishDraft(author.state, 1, noviceDraft()).draft;
+    const sent = [];
+    const {state, mobile, codex} = playerState(sent, 'Student');
+    mobile.backpack = {serial:10};
+    codex.schemaSpells = [spellId];
+    expect(service.open(state, {sourceSerial:20})).toBe(true);
+    const data = sent[0].payload.data;
+    expect(data.drafts).toEqual([]);
+    expect(data.codex.spells).toMatchObject([{spellId, name:'Arc Flash', canScribe:false}]);
+    expect(data.codex.spells[0]).not.toHaveProperty('graph');
+    expect(service.scribeDraft(state, 2, {sourceSerial:20, spellId}).ok).toBe(false);
+    const saved = getItemScript(codex.script);
+    const castLearned = vi.fn(() => ({ ok:true, targeting:true }));
+    registerItemScript({ name:codex.script, castLearned });
+    try {
+      expect(service.castLearned(state, 1, {spellId}).ok).toBe(false);
+      expect(service.castLearned(state, 2, {spellId:spellId+1}).ok).toBe(false);
+      expect(service.castLearned(state, 2, {spellId})).toEqual({ ok:true, targeting:true });
+      expect(service.castFromBook(state, spellId).ok).toBe(true);
+      expect(castLearned).toHaveBeenCalledWith(state.ctx.world, codex, mobile, spellId);
+      codex.boundAccount='someone else';
+      expect(service.castLearned(state, 2, {spellId}).ok).toBe(false);
+      expect(service.castFromBook(state, spellId).ok).toBe(false);
+      expect(service.open(state, {sourceSerial:20})).toBe(false);
+      codex.boundAccount='student'; codex.parent=null;
+      expect(service.castLearned(state, 2, {spellId}).ok).toBe(false);
+      expect(castLearned).toHaveBeenCalledTimes(2);
+    } finally {
+      if (saved) registerItemScript(saved);
+      else unregisterItemScript(codex.script);
+    }
   });
 
   it('repairs duplicate persisted spell ids instead of aliasing two scrolls', () => {
@@ -263,6 +403,42 @@ describe('visual spell graph composer', () => {
     expect(damage).toHaveBeenCalledWith(world, target, 20, expect.objectContaining({ attacker: caster }));
   });
 
+  it('renders the selected pattern through bounded classic effect packets without multiplying gameplay', () => {
+    const raw = validDraft(), packets = [];
+    Object.assign(raw.graph.nodes[1].config, { form:'halo', blend:'glow', duration:24 });
+    const result = validateSpellForPublication(raw);
+    expect(result.ok).toBe(true);
+    const caster = { serial:1, hp:50, x:10, y:10, z:0, map:1,
+      client:{ send:packet=>packets.push(Buffer.from(packet)) } };
+    const target = { serial:2, hp:50, x:11, y:10, z:0, map:1 };
+    const world = { mobiles:new Map([[1,caster],[2,target]]), items:new Map() };
+    const damage = vi.fn();
+    executeSpellGraph(result.draft,{ caster, target, world, deps:{ damage } });
+    expect(damage).toHaveBeenCalledOnce();
+    const graphics = packets.filter(p=>p[0]===0xc0);
+    expect(graphics).toHaveLength(8);
+    expect(graphics[0][1]).toBe(2);
+    expect(graphics[0][23]).toBe(24);
+    expect(graphics[0].readUInt32BE(32)).toBe(3);
+    expect(new Set(graphics.map(p=>p.readUInt32BE(12))).size).toBe(8);
+  });
+
+  it('rejects arbitrary visual geometry, nested area patterns, unsafe duration and packet amplification', () => {
+    for (const patch of [{form:'__proto__'},{blend:'toString'},{duration:255},{duration:0},{form:'halo',scope:'area'}]) {
+      const raw=validDraft();
+      Object.assign(raw.graph.nodes[1].config,patch);
+      expect(validateSpellDraft(raw).ok).toBe(false);
+    }
+    const raw=validDraft();
+    const fx=raw.graph.nodes[1];
+    fx.config.form='halo';
+    for (let i=0;i<3;i++) {
+      raw.graph.nodes.push({...fx,id:'extra'+i});
+      raw.graph.edges.push({from:'start',to:'extra'+i});
+    }
+    expect(validateSpellDraft(raw).ok).toBe(false);
+  });
+
   it('lets a time-gated schema persistently transform one selected world decoration', () => {
     const raw = validDraft({ name: 'Night Decor', target: 'mobile' });
     raw.graph.nodes = [
@@ -286,19 +462,24 @@ describe('visual spell graph composer', () => {
       items: new Map([[decoration.serial, decoration]]),
     };
     executeSpellGraph(result.draft, {
-      caster, target: decoration, world, gameHour: 23, deps: {},
+      caster, target: decoration, world, gameHour: 23, deps: { canTransform: () => false },
+    });
+    expect(decoration.itemId).toBe(1);
+    executeSpellGraph(result.draft, {
+      caster, target: decoration, world, gameHour: 23, deps: { canTransform: () => true },
     });
     expect(decoration).toMatchObject({ itemId: 0x0EED, artId: 0x0EED, hue: 0x0481 });
   });
 
-  it('requires a carried codex and blank scroll, then creates a bound scroll', () => {
+  it('requires a carried codex and blank scroll, then creates a transferable signed scroll', () => {
     const { service } = serviceFixture();
     const sent = [];
-    const published = service.publishDraft(adminState(), 1, noviceDraft()).draft;
+    const published = service.publishDraft({ ...adminState(), account: { username: 'Player One', accessLevel: 'Admin' } }, 1, noviceDraft()).draft;
     const { state, mobile } = playerState(sent);
     const codex = { serial: 20, parent: 10, script: 'spell-schema-codex' };
     const blank = { serial: 21, parent: 10, definitionId: 'blank-scroll', amount: 2 };
-    const world = { items: new Map([[20, codex], [21, blank]]) };
+    const letter = { serial:19, parent:10, itemId:0x0e34, name:'a scroll of introduction' };
+    const world = { items: new Map([[19, letter], [20, codex], [21, blank]]) };
     const created = [];
     state.mobile = mobile;
     state.ctx = {
@@ -317,8 +498,12 @@ describe('visual spell graph composer', () => {
     expect(result).toMatchObject({ ok: true, scribed: true, scrollSerial: 22 });
     expect(created[0]).toMatchObject({
       definitionId: 'custom-spell-scroll', script: 'custom-spell-scroll', customSpellId: published.spellId,
+      author:published.creatorName, stackable:false,
     });
+    expect(created[0].name).toContain('#'+published.spellId);
+    expect(created[0]).not.toHaveProperty('boundAccount');
     expect(blank.amount).toBe(1);
+    expect(world.items.get(19)).toBe(letter);
   });
 
   it('lets an administrator scribe immediately without progression or supplies', () => {

@@ -57,6 +57,9 @@ export default {
       }
     }
     target.controlMaster = caster.serial >>> 0;
+    target.controlled = true;
+    target.aiBehavior = 'pet';
+    api.spawner?.releaseMobile?.(target);
     target.notoriety = 1;
     target._followerCost = DRYAD_ALLURE_SLOTS;
     caster.followers = (caster.followers | 0) + DRYAD_ALLURE_SLOTS;

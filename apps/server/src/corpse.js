@@ -19,6 +19,7 @@ import { clearDamageEntries, getTopDamager } from './world/damage-tracking.js';
 import { effectiveSkill, normalizeSkillValue } from './combat-formulas.js';
 import { dispatch as dispatchXmlAttachment } from './systems/world/xml-attachments.js';
 import { buildDeathRecap, deathRecapMessages } from './systems/death-recap.js';
+import { bodyForRace, raceForBody } from './systems/race.js';
 
 /** @type {((kind:string) => any) | null} */
 let _monstersGetter = null;
@@ -307,6 +308,7 @@ export function killMobile(world, mob, killer = null) {
   trackCorpse(world, corpse);
   corpse.spawnedAt = Date.now();
   corpse.sourceKind = mob.kind ?? mob.creatureKind ?? null;
+  corpse.sourceDefinitionId = mob.definitionId ?? mob.kind ?? null;
   corpse.sourceBody = mob.body ?? 0;
   corpse.sourceWasPlayer = !!mob.client || !!mob.isPlayer;
   corpse.carveYields = Array.isArray(mob.carveYields) ? mob.carveYields.map((row) => ({ ...row })) : null;
@@ -705,7 +707,15 @@ export function resurrectMobile(world, mob, resurrector = null) {
   const isFemale = mob.sex === 1
     || mob.body === 0x0193   // female ghost
     || mob.body === 0x0191;  // already female alive (shouldn't happen on a ghost)
-  mob.body = isFemale ? 0x0191 : 0x0190;
+  // Elf and Gargoyle players use the shared human ghost bodies. Older saves
+  // can still recover the living race from the stored canonical body id.
+  const livingRace = mob.race ?? raceForBody(mob.bodyId);
+  if (mob.isPlayer === true && (livingRace === 'elf' || livingRace === 'gargoyle')) {
+    const restoredFemale = isFemale || (mob.sex == null && mob.bodyId === bodyForRace(livingRace, true));
+    mob.body = mob.bodyId = bodyForRace(livingRace, restoredFemale);
+  } else {
+    mob.body = isFemale ? 0x0191 : 0x0190;
+  }
   mob.hp = Math.max(1, Math.floor((mob.hpMax ?? 50) / 2));
   if (mob.client) {
     mob.client.send(deathStatus(0x02));

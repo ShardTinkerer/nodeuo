@@ -310,7 +310,7 @@
     "expansion": "ml-doom",
     "giver": "wandering-naturalist",
     "region": "exodus-dungeon",
-    "intro": "Naturalist: A mechanical horror was once sealed in the depths of Ilshenar. Wake it — and end it.",
+    "intro": "Naturalist: Defeat Exodus Minions and Overseers in Ilshenar for six components. Claim the first stage, then use the summoning altar at 764, 643 in Ver Lor Reg.",
     "stages": [
       { "id": 1, "title": "Gather Mechanical Parts",
         "objectives": [{ "kind": "collect", "resource": "exodus-component", "count": 6 }],

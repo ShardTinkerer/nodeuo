@@ -233,8 +233,7 @@ export function createWorldQueryApi(world) {
       let sent = 0;
       for (const m of nearbyClients(world, ensureCenter(center), self, range)) {
         try {
-          m.client?.send?.(packet);
-          sent++;
+          if (packet && typeof m.client?.send === 'function' && m.client.send(packet) !== false) sent++;
         } catch { /* socket transient */ }
       }
       return sent;
@@ -245,8 +244,7 @@ export function createWorldQueryApi(world) {
       for (const m of onlineMobilesOf(world)) {
         if (predicate && !predicate(m)) continue;
         try {
-          m.client?.send?.(packet);
-          sent++;
+          if (packet && typeof m.client?.send === 'function' && m.client.send(packet) !== false) sent++;
         } catch { /* socket transient */ }
       }
       return sent;

@@ -109,6 +109,43 @@ try {
   await page.fill('#p', 'audit-secret');
   await Promise.all([page.waitForURL(`${base}/`), page.click('#btn')]);
   await page.waitForSelector('nav#tabs');
+  await page.waitForSelector('#hd-state[data-state="Live"]');
+  await page.waitForSelector('[data-action="reload"]:visible');
+  const telemetry = await page.evaluate(async () => {
+    const fetch = window.fetch;
+    const metric = () => document.querySelector('[data-metric="onlinePlayers"]').textContent;
+    const status = () => document.querySelector('#hd-state').textContent;
+    const original = metric();
+    try {
+      window.fetch = (url, opts) => url === '/api/world/stats'
+        ? Promise.reject(new TypeError('simulated outage')) : fetch(url, opts);
+      await window.refreshDashboard();
+      const stale = status(), retained = metric() === original;
+      window.fetch = async (url, opts) => {
+        const response = await fetch(url, opts);
+        if (url !== '/api/world/stats') return response;
+        return Response.json({ ...await response.json(), onlinePlayers: 13 });
+      };
+      await window.refreshDashboard();
+      return { stale, retained, live: status(), after: metric(), header: document.querySelector('#hd-online').textContent };
+    } finally {
+      window.fetch = fetch;
+      await window.refreshDashboard();
+    }
+  });
+  assert.deepEqual(telemetry, { stale: 'Stale', retained: true, live: 'Live', after: '13', header: '13' });
+  await page.setViewportSize({ width: 360, height: 760 });
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), 'dashboard overflows a narrow viewport');
+  await page.setViewportSize({ width: 1600, height: 1000 });
+  await page.click('[data-tab="characters"]');
+  await page.click('.kindbtn[data-kind="all"]');
+  await page.locator('#mobiles-table button', { hasText: 'follow' }).first().click();
+  await page.waitForSelector('#live-follow h3');
+  assert.match(await page.locator('#live-follow').innerText(), /1495,1625/);
+  await page.click('#stop-follow');
+  assert.equal(await page.locator('#live-follow').innerText(), '');
+  await page.goBack();
+  await page.waitForSelector('#shard-overview');
   await page.keyboard.press('Control+K');
   await page.waitForSelector('.admin-palette[role="dialog"] input[aria-label]');
   await page.keyboard.press('Escape');
@@ -477,12 +514,66 @@ try {
   assert.ok(await page.locator('[data-add-control="button"]').count(), 'gump control palette missing');
   assert.ok(await page.locator('[data-control-field="x"]').count(), 'gump control inspector missing');
   assert.ok(await page.locator('[data-visual-picker="gump"]').count(), 'visual gump art picker missing');
+  // Prove the editor stores an overlay and every switch can be undone.
+  // Never publish in this audit, even when a real layout is selected.
+  const layerAction = action => page.locator('[data-layer-action="' + action + '"]');
+  const layerState = () => page.locator('[data-layer-state]').getAttribute('data-layer-state');
+  const checkLayer = async (input, next, baseline) => {
+    assert.equal(await layerState(), 'active');
+    await layerAction('preview').click();
+    assert.equal(await input.inputValue(), baseline);
+    assert.ok(await input.isDisabled());
+    await layerAction('preview').click();
+    assert.equal(await input.inputValue(), next);
+    await layerAction('toggle').click();
+    assert.equal(await layerState(), 'paused');
+    assert.equal(await input.inputValue(), baseline);
+    assert.ok(await input.isDisabled());
+    await layerAction('toggle').click();
+    assert.equal(await input.inputValue(), next);
+    await page.click('#undo');
+    assert.equal(await layerState(), 'paused');
+    await page.click('#undo');
+    assert.equal(await layerState(), 'active');
+    await page.click('#undo');
+    assert.equal(await layerState(), 'default');
+    assert.equal(await input.inputValue(), baseline);
+    assert.equal(await page.locator('#dirty').innerText(), '');
+  };
+  if (await layerState() === 'default') {
+    const field = page.locator('[data-control-field="x"]');
+    const before = await field.inputValue();
+    const next = String(Number(before) + 2);
+    await field.fill(next);
+    await field.blur();
+    await checkLayer(field, next, before);
+    assert.ok(await page.locator('[data-quick-path="definitionId"]').isDisabled());
+  }
   await page.click('[data-browse-client-gumps]');
   await page.waitForSelector('[data-client-gump]');
   assert.ok(await page.locator('[data-client-gump]').count(), 'built-in client gump source catalogue rendered empty');
   await page.click('.modal-bg [data-close]');
   const gumpSources = await page.locator('#source option').evaluateAll((options) => options.map((option) => option.value));
   assert.ok(gumpSources.includes('@client/client-gumps.json'), 'bundled client gump JSON source missing');
+  await page.selectOption('#source', 'config/server-gump-catalog.json');
+  await page.waitForSelector('[data-open-server-gump-source], [data-layer-action="linked"]');
+  await page.fill('#filter', 'server:commands-go:page');
+  await page.waitForFunction(() => document.querySelectorAll('#records [data-record]').length === 1);
+  await page.click('#records [data-record]');
+  await page.waitForFunction(() => document.querySelector('[data-quick-path="definitionId"]')?.value === 'server:commands-go:page');
+  if (await layerState() === 'default' && await page.locator('[data-create-gump-override]').count()) {
+    await page.click('[data-create-gump-override]');
+    assert.equal(await page.locator('[data-gump-control]').count(), 2);
+    await layerAction('toggle').click();
+    assert.equal(await page.locator('[data-gump-control]').count(), 0);
+    await layerAction('toggle').click();
+    assert.equal(await page.locator('[data-gump-control]').count(), 2);
+    page.once('dialog', dialog => dialog.accept());
+    await layerAction('remove').click();
+    assert.equal(await layerState(), 'default');
+    assert.equal(await page.locator('#dirty').innerText(), '');
+  }
+  await page.fill('#filter', '');
   await page.selectOption('#source', '@client/client-gumps.json');
   await page.waitForFunction(() => {
     const records = document.querySelector('#records');
@@ -493,6 +584,39 @@ try {
   assert.equal(await page.locator('[data-special-editor="client-gump"]').count(), 1, 'bundled client gump override editor missing');
   assert.ok(await page.locator('[data-open-client-gump-source]').count(), 'client gump source editor action missing');
   assert.ok(await page.locator('[data-add-client-control]').count(), 'client gump control override action missing');
+  await page.fill('#filter', 'paperdoll-gump');
+  await page.waitForFunction(() => document.querySelectorAll('#records [data-record]').length === 1);
+  await page.click('#records [data-record]');
+  await page.waitForSelector('[data-client-gump-stage] [data-gump-control]');
+  await page.click('[data-layer][title^="window-title "]');
+  const titleSize = page.locator('[data-prop="fontSize"]');
+  const initialLayer = await layerState();
+  if (initialLayer === 'paused') await layerAction('toggle').click();
+  const previousSize = await titleSize.inputValue();
+  const nextSize = previousSize === '20' ? '21' : '20';
+  await titleSize.fill(nextSize);
+  await titleSize.blur();
+  assert.equal(await titleSize.inputValue(), nextSize);
+  assert.ok(await page.locator('#dirty').innerText(), 'editing a local title must create a draft');
+  if (initialLayer === 'default') {
+    await page.click('#diff');
+    const diff = await page.locator('.modal .diff').innerText();
+    assert.match(diff, /client:paperdoll-gump\/override/);
+    assert.doesNotMatch(diff, /client:npc-dialog-gump/);
+    await page.click('.modal [data-close]');
+    await page.click('#bulk');
+    page.once('dialog', dialog => dialog.accept());
+    await page.click('[data-batch="off"]');
+    assert.equal(await layerState(), 'paused');
+    assert.equal(await titleSize.inputValue(), previousSize);
+    await page.click('#undo');
+    await checkLayer(titleSize, nextSize, previousSize);
+  } else {
+    await page.click('#undo');
+    assert.equal(await titleSize.inputValue(), previousSize);
+    if (initialLayer === 'paused') await page.click('#undo');
+  }
+  assert.equal(await page.locator('#dirty').innerText(), '', 'undo must restore the local definition');
   // Labels are authored content; the stable definition/source identifier
   // continues to locate the conversation gump when its display name changes.
   await page.fill('#filter', 'npc-dialog');

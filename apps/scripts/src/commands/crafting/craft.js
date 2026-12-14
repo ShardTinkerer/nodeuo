@@ -164,6 +164,7 @@ export function buildItemStore(api) {
       return reserve(crafter, inputs, ratio)?.commit() ?? false;
     },
     spawnItem({ itemId, amount, container, crafter, quality, hue = 0, ...metadata }) {
+      if (!container) return null;
       const created = createItem(api, world, {
         itemId, hue, amount: amount ?? 1, parent: container,
         crafter,
@@ -418,7 +419,7 @@ export default function register(api) {
         const rich = supportsWorkbench(api, ctx.state);
         // The first five fields remain backwards compatible. Skill values on
         // the wire are human-facing (0.0–120.0), while recipes store tenths.
-        // The largest authored branch is Inscription (97 recipes). The old
+        // The largest authored branch is Inscription (98 recipes). The old
         // cap of 80 silently hid its final Mysticism entries from the visual
         // workbench. 256 remains comfortably below the packet guard while
         // making every individual craft branch complete.

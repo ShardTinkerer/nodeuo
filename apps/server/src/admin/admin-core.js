@@ -136,6 +136,10 @@
     }
     async request(method, url, body = null, options = {}) {
       method = String(method || 'GET').toUpperCase();
+      if (options.signal?.aborted) {
+        this.metrics.aborted++;
+        throw new global.DOMException('Aborted', 'AbortError');
+      }
       const key = options.key || this._cacheKey(method, url, body);
       const cached = method === 'GET' ? this.cache.get(key) : null;
       const now = Date.now();
@@ -146,12 +150,14 @@
         this._enqueue(method, url, body, { ...options, key, background: true }).catch(() => {});
         this.metrics.cacheHits++; return cached.value;
       }
-      if (options.dedupe !== false && this.inflight.has(key)) {
-        this.metrics.deduped++; return this.inflight.get(key);
+      // A replacement view must never inherit the preceding view's cancellation.
+      const current = this.inflight.get(key);
+      if (options.dedupe !== false && current && current.signal === options.signal) {
+        this.metrics.deduped++; return current.promise;
       }
       const promise = this._enqueue(method, url, body, { ...options, key });
-      if (options.dedupe !== false) this.inflight.set(key, promise);
-      return promise.finally(() => { if (this.inflight.get(key) === promise) this.inflight.delete(key); });
+      if (options.dedupe !== false) this.inflight.set(key, { promise, signal: options.signal });
+      return promise.finally(() => { if (this.inflight.get(key)?.promise === promise) this.inflight.delete(key); });
     }
     _enqueue(method, url, body, options) {
       this.metrics.requested++;
@@ -174,6 +180,10 @@
       const { method, url, body, options } = job;
       const maxAttempts = method === 'GET' ? Math.max(1, (options.retries ?? 2) + 1) : 1;
       for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+        if (options.signal?.aborted) {
+          this.metrics.aborted++;
+          throw new global.DOMException('Aborted', 'AbortError');
+        }
         const timeout = new AbortController();
         const timeoutId = setTimeout(() => timeout.abort(), options.timeoutMs ?? 20_000);
         const headers = { ...(options.headers || {}) };
@@ -184,22 +194,34 @@
           const response = await fetch(url, { method, credentials: 'same-origin', headers,
             body: body == null ? undefined : (headers['content-type'] === 'application/json' ? JSON.stringify(body) : body),
             signal: combineSignals(options.signal, timeout.signal) });
-          if (response.status === 401) { location.href = '/login'; throw new Error('unauthorized'); }
+          if (response.status === 401) {
+            location.href = '/login';
+            throw Object.assign(new Error('unauthorized'), { status: 401 });
+          }
           let payload = null;
           const contentType = response.headers.get('content-type') || '';
-          try { payload = contentType.includes('json') ? await response.json() : await response.text(); } catch { payload = null; }
+          try { payload = contentType.includes('json') ? await response.json() : await response.text(); }
+          catch (error) { if (response.ok || error.name === 'AbortError') throw error; }
+          if (options.signal?.aborted) throw new global.DOMException('Aborted', 'AbortError');
           if (!response.ok) {
             const error = new Error(payload?.error || `HTTP ${response.status}`);
             error.status = response.status; error.payload = payload; error.conflict = response.status === 409 || response.status === 412;
-            if (attempt < maxAttempts && response.status >= 500) throw error;
-            this.metrics.failed++; throw error;
+            throw error;
           }
           if (method === 'GET') this._touchCache(options.key, { at: Date.now(), value: payload });
           else if (options.invalidate) this.invalidate(options.invalidate);
           this.metrics.completed++; return payload;
         } catch (error) {
-          if (error.name === 'AbortError') { this.metrics.aborted++; throw error; }
-          if (attempt >= maxAttempts) { this.metrics.failed++; throw error; }
+          if (error.name === 'AbortError') {
+            if (timeout.signal.aborted && !options.signal?.aborted) {
+              this.metrics.failed++;
+              throw new global.DOMException('Request timed out', 'TimeoutError');
+            }
+            this.metrics.aborted++; throw error;
+          }
+          if (attempt >= maxAttempts || (error.status && error.status < 500)) {
+            this.metrics.failed++; throw error;
+          }
           this.metrics.retried++; await new Promise((resolve) => setTimeout(resolve, Math.min(800, 80 * (2 ** (attempt - 1)))));
         } finally { clearTimeout(timeoutId); }
       }
@@ -424,6 +446,7 @@
       id: `tab:${button.dataset.tab}`,
       label: `Open: ${button.textContent.trim()}`,
       keywords: `navigation tab ${button.dataset.tab}`,
+      visible: () => !button.hidden,
       run: () => button.click(),
     }));
     addCommand({ id: 'open:studio', label: 'Open: Content Studio', keywords: 'editors catalog', run: () => { location.href = '/studio'; } });
@@ -441,6 +464,7 @@
       assets: '<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8" cy="8" r="1.5"/><path d="m21 15-5-5L5 21"/>',
       scriptstudio: '<path d="m8 7-5 5 5 5m8-10 5 5-5 5m-3-13-2 20"/>',
       isoeditor: '<path d="m3 6 6-3 6 3 6-3v15l-6 3-6-3-6 3V6Zm6-3v15m6-12v15"/>',
+      director: '<rect x="3" y="4" width="18" height="16" rx="2"/><path d="m10 8 6 4-6 4Z M6 4v16 M18 4v16"/>',
       'ai-graphs': '<circle cx="5" cy="5" r="2"/><circle cx="19" cy="5" r="2"/><circle cx="12" cy="19" r="2"/><path d="m6 7 5 10m7-10-5 10M7 5h10"/>',
       simulators: '<path d="M9 3h6m-5 0v6L4 19a1.3 1.3 0 0 0 1 2h14a1.3 1.3 0 0 0 1-2L14 9V3M7 15h10"/>',
       platform: '<path d="M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01M12 7h5M12 17h5"/>',
@@ -504,7 +528,8 @@
   }
   function matchingCommands(query) {
     const q = query.trim().toLowerCase();
-    if (!q) return state.commands.slice(0, 40);
+    const available = state.commands.filter(entry => !entry.visible || entry.visible());
+    if (!q) return available.slice(0, 40);
     const terms = q.split(/\s+/).filter(Boolean);
     const score = (entry) => {
       const text = `${entry.label} ${entry.keywords || ''}`.toLowerCase(); let total = 0;
@@ -517,7 +542,7 @@
       }
       return total;
     };
-    return state.commands.map((entry) => ({ entry, score: score(entry) })).filter((row) => row.score < 160)
+    return available.map((entry) => ({ entry, score: score(entry) })).filter((row) => row.score < 160)
       .sort((a, b) => a.score - b.score || a.entry.label.localeCompare(b.entry.label)).slice(0, 40).map((row) => row.entry);
   }
   function renderPaletteResults(root) {

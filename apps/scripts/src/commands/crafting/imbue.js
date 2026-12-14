@@ -35,6 +35,17 @@ const COOLDOWN_MS = 4_000;
 const COOLDOWN_FAST_MS = 1_000;
 const MAX_PROPS = 5;
 
+// Soulforge trials rank an attribute by its catalogue cap, not the
+// intensity chosen for this roll. One item can count once per stage.
+function creditImbuing(api, mob, item, property) {
+  const chains = api.systems?.questChains;
+  if (!chains || !mob._chainQuests) return;
+  const cap = property.maxIntensity;
+  const tier = cap >= 65 ? 3 : cap >= 30 && cap <= 60 ? 2 : cap > 0 && cap <= 25 ? 1 : 0;
+  if (tier) chains.recordAction(mob, 'imbue', 'any-tier-' + tier, 1, item.serial);
+  if (item._artifact) chains.recordAction(mob, 'imbue', 'artifact-tier', 1, item.serial);
+}
+
 // Wave 20: per-item weight budget. ServUO's `Imbuing` system gates
 // every property roll against a "weight" budget (≈500 for non-medable
 // armor, slightly more for weapons + jewelry). We use a flat 500 per
@@ -482,6 +493,7 @@ export default function (api) {
       else props.push(newProp);
       item._magicProps = props;
       item._unidentified = false;     // imbued items are identified by definition
+      creditImbuing(api, mob, item, target);
       ctx.state.sendSystemMessage(
         `${item.name ?? 'The item'} now carries ${target.attribute} at ${intensity}.`,
       );
@@ -640,6 +652,7 @@ export default function (api) {
       }
       item._magicProps = props;
       item._unidentified = false;
+      for (const {target} of pairs) creditImbuing(api, mob, item, target);
       // Note: no _lastImbueSession — undo for batches deferred (refund
       // would be ambiguous if the item was modified between calls).
       delete mob._lastImbueSession;

@@ -499,7 +499,7 @@ const QUESTS = [
   quest('BigJobQuest', 'cloorne', [{ type: 'slay', kind: 'ogre', count: 10 }], 'trinket-bag'),
   quest('WaitingToBeFilledQuest', 'dallid', [{ type: 'collect', itemType: 'empty-pitcher', count: 10 }], 'trinket-bag'),
   quest('MusicToMyEarsQuest', 'danoel', [{ type: 'collect', itemType: 'lap-harp', count: 20 }], 'carpenters-craftsman-satchel'),
-  quest('LastWordsQuest', 'denthes-journal', [{ type: 'talk', keyword: 'last-words' }], 'treasure-bag'),
+  quest('LastWordsQuest', 'denthes-journal', [{ type: 'talk', keyword: 'last-words' }], 'LargeTreasureBag'),
   quest('CulinaryCrisisQuest', 'emerrillo', [{ type: 'collect', itemType: 'cookie-mix', count: 5 }], 'chefs-satchel'),
   quest('GentleBladeQuest', 'fabrizio', [{ type: 'collect', itemType: 'broadsword', count: 10 }], 'smiths-craftsman-satchel'),
   quest('Curiosities', 'gretchen', [{ type: 'collect', itemType: 'spyglass', count: 20 }], 'tinkers-craftsman-satchel'),

@@ -25,6 +25,7 @@ import {
   LoginRejectReason,
   clientVersionRequest,
   playSound,
+  tripTimeResponse,
 } from '@uo/protocol';
 import {
   NodeUOCooldownMessage,
@@ -50,7 +51,7 @@ import { displayGumpPacked, PACKED_GUMP_THRESHOLD } from './gump-packed.js';
 import nodeFs from 'node:fs';
 import nodePath from 'node:path';
 import nodeUrl from 'node:url';
-import { nearbyClients, nearbyMobiles, nearbyItems } from '../world/visibility.js';
+import { inRange, nearbyClients, nearbyMobiles, nearbyItems } from '../world/visibility.js';
 import { castSpell as castSpellDispatch, getSpell, disturbCast } from '../systems/spells/index.js';
 import { runtimeGovernor } from '../systems/runtime-governor.js';
 import { has as hasEffect } from '../status-effects.js';
@@ -63,6 +64,7 @@ import {
   useItem as useTemplateItem, spawn as spawnTemplate, getTemplate,
 } from '../world/templates.js';
 import * as itemsMod from '../world/items.js';
+import { trackTradeContainer } from '../world/character-inventory.js';
 import { markAttrDirty } from '../world/attributes.js';
 // Direct ref to setItemParent — used by all drag/drop/trade reparent
 // paths so the reverse `_childrenByParent` index follows the move.
@@ -79,9 +81,9 @@ import {
   hitChance, rollDamage, swingDelayMs, damageRiders, onHitProcs,
   effectiveSkill, effectiveWeaponSkill,
   applyConfidenceParryStamina,
-  WEAPON_SKILLS, SKILL_TACTICS, SKILL_ANATOMY, SKILL_PARRYING,
+  Race, raceOf, WEAPON_SKILLS, SKILL_TACTICS, SKILL_ANATOMY, SKILL_PARRYING,
 } from '../combat-formulas.js';
-import { tryGain } from '../skill-gain.js';
+import { tryGain, tryGainWithDecay } from '../skill-gain.js';
 import { canDamage as canDamageYoung } from '../systems/young-player.js';
 import { recordDamage } from '../world/damage-tracking.js';
 import { flagCriminal } from '../notoriety.js';
@@ -94,7 +96,7 @@ import {
   sendSkills, readTargetResponse, targetRequest,
   displayGump, readGumpResponse,
   equipUpdate, readWearItem,
-  displayContextMenu,
+  displayContextMenu, readContextMenuRequest, readContextMenuResponse,
   openBuyWindow, vendorSellList, readBuyRequest, readSellReply,
   openBookNew, bookPages, readBookPages, readBookHeader,
   extNewSpellbookContent,
@@ -107,6 +109,10 @@ import {
 } from '@uo/protocol';
 import { attackLimiter } from './attack-limiter.js';
 import { buildEquipmentByOwner, equipmentFor } from './handlers/equipment-visibility.js';
+import { canQueryMobile, clientUpdateRange, hidesPublicInterior, MAX_UPDATE_RANGE, queryTarget } from './handlers/query-visibility.js';
+import { handleChatAction, handleChatOpen } from './handlers/conference.js';
+import { handleMenuResponse, handleTipRequest } from './handlers/menus.js';
+import { handleMahjong } from './handlers/mahjong.js';
 import { publishCombatTelegraph } from './handlers/nodeuo-wave3.js';
 import {
   GUMP_LIMITS,
@@ -140,6 +146,7 @@ import {
 import {
   effects,
   handleOPLRequest,
+  sendQueryProperties,
   properties,
   quest,
 } from './handlers/presentation.js';
@@ -180,8 +187,14 @@ function sendPacketBatch(state, packets) {
   else for (const packet of packets) state.send(packet);
 }
 function appendItemPacket(state, item, packets) {
-  if (typeof state.packetForItem === 'function') packets.push(state.packetForItem(item));
-  else state.sendItem(item); // Compatibility with classic adapters and lightweight test states.
+  if (typeof state.packetForItem !== 'function') return state.sendItem(item);
+  const packet = state.packetForItem(item);
+  if (!packet) return;
+  packets.push(packet);
+  if (item._multiAnchor || item.multiId != null) {
+    const revision = state.packetForHouseRevision?.(item);
+    if (revision) packets.push(revision);
+  }
 }
 
 function scheduleStateOnce(state, name, delayMs, callback) {
@@ -214,6 +227,7 @@ export function buildHandlers() {
   return {
     0xEF: handleLoginSeed,
     0x80: handleAccountLogin,
+    0xCF: handleAccountLogin,
     0xA0: handlePlayServer,
     0x91: handleGameLogin,
     0xA4: handleSystemInfo,
@@ -225,6 +239,8 @@ export function buildHandlers() {
     0x00: handleCreateCharacter,
     0x5D: handlePlayCharacter,
     0xB8: handleProfileReq,
+    0xB3: handleChatAction,
+    0xB5: handleChatOpen,
     0xBF: handleExtendedCommand,
     0x02: handleMovementReq,
     0xAD: handleUnicodeSpeech,
@@ -248,6 +264,7 @@ export function buildHandlers() {
     0x3B: handleBuyRequest,
     0x9F: handleSellReply,
     0x66: handleBookPagesInbound,
+    0x93: handleBookHeaderInbound,
     0xD4: handleBookHeaderInbound,
     0x72: handleWarmodeReq,
     0xC2: handlePromptReply,
@@ -267,7 +284,9 @@ export function buildHandlers() {
     0x9A: handleAsciiPromptResponse,
     0x9D: handleGMSingle,
     0xB6: handleObjectHelpRequest,
-    0xC8: handleClientViewRange,
+    0xC8: (state, pkt) => handleClientViewRange(state, pkt, streamVisibilityDelta),
+    0xC9: handleTripTime,
+    0xCA: handleTripTime,
     0xEC: (state, pkt) => handleEquipMacro(state, pkt, handleWearItem),
     0xED: handleUnequipMacro,
     // Audit 2026-05-15 — protocol gaps closed.
@@ -287,16 +306,15 @@ export function buildHandlers() {
     0x58: handleNoOp,               // NewRegion (god)
     0x61: handleNoOp,               // DeleteStatic
     0x79: handleNoOp,               // ResourceQuery
-    0x7D: handleNoOp,               // MenuResponse
+    0x7D: handleMenuResponse,
     0x7E: handleNoOp,               // GodviewQuery
     0x96: handleNoOp,               // GameCentralMonitor
-    0xA7: handleNoOp,               // RequestScrollWindow
-    0xC9: handleNoOp,               // TripTime (Razor)
-    0xCA: handleNoOp,               // UTripTime (Razor)
-    0xCF: handleNoOp,               // AccountLogin alt
+    0xA7: handleTipRequest,
     0xD0: handleNoOp,               // ConfigurationFile upload
-    0xFA: handleNoOp,               // legacy UltimaStore
-    0xFB: handleNoOp,               // PublicHouseContent
+    0xD9: handleNoOp,               // HardwareInfo, deliberately discarded
+    0xDA: handleMahjong,
+    0xFA: handleStoreRequest,
+    0xFB: handlePublicHouseContent,
   };
 }
 
@@ -306,6 +324,16 @@ export function buildHandlers() {
 // CUO and CUO-fork clients never send most of these; legacy clients
 // (Razor, EC, UltraThin, pre-AOS edits) may.
 function handleNoOp(_state, _pkt) { /* intentional */ }
+
+function handleStoreRequest(state) {
+  if (state.stage !== Stage.InWorld || !state.mobile) return;
+  const commands = state.ctx?.commands;
+  if (!commands?.commands?.has('store')) {
+    state.sendSystemMessage?.('The store is currently unavailable.');
+    return;
+  }
+  commands.dispatch('store gump', {sender:state.mobile, state, world:state.ctx.world});
+}
 
 /**
  * 0x2C DeathStatusResponse — 2 bytes (u8 opcode + u8 mode).
@@ -386,8 +414,7 @@ function handleLookReq(state, pkt) {
   const r = new PacketReader(pkt);
   r.readU8();
   const serial = r.readU32();
-  const world = state.ctx.world;
-  const target = world.mobiles?.get(serial) ?? world.items?.get(serial);
+  const target = queryTarget(state, serial);
   if (!target) return;
   // Resolve display name. Priority: explicit `name` > cliloc lookup
   // for `labelNumber` (signs ship labelNumber=cliloc id like 1016093
@@ -505,6 +532,11 @@ export function dispatchCastFromMacro(state, spellId) {
   const isStaffCast = state.account?.accessLevel === 'GM'
                    || state.account?.accessLevel === 'Admin'
                    || state.account?.accessLevel === 'Administrator';
+  if (def.customDraftId && !isStaffCast) {
+    const result = state.ctx?.spellComposer?.castFromBook(state, spellId);
+    if (!result?.ok) state.sendSystemMessage?.(result?.error ?? 'You need an Arcane Schema Codex.');
+    return;
+  }
   if (!isStaffCast && (state.mobile?._castReadyAt ?? 0) > Date.now()) {
     state.sendSystemMessage?.('You must wait a moment before casting again.');
     return;
@@ -674,16 +706,11 @@ function handleTextCommand(state, pkt) {
   }
   switch (type) {
     case 0x24: {
-      // BUGFIX #9 (PHASE AS): "Skill use by numeric id" — when the player
-      // drags a skill icon to their CUO action bar and double-clicks it,
-      // the client sends 0x12 type 0x24 with the skill id as ASCII
-      // text. The previous code printed a TODO stub, so action bars
-      // couldn't invoke ANY skill — a user-visible regression every
-      // time someone tried to use Hiding/Stealth/Meditation from the
-      // bar. Now we route the skill id to the matching `[command` if
-      // one exists. Skills with no built-in command (Tactics, Anatomy
-      // etc. — passive use during combat) just emit a hint message.
-      const skillId = parseInt(cmd, 10);
+      // ServUO Skills.UseSkill takes a zero-based index. Convert once
+      // before dispatch, cooldown tracking and negotiated skill insights.
+      const index = /^\d+(?=\s|$)/.exec(cmd);
+      const skillId = index ? Number(index[0]) + 1 : NaN;
+      if (skillId > 58) break;
       // Skill id (canon 1-indexed) → command line. `dispatch` re-parses
       // the line and surfaces argv via `ctx.args`, so we can route a
       // skill straight to its craft-menu variant. Crafting skills all
@@ -770,9 +797,9 @@ function handleTextCommand(state, pkt) {
     case 0x58: // Open door
       // Doors aren't implemented as interactive statics yet.
       break;
+    case 0x27: // ClassicUO Send_CastSpellFromBook: "<id> <book serial>"
     case 0x56: {
-      // Cast spell (legacy): type 0x56 + absolute spell id in the command
-      // string. Modern clients use 0xBF 0x1C instead, but we support both.
+      // Both legacy forms start with the one-based spell number.
       const spellId = parseInt(cmd, 10);
       if (!Number.isFinite(spellId)) break;
       dispatchCastFromMacro(state, spellId);
@@ -825,11 +852,18 @@ function handleAccountLogin(state, pkt) {
   if (state.stage !== Stage.AccountLogin && state.stage !== Stage.LoginSeed) {
     return;
   }
+  // ServUO registers 0xCF as the variable-size sibling of 0x80. The
+  // credentials follow the three-byte header, with optional trailing data.
+  const header = pkt[0] === 0xCF ? 3 : 1;
+  if (pkt.length < header + 60 || (header === 3 && ((pkt[1] << 8) | pkt[2]) !== pkt.length)) {
+    state.send(loginReject(LoginRejectReason.BadCommunication));
+    state.close();
+    return;
+  }
   const r = new PacketReader(pkt);
-  r.readU8();
+  r.skip(header);
   const user = r.readAsciiFixed(30);
   const password = r.readAsciiFixed(30);
-  r.readU8(); // next-login flags
 
   if (!user) {
     state.send(loginReject(LoginRejectReason.Invalid));
@@ -889,9 +923,15 @@ function handleAccountLogin(state, pkt) {
   state.stage = Stage.AwaitServerPick;
 }
 
-function handlePlayServer(state, _pkt) {
+function handlePlayServer(state, pkt) {
   if (state.stage !== Stage.AwaitServerPick) return;
-  // We only advertise one server, so the client's choice is ignored.
+  // ServerList advertises just index 0. Never issue a relay for a stale
+  // or unknown shard index.
+  if (pkt[1] !== 0 || pkt[2] !== 0) {
+    state.send(loginReject(LoginRejectReason.BadCommunication));
+    state.close();
+    return;
+  }
   const authKey = state.ctx.authKeys.issue(state.accountName, {
     clientVersion: state.clientVersion, clientVersionString: state.clientVersionString,
   });
@@ -973,6 +1013,10 @@ function handleGameLogin(state, pkt) {
 }
 
 function handleSystemInfo() { /* no-op */ }
+function handleTripTime(state, pkt) {
+  if (state.stage !== Stage.InWorld || !state.mobile) return;
+  state.send(tripTimeResponse(pkt[0], pkt[1], performance.now()));
+}
 function handlePing(state, pkt) {
   // 0x73 ping is echoed back with the canonical 2-byte form. Bug-hunt
   // #8 #8: was echoing the FULL incoming buffer, so a malicious client
@@ -1017,12 +1061,8 @@ function skillLockToWire(lock) {
 }
 
 function skillLockFor(mob, skillId) {
-  const locks = mob?.skillLocks;
-  if (!locks) return 0;
-  return skillLockToWire(
-    locks[skillId] ?? locks[String(skillId)] ??
-    locks[skillId - 1] ?? locks[String(skillId - 1)],
-  );
+  // An absent lock defaults to Up, independently of adjacent skills.
+  return skillLockToWire(mob?.skillLocks?.[skillId]);
 }
 
 // 0x3A — skill lock change. ServUO `Mobile.OnSkillLock`. The client
@@ -1037,18 +1077,16 @@ function skillLockFor(mob, skillId) {
 function handleSkillLockChange(state, pkt) {
   if (state.stage !== Stage.InWorld || !state.mobile || pkt.length < 6) return;
   const dv = new DataView(pkt.buffer, pkt.byteOffset, pkt.byteLength);
-  /* const len = */ dv.getUint16(1);
   const clientSkillId = dv.getUint16(3);
   const newLock = dv.getUint8(5) & 0xff;
-  if (newLock > 2) return;
+  if (clientSkillId >= 58 || newLock > 2) return;
   const mob = state.mobile;
   const skillId = clientSkillId + 1;
   mob.skillLocks ??= {};
   mob.skillLocks[skillId] = SKILL_LOCK_FROM_WIRE[newLock] ?? 'up';
   // Echo back a 0x3A "single skill update" (type 0xDF, with cap) so the client
-  // resyncs from authoritative state — same wire format as the bulk
-  // skills reply. Client sends a zero-based id; server storage and
-  // protocol builders use canonical one-based ids.
+  // resyncs from authoritative state. The builder translates our
+  // canonical id back to the zero-based index of a single update.
   const value = skillValueRaw(mob, skillId);
   state.send(sendSkills({
     type: 0xDF,
@@ -1073,9 +1111,10 @@ function handleProfileReq(state, pkt) {
   }
   const world = state.ctx?.world;
   const target = world?.mobiles?.get?.(req.target >>> 0);
-  if (!target) return;
-  if (req.kind === 'update' && (req.target >>> 0) === (state.mobile.serial >>> 0)) {
-    target.profileBody = String(req.body ?? '').slice(0, 1024);
+  if (req.kind === 'unknown' || !canQueryMobile(state, target)) return;
+  if (req.kind === 'update') {
+    if (target !== state.mobile) return;
+    target.profileBody = req.body;
   }
   state.send(profileResponse({
     serial: target.serial,
@@ -1131,14 +1170,15 @@ function sendAuthoritativeSelf(state) {
  * movement packet trickles in.
  */
 export function adaptiveVisibilityRange(state, { priority = 1 } = {}) {
-  const requested = Math.max(8, Math.min(18, Number(state?.updateRange) || 18));
+  const requested = clientUpdateRange(state);
   // Teleports, login and explicit resync must always receive the canonical
   // UO window. Background movement may temporarily contract by at most six
   // tiles while the measured visibility budget is under pressure.
   if ((priority | 0) <= 0) return requested;
   const budget = runtimeGovernor.budgets.visibility;
   const ratio = Math.max(0, Math.min(1, Number(budget.current) / Math.max(1, Number(budget.base))));
-  return Math.max(12, Math.min(requested, Math.round(12 + (requested - 12) * ratio)));
+  const minimum = requested - 6;
+  return Math.round(minimum + 6 * ratio);
 }
 
 export function refreshSurroundings(state, { priority = 0 } = {}) {
@@ -1179,8 +1219,10 @@ export function refreshSurroundings(state, { priority = 0 } = {}) {
   const nextItems = new Set();
   const nextMobiles = new Set();
   const visibilityRange = adaptiveVisibilityRange(state, { priority });
-  const nearbyMobSnapshot = Array.from(nearbyMobiles(state.ctx.world, mob, mob, visibilityRange));
-  const items = Array.from(nearbyItems(state.ctx.world, mob, visibilityRange));
+  const nearbyMobSnapshot = Array.from(nearbyMobiles(state.ctx.world, mob, mob, visibilityRange))
+    .filter(other => canQueryMobile(state, other));
+  const items = Array.from(nearbyItems(state.ctx.world, mob, visibilityRange))
+    .filter(item => !hidesPublicInterior(state, item));
   for (const other of nearbyMobSnapshot) nextMobiles.add(other.serial >>> 0);
   for (const item of items) nextItems.add(item.serial >>> 0);
   for (const serial of previousItems) {
@@ -1227,24 +1269,26 @@ export function refreshSurroundings(state, { priority = 0 } = {}) {
   };
   flushBatch();
 }
-function handleLogoutReq(state) { state.close('logout'); }
+function handleLogoutReq(state) {
+  if (state.stage !== Stage.InWorld || !state.mobile) return;
+  state.send(Uint8Array.of(0xD1, 0x01));
+  state.close('logout');
+}
 
-/**
- * Per-step visibility delta — ServUO-style "sector subscription". As the
- * player walks across the world, items + mobs that newly come within
- * `UPDATE_RANGE` get streamed (worldItemSA / mobileIncoming) and those
- * leaving range get a `0x1D removeEntity` so the client can free them.
- *
- * Implementation: maintain a Set<serial> on the NetState of items the
- * client currently has loaded. On each move, compute the in-range
- * snapshot and diff against the set: anything new → send + add; anything
- * gone → remove + delete.
- *
- * Cheap: bounded by ~80 items × 1 per direction step. Skipped entirely
- * when the move stays inside the SAME 8×8 sector (no new tiles enter
- * the visibility window).
- */
-function streamVisibilityDelta(state, mob, prevX, prevY) {
+function handlePublicHouseContent(state, packet) {
+  const show = packet[1] !== 0;
+  const changed = (state.showPublicHouseContent !== false) !== show;
+  state.showPublicHouseContent = show;
+  if (changed && state.stage === Stage.InWorld && state.mobile) {
+    const mob = state.mobile;
+    streamVisibilityDelta(state, mob, mob.x, mob.y, 0);
+  }
+}
+
+// Compare the current viewer's serial sets to the next range snapshot.
+// The same delta applies after movement and after an interior preference change.
+function streamVisibilityDelta(state, mob, prevX, prevY, priority = 2) {
+  if (state._mahjongTable && !state.canUseMahjong(state._mahjongTable)) state.leaveMahjong();
   const world = state.ctx?.world;
   if (!world) return;
   // Stop any still-draining refresh batch. This step computes a newer
@@ -1265,9 +1309,10 @@ function streamVisibilityDelta(state, mob, prevX, prevY) {
   const nextM = new Set();
   const itemPackets = [];
   let itemStreamErrors = 0;
-  const visibilityRange = adaptiveVisibilityRange(state, { priority: 2 });
+  const visibilityRange = adaptiveVisibilityRange(state, { priority });
   try {
     for (const item of nearbyItems(world, mob, visibilityRange)) {
+      if (hidesPublicInterior(state, item)) continue;
       const s = item.serial >>> 0;
       nextI.add(s);
       if (!seenI.has(s)) {
@@ -1286,6 +1331,7 @@ function streamVisibilityDelta(state, mob, prevX, prevY) {
   if (itemPackets.length) sendPacketBatch(state, itemPackets);
   try {
     for (const other of nearbyMobiles(world, mob, mob, visibilityRange)) {
+      if (!canQueryMobile(state, other)) continue;
       const s = other.serial >>> 0;
       nextM.add(s);
       if (!seenM.has(s)) {
@@ -1316,7 +1362,7 @@ function streamVisibilityDelta(state, mob, prevX, prevY) {
   // Safety net: if we previously had a healthy item window and it suddenly
   // collapsed to zero, trigger a one-shot surroundings refresh. This covers
   // index drift / transient stream faults without forcing the player to relog.
-  if (nextI.size === 0 && seenI.size >= 16 && (world.items?.size ?? 0) > 0) {
+  if (priority > 0 && nextI.size === 0 && seenI.size >= 16 && (world.items?.size ?? 0) > 0) {
     const now = Date.now();
     if (now - (state._lastVisibilityRecoveryAt ?? 0) > 1500) {
       state._lastVisibilityRecoveryAt = now;
@@ -1689,6 +1735,7 @@ function bringIntoWorld(state, nameOrChoice) {
 
 function finishEnterWorld(state, mob) {
   const world = state.ctx.world;
+  if (state._closed || state.stage === Stage.InWorld) return;
 
   mob.client = state;
   state.mobile = mob;
@@ -1813,7 +1860,8 @@ function finishEnterWorld(state, mob) {
   // do not generate a movement packet just because somebody logged in, so
   // the old nearbyClients-only loop made bankers, monsters and vendors
   // invisible until the player walked or requested a resync.
-  for (const other of nearbyMobiles(state.ctx.world, mob, mob)) {
+  for (const other of nearbyMobiles(state.ctx.world, mob, mob, clientUpdateRange(state))) {
+    if (!canQueryMobile(state, other)) continue;
     state.send(mobileIncoming({
       serial: other.serial, body: other.body, x: other.x, y: other.y, z: other.z,
       direction: other.direction, hue: other.hue, flags: other.flags, notoriety: other.notoriety,
@@ -1823,19 +1871,23 @@ function finishEnterWorld(state, mob) {
     state._visibleMobiles.add(other.serial >>> 0);
   }
   // Only connected neighbours need the reciprocal announcement.
-  for (const other of nearbyClients(state.ctx.world, mob, mob)) {
+  for (const other of nearbyClients(state.ctx.world, mob, mob, MAX_UPDATE_RANGE)) {
+    if (mob.hidden || !inRange(other, mob, clientUpdateRange(other.client))) continue;
     other.client.send(mobileIncoming({
       serial: mob.serial, body: mob.body, x: mob.x, y: mob.y, z: mob.z,
       direction: mob.direction, hue: mob.hue, flags: mob.flags, notoriety: mob.notoriety,
       equipment: equipmentFor(state.ctx.world, mob, equipByOwner),
     }));
     other.client.send(healthUpdate({ serial: mob.serial, current: mob.hp ?? 50, max: mob.hpMax ?? 50 }));
+    other.client._visibleMobiles?.add(mob.serial >>> 0);
   }
-  for (const item of nearbyItems(state.ctx.world, mob)) {
+  for (const item of nearbyItems(state.ctx.world, mob, clientUpdateRange(state))) {
+    if (hidesPublicInterior(state, item)) continue;
     state.sendItem(item);
     state._visibleItems.add(item.serial >>> 0);
   }
 
+  if (state._closed || mob.client !== state) return;
   state.stage = Stage.InWorld;
   // PHASE DC: push virtue snapshot so the Ctrl+V gump renders the
   // persisted values (otherwise it shows 0 on every login until the
@@ -1893,6 +1945,8 @@ function finishEnterWorld(state, mob) {
   } catch (e) {
     console.error('[net] seasonal gift failed:', e);
   }
+  if (state._closed || mob.client !== state) return;
+  world.events?.emit?.('player:login', { mobile: mob, state });
   console.log(`[net#${state.id}] ${mob.name} (${mob.serial.toString(16)}) entered world`);
 }
 
@@ -1903,19 +1957,21 @@ export function handleNodeUOFeatureRequest(state, message, rpcContext = {}) {
   return handleAdvancedNodeUOFeatureRequest(state, message, { npcDialogs, ...rpcContext });
 }
 function handleExtendedCommand(state, pkt) {
+  if (pkt.length < 5 || ((pkt[1] << 8) | pkt[2]) !== pkt.length) return;
   const r = new PacketReader(pkt);
   r.readU8(); r.readU16(); // opcode + length
   const sub = r.readU16();
-  if (sub === 0x0015) {
-    // Context menu request — dispatch via the contextMenus registry.
-    const serial = r.readU32();
+  // The canonical 0x15 choice has a response id. Older web clients sent
+  // a nine-byte 0x15 request and an eleven-byte 0x16 choice instead.
+  if (sub === 0x0013 || (sub === 0x0015 && pkt.length === 9)) {
+    if (pkt.length !== 9) return;
+    const { serial } = readContextMenuRequest(pkt);
     handleContextMenuRequest(state, serial);
     return;
   }
-  if (sub === 0x0016) {
-    // Context menu response.
-    const serial = r.readU32();
-    const responseId = r.readU16();
+  if (sub === 0x0015 || sub === 0x0016) {
+    if (pkt.length !== 11) return;
+    const { serial, responseId } = readContextMenuResponse(pkt);
     handleContextMenuResponse(state, serial, responseId);
     return;
   }
@@ -1956,17 +2012,7 @@ function handleExtendedCommand(state, pkt) {
     return;
   }
   if (sub === 0x0010) {
-    // QueryProperties — single OPL hash check. Synthesise a minimal
-    // 0xD6 BatchQueryProperties packet (one serial) and let the regular
-    // OPL handler emit the 0xDC reply.
-    if (r.remaining < 4) return;
-    const serial = r.readU32() >>> 0;
-    const buf = new Uint8Array(9);
-    buf[0] = 0xD6; buf[1] = 0x00; buf[2] = 0x09;
-    buf[3] = (serial >>> 24) & 0xff; buf[4] = (serial >>> 16) & 0xff;
-    buf[5] = (serial >>> 8)  & 0xff; buf[6] = serial & 0xff;
-    try { handleOPLRequest(state, buf); }
-    catch (e) { console.error('[ext 0x10 QueryProperties] failed:', e.message); }
+    if (r.remaining === 4) sendQueryProperties(state, r.readU32());
     return;
   }
   if (sub === 0x001A) {
@@ -1990,22 +2036,14 @@ function handleExtendedCommand(state, pkt) {
     return;
   }
   if (sub === 0x001C) {
-    // CastSpell (UI-driven). Layout: u16 spellId. Optional book serial
-    // u32 follows for a bookless macro cast (0xFFFFFFFF). Some clients
-    // include 4 bytes of "spell flags" before the id — skip if present.
-    if (r.remaining < 2) return;
+    // ServUO CastSpell: mode, optional book serial, then spell number.
+    // The book hint never changes server-side spell eligibility.
+    if (state.stage !== Stage.InWorld || !state.mobile || r.remaining < 4) return;
+    const mode = r.readU16();
+    if (mode === 1 && r.remaining === 6) r.skip(4);
+    else if (mode !== 2 || r.remaining !== 2) return;
     const spellId = r.readU16();
-    if (!state.mobile) return;
-    // BUGFIX: prior implementation called castSpell with positional
-    // args (world, caster, spellId, opts) but castSpell's signature is
-    // a single context object — the world arg landed where ctx should
-    // be, getSpell(ctx.spellId) saw `undefined`, and EVERY 0xBF 0x1C
-    // cast silently failed with reason='unknown-spell'. Worse, the
-    // failure path never cleared the cast lock the client had just
-    // armed, so the next cast attempt was suppressed by the same
-    // stale lock — Marcin's "Flamestrike blocked all spells" report.
-    // Route through the same code path the 0x12 / 0x56 handler uses
-    // so reagents, mana, target picker, fizzle math are all consistent.
+    if (!spellId) return;
     try {
       dispatchCastFromMacro(state, spellId);
     } catch (e) {
@@ -2159,14 +2197,6 @@ function handleExtendedCommand(state, pkt) {
   }
   if (sub === 0x000E) {
     // Snoop/spy ack — client confirms it processed the snoop window.
-    return;
-  }
-  if (sub === 0x0013) {
-    // Legacy ContextMenuRequest (some 7.0.x clients emit it instead of
-    // 0x15). Same body — forward to the same dispatcher.
-    if (r.remaining < 4) return;
-    const serial = r.readU32();
-    handleContextMenuRequest(state, serial);
     return;
   }
   if (sub === 0x0017) {
@@ -2625,6 +2655,7 @@ function handleMovementReq(state, pkt) {
     mob.direction = direction;
     state.send(movementAck(sequence, mob.notoriety));
     movementResolution(state, sequence, true, 'turn');
+    notifyMobileMovement(state, mob);
     trace('move', `net#${state.id} ACK turn-only: now facing ${facing}`);
     return;
   }
@@ -2772,6 +2803,7 @@ function handleMovementReq(state, pkt) {
   // Stealth — if the player is moving while hidden, consume one stealth
   // step. When the budget runs out, drop the hidden flag so nearby clients
   // see them again. Without this, hide+move was permanent invisibility.
+  let revealed = false;
   if (mob.hidden) {
     if ((mob.stealthSteps | 0) > 0) {
       mob.stealthSteps -= 1;
@@ -2781,26 +2813,44 @@ function handleMovementReq(state, pkt) {
       // module from a server handler without a circular import).
       mob.hidden = false;
       mob.flags = (mob.flags | 0) & ~0x80;
-      const incoming = mobileIncoming({
-        serial: mob.serial, body: mob.body, x: mob.x, y: mob.y, z: mob.z,
-        direction: mob.direction, hue: mob.hue, flags: mob.flags,
-        notoriety: mob.notoriety, equipment: equipmentFor(state.ctx.world, mob),
-      });
-      for (const other of nearbyClients(state.ctx.world, mob, mob)) {
-        other.client.send(incoming);
-      }
+      revealed = true;
       state.sendSystemMessage?.('You are no longer hidden.');
     }
   }
 
-  // Broadcast to nearby clients so they see this mobile move.
+  notifyMobileMovement(state, mob, revealed);
+}
+
+// A stationary observer still needs a complete 0x78 on entry and a 0x1D
+// on exit. Include the one-tile fringe left behind by a normal step.
+function notifyMobileMovement(state, mob, revealed = false) {
+  const world = state.ctx.world;
+  const serial = mob.serial >>> 0;
+  let incoming;
   const movingPkt = mobileMoving({
     serial: mob.serial, body: mob.body, x: mob.x, y: mob.y, z: mob.z,
     direction: mob.direction, hue: mob.hue, flags: mob.flags, notoriety: mob.notoriety,
   });
-  for (const other of nearbyClients(state.ctx.world, mob, mob)) {
-    if (typeof other.client.sendEntityDelta === 'function') other.client.sendEntityDelta(mob.serial, 1, movingPkt);
-    else other.client.send(movingPkt);
+  for (const other of nearbyClients(world, mob, mob, MAX_UPDATE_RANGE + 1)) {
+    const viewer = other.client;
+    const seen = viewer._visibleMobiles;
+    if (mob.hidden || !inRange(other, mob, clientUpdateRange(viewer))) {
+      if (seen?.delete(serial)) {
+        if (viewer.sendRemove) viewer.sendRemove(serial);
+        else viewer.send(removeEntity(serial));
+      }
+      continue;
+    }
+    if (revealed || (seen && !seen.has(serial))) {
+      incoming ??= mobileIncoming({
+        serial, body: mob.body, x: mob.x, y: mob.y, z: mob.z,
+        direction: mob.direction, hue: mob.hue, flags: mob.flags,
+        notoriety: mob.notoriety, equipment: equipmentFor(world, mob),
+      });
+      viewer.send(incoming);
+      seen?.add(serial);
+    } else if (typeof viewer.sendEntityDelta === 'function') viewer.sendEntityDelta(serial, 1, movingPkt);
+    else viewer.send(movingPkt);
   }
 }
 
@@ -3588,9 +3638,10 @@ function handleDrop(state, pkt) {
     return;
   }
 
+  const protectedItem = itemsMod.containsAccountBoundItem(state.ctx.world, item);
   if (container === 0xFFFFFFFF) {
-    if (item.accountBound) {
-      returnAccountBoundItem(state, item, 'Account-bound items cannot be dropped into the world.');
+    if (protectedItem) {
+      returnHeldToPack(state, item, 'Account-bound items cannot be dropped into the world.');
       return;
     }
     const dx = Math.abs((x | 0) - (state.mobile.x | 0));
@@ -3646,8 +3697,8 @@ function handleDrop(state, pkt) {
   // before the normal container-lookup path.
   const tradeSession = tradeByContainer.get(container);
   if (tradeSession) {
-    if (item.accountBound) {
-      returnAccountBoundItem(state, item, 'Account-bound items cannot be traded.');
+    if (protectedItem) {
+      returnHeldToPack(state, item, 'Account-bound items cannot be traded.');
       return;
     }
     handleTradeDrop(state, item, tradeSession, container, x, y, gridLocation);
@@ -3667,8 +3718,8 @@ function handleDrop(state, pkt) {
   //                       drag-drop hook.
   const targetMob = state.ctx.world.mobiles.get(container);
   if (targetMob) {
-    if (item.accountBound && targetMob !== state.mobile) {
-      returnAccountBoundItem(state, item, 'Account-bound items cannot be given away.');
+    if (protectedItem && targetMob !== state.mobile) {
+      returnHeldToPack(state, item, 'Account-bound items cannot be given away.');
       return;
     }
     const mdx = Math.abs(targetMob.x - state.mobile.x);
@@ -3730,12 +3781,19 @@ function handleDrop(state, pkt) {
     return;
   }
   const target = state.ctx.world.items.get(container);
-  if (item.accountBound) {
+  if (protectedItem) {
     const owner = rootMobileForItem(state.ctx.world, target);
     if (!owner || (owner.serial >>> 0) !== (state.mobile.serial >>> 0)) {
-      returnAccountBoundItem(state, item, 'Keep account-bound items in your backpack or bank.');
+      returnHeldToPack(state, item, 'Keep account-bound items in your backpack or bank.');
       return;
     }
+  }
+  // A direct drop onto another scroll is a stacking attempt. Keep the
+  // unique item in its owner's pack instead of bouncing it onto the ground.
+  if (target && target.itemId === item.itemId
+      && (itemsMod.isCustomSpellScroll(item) || itemsMod.isCustomSpellScroll(target))) {
+    returnHeldToPack(state, item, 'Schema scrolls cannot be stacked.');
+    return;
   }
   // The player's own equipped backpack (or any worn container) doesn't have
   // to have been double-clicked open before they can stuff items into it —
@@ -4055,6 +4113,7 @@ function handleUseSerial(state, serial) {
   //                    on someone else's body — the client paperdoll
   //                    distinguishes self vs. other via the flags byte)
   const mob = state.ctx.world.mobiles.get(serial);
+  if (!mob && serial < 0x40000000 && state.ctx.wards?.useGuardian?.(state, serial, gumps)) return;
   if (mob) {
     // Standard UO 0x06 is the canonical NPC interaction for every client.
     // Publish only adjacent, same-facet interactions so quest scripts cannot
@@ -4401,9 +4460,11 @@ function handleStatusReq(state, pkt) {
   const kind = r.readU8(); // 4 = status, 5 = skills
   const serial = r.readU32();
   const mob = state.ctx.world.mobiles.get(serial);
-  if (!mob) return;
+  if ((kind !== 4 && kind !== 5) || !canQueryMobile(state, mob)) return;
 
   if (kind === 5) {
+    // ServUO Mobile.OnSkillsQuery only answers for the requesting player.
+    if (mob !== state.mobile) return;
     // Skills request — send ALL 58 ServUO skills so the gump shows
     // the full catalogue with untrained ones at 0.0. Iterating only
     // mob.skills entries (the 1-4 the creator picked) hid every
@@ -4412,7 +4473,7 @@ function handleStatusReq(state, pkt) {
     // CRITICAL: type byte. UO 0x3A type semantics:
     //   0x00 = full snapshot, no caps (legacy pre-AOS)
     //   0x02 = full snapshot, with caps (post-AOS)
-    //   0xDF = single skill, with caps  (NOT a snapshot — terminator-bearing)
+    //   0xDF = single skill, with caps
     //   0xFF = single skill, no caps    (single-skill update only)
     // Sending 0xDF for the full list made the client break after the
     // first entry (decodeSkills sees `isSingle=true` and `break`s).
@@ -5182,13 +5243,16 @@ function outfitFreshMobile(world, mob) {
  */
 
 function handleContextMenuRequest(state, serial) {
+  state.contextMenuEntries = null;
+  if (state.stage !== Stage.InWorld) return;
+  const target = queryTarget(state, serial);
   const provider = state.ctx.contextMenuProvider;
-  if (!provider) return;
-  const entries = provider(state, serial);
+  if (!provider || !target) return;
+  const entries = provider(state, serial)?.slice(0, 255);
   if (!entries || entries.length === 0) return;
-  // Stash callbacks indexed by (serial, responseId).
-  if (!state.contextMenuEntries) state.contextMenuEntries = new Map();
-  state.contextMenuEntries.set(serial, entries);
+  // One popup per player. Tie selections to the same live target, even
+  // if another entity has since acquired the same serial.
+  state.contextMenuEntries = { target, entries, viewer: state.mobile };
   state.send(displayContextMenu({
     serial,
     entries: entries.map((e) => ({
@@ -5200,11 +5264,12 @@ function handleContextMenuRequest(state, serial) {
 }
 
 function handleContextMenuResponse(state, serial, responseId) {
-  const entries = state.contextMenuEntries?.get(serial);
-  if (!entries) return;
-  state.contextMenuEntries.delete(serial);
-  const entry = entries.find((e) => e.responseId === responseId);
-  if (!entry?.onPick) return;
+  const menu = state.contextMenuEntries;
+  state.contextMenuEntries = null;
+  if (!menu || state.stage !== Stage.InWorld || menu.viewer !== state.mobile
+      || menu.target !== queryTarget(state, serial)) return;
+  const entry = menu.entries.find((e) => e.responseId === responseId);
+  if (!entry?.onPick || (entry.flags & 1)) return;
   try { entry.onPick(); }
   catch (e) { console.error('[ctxmenu] pick threw:', e); }
 }
@@ -5235,8 +5300,9 @@ export const contextMenus = {
  * @typedef {Object} VendorConfig
  * @property {number} vendorSerial
  * @property {() => BuyEntry[]} listStock
+ * @property {() => BuyEntry[]} [quoteStock] Read-only offer with regional prices. Never used to restock.
  * @property {() => {itemId:number, price:number}[]} [listSellable]
- * @property {(state: import('./net-state.js').NetState, picks: {serial:number, amount:number}[]) => void} [onBuy]
+ * @property {(state: import('./net-state.js').NetState, picks: {serial:number, amount:number}[], sessionPrices?: Map<number, number>) => void} [onBuy]
  * @property {(state: import('./net-state.js').NetState, picks: {serial:number, amount:number}[]) => void} [onSell]
  */
 
@@ -5340,7 +5406,7 @@ export const vendors = {
   openBuy(state, serial) {
     const cfg = vendorRegistry.get(serial);
     if (!cfg || !vendorInRange(state, serial)) return false;
-    const stock = cfg.listStock().filter((e) => Number(e.amount) > 0
+    const stock = (cfg.quoteStock?.() ?? cfg.listStock()).filter((e) => Number(e.amount) > 0
       && Number.isFinite(e.price) && e.price >= 0).slice(0, 255);
     startVendorSession(state, serial, 'buy', stock);
     if (state.supportsNodeUO?.(NodeUOFeature.VendorInsights)) {
@@ -5440,7 +5506,14 @@ function handleBuyRequest(state, pkt) {
   if (parsed.flag !== 0x02) return;              // cancelled
   const items = validateVendorReply(state, parsed.vendorSerial, 'buy', parsed.items);
   if (!items) return;
-  try { cfg.onBuy?.(state, items.map(({ serial, amount }) => ({ serial, amount }))); }
+  try {
+    const picks = items.map(({ serial, amount }) => ({ serial, amount }));
+    if (cfg.quoteStock) {
+      // Price never comes from the client. Validation above consumes a
+      // single-use, short-lived, immutable server-side offer.
+      cfg.onBuy?.(state, picks, new Map(items.map(({ serial, offered }) => [serial, offered.price])));
+    } else cfg.onBuy?.(state, picks);
+  }
   catch (e) { console.error('[vendor] onBuy threw:', e); }
 }
 
@@ -5472,6 +5545,42 @@ function handleSellReply(state, pkt) {
 /** @type {Map<number, BookRecord>} */
 const bookRegistry = new Map();
 
+function carriedBook(state, item) {
+  let parent = item?.parent;
+  for (let depth=0; parent!=null && depth<32; depth++) {
+    if (parent===state.mobile?.serial) return true;
+    parent=state.ctx.world.items.get(parent)?.parent;
+  }
+  return false;
+}
+
+// Both a double-click and a direct page request use this projection.
+// Hidden text never goes to the browser or a stock client.
+function letterPages(state, serial, rec) {
+  const item = state.ctx?.world?.items?.get(serial);
+  const letter = item?.letter;
+  if (!letter) return rec.pages;
+  if (!state.mobile || !carriedBook(state,item)) return null;
+  if (state.mobile.serial === letter.writer || state.mobile.serial === letter.recipient) return rec.pages;
+  if (letter.mode === 'secret') return rec.pages.map((page,i)=>i===rec.pages.length-1
+    ? ['The ink is invisible.', 'Only the addressee', 'can read this page.'] : page);
+  return letter.mode==='public'||letter.mode==='plan' ? rec.pages : null;
+}
+
+function persistBook(state, serial, rec) {
+  const world = state.ctx.world;
+  const item = world.items.get(serial);
+  item.title = rec.title;
+  item.author = rec.author;
+  item.pages = rec.pages;
+  item.writable = rec.writable;
+  if (item.script === 'readable-book') {
+    item.bookPageDetails = rec.pages.map((lines,i)=>({page:i+1,lines}));
+    rec.pageDetails = item.bookPageDetails;
+  }
+  world.mutationJournal?.queue(serial,undefined,'item');
+}
+
 export const books = {
   /** @param {number} serial @param {BookRecord} rec */
   register(serial, rec) { bookRegistry.set(serial, rec); },
@@ -5480,11 +5589,19 @@ export const books = {
   open(state, serial) {
     const rec = bookRegistry.get(serial);
     if (!rec) return false;
+    const pages = letterPages(state,serial,rec);
+    if (!pages) {
+      state.sendSystemMessage?.('Carry the letter. Private correspondence opens only for its writer or addressee.');
+      return true;
+    }
     state.send(openBookNew({
-      serial, writable: rec.writable, pages: rec.pages.length,
+      serial, writable: rec.writable, pages: pages.length,
       title: rec.title, author: rec.author,
     }));
-    state.send(bookPages({ serial, pages: rec.pages }));
+    // Keep multi-byte books inside the 16-bit packet limit.
+    for (let start=0; start<pages.length; start+=24) {
+      state.send(bookPages({ serial, pages:pages.slice(start,start+24), firstPage:start+1 }));
+    }
     return true;
   },
 };
@@ -5510,7 +5627,8 @@ function bookWriteAllowed(state, serial) {
   const item = world.items?.get?.(serial >>> 0);
   if (!item) return false;          // unknown serial — drop silently
   // (a) carried by writer (paperdoll layer or in their pack chain)
-  if (item.parent === state.mobile.serial) return true;
+  if (carriedBook(state,item)) return true;
+  if (item.letter) return false;
   // (b) on ground next to writer
   if (item.parent == null) {
     if (item.map !== state.mobile.map) return false;
@@ -5528,10 +5646,23 @@ function handleBookPagesInbound(state, pkt) {
   catch { return; }
   if (!bookWriteAllowed(state, parsed.serial)) return;
   const rec = bookRegistry.get(parsed.serial);
-  if (!rec?.writable) return;
-  for (let i = 0; i < parsed.pages.length && i < rec.pages.length; i++) {
-    rec.pages[i] = parsed.pages[i];
+  if (!rec) return;
+  if (parsed.requestedPage) {
+    const page = letterPages(state,parsed.serial,rec)?.[parsed.requestedPage - 1];
+    if (page) state.send(bookPages({ serial: parsed.serial, pages: [page], firstPage: parsed.requestedPage }));
+    return;
   }
+  // Validate the entire update before changing anything. ClassicUO usually
+  // submits just one page at a time, not a full book starting at page 1.
+  if (!rec.writable || parsed.pages.length > rec.pages.length
+      || parsed.numbers.some(number => number > rec.pages.length)
+      || parsed.pages.some(lines => lines.length > 8 || lines.some(line => line.length >= 80))) return;
+  const letter = state.ctx.world.items.get(parsed.serial).letter;
+  if (letter && (letter.mode!=='draft' || letter.writer!==state.mobile.serial)) return;
+  for (const [i, lines] of parsed.pages.entries()) {
+    rec.pages[parsed.numbers[i] - 1] = lines;
+  }
+  persistBook(state,parsed.serial,rec);
 }
 
 function handleBookHeaderInbound(state, pkt) {
@@ -5540,9 +5671,12 @@ function handleBookHeaderInbound(state, pkt) {
   catch { return; }
   if (!bookWriteAllowed(state, parsed.serial)) return;
   const rec = bookRegistry.get(parsed.serial);
-  if (!rec?.writable) return;
+  if (!rec?.writable || Buffer.byteLength(parsed.title) > 60 || Buffer.byteLength(parsed.author) > 30) return;
+  const letter = state.ctx.world.items.get(parsed.serial).letter;
+  if (letter && (letter.mode!=='draft' || letter.writer!==state.mobile.serial)) return;
   rec.title = parsed.title;
-  rec.author = parsed.author;
+  if (!letter) rec.author = parsed.author;
+  persistBook(state,parsed.serial,rec);
 }
 
 export const _bookWriteAllowedForTest = bookWriteAllowed;
@@ -5771,14 +5905,12 @@ const SKILL_NAME_FOR_GAIN = {
 };
 
 /**
- * Try to bump a skill, and on success push a system message + a 0x3A
- * single-skill update to the owning client (so the skill window
- * refreshes without a full re-list). The mob's `skills` dict is
- * mutated by `tryGain` itself; this just notifies.
+ * Try to train a skill and notify the owner of every changed value.
+ * The training engine commits the gain and any atrophy in the same roll.
  */
 function awardSkill(mob, skillId, difficulty) {
-  const next = tryGain(mob, skillId, difficulty);
-  if (next === null) return;
+  const result = tryGainWithDecay(mob, skillId, difficulty);
+  if (!result) return;
   if (!mob.client) return;
   const label = SKILL_NAME_FOR_GAIN[skillId] ?? 'a skill';
   // Hue 0x59 is the canonical ServUO/CUO skill-advance blue — matches
@@ -5800,13 +5932,14 @@ function awardSkill(mob, skillId, difficulty) {
     });
     if (fx) mob.client.send(fx);
   } catch { /* huedEffect optional */ }
-  // 0x3A type 0xFF is the "single skill update" form — much smaller than
-  // re-sending the whole list and lets the client animate the +1. Wire
-  // id is 1-indexed (client maps back via `id - 1`).
-  mob.client.send(sendSkills({
-    type: 0xFF,
-    skills: [{ id: skillId, value: next, base: next, lock: skillLockFor(mob, skillId), cap: skillCapRaw(mob, skillId) }],
+  // 0xDF carries exactly one skill. Send the reduction first so the client
+  // never shows a total above the cap between updates.
+  const sendChange = (id, value) => mob.client.send(sendSkills({
+    type: 0xDF,
+    skills: [{ id, value, base: value, lock: skillLockFor(mob, id), cap: skillCapRaw(mob, id) }],
   }));
+  if (result.decay) sendChange(result.decay.id, result.decay.value);
+  sendChange(skillId, result.value);
 }
 
 function isWorldLike(value) {
@@ -6564,14 +6697,24 @@ export const combat = {
       // (0x09) — even bows. ServUO uses 0x12 (ShootBow) / 0x13
       // (ShootCrossbow). Pick the right animation from the wielded
       // weapon's range so observers see the proper draw-and-fire.
-      const swingAnim = (() => {
+      const race = raceOf(mob);
+      const mount = world.items?.get(mob._mountItemSerial >>> 0);
+      // Only a tracked Layer.Mount item selects the seated groups.
+      // Old body-swap mounts and ordinary layer-25 equipment use their
+      // current body animation bank.
+      const mountedRider = (race === Race.HUMAN || race === Race.ELF)
+        && mount?.parent === mob.serial && (mount.layer | 0) === 25;
+      const swingAnimation = (() => {
         if (weaponRange > 1) {
-          // Crossbows shoot bolts (0x1BFB); regular bows shoot arrows.
-          return mob._weapon?.ammoId === 0x1BFB ? 0x13 : 0x12;
+          const crossbow = mob._weapon?.ammoId === 0x1BFB;
+          if (mountedRider && (mob._weapon?.skill | 0) === WEAPON_SKILLS.ARCHERY) {
+            return crossbow ? [0x1C] : [0x1B, { frameCount: 5 }];
+          }
+          return [crossbow ? 0x13 : 0x12];
         }
-        return 0x09; // melee
+        return mountedRider ? [0x1A, { frameCount: 5 }] : [0x09];
       })();
-      this.animate(world, mob, swingAnim);
+      this.animate(world, mob, ...swingAnimation);
       // Play swing sound on everyone nearby. Sound 0x23B is ServUO's
       // unarmed/sword swing. Miss and hit below add their own variants.
       this.playSoundNear(world, mob, 0x23B);
@@ -7064,6 +7207,7 @@ function validateTradeCommit(session) {
       if (!item || (item.parent >>> 0) !== (parent >>> 0) || seen.has(serial >>> 0)) {
         return { ok: false, reason: 'ownership' };
       }
+      if (itemsMod.containsAccountBoundItem(world, item)) return { ok: false, reason: 'account-bound' };
       seen.add(serial >>> 0);
     }
   }
@@ -7145,6 +7289,8 @@ export const trade = {
     };
     tradeByContainer.set(containerA, session);
     tradeByContainer.set(containerB, session);
+    trackTradeContainer(world, containerA, backpackOf(world, a.mobile)?.serial ?? a.mobile.serial);
+    trackTradeContainer(world, containerB, backpackOf(world, b.mobile)?.serial ?? b.mobile.serial);
     // Both sides may drop into / pick up from either window.
     a.openContainers.add(containerA);
     a.openContainers.add(containerB);
@@ -7192,8 +7338,7 @@ export const trade = {
     if (!session?.active) return false;
     session.active = false;
     const counts = { a: session.itemsA.size, b: session.itemsB.size };
-    tradeByContainer.delete(session.containerA);
-    tradeByContainer.delete(session.containerB);
+    forgetTradeContainers(session);
     for (const s of [session.a, session.b]) {
       s.openContainers.delete(session.containerA);
       s.openContainers.delete(session.containerB);
@@ -7238,8 +7383,7 @@ export const trade = {
     transferTradeItems(world, session.itemsA, session.b);
     transferTradeItems(world, session.itemsB, session.a);
     session.active = false;
-    tradeByContainer.delete(session.containerA);
-    tradeByContainer.delete(session.containerB);
+    forgetTradeContainers(session);
     for (const s of [session.a, session.b]) {
       s.openContainers.delete(session.containerA);
       s.openContainers.delete(session.containerB);
@@ -7370,10 +7514,8 @@ function bounceHeldToFeet(state, item) {
   nudgeItemProperties(state, item);
 }
 
-/** Return a protected held item to its owner's backpack and clear the client
- * drag cursor. Unlike the general error bounce this never exposes an
- * account-bound codex/reward on the ground. */
-function returnAccountBoundItem(state, item, message) {
+/** Return a held item to the backpack and clear the client's drag cursor. */
+function returnHeldToPack(state, item, message) {
   const pack = backpackOf(state.ctx.world, state.mobile);
   if (!pack) {
     bounceHeldToFeet(state, item);
@@ -7429,18 +7571,16 @@ function backpackOf(world, mob) {
   return null;
 }
 
+function forgetTradeContainers(session) {
+  for (const serial of [session.containerA, session.containerB]) {
+    tradeByContainer.delete(serial);
+    trackTradeContainer(session.a.ctx.world, serial, null);
+  }
+}
+
 /** Reparent leftover trade items back into their owner's backpack. */
 function returnTradeItems(state, serials) {
-  const world = state.ctx.world;
-  const bp = backpackOf(world, state.mobile);
-  for (const s of serials) {
-    const it = world.items.get(s);
-    if (!it) continue;
-    setItemParent(world, it, bp ? bp.serial : state.mobile.serial);
-    it.layer = 0;
-    it.gridX = 0; it.gridY = 0; it.gridLocation = 0;
-  }
-  serials.clear();
+  transferTradeItems(state.ctx.world, serials, state);
 }
 
 /** Move a source set of items into the receiver's backpack. */
@@ -7452,6 +7592,9 @@ function transferTradeItems(world, serials, receiver) {
     setItemParent(world, it, bp ? bp.serial : receiver.mobile.serial);
     it.layer = 0;
     it.gridX = 0; it.gridY = 0; it.gridLocation = 0;
+    if (bp && !receiver._closed) {
+      try { receiver.send(containerContentUpdate(it, bp.serial)); } catch { /* resync on reconnect */ }
+    }
   }
   serials.clear();
 }

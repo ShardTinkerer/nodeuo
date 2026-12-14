@@ -59,6 +59,7 @@ export class GuildGump extends WindowGump {
         label, action: ButtonAction.Activate,
       });
       b.selected = m === this._mode;
+      b.setLayoutId('tab-' + m);
       b.setPosition(x, 30);
       b.onClick = () => this._switchMode(m);
       this.add(b);
@@ -125,6 +126,7 @@ export class GuildGump extends WindowGump {
         width: 110, height: 22,
         label: lab, action: ButtonAction.Activate,
       });
+      b.setLayoutId('action-' + lab.toLowerCase().replaceAll(' ', '-'));
       b.setPosition(x, y);
       b.onClick = () => this._handleAction(lab);
       this.add(b);
@@ -146,13 +148,18 @@ export class GuildGump extends WindowGump {
 
   _switchMode(mode) {
     // Re-open with new mode; simplest approach for tabbed gump.
-    const ui = this._ui ?? this.parent;
-    this.close();
+    const ui = this._uiManager;
+    if (!ui || mode === this._mode) return;
     const next = new GuildGump({
       net: this._net, mode,
       guild: this._guild, wars: this._wars,
     });
-    if (ui?.add) ui.add(next);
+    next._toggleKey = this._toggleKey;
+    next._reopenFactory = this._reopenFactory;
+    this._skipCloseHistory = true;
+    this.close();
+    ui.addGump(next);
+    next.setPosition(this.x, this.y);
   }
 
   _sendCmd(cmd) {

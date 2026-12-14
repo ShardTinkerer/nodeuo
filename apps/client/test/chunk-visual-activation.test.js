@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { ChunkVisual } from '../src/renderer/chunk-visual.js';
+import { ChunkVisual, _chunkIntersectsViewport } from '../src/renderer/chunk-visual.js';
 import { TileRenderer } from '../src/renderer/tile-renderer.js';
 import { assets } from '../src/assets/asset-manager.js';
 
@@ -25,6 +25,17 @@ function makeParent() {
 }
 
 describe('chunk visibility', () => {
+  it('loads raised statics above the Ter Mur ravine while culling side chunks', () => {
+    const land = vi.spyOn(assets, 'landAt').mockReturnValue({ z: -104 });
+    try {
+      const viewport = { viewW: 800, viewH: 440, zoom: 1, centerZ: 60 };
+      expect(_chunkIntersectsViewport(92, 418, 740, 3344, viewport, 48)).toBe(true);
+      expect(_chunkIntersectsViewport(108, 418, 740, 3344, viewport, 48)).toBe(false);
+    } finally {
+      land.mockRestore();
+    }
+  });
+
   it('keeps cached offscreen art out of the sorted layer and restores it on entry', () => {
     const parent = makeParent();
     const chunk = Object.create(ChunkVisual.prototype);

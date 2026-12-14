@@ -85,17 +85,26 @@ function setTrainingSwing(api, world, item, user) {
   broadcastItemUpdate(api, world, item);
 }
 
+const SPINNING_WHEEL_FRAMES = new Map([
+  [0x1015, 0x1016], [0x1019, 0x101A], [0x101C, 0x101D], [0x10A4, 0x10A5],
+  [0x2E3D, 0x2E3C], [0x2E3F, 0x2E3E],
+]);
+const SPINNING_WHEEL_IDLE_FRAMES = new Map(
+  [...SPINNING_WHEEL_FRAMES].map(([idle, spinning]) => [spinning, idle]),
+);
+
 function beginSpin(api, world, item) {
   if ((item._spinningWheelSpinningUntil ?? 0) > Date.now()) return;
   item._spinningWheelBaseItemId ??= item.itemId | 0;
   item._spinningWheelSpinningUntil = Date.now() + 6000;
-  if ([0x1015, 0x1019, 0x101C, 0x10A4].includes(item.itemId | 0)) item.itemId += 1;
+  item.itemId = SPINNING_WHEEL_FRAMES.get(item.itemId | 0) ?? item.itemId;
   broadcastItemUpdate(api, world, item);
 }
 
 function endSpin(api, world, item) {
   item._spinningWheelSpinningUntil = 0;
-  if ([0x1016, 0x101A, 0x101D, 0x10A5].includes(item.itemId | 0)) item.itemId -= 1;
+  const idle = SPINNING_WHEEL_IDLE_FRAMES.get(item.itemId | 0);
+  if (idle != null) item.itemId = idle;
   else if (item._spinningWheelBaseItemId) item.itemId = item._spinningWheelBaseItemId;
   broadcastItemUpdate(api, world, item);
 }

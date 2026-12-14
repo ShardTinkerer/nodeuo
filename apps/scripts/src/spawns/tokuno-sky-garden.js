@@ -17,7 +17,7 @@ import path from 'node:path';
 import url from 'node:url';
 import { createItem, destroyItemBySerial } from '../_items.js';
 import { findBackpack, packItems } from '../_inventory.js';
-import { allItems, allMobiles } from '../_spatial.js';
+import { allMobiles, nearbyItems, nearbyMobiles } from '../_spatial.js';
 import { canCreateMobile, createMobile, destroyMobileBySerial } from '../_mobiles.js';
 import { registerWorldContentSeed } from '../_world-content.js';
 import { mobileBySerial } from '../_entities.js';
@@ -26,7 +26,7 @@ const __HERE = path.dirname(url.fileURLToPath(import.meta.url));
 const __DATA = path.resolve(__HERE, '../data/world/spawns/tokuno-sky-garden.json');
 
 let __CFG = {
-  center: { x: 800, y: 1213, z: 25, map: 3 },
+  center: { x: 800, y: 1213, z: 25, map: 4 },
   harvestIntervalMs: 86_400_000, turnInRatio: 5, bonsaiSpecies: [],
 };
 try { __CFG = { ...__CFG, ...JSON.parse(fs.readFileSync(__DATA, 'utf8')) }; }
@@ -66,14 +66,17 @@ export default function register(api) {
   let canonicalMaster = null;
   const applyMaster = (opts = {}) => {
     if (opts.facets && !opts.facets.includes(SKY_GARDEN_CENTER.map)) return { added: 0 };
-    canonicalMaster = [...allMobiles(api)].find((mobile) =>
+    canonicalMaster = [...nearbyMobiles(api, SKY_GARDEN_CENTER, null, 0)].find((mobile) =>
       (mobile._skyGardenMaster || mobile.kind === 'sky-garden-master') &&
       mobile.name === 'Sky Garden Master' && mobile.map === SKY_GARDEN_CENTER.map &&
       mobile.x === SKY_GARDEN_CENTER.x && mobile.y === SKY_GARDEN_CENTER.y &&
       mobile.z === SKY_GARDEN_CENTER.z);
     const added = canonicalMaster ? 0 : 1;
     canonicalMaster ??= placeMaster(api);
-    if (canonicalMaster) canonicalMaster._worldContentSeed = 'sky-garden-master';
+    if (canonicalMaster) {
+      canonicalMaster._skyGardenMaster = true;
+      canonicalMaster._worldContentSeed = 'sky-garden-master';
+    }
     return { added: canonicalMaster ? added : 0, failed: canonicalMaster ? 0 : 1 };
   };
   const removeMaster = (opts = {}) => {
@@ -126,7 +129,7 @@ export default function register(api) {
       if (sub === 'harvest') {
         // Find a bonsai tree the user owns within 4 tiles.
         let target = null;
-        for (const it of allItems(api)) {
+        for (const it of nearbyItems(api, mob, 4)) {
           if (!it._skyGardenTree) continue;
           if (it.map !== mob.map) continue;
           if (it._skyGardenOwner !== mob.serial) continue;
@@ -165,7 +168,7 @@ export default function register(api) {
 
       if (sub === 'turnin') {
         // Must stand within 4 tiles of the Sky Garden Master.
-        const master = [...allMobiles(api)]
+        const master = [...nearbyMobiles(api, mob, null, 4)]
           .find((m) => m._skyGardenMaster && m.map === mob.map &&
                        Math.max(Math.abs(m.x - mob.x), Math.abs(m.y - mob.y)) <= 4);
         if (!master) {
@@ -181,17 +184,16 @@ export default function register(api) {
           ctx.state.sendSystemMessage?.(`You need ${TURN_IN_RATIO} bonsai — you have ${bonsai.length}.`);
           return;
         }
-        for (const b of bonsai) {
-          try { destroyItemBySerial(api, b.serial); }
-          catch { /* ignore */ }
-        }
         const pigment = api.game?.mobile?.giveItem?.(mob, {
           itemId: 0x4007, hue: 0x47E, name: 'greater pigments of Tokuno',
           movable: true, weight: 1,
         });
-        if (pigment) {
-          pigment.tokunoArtifact = true;
+        if (!pigment) {
+          ctx.state.sendSystemMessage?.('Unable to deliver the pigments. You keep your bonsai.');
+          return;
         }
+        pigment.tokunoArtifact = true;
+        for (const b of bonsai) destroyItemBySerial(api, b.serial);
         ctx.state.sendSystemMessage?.(
           `The Sky Garden Master accepts your ${TURN_IN_RATIO} bonsai and grants Greater Pigments of Tokuno.`,
         );

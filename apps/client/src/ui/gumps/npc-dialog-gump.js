@@ -14,7 +14,7 @@ function equipmentOf(mobile) {
 }
 
 // Full-screen, negotiated NodeUO visual novel. Portraits are assembled once
-// from real paperdoll art; the dialogue adds no animation tickers or filters.
+// from paperdoll layers or the actor's idle sprite.
 export class NpcDialogGump extends Gump {
   constructor(message = {}, { renderer, stage } = {}) {
     super();
@@ -188,7 +188,9 @@ export class NpcDialogGump extends Gump {
     this._renderDialogue();
     this._rebuildActions(payload.actions ?? [], !!payload.dialogue?.terminal);
     const mobile = world.mobiles.get(this.npcSerial);
-    this._updatePortrait('npc', { body: payload.portrait?.body ?? mobile?.body ?? 0x190,
+    const body = payload.portrait?.body ?? mobile?.body ?? 0x190;
+    this._updatePortrait('npc', { body,
+      definitionId: payload.portrait?.definitionId ?? (body === mobile?.body ? mobile.definitionId : undefined),
       hue: payload.portrait?.hue ?? mobile?.hue ?? 0,
       equipment: (payload.portrait?.equipment ?? equipmentOf(mobile))
         .map((item) => ({ ...mobile?.equipment?.get?.(item.layer), ...item })) });
@@ -206,7 +208,9 @@ export class NpcDialogGump extends Gump {
       const canvas = await renderPaperdollPortrait(this.renderer, appearance, valid);
       if (!canvas || !valid()) return;
       canvas.setAttribute('aria-hidden', 'true');
-      this._root.querySelector(`[data-vn-${actor}]`).replaceChildren(canvas);
+      const actorNode = this._root.querySelector(`[data-vn-${actor}]`);
+      actorNode.classList.toggle('uo-vn-actor--creature', canvas.classList.contains('uo-vn-portrait--creature'));
+      actorNode.replaceChildren(canvas);
     } catch (error) { if (valid()) console.warn('[npc-dialog] portrait:', error?.message ?? error); }
   }
 

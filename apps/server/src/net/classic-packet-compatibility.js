@@ -80,6 +80,20 @@ export function classicPacketForClient(state, packet) {
         return cached(packet, 'container-classic', () => packet.slice(0, 7));
       }
       break;
+    case 0x99:
+      if (packet.length === 30 && !clientVersionAtLeast(version, 7, 0, 9, 0)) {
+        return cached(packet, 'multi-classic', () => packet.slice(0, 26));
+      }
+      break;
+    case 0xBA:
+      if (packet.length === 10 && !clientVersionAtLeast(version, 7, 0, 9, 0)) {
+        return cached(packet, 'arrow-classic', () => packet[1]
+          ? packet.slice(0, 6) : Uint8Array.of(0xBA, 0, 0xff, 0xff, 0xff, 0xff));
+      }
+      if (packet.length === 6 && clientVersionAtLeast(version, 7, 0, 9, 0)) {
+        return cached(packet, 'arrow-hs', () => Uint8Array.of(...packet, 0xff, 0xff, 0xff, 0xff));
+      }
+      break;
     case 0x25:
       if (packet.length === 21 && !clientVersionAtLeast(version, 6, 0, 1, 7)) {
         return cached(packet, 'item-no-grid', () => withoutGrid(packet));

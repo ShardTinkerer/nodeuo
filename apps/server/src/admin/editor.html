@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <title>UO·Node — Iso World Editor</title>
+<link rel="stylesheet" href="/admin-assets/walk-preview.css">
 <style>
   * { box-sizing: border-box; }
   :root { --gold:#d9ad63;--gold2:#f0d397;--ink:#080b0f;--panel:#11161b;--line:rgba(217,173,99,.22);--muted:#858b90; }
@@ -33,14 +34,14 @@
   .pill { display: inline-block; padding: 1px 5px; border-radius: 8px;
     font-size: 10px; border: 1px solid currentColor; }
   #hud {
-    position: absolute; top: 8px; left: 8px;
+    position: absolute; top: 56px; left: 8px;
     background: rgba(20,16,10,.85); border: 1px solid #4a3818;
     padding: 6px 10px; color: #d8c89a; pointer-events: none;
     font-size: 11px; letter-spacing: 0.5px; border-radius: 2px;
   }
   #hud b { color: #ffd070; font-weight: normal; }
   #toolhud {
-    position: absolute; top: 8px; right: 8px;
+    position: absolute; top: 56px; right: 8px;
     background: rgba(20,16,10,.85); border: 1px solid #4a3818;
     padding: 6px 10px; color: #ffd070; pointer-events: none;
     font-size: 11px; border-radius: 2px;
@@ -81,6 +82,8 @@
     height:48px;padding: 7px 12px; background: rgba(13,17,21,.96); border-bottom: 1px solid var(--line);
     color: var(--gold); font-size: 11px;box-shadow:0 5px 18px rgba(0,0,0,.25);
   }
+  .topbar {overflow-x:auto;scrollbar-width:thin}
+  .topbar>* {flex-shrink:0;white-space:nowrap}
   .topbar a { color: #ffd070; text-decoration: none; }
   .topbar a:hover { text-decoration: underline; }
   .topbar .spacer { flex: 1; }
@@ -92,7 +95,9 @@
   details summary { cursor: pointer; padding: 4px 0; color: #ffd070; }
   #editor-toast{position:absolute;top:58px;left:50%;transform:translateX(-50%) translateY(-8px);z-index:20;padding:8px 13px;border:1px solid var(--line);border-radius:7px;background:rgba(10,13,16,.94);color:#d9d2c2;box-shadow:0 8px 30px #0008;opacity:0;pointer-events:none;transition:.18s ease}#editor-toast.show{opacity:1;transform:translateX(-50%) translateY(0)}#editor-toast.ok{border-color:rgba(101,184,130,.45);color:#9ed0ae}#editor-toast.error{border-color:rgba(220,105,91,.45);color:#e69a8e}
   dialog.editor-modal{width:min(780px,calc(100vw - 32px));max-height:min(82vh,820px);overflow:auto;color:#ddd6c6;background:#10151a;border:1px solid rgba(217,173,99,.42);border-radius:12px;box-shadow:0 28px 100px #000c;padding:0}dialog.editor-modal::backdrop{background:#030507c9;backdrop-filter:blur(3px)}.editor-modal header{position:sticky;top:0;z-index:2;display:flex;align-items:center;padding:14px 18px;background:#151b21;border-bottom:1px solid var(--line)}.editor-modal header h2{margin:0;color:var(--gold2);font-size:17px}.editor-modal .modal-body{padding:16px 18px}.editor-modal footer{position:sticky;bottom:0;display:flex;justify-content:flex-end;gap:7px;padding:12px 18px;background:#151b21;border-top:1px solid var(--line)}.modal-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px}.modal-card{padding:10px;text-align:left;border:1px solid var(--line);border-radius:8px;background:#0b0f13}.modal-card.active{border-color:var(--gold);box-shadow:inset 3px 0 var(--gold)}.modal-card small{display:block;color:var(--muted);margin-top:3px}.selection-actions{display:grid;grid-template-columns:repeat(4,1fr);gap:4px}.selection-actions button{padding:4px}.draft-state{color:var(--muted);font-size:10px}
-  @media(max-width:1000px){#root{grid-template-columns:minmax(0,1fr) 330px}.topbar #goto-loc{width:140px!important}}
+  #editor-toast {top:96px}
+  #stack:empty {display:none}
+  @media(max-width:1000px){#root{grid-template-columns:minmax(0,1fr) 330px}.topbar #goto-loc{width:140px!important}#toolhud{top:91px;right:auto;left:8px}#editor-toast{top:130px}}
   @media(max-width:760px){#root{grid-template-columns:1fr}#side{position:absolute;right:0;top:48px;bottom:0;width:min(92vw,380px);z-index:12;box-shadow:-15px 0 40px #000b}#root.side-collapsed #side{display:none}.topbar #goto-loc{display:none}}
 </style>
 <script src="/admin-assets/admin-core.js"></script>
@@ -135,6 +140,7 @@
   </div>
 
   <div id="side">
+    <button data-tool="play" class="walk-launch" title="Choose a start tile for a private walk test">▶ Play from here</button>
     <h3>Tool</h3>
     <div class="tool-grid">
       <button data-tool="paintLand" class="primary">🖌 Paint land</button>
@@ -190,6 +196,21 @@
         <option value="8">8×8</option>
       </select>
     </div>
+
+    <details id="landscape">
+      <summary>Landscape layers</summary>
+      <p>Scatter objects across a selection. The brush skips occupied ground, water and steep slopes. Save all publishes every draft layer.</p>
+      <div class="row"><select data-preset aria-label="Landscape preset">
+        <option value="woodland">Woodland</option><option value="meadow">Wildflower meadow</option>
+        <option value="hillside">Rocky hillside</option><option value="favorites">Static favorites</option>
+      </select><button data-pick>Select area</button></div>
+      <div class="row">
+        <label>Density %<input type="number" data-cover min="1" max="100" value="18"></label>
+        <label>Spacing<input type="number" data-space min="1" max="8" value="3"></label>
+        <label>Seed<input type="number" data-seed value="42"></label>
+      </div>
+      <button data-queue>Scatter in selection</button><div data-layers></div>
+    </details>
 
     <h3>Palette</h3>
     <div class="palette-toolbar">
@@ -308,6 +329,9 @@
 </dialog>
 
 <script type="module">
+import { createMovement } from '/admin-assets/movement-core.js';
+import { playFromHere } from '/admin-assets/walk-preview.js';
+import { mountLandscape } from '/admin-assets/landscape-brush.js';
 'use strict';
 
 // ============================================================================
@@ -323,7 +347,7 @@ import {
   LAYER_LAND, LAYER_STATIC, LAYER_ITEM, LAYER_MOBILE,
 } from '/shared/iso.js';
 import {
-  FLAG_BACKGROUND, FLAG_WALL, FLAG_IMPASSABLE, FLAG_SURFACE,
+  FLAG_BACKGROUND, FLAG_WALL, FLAG_IMPASSABLE, FLAG_SURFACE, FLAG_WET,
   FLAG_BRIDGE, FLAG_FOLIAGE, FLAG_ROOF, FLAG_DOOR,
   isSolidFlag, classifyTileFlags,
 } from '/shared/tiledata-flags.js';
@@ -690,6 +714,22 @@ const ed = window.ed = {
   spawners: [],
 
   // ---- public API used by buttons --------------------------------------
+  changeFacet(next) {
+    const select=document.getElementById('facet');
+    if (next===this.facet) return true;
+    if (!Number.isInteger(next) || next<0 || next>5 || this.pendingLand.length ||
+        this.pendingAdds.length || this.pendingRemoves.size) {
+      select.value=String(this.facet);
+      editorToast('Finish or discard the current facet draft before changing maps.', 'error');
+      return false;
+    }
+    this.facet=next;
+    select.value=String(next);
+    this.undoStack=[];this.redoStack=[];this.updateHistoryButtons();
+    this.rectStart=this.rectEnd=this.pathStart=null;
+    try {localStorage.setItem('uo-editor-facet',String(next));} catch { /* private mode */ }
+    return true;
+  },
   goto() {
     const x = Number(document.getElementById('goto-x').value);
     const y = Number(document.getElementById('goto-y').value);
@@ -737,8 +777,8 @@ const ed = window.ed = {
     if (!payload || payload.version !== 1 || !Array.isArray(payload.land) || !Array.isArray(payload.statics)) {
       throw new Error('Unsupported or malformed map patch.');
     }
+    if(!this.changeFacet(payload.facet??this.facet))throw Error('Patch facet does not match the current draft.');
     this.recordHistory();
-    this.facet = Number.isInteger(payload.facet) ? payload.facet : this.facet;
     this.pendingLand = payload.land.slice(0, 16384).map((entry) => ({ ...entry }));
     this.reindexPendingLand();
     this.pendingAdds = payload.statics.slice(0, 16384).map((entry) => ({ ...entry, _id: ++this.pendingAddSeq }));
@@ -1030,6 +1070,7 @@ const ed = window.ed = {
     document.getElementById('pend-land').textContent = this.pendingLand.length;
     document.getElementById('pend-add').textContent  = this.pendingAdds.length;
     document.getElementById('pend-rem').textContent  = this.pendingRemoves.size;
+    this.refreshLandscape?.();
     this.scheduleDraft();
   },
 
@@ -1266,8 +1307,6 @@ const ed = window.ed = {
   },
 
   async reloadSlice(force = false) {
-    this.loadGen++;
-    const gen = this.loadGen;
     // Fetch +2 tile margin around the visible area so slope warping
     // can look up neighbour Z values at the boundary without falling
     // back to the tile's own Z (which causes visible cliffs at the
@@ -1281,8 +1320,8 @@ const ed = window.ed = {
     // pair of 64x64 requests for every single camera coordinate.
     const streamCx = Math.round(this.cx / 4) * 4;
     const streamCy = Math.round(this.cy / 4) * 4;
-    const x0 = streamCx - (w >> 1) - margin;
-    const y0 = streamCy - (h >> 1) - margin;
+    const x0 = Math.max(0, streamCx - (w >> 1) - margin);
+    const y0 = Math.max(0, streamCy - (h >> 1) - margin);
     const W = w + margin * 2, H = h + margin * 2;
     // Cap to server limit; recomputeView() should already keep us inside.
     const W2 = Math.min(64, W), H2 = Math.min(64, H);
@@ -1291,6 +1330,7 @@ const ed = window.ed = {
       this.requestRender();
       return;
     }
+    const gen=++this.loadGen;
     this._lastSliceRequestKey = requestKey;
     this._sliceAbort?.abort();
     const controller = new AbortController();
@@ -1308,7 +1348,12 @@ const ed = window.ed = {
       return;
     }
     if (gen !== this.loadGen) return;     // superseded by a newer reload
-    this.tiles = mapR.tiles;
+    this.publishedTiles = mapR.tiles;
+    this.tiles = mapR.tiles.slice();
+    for (const {x,y,z,tileId} of this.pendingLand) {
+      if (x>=x0 && x<x0+W2 && y>=y0 && y<y0+H2) this.tiles[(y-y0)*W2+x-x0]=[tileId,z];
+    }
+    this.sliceFacet = this.facet;
     this.cells = staticsR.cells;
     this.sliceX0 = x0; this.sliceY0 = y0;
     this.sliceW = W2;  this.sliceH = H2;
@@ -1365,13 +1410,13 @@ const ed = window.ed = {
 
   setTool(t) {
     const changed = t !== this.tool;
-    if (changed) this._sliceAbort?.abort();
     this.tool = t;
     if (t !== 'path') { this.pathStart = null; this.pathSegments = 0; }
     for (const b of document.querySelectorAll('#side [data-tool]')) {
       b.classList.toggle('primary', b.dataset.tool === t);
     }
     document.getElementById('toolname').textContent = ({ paintLand:'Paint land', placeStatic:'Place static', remove:'Remove', pick:'Pick', tp:'Teleport', inspect:'Inspect', select:'Select / transform', path:'Draw path', placePrefab:'Place prefab', placeMulti:'Place house / multi' })[t] ?? t;
+    if (t === 'play') document.getElementById('toolname').textContent = 'Play · click a start tile';
     // Switch brushKind hint based on tool so the palette matches
     // what the tool actually uses.
     if (t === 'paintLand') this.setBrushKind('land');
@@ -1507,9 +1552,8 @@ const ed = window.ed = {
     return [own, (e ? e[1] : own) | 0, (s ? s[1] : own) | 0, (w ? w[1] : own) | 0];
   },
 
-  render() {
+  render(cv = document.getElementById('cv'), preview = false) {
     if (!this.tiles || !this.cells) return;
-    const cv = document.getElementById('cv');
     const ctx = cv.getContext('2d');
     ctx.imageSmoothingEnabled = false;
     ctx.fillStyle = '#050403';
@@ -1615,6 +1659,7 @@ const ed = window.ed = {
         if (s.source === 'multi' && !this.showMultis) continue;
         if (!this.zVisible(s.z)) continue;
         const flagged = s.serial && this.pendingRemoves.has(s.serial);
+        if (preview && flagged) continue;
         draws.push({
           wx, wy, z: s.z | 0, src: s.source, tileId: s.tileId,
           hue: s.hue | 0, serial: s.serial, flagged,
@@ -1649,7 +1694,7 @@ const ed = window.ed = {
       const ddy = sy - eh + TILE_HALF_H * zoom;
       if (ddx + ew < -2 || ddx > cv.width + 2 || ddy + eh < -2 || ddy > cv.height + 2) continue;
       const layerAlpha = d.src === 'multi' ? this.opacity.multis : d.src === 'item' ? this.opacity.items : this.opacity.statics;
-      ctx.globalAlpha = layerAlpha * (d.src === 'pending' ? .75 : d.flagged ? .4 : 1);
+      ctx.globalAlpha = preview ? 1 : layerAlpha * (d.src === 'pending' ? .75 : d.flagged ? .4 : 1);
       if (page) {
         ctx.drawImage(page, entry.u, entry.v, entry.w, entry.h, ddx, ddy, ew, eh);
       } else {
@@ -1659,6 +1704,7 @@ const ed = window.ed = {
                       : 'rgba(180,150,100,.5)';
         ctx.fillRect(ddx, ddy, ew, eh);
       }
+      if (preview) continue;
       // Per-source markers around the foot diamond:
       //   item    → yellow box (admin-placed)
       //   pending → green dashed (pending add, not saved)
@@ -1690,6 +1736,7 @@ const ed = window.ed = {
       ctx.globalAlpha = 1;
     }
 
+    if (preview) return;
     // ---- GRID --------------------------------------------------------
     if (this.showGrid) {
       ctx.strokeStyle = 'rgba(255,208,112,0.15)';
@@ -2046,13 +2093,20 @@ function drawTilePreview(canvas, kind, id) {
 // INPUT HANDLERS
 // ============================================================================
 function setup() {
+  ed.refreshLandscape=mountLandscape({
+    ed,tile:staticAtlasEntry,notice:editorToast,loadPage:ensureStaticPage,
+    allowed:id=>{
+      const land=landEntry(AT.tiledata,id);
+      return !!land && !(land.flags & (FLAG_IMPASSABLE|FLAG_WET)) && !(id>=0xa8 && id<=0xcc);
+    },
+  });
   const cv = document.getElementById('cv');
 
   // Resize canvas to fill stage.
   function resize() {
     const stage = document.getElementById('stage');
     cv.width = stage.clientWidth;
-    cv.height = stage.clientHeight - 40;  // minus topbar
+    cv.height = Math.max(1,stage.clientHeight - stage.querySelector('.topbar').offsetHeight);
     ed.recomputeView();
     ed.requestRender();
   }
@@ -2089,7 +2143,7 @@ function setup() {
         if (!sel.value) return;
         try {
           const loc = JSON.parse(sel.value);
-          ed.facet = loc.map | 0;
+          if(!ed.changeFacet(loc.map|0))return;
           ed.cx = loc.x | 0;
           ed.cy = loc.y | 0;
           document.getElementById('facet').value = String(ed.facet);
@@ -2161,6 +2215,19 @@ function setup() {
   });
 
   cv.addEventListener('mousedown', async (e) => {
+    if (ed.sliceFacet!==ed.facet && e.button!==1) return;
+    if (ed.tool === 'play' && e.button !== 1) {
+      e.preventDefault();
+      if (e.button !== 0) return;
+      const origin=ed.mouseToTile(e);
+      if (ed.sliceFacet!==ed.facet || !ed.tileAt(origin.x,origin.y)) {
+        editorToast('Wait for a loaded tile on this facet.', 'error'); return;
+      }
+      heldKeys.clear();
+      ed.render();
+      await playFromHere({ed,origin,api,tiledata:AT.tiledata,project:worldToScreen,createMovement,halfWidth:TILE_HALF_W});
+      return;
+    }
     if (e.button === 1) {
       // Middle-mouse = pan camera.
       e.preventDefault();
@@ -2191,6 +2258,7 @@ function setup() {
   });
 
   cv.addEventListener('mouseup', async (e) => {
+    if (ed.tool === 'play' && e.button !== 1) return;
     ed.paintDrag = false; ed.paintDragKey = '';
     if (e.button === 1) { ed.panDrag = null; return; }
     if (ed.rectStart && ed.rectEnd) {
@@ -2410,7 +2478,8 @@ function setup() {
     if (!event.target.value) return;
     const [facet, x, y] = event.target.value.split('|').map(Number);
     ed.rememberLocation();
-    ed.facet = facet; ed.cx = x; ed.cy = y;
+    if(!ed.changeFacet(facet))return;
+    ed.cx = x; ed.cy = y;
     document.getElementById('facet').value = String(facet);
     ed.reloadSlice();
   });
@@ -2449,8 +2518,7 @@ function setup() {
     event.target.value = '';
   });
   document.getElementById('facet').addEventListener('change', (e) => {
-    ed.facet = Number(e.target.value);
-    try { localStorage.setItem('uo-editor-facet', String(ed.facet)); } catch { /* private mode */ }
+    if(!ed.changeFacet(Number(e.target.value)))return;
     ed.reloadSlice();
   });
   // Sync the <select> with the persisted facet so the dropdown reflects
@@ -2470,9 +2538,7 @@ function setup() {
     if (!Number.isFinite(n) || n < 1 || n > 6) return;
     const newFacet = n - 1;
     if (newFacet === ed.facet) return;
-    ed.facet = newFacet;
-    if (facetSel) facetSel.value = String(newFacet);
-    try { localStorage.setItem('uo-editor-facet', String(newFacet)); } catch { /* private mode */ }
+    if(!ed.changeFacet(newFacet))return;
     ed.reloadSlice();
   });
 }
@@ -2671,7 +2737,17 @@ function escapeHtml(s) {
   ed.recomputeView();
   ed.setTool('paintLand');
   setup();
-  ed.restoreDraft();
+  // An existing draft always takes precedence over a dashboard camera link.
+  if(!ed.restoreDraft()){
+    const url=new URLSearchParams(location.search);
+    const input=['facet','x','y'].map(key=>url.get(key));
+    if(input.every(value=>/^\d{1,5}$/.test(value) && Number(value)<65536) &&
+       +input[0]<=5 && ed.changeFacet(+input[0])){
+      ed.cx=Number(input[1]);ed.cy=Number(input[2]);
+    }
+  }
+  document.getElementById('goto-x').value=ed.cx;
+  document.getElementById('goto-y').value=ed.cy;
   // setTool() already starts the palette request; stream the map in
   // parallel instead of issuing a duplicate palette query and awaiting it.
   msg.textContent = 'world slice'; bar.style.width = '92%';
@@ -2931,6 +3007,7 @@ function escapeHtml(s) {
       if (armedAdd) return;
       if (!ed.spawners?.length) return;
       // Only handle ctrl+click as a spawner-edit gesture so we don't
+      if (ed.tool === 'play') return;
       // intercept the existing brush/pick clicks. Operator workflow:
       //   plain click   → brush (existing)
       //   ctrl + click  → open spawner editor for the clicked rect

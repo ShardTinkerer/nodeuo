@@ -6,6 +6,7 @@
 <title>Content Studio · UO Node Admin</title>
 <link rel="stylesheet" href="/admin-assets/admin.css">
 <script src="/admin-assets/admin-core.js"></script>
+<script src="/admin-assets/studio-gumps.js"></script>
 <script src="/admin-assets/studio-workbenches.js"></script>
 <style>
   html,body{height:100%;overflow:hidden}
@@ -45,6 +46,7 @@
   @media(max-width:1050px){.gump-designer{grid-template-columns:1fr}.gump-inspector{max-height:none}}
   @media(max-width:820px){html,body{overflow:auto;height:auto}.studio-top{position:sticky;top:0;z-index:20;flex-wrap:wrap}.studio-shell{display:flex;flex-direction:column}.studio-sidebar{display:flex;overflow-x:auto;gap:4px;padding:6px}.domain{min-width:max-content;width:auto}.studio-list{max-height:42vh}.studio-editor{overflow:visible}.form-grid{grid-template-columns:1fr}.definition-hero{grid-template-columns:1fr}.definition-visual{width:100%;height:150px}.appearance-cards,.vendor-columns{grid-template-columns:1fr}}
 </style>
+<link rel="stylesheet" href="/admin-assets/studio-gumps.css">
 </head>
 <body>
 <div class="studio-top">
@@ -58,6 +60,7 @@
   <aside class="studio-sidebar" id="domains" aria-label="Content domains"></aside>
   <section class="studio-list" aria-label="Records">
     <div class="list-head">
+      <div id="gump-sources" class="hidden" aria-label="Gump catalogue"></div>
       <select id="source" aria-label="Source file"></select>
       <input id="filter" type="search" placeholder="Filter records…" aria-label="Filter records">
       <div class="list-actions"><button id="new-record">＋ New</button><button id="bulk">Bulk</button><button id="io">Import/export</button></div>
@@ -95,6 +98,19 @@ async function openDomain(id,file,record){
   const domain=studio.catalog.domains.find(entry=>entry.id===id);
   if(!domain)return;
   studio.domain=domain;
+  const gumps=id==='gumps';
+  document.querySelector('.studio-shell').classList.toggle('editing-gumps',gumps);
+  $('gump-sources').classList.toggle('hidden',!gumps);
+  if(gumps){
+    const labels={'config/gumps.json':'Layouts','config/server-gump-catalog.json':'Server','@client/client-gumps.json':'Local client'};
+    $('gump-sources').replaceChildren(...domain.files.map(path=>{
+      const button=document.createElement('button');
+      button.type='button';button.title=path;button.textContent=labels[path]||path;
+      button.dataset.gumpSource=path;
+      button.onclick=()=>{if(studio.file!==path)openFile(path)};
+      return button;
+    }));
+  }
   document.querySelectorAll('.domain').forEach(button=>button.classList.toggle('active',button.dataset.domain===id));
   const external=!!domain.workbench;
   document.querySelector('.studio-shell').classList.toggle('external-workbench',external);
@@ -123,6 +139,7 @@ async function openFile(file,record,{skipDirtyPrompt=false}={}){
   const revision=++studio.loadRevision;
   AdminCore.beginView();
   studio.file=file;$('source').value=file;
+  for(const button of $('gump-sources').children)button.setAttribute('aria-pressed',String(button.dataset.gumpSource===file));
   // renderState replaces the host's children. Destroy the VirtualList first;
   // otherwise subsequent loads keep writing into its detached viewport while
   // the visible host remains stuck forever on "Loading records…".
@@ -134,6 +151,7 @@ async function openFile(file,record,{skipDirtyPrompt=false}={}){
     const payload=await request('GET',contentEndpoint(file));
     if(revision!==studio.loadRevision)return;
     if(payload.error)throw new Error(payload.error);
+    studio.undoArmed=false;
     studio.data=clone(payload.data);studio.pristine=clone(payload.data);studio.mtime=payload.mtime;studio.undo=[];studio.redo=[];studio.visible=120;
     const draft=loadDraft();if(draft&&confirm('A local unpublished draft exists for this file. Restore it?'))studio.data=draft;else clearDraft();
     if(revision!==studio.loadRevision)return;
@@ -148,7 +166,7 @@ async function openFile(file,record,{skipDirtyPrompt=false}={}){
 }
 
 function filterRecords(){const query=$('filter').value.trim().toLowerCase();studio.filtered=studio.records.filter((record,index)=>{const hay=`${recordLabel(record,index)} ${recordMeta(record)} ${record.group||''} ${JSON.stringify(record.value)}`.toLowerCase();return !query||hay.includes(query)});renderRecords()}
-function renderRecords(){const selected=selectedId();if(!studio.recordList){studio.recordList=new AdminCore.VirtualList($('records'),{itemHeight:38,overscan:8,key:record=>pathKey(record.path),renderItem:(record,index)=>{const id=pathKey(record.path),favorite=studio.favorites.has(`${studio.file}:${id}`);return`<button class="record ${id===selectedId()?'active':''}" data-record="${AdminCore.escapeHtml(id)}"><span class="${favorite?'favorite':''}">${favorite?'★':'☆'}</span><span class="name">${AdminCore.escapeHtml(recordLabel(record,index))}</span><span class="meta">${AdminCore.escapeHtml(recordMeta(record))}</span></button>`}});$('records').addEventListener('click',event=>{const button=event.target.closest('[data-record]');if(!button)return;const record=studio.records.find(entry=>pathKey(entry.path)===button.dataset.record);if(!record)return;if(event.clientX-button.getBoundingClientRect().left<34){toggleFavorite(record);return}studio.selected=record;renderRecords();renderEditor();updateUrl()})}studio.recordList.setItems(studio.filtered,{preserveAnchor:true});if(selected){const index=studio.filtered.findIndex(record=>pathKey(record.path)===selected);if(index>=0&&studio.recordList.nodes.size===0)studio.recordList.scrollToIndex(index)}}
+function renderRecords(){const selected=selectedId();if(!studio.recordList){studio.recordList=new AdminCore.VirtualList($('records'),{itemHeight:38,overscan:8,key:record=>pathKey(record.path),renderItem:(record,index)=>{const id=pathKey(record.path),favorite=studio.favorites.has(`${studio.file}:${id}`);return`<button class="record ${id===selectedId()?'active':''}" data-record="${AdminCore.escapeHtml(id)}"><span class="${favorite?'favorite':''}">${favorite?'★':'☆'}</span><span class="name">${AdminCore.escapeHtml(recordLabel(record,index))}</span><span class="meta">${AdminCore.escapeHtml(recordMeta(record))}</span>${studio.domain.id==='gumps'&&record.value?.override?`<span class="gump-badge" data-enabled="${record.value.override.enabled===true}">${record.value.override.enabled?'Override':'Off'}</span>`:''}</button>`}});$('records').addEventListener('click',event=>{const button=event.target.closest('[data-record]');if(!button)return;const record=studio.records.find(entry=>pathKey(entry.path)===button.dataset.record);if(!record)return;if(event.clientX-button.getBoundingClientRect().left<34){toggleFavorite(record);return}studio.selected=record;renderRecords();renderEditor();updateUrl()})}studio.recordList.setItems(studio.filtered,{preserveAnchor:true});if(selected){const index=studio.filtered.findIndex(record=>pathKey(record.path)===selected);if(index>=0&&studio.recordList.nodes.size===0)studio.recordList.scrollToIndex(index)}}
 function toggleFavorite(record){const key=`${studio.file}:${pathKey(record.path)}`;studio.favorites.has(key)?studio.favorites.delete(key):studio.favorites.add(key);AdminCore.setPreference('studio.favorites',[...studio.favorites]);renderRecords()}
 
 function fieldInput(key,value){const type=typeof value;if(value!==null&&(type==='object'))return`<div class="field wide"><label for="field-${AdminCore.escapeHtml(key)}">${AdminCore.escapeHtml(key)}</label><textarea id="field-${AdminCore.escapeHtml(key)}" data-field="${AdminCore.escapeHtml(key)}" data-json="1">${AdminCore.escapeHtml(JSON.stringify(value,null,2))}</textarea><div class="hint">JSON ${Array.isArray(value)?`array · ${value.length} entries`:'object'}</div><div class="admin-inline-error" data-error="${AdminCore.escapeHtml(key)}"></div></div>`;if(type==='boolean')return`<div class="field"><label><input type="checkbox" data-field="${AdminCore.escapeHtml(key)}" ${value?'checked':''}> ${AdminCore.escapeHtml(key)}</label></div>`;const inputType=type==='number'?'number':'text';return`<div class="field"><label for="field-${AdminCore.escapeHtml(key)}">${AdminCore.escapeHtml(key)}</label><input id="field-${AdminCore.escapeHtml(key)}" type="${inputType}" data-field="${AdminCore.escapeHtml(key)}" value="${AdminCore.escapeHtml(value??'')}"><div class="admin-inline-error" data-error="${AdminCore.escapeHtml(key)}"></div></div>`}
@@ -208,10 +226,70 @@ async function runStudioTool(tool,host){const value=studio.selected?.value??{};h
   else if(tool==='loot'){const entries=weightedEntries(value),total=entries.reduce((sum,e)=>sum+e.weight,0),counts=Object.fromEntries(entries.map(e=>[e.name,0]));let state=0x4e6f6465;for(let i=0;i<10000&&total;i++){state^=state<<13;state^=state>>>17;state^=state<<5;let roll=(state>>>0)/0x100000000*total;for(const e of entries){roll-=e.weight;if(roll<=0){counts[e.name]++;break}}}host.innerHTML=`<table><thead><tr><th>Drop</th><th>Observed</th></tr></thead><tbody>${entries.map(e=>`<tr><td>${AdminCore.escapeHtml(e.name)}</td><td>${((counts[e.name]??0)/100).toFixed(2)}%</td></tr>`).join('')}</tbody></table>`}
   else host.textContent='No tool for this domain.';
 }catch(error){host.innerHTML=`<p class="error">${AdminCore.escapeHtml(error.message)}</p>`}}
-function wireWorkbench(){$('editor').querySelectorAll('[data-studio-tool]').forEach(button=>button.onclick=()=>runStudioTool(button.dataset.studioTool,$('editor').querySelector('[data-tool-result]')));window.ContentStudioWorkbench?.wire?.({root:$('editor'),domain:studio.domain.id,value:studio.selected?.value,canEdit:!!studio.me?.scopes?.edit,canEditCode:!!studio.me?.scopes?.administer,request,beforeMutate:armUndo,rerender:renderEditor,mutated:({rerender=false}={})=>{scheduleDraft();updateChrome();renderRecords();if(rerender)renderEditor()}})}
-function renderEditor(){const record=studio.selected;if(!record){AdminCore.renderState($('editor'),'empty',{message:'No record selected.'});return}const value=record.value;if(value==null||typeof value!=='object'){$('editor').innerHTML=`<div class="studio-panel"><h3>${AdminCore.escapeHtml(String(record.key))}</h3>${fieldInput('value',value)}</div>`;wireFields();return}const title=recordLabel(record,studio.records.indexOf(record)),art=artUrl(value),advanced=advancedRecordFields(value);$('editor').innerHTML=`<div class="editor-head"><div class="preview-art">${art?`<img src="${art}" alt="${AdminCore.escapeHtml(title)} preview" onerror="this.replaceWith(document.createTextNode('No art'))">`:'No art'}</div><div class="editor-title"><h2>${AdminCore.escapeHtml(title)}</h2><div class="path">${AdminCore.escapeHtml(studio.file)} #/${AdminCore.escapeHtml(pathKey(record.path))}</div><div class="editor-toolbar"><button id="favorite-record">${studio.favorites.has(`${studio.file}:${pathKey(record.path)}`)?'★ Favorite':'☆ Favorite'}</button><button id="clone-record">Duplicate</button><button id="delete-record" class="danger">Delete</button><button id="copy-link">Copy deep link</button></div></div></div><div class="studio-panel"><h3>Definition workbench · ${AdminCore.escapeHtml(studio.domain.label)}</h3>${previewHtml(value)}</div>${advanced.length?`<details class="studio-panel advanced-fields"><summary>Advanced definition fields · ${advanced.length}</summary><div class="form-grid">${advanced.map(([key,field])=>fieldInput(key,field)).join('')}</div></details>`:''}`;wireFields();$('favorite-record').onclick=()=>toggleFavorite(record);$('clone-record').onclick=duplicateRecord;$('delete-record').onclick=deleteRecord;$('copy-link').onclick=()=>navigator.clipboard.writeText(location.href).then(()=>AdminCore.toast('Deep link copied.','success'))}
+function jumpToDefinition(id){
+  const found=studio.records.find(record=>record.value?.definitionId===id);
+  if(!found)return false;
+  $('filter').value='';studio.selected=found;filterRecords();renderEditor();updateUrl();
+  studio.recordList?.scrollToIndex(studio.records.indexOf(found));return true;
+}
+function wireWorkbench(layer){
+  const root=$('editor'),record=studio.selected,canEdit=!!studio.me?.scopes?.edit;
+  root.querySelectorAll('[data-studio-tool]').forEach(button=>button.onclick=()=>runStudioTool(button.dataset.studioTool,root.querySelector('[data-tool-result]')));
+  function save(next){
+    if(!canEdit||!layer||studio.selected!==record)return;
+    const value=record.value;
+    if(JSON.stringify(value.override??null)===JSON.stringify(next))return;
+    // Each switch and edit can be undone separately, even in quick succession.
+    snapshotUndo();
+    if(next)value.override=next;else delete value.override;
+    scheduleDraft();updateChrome();renderRecords();renderEditor();
+  }
+  async function openLinked(id){
+    await openFile('config/gumps.json');
+    if(studio.file!=='config/gumps.json')return;
+    if(id==='configured'){$('filter').value='';filterRecords()}
+    else if(!jumpToDefinition(id))AdminCore.toast('The linked layout is missing.','error');
+  }
+  window.ContentStudioWorkbench?.wire?.({
+    root,domain:studio.domain.id,value:layer?.value??record?.value,base:layer?.base,
+    canEdit:canEdit&&!layer?.locked,canEditCode:!!studio.me?.scopes?.administer,
+    request,jumpToDefinition,beforeMutate:layer?()=>{}:armUndo,rerender:renderEditor,
+    mutated:({rerender=false}={})=>{
+      if(studio.selected!==record)return;
+      if(layer){
+        let updated=false;
+        layer.commit(next=>{save(next);updated=true});
+        if(!updated&&rerender)renderEditor();
+        return;
+      }
+      scheduleDraft();updateChrome();renderRecords();if(rerender)renderEditor();
+    }
+  });
+  layer?.wire({root,canEdit,rerender:renderEditor,save,openLinked});
+}
+function renderGumpEditor(record){
+  const layer=StudioGumps.layerFor(record.value),canEdit=!!studio.me?.scopes?.edit;
+  const title=recordLabel(record,studio.records.indexOf(record));
+  const esc=AdminCore.escapeHtml;
+  const id=layer.base.definitionId??layer.base.id;
+  const status=layer.value.scope==='client'?'Local client':layer.value.mode==='source-linked'?'Server script':'Server layout';
+  const display=layer.link?'':domainWorkbenchHtml(layer.value);
+  $('editor').innerHTML=`<div class="editor-head"><div class="editor-title">
+    <h2>${esc(title)}</h2><span class="gump-origin" title="${esc(id)}">${status}</span>
+    <div class="editor-toolbar"><button id="favorite-record">${studio.favorites.has(studio.file+':'+pathKey(record.path))?'★ Favorite':'☆ Favorite'}</button>
+    <button id="copy-link">Copy deep link</button></div>
+    </div></div>
+    <div class="studio-panel gump-workspace">${layer.toolbar(canEdit)}${display}</div>`;
+  $('favorite-record').onclick=()=>toggleFavorite(record);
+  $('copy-link').onclick=()=>navigator.clipboard.writeText(location.href).then(()=>AdminCore.toast('Deep link copied.','success'));
+  wireWorkbench(layer);
+}
+function renderEditor(){const record=studio.selected;if(!record){AdminCore.renderState($('editor'),'empty',{message:'No record selected.'});return}const value=record.value;
+  if(studio.domain.id==='gumps'&&value&&studio.pristine?.some?.(row=>(row.definitionId??row.id)===(value.definitionId??value.id)))return renderGumpEditor(record);
+  if(value==null||typeof value!=='object'){$('editor').innerHTML=`<div class="studio-panel"><h3>${AdminCore.escapeHtml(String(record.key))}</h3>${fieldInput('value',value)}</div>`;wireFields();return}const title=recordLabel(record,studio.records.indexOf(record)),art=artUrl(value),advanced=advancedRecordFields(value);$('editor').innerHTML=`<div class="editor-head"><div class="preview-art">${art?`<img src="${art}" alt="${AdminCore.escapeHtml(title)} preview" onerror="this.replaceWith(document.createTextNode('No art'))">`:'No art'}</div><div class="editor-title"><h2>${AdminCore.escapeHtml(title)}</h2><div class="path">${AdminCore.escapeHtml(studio.file)} #/${AdminCore.escapeHtml(pathKey(record.path))}</div><div class="editor-toolbar"><button id="favorite-record">${studio.favorites.has(`${studio.file}:${pathKey(record.path)}`)?'★ Favorite':'☆ Favorite'}</button><button id="clone-record">Duplicate</button><button id="delete-record" class="danger">Delete</button><button id="copy-link">Copy deep link</button></div></div></div><div class="studio-panel"><h3>Definition workbench · ${AdminCore.escapeHtml(studio.domain.label)}</h3>${previewHtml(value)}</div>${advanced.length?`<details class="studio-panel advanced-fields"><summary>Advanced definition fields · ${advanced.length}</summary><div class="form-grid">${advanced.map(([key,field])=>fieldInput(key,field)).join('')}</div></details>`:''}`;wireFields();$('favorite-record').onclick=()=>toggleFavorite(record);$('clone-record').onclick=duplicateRecord;$('delete-record').onclick=deleteRecord;$('copy-link').onclick=()=>navigator.clipboard.writeText(location.href).then(()=>AdminCore.toast('Deep link copied.','success'))}
 function wireFields(){const canEdit=!!studio.me?.scopes?.edit;$('editor').querySelectorAll('[data-field]').forEach(input=>{input.disabled=!canEdit;if(!canEdit)return;input.addEventListener('focus',armUndo,{once:true});input.addEventListener('change',()=>applyField(input));input.addEventListener('input',()=>{if(!input.dataset.json)applyField(input)})});if(!canEdit)$('editor').querySelectorAll('#clone-record,#delete-record').forEach(button=>button.disabled=true);wireWorkbench()}
-function armUndo(){if(studio.undoArmed)return;studio.undoArmed=true;studio.undo.push(clone(studio.data));if(studio.undo.length>80)studio.undo.shift();studio.redo=[];updateChrome();setTimeout(()=>{studio.undoArmed=false},250)}
+function snapshotUndo(){studio.undo.push(clone(studio.data));if(studio.undo.length>80)studio.undo.shift();studio.redo=[];updateChrome()}
+function armUndo(){if(studio.undoArmed)return;studio.undoArmed=true;snapshotUndo();setTimeout(()=>{studio.undoArmed=false},250)}
 function applyField(input){const key=input.dataset.field;let value;const error=$('editor').querySelector(`[data-error="${CSS.escape(key)}"]`);try{if(input.dataset.json)value=JSON.parse(input.value);else if(input.type==='checkbox')value=input.checked;else if(input.type==='number'){value=Number(input.value);if(!Number.isFinite(value))throw new Error('A finite number is required.')}else value=input.value;input.setAttribute('aria-invalid','false');if(error)error.textContent=''}catch(e){input.setAttribute('aria-invalid','true');if(error)error.textContent=e.message;return}if(studio.selected.value&&typeof studio.selected.value==='object')studio.selected.value[key]=value;else setAt(studio.selected.path,value);scheduleDraft();updateChrome();const preview=$('editor').querySelector('.studio-panel .preview-kv')?.parentElement;if(preview){preview.innerHTML=`<h3>Live preview · ${AdminCore.escapeHtml(studio.domain.preview)}</h3>${previewHtml(studio.selected.value)}`;wireWorkbench()}renderRecords()}
 function undo(){if(!studio.undo.length)return;studio.redo.push(clone(studio.data));studio.data=studio.undo.pop();syncRecords(selectedId());renderRecords();renderEditor();scheduleDraft()}
 function redo(){if(!studio.redo.length)return;studio.undo.push(clone(studio.data));studio.data=studio.redo.pop();syncRecords(selectedId());renderRecords();renderEditor();scheduleDraft()}
@@ -220,7 +298,17 @@ function duplicateRecord(){armUndo();const record=studio.selected;if(record.path
 async function deleteRecord(){if(!await AdminCore.confirmDanger({title:'Delete record',message:`Delete ${recordLabel(studio.selected,0)} from this draft?`,actionLabel:'Delete'}))return;armUndo();const path=studio.selected.path;if(path.length===1&&Array.isArray(studio.data))studio.data.splice(path[0],1);else if(path.length===2&&Array.isArray(studio.data[path[0]]))studio.data[path[0]].splice(path[1],1);else delete studio.data[path[0]];studio.selected=null;syncRecords();renderRecords();renderEditor();scheduleDraft()}
 function newRecord(){armUndo();const record=window.ContentStudioWorkbench?.newRecord?.(studio.domain?.id,studio.file)??{name:'New record'};if(Array.isArray(studio.data))studio.data.unshift(record);else studio.data[`new-${Date.now()}`]=record;syncRecords();renderRecords();renderEditor();scheduleDraft()}
 
-function diffLines(before,after,path=''){const lines=[];if(JSON.stringify(before)===JSON.stringify(after))return lines;if(before&&after&&typeof before==='object'&&typeof after==='object'&&!Array.isArray(before)&&!Array.isArray(after)){for(const key of new Set([...Object.keys(before),...Object.keys(after)]))lines.push(...diffLines(before[key],after[key],`${path}/${key}`));return lines}if(before!==undefined)lines.push({kind:'del',text:`- ${path||'/'}: ${JSON.stringify(before)}`});if(after!==undefined)lines.push({kind:'add',text:`+ ${path||'/'}: ${JSON.stringify(after)}`});return lines}
+function diffLines(before,after,path=''){const lines=[];
+  if(!path&&studio.domain.id==='gumps'&&Array.isArray(before)&&Array.isArray(after)){
+    const original=new Map(before.map(row=>[row.definitionId??row.id,row]));
+    const edited=new Map(after.map(row=>[row.definitionId??row.id,row]));
+    if(original.size===before.length&&edited.size===after.length){
+      for(const id of new Set([...original.keys(),...edited.keys()]))lines.push(...diffLines(original.get(id),edited.get(id),'/'+id));
+      if(!lines.length&&JSON.stringify(before)!==JSON.stringify(after))lines.push({kind:'add',text:'Window order changed'});
+      return lines;
+    }
+  }
+  if(JSON.stringify(before)===JSON.stringify(after))return lines;if(before&&after&&typeof before==='object'&&typeof after==='object'&&!Array.isArray(before)&&!Array.isArray(after)){for(const key of new Set([...Object.keys(before),...Object.keys(after)]))lines.push(...diffLines(before[key],after[key],`${path}/${key}`));return lines}if(before!==undefined)lines.push({kind:'del',text:`- ${path||'/'}: ${JSON.stringify(before)}`});if(after!==undefined)lines.push({kind:'add',text:`+ ${path||'/'}: ${JSON.stringify(after)}`});return lines}
 function showDiff(){const lines=diffLines(studio.pristine,studio.data);showDialog('Change preview',lines.length?`<div class="diff">${lines.slice(0,2000).map(line=>`<div class="${line.kind}">${AdminCore.escapeHtml(line.text)}</div>`).join('')}</div><p class="muted">${lines.length} changed value(s)${lines.length>2000?' · first 2000 shown':''}</p>`:'<div class="admin-state">No changes.</div>')}
 function showDialog(title,html,buttons=''){const root=document.createElement('div');root.className='modal-bg';root.innerHTML=`<div class="modal" role="dialog" aria-modal="true"><h3>${AdminCore.escapeHtml(title)}</h3>${html}<div class="row" style="justify-content:flex-end;margin-top:14px">${buttons}<button data-close>Close</button></div></div>`;document.body.appendChild(root);root.querySelector('[data-close]').onclick=()=>root.remove();root.addEventListener('mousedown',e=>{if(e.target===root)root.remove()});return root}
 async function refreshProfiles(){studio.profiles=await request('GET',`/api/studio/profiles?at=${Date.now()}`);updateChrome();return studio.profiles}
@@ -231,14 +319,25 @@ async function exportProfile(id,label){try{const data=await request('GET',`/api/
 async function deleteProfile(id,label){const ok=await AdminCore.confirmDanger({title:`Delete ${label}`,message:'Delete this saved profile? Content-addressed data still used by other profiles is unaffected.',phrase:'DELETE',actionLabel:'Delete profile'});if(!ok)return;try{const result=await request('DELETE',`/api/studio/profiles/${encodeURIComponent(id)}`,{});if(result.error)throw new Error(result.error);studio.profiles=result.state;AdminCore.toast('Profile deleted.','success');showProfiles()}catch(error){AdminCore.toast(error.message,'error')}}
 function showProfiles(){document.querySelectorAll('.modal-bg').forEach(node=>node.remove());const profiles=studio.profiles?.profiles??[],activeId=studio.profiles?.activeProfileId;const cards=profiles.map(profile=>`<article class="profile-card ${profile.id===activeId?'active':''}"><div><h4>${profile.locked?'◆ ':''}${AdminCore.escapeHtml(profile.label)} ${profile.id===activeId?'<span class="success">· active</span>':''}</h4><p>${profile.locked?'Immutable baseline':'Editable profile'} · revision ${profile.revision} · ${profile.fileCount} files · ${profile.changedFiles} changed from defaults</p><p>Updated ${AdminCore.escapeHtml(profileDate(profile.updatedAt))}</p>${profile.history?.length?`<details class="profile-history"><summary>Recent history (${profile.history.length})</summary>${profile.history.slice(0,8).map(entry=>`<small>r${entry.revision} · ${AdminCore.escapeHtml(profileDate(entry.at))} · ${AdminCore.escapeHtml(entry.file??entry.message??'checkpoint')}</small>`).join('')}</details>`:''}</div><div class="actions"><button data-profile-restore="${AdminCore.escapeHtml(profile.id)}">${profile.id===activeId?'Reapply':'Restore'}</button><button data-profile-export="${AdminCore.escapeHtml(profile.id)}">Export</button>${!profile.locked&&profile.id!==activeId?`<button class="danger" data-profile-delete="${AdminCore.escapeHtml(profile.id)}">Delete</button>`:''}</div></article>`).join('');const root=showDialog('Content profiles',`<div class="profile-legend"><b>Factory defaults are read-only.</b> Publishing while they are active automatically forks a working profile. Restoring never destroys the profile you are leaving.</div><div class="profile-grid">${cards||'<div class="admin-state">No profiles.</div>'}</div>`,`<button class="primary" data-new-profile>＋ New profile</button>`);root.querySelector('[data-new-profile]').onclick=()=>{root.remove();showNewProfile()};for(const button of root.querySelectorAll('[data-profile-restore]'))button.onclick=()=>restoreProfile(button.dataset.profileRestore,profiles.find(p=>p.id===button.dataset.profileRestore)?.label);for(const button of root.querySelectorAll('[data-profile-export]'))button.onclick=()=>exportProfile(button.dataset.profileExport,profiles.find(p=>p.id===button.dataset.profileExport)?.label);for(const button of root.querySelectorAll('[data-profile-delete]'))button.onclick=()=>deleteProfile(button.dataset.profileDelete,profiles.find(p=>p.id===button.dataset.profileDelete)?.label)}
 function validateData(){const errors=[];const ids=new Map();studio.records.forEach((record,index)=>{const v=record.value;if(!v||typeof v!=='object')return;const label=recordLabel(record,index);if(!label.trim())errors.push(`Record ${index+1}: missing name/id.`);const id=v.definitionId??v.id??v.kind??v.type;if(id!=null){if(ids.has(String(id)))errors.push(`Duplicate identity ${id}.`);ids.set(String(id),true)}for(const [key,value] of Object.entries(v))if(typeof value==='number'&&!Number.isFinite(value))errors.push(`${label}.${key}: non-finite number.`)});return errors}
-async function publish(){const errors=validateData();if(errors.length){showDialog('Validation failed',`<div class="diff">${errors.map(AdminCore.escapeHtml).join('\n')}</div>`);return}let validation;try{validation=await request('POST','/api/studio/validate',{domain:studio.domain.id,file:studio.file,data:studio.data})}catch(error){AdminCore.toast(`Validation failed: ${error.message}`,'error');return}if(!validation.ok){showDialog('Validation failed',`<div class="diff">${validation.errors.map(error=>`<div class="del">${AdminCore.escapeHtml(error)}</div>`).join('')}</div>`);return}const lines=diffLines(studio.pristine,studio.data);if(!lines.length)return;const warningText=validation.warnings?.length?`\n\nWarnings:\n${validation.warnings.slice(0,12).join('\n')}`:'';const clientJson=studio.file==='@client/client-gumps.json';const ok=await AdminCore.confirmDanger({title:'Publish content changes',message:`Write ${lines.length} changed values to ${studio.file}, checkpoint the active profile${clientJson?', and update the bundled client layout catalogue':' and hot-reload scripts'}?${warningText}`,phrase:'PUBLISH',actionLabel:'Publish'});if(!ok)return;$('save').disabled=true;try{const result=await request('PUT',contentEndpoint(studio.file),{data:studio.data,expectedMtime:studio.mtime,reload:!clientJson});studio.mtime=result.mtime;studio.pristine=clone(studio.data);studio.undo=[];studio.redo=[];clearDraft();await refreshProfiles();updateChrome();AdminCore.toast(`Published ${studio.file} · saved in ${result.profile?.profile?.label??'active profile'}.`,'success')}catch(error){if(error.status===409||error.payload?.conflict)showDialog('Edit conflict',`<p>The file changed on disk after it was opened. Export this draft or reload before publishing.</p><pre>${AdminCore.escapeHtml(JSON.stringify(error.payload,null,2))}</pre>`);else AdminCore.toast(error.message,'error')}}
+async function publish(){if(!studio.me?.scopes?.edit)return;const errors=validateData();if(errors.length){showDialog('Validation failed',`<div class="diff">${errors.map(AdminCore.escapeHtml).join('\n')}</div>`);return}let validation;try{validation=await request('POST','/api/studio/validate',{domain:studio.domain.id,file:studio.file,data:studio.data})}catch(error){AdminCore.toast(`Validation failed: ${error.message}`,'error');return}if(!validation.ok){showDialog('Validation failed',`<div class="diff">${validation.errors.map(error=>`<div class="del">${AdminCore.escapeHtml(error)}</div>`).join('')}</div>`);return}const lines=diffLines(studio.pristine,studio.data);if(!lines.length)return;const warningText=validation.warnings?.length?`\n\nWarnings:\n${validation.warnings.slice(0,12).join('\n')}`:'';const clientJson=studio.file==='@client/client-gumps.json';const ok=await AdminCore.confirmDanger({title:'Publish content changes',message:`Write ${lines.length} changed values to ${studio.file}, checkpoint the active profile${clientJson?', and update the bundled client layout catalogue':' and hot-reload scripts'}?${warningText}`,phrase:'PUBLISH',actionLabel:'Publish'});if(!ok)return;$('save').disabled=true;try{const result=await request('PUT',contentEndpoint(studio.file),{data:studio.data,expectedMtime:studio.mtime,reload:!clientJson});AdminCore.requestBroker.invalidate(contentEndpoint(studio.file));studio.mtime=result.mtime;studio.pristine=clone(studio.data);studio.undo=[];studio.redo=[];clearDraft();await refreshProfiles();updateChrome();if(studio.domain.id==='gumps')renderEditor();AdminCore.toast(clientJson?`Local layouts published. ${result.dist?.updated?'Bundled build updated.':'Publish or rebuild your deployed client as needed.'} Reload the catalogue in game.`:`Published ${studio.file} · saved in ${result.profile?.profile?.label??'active profile'}.`,'success')}catch(error){if(error.status===409||error.payload?.conflict)showDialog('Edit conflict',`<p>The file changed on disk after it was opened. Export this draft or reload before publishing.</p><pre>${AdminCore.escapeHtml(JSON.stringify(error.payload,null,2))}</pre>`);else AdminCore.toast(error.message,'error')}}
 
-function scheduleDraft(){clearTimeout(studio.draftTimer);studio.draftTimer=setTimeout(()=>{try{localStorage.setItem(`nodeuo.studio.draft:${studio.file}`,JSON.stringify(studio.data))}catch{AdminCore.toast('Draft is too large for browser storage; export it before leaving.','warning')}},350)}
+function scheduleDraft(){clearTimeout(studio.draftTimer);const file=studio.file;if(!isDirty()){clearDraft();return}studio.draftTimer=setTimeout(()=>{if(studio.file!==file)return;try{localStorage.setItem(`nodeuo.studio.draft:${file}`,JSON.stringify(studio.data))}catch{AdminCore.toast('Draft is too large for browser storage; export it before leaving.','warning')}},350)}
 function loadDraft(){try{const raw=localStorage.getItem(`nodeuo.studio.draft:${studio.file}`);return raw?JSON.parse(raw):null}catch{return null}}
-function clearDraft(){localStorage.removeItem(`nodeuo.studio.draft:${studio.file}`)}
+function clearDraft(){clearTimeout(studio.draftTimer);localStorage.removeItem(`nodeuo.studio.draft:${studio.file}`)}
 function download(name,data){const link=document.createElement('a');link.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,2)],{type:'application/json'}));link.download=name;link.click();setTimeout(()=>URL.revokeObjectURL(link.href),1000)}
-function showIo(){const root=showDialog('Import / export',`<p>Export the complete canonical file or replace the current draft from validated JSON.</p><div class="row"><button data-export>Export JSON</button><button data-import>Import into draft</button></div>`);root.querySelector('[data-export]').onclick=()=>download(studio.file.split('/').at(-1),studio.data);root.querySelector('[data-import]').onclick=()=>$('import-file').click()}
-function showBulk(){const root=showDialog('Bulk edit filtered records',`<p>${studio.filtered.length} filtered records. Enter a JSON object; its top-level fields will be merged into every record after preview.</p><textarea data-patch style="min-height:150px">{\n  \"hue\": 0\n}</textarea><div class="admin-inline-error" data-patch-error></div>`,`<button class="primary" data-apply>Preview & apply</button>`);root.querySelector('[data-apply]').onclick=()=>{try{const patch=JSON.parse(root.querySelector('[data-patch]').value);if(!patch||Array.isArray(patch)||typeof patch!=='object')throw new Error('Patch must be an object.');const preview=studio.filtered.slice(0,8).map(record=>`${recordLabel(record,0)}: ${Object.keys(patch).join(', ')}`).join('\n');if(!confirm(`Apply to ${studio.filtered.length} records?\n\n${preview}`))return;armUndo();studio.filtered.forEach(record=>{if(record.value&&typeof record.value==='object')Object.assign(record.value,clone(patch))});root.remove();syncRecords(selectedId());renderRecords();renderEditor();scheduleDraft()}catch(e){root.querySelector('[data-patch-error]').textContent=e.message}}}
+function showIo(){const root=showDialog('Import / export',`<p>Export the complete canonical file or replace the current draft from validated JSON.</p>${studio.domain.id==='gumps'?'<p class="muted">Full catalogue imports replace base definitions as well as overrides. Use Load snapshot to preview a local window without changing the catalogue.</p>':''}<div class="row"><button data-export>Export JSON</button><button data-import>Import into draft</button></div>`);root.querySelector('[data-export]').onclick=()=>download(studio.file.split('/').at(-1),studio.data);root.querySelector('[data-import]').onclick=()=>$('import-file').click()}
+function showBulk(){
+  if(!studio.me?.scopes?.edit)return;
+  if(studio.domain.id==='gumps'){
+    const data=studio.data;
+    return StudioGumps.bulkLayers({records:studio.filtered,showDialog,apply:edits=>{
+      if(studio.data!==data)throw Error('The active draft has changed. Reopen this panel.');
+      snapshotUndo();
+      for(const [row,next] of edits)row.override=next;
+      syncRecords(selectedId());renderEditor();scheduleDraft();
+    }});
+  }
+  const root=showDialog('Bulk edit filtered records',`<p>${studio.filtered.length} filtered records. Enter a JSON object; its top-level fields will be merged into every record after preview.</p><textarea data-patch style="min-height:150px">{\n  \"hue\": 0\n}</textarea><div class="admin-inline-error" data-patch-error></div>`,`<button class="primary" data-apply>Preview & apply</button>`);root.querySelector('[data-apply]').onclick=()=>{try{const patch=JSON.parse(root.querySelector('[data-patch]').value);if(!patch||Array.isArray(patch)||typeof patch!=='object')throw new Error('Patch must be an object.');const preview=studio.filtered.slice(0,8).map(record=>`${recordLabel(record,0)}: ${Object.keys(patch).join(', ')}`).join('\n');if(!confirm(`Apply to ${studio.filtered.length} records?\n\n${preview}`))return;armUndo();studio.filtered.forEach(record=>{if(record.value&&typeof record.value==='object')Object.assign(record.value,clone(patch))});root.remove();syncRecords(selectedId());renderRecords();renderEditor();scheduleDraft()}catch(e){root.querySelector('[data-patch-error]').textContent=e.message}}}
 function updateUrl(){if(!studio.domain||!studio.file)return;const params=new URLSearchParams({domain:studio.domain.id,file:studio.file});if(studio.selected)params.set('record',pathKey(studio.selected.path));history.replaceState(null,'',`/studio?${params}`)}
 
 $('source').onchange=()=>openFile($('source').value);$('filter').oninput=()=>{studio.visible=120;filterRecords();AdminCore.setPreference(`studio.filter:${studio.domain?.id}`,$('filter').value)};$('new-record').onclick=newRecord;$('bulk').onclick=showBulk;$('io').onclick=showIo;$('profiles').onclick=showProfiles;$('diff').onclick=showDiff;$('save').onclick=publish;$('undo').onclick=undo;$('redo').onclick=redo;$('import-file').onchange=async event=>{const file=event.target.files[0];if(!file)return;try{const value=JSON.parse(await file.text());studio.undo.push(clone(studio.data));studio.data=value;syncRecords();renderRecords();renderEditor();scheduleDraft();AdminCore.toast('Imported into draft; review diff before publishing.','success')}catch(e){AdminCore.toast(`Import failed: ${e.message}`,'error')}finally{event.target.value=''}};

@@ -420,6 +420,20 @@
   .tab-actions { border-color: var(--border); }
   .tab-action { color: var(--muted); border-color: transparent; background: transparent; }
   .tab-action:hover { color: var(--text); border-color: var(--border); background: var(--surface-3); }
+  .log-tools:not([hidden]) {
+    display: flex; align-items: center; flex-wrap: wrap; gap: 12px;
+    background: #101720; border-bottom: 1px solid var(--border);
+    padding: 6px 12px; color: #b6c4d6; font-size: 12px;
+  }
+  .log-tools label { display: flex; align-items: center; gap: 5px; cursor: pointer; }
+  .log-tools input { accent-color: var(--accent); }
+  .log-tools input[type="search"] {
+    flex: 1; min-width: 140px; max-width: 480px;
+    font: inherit; color: var(--text); padding: 6px 10px;
+    border: 1px solid var(--border-strong); border-radius: 6px; background: #090e15;
+  }
+  .log-tools input:focus-visible { outline: 2px solid var(--accent); }
+  #log-count { margin-left: auto; font-variant-numeric: tabular-nums; color: var(--accent-strong); }
   .pane {
     padding: 12px 14px;
     color: #aeb9c8;
@@ -533,7 +547,7 @@
   <div class="grp">
     <span class="grp-name">CLIENT</span>
     <span id="grp-client" class="grp-btns"></span>
-    <label class="tcp-toggle" title="Auto-start the WS↔TCP bridge alongside Vite so the browser client can connect to a raw-TCP UO shard (ServUO/RunUO/OSI) via ws://localhost:2595/bridge?target=host:port. Replaces the old Bridge button group.">
+    <label class="tcp-toggle" title="Start the WS↔TCP bridge with the web client. Match the bridge port and shard address in the login screen to the settings below.">
       <input type="checkbox" id="tcp-enable-client" />
       <span>TCP bridge</span>
     </label>
@@ -620,11 +634,17 @@
          look up the currently active tab's id and do the right thing
          (virtual tabs without a process disable Restart). -->
     <div class="tab-actions">
-      <button id="tab-restart" title="Stop and start the service backing this tab" class="tab-action">↻</button>
-      <button id="tab-copy"    title="Copy this tab's log lines to the clipboard" class="tab-action">⧉</button>
+      <button id="tab-restart" disabled title="Stop and start the service backing this tab" class="tab-action">↻</button>
+      <button id="tab-copy" disabled title="Copy matching log lines to the clipboard" class="tab-action">⧉</button>
     </div>
   </div>
-  <div class="pane welcome" id="pane">
+  <div class="log-tools" id="log-tools" hidden>
+    <input id="log-query" type="search" aria-label="Filter this log" placeholder="Filter this log   ·   Ctrl + F" />
+    <label><input id="log-stderr" type="checkbox" /> Stderr only</label>
+    <label><input id="log-follow" type="checkbox" checked /> Follow</label>
+    <span id="log-count"></span>
+  </div>
+  <div class="pane welcome" id="pane" tabindex="0" aria-label="Service log">
     <div class="welcome-shell">
       <h2>Everything you need to run the shard.</h2>
       <p>Start a service above. Its output appears here in a dedicated tab.</p>
@@ -704,37 +724,88 @@ function esc(s) { return String(s ?? '').replace(/[<>&"']/g, (c) => ({
   '<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'
 }[c])); }
 
-const pendingPaneWrites = [];
+const pane = document.getElementById('pane');
+const logQuery = document.getElementById('log-query');
+const logStderr = document.getElementById('log-stderr');
+const logFollow = document.getElementById('log-follow');
+let logSequence = 0;
+let pendingLines = 0;
 let paneFlushHandle = 0;
-function queuePaneWrite(id, text, err) {
-  pendingPaneWrites.push({ id, text, err });
-  // Background windows may suspend animation frames while logs keep arriving.
-  if (pendingPaneWrites.length > LOG_MAX_LINES) pendingPaneWrites.splice(0, pendingPaneWrites.length - LOG_MAX_LINES);
+
+function matchesLog(tab, line) {
+  return (!tab.stderr || line.err) && (!tab.query || line.text.toLowerCase().includes(tab.query));
+}
+
+function renderLines(tab, start) {
+  const fragment = document.createDocumentFragment();
+  for (let i = start; i < tab.lines.length; i++) {
+    const line = tab.lines[i];
+    if (!matchesLog(tab, line)) continue;
+    const node = document.createElement('span');
+    if (line.err) node.className = 'err';
+    node.textContent = line.text;
+    node.logSequence = line.sequence;
+    fragment.appendChild(node);
+  }
+  // Evict old matches even when all of the new lines are filtered out.
+  while (pane.firstChild && pane.firstChild.logSequence < tab.lines[0]?.sequence) pane.firstChild.remove();
+  pane.appendChild(fragment);
+  if (logFollow.checked) pane.scrollTop = pane.scrollHeight;
+  const count = pane.childElementCount;
+  document.getElementById('tab-copy').disabled = count === 0;
+  document.getElementById('log-count').textContent = `${count} / ${tab.lines.length} lines`;
+}
+
+function appendLog(id, text, err) {
+  const tab = ensureTab(id);
+  // One IPC message can contain many lines. Preserve delimiters for copying.
+  const lines = String(text).match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  if (!lines.length) return;
+  for (const part of lines) tab.lines.push({ text: part, err, sequence: ++logSequence });
+  if (tab.lines.length > LOG_MAX_LINES) tab.lines.splice(0, tab.lines.length - LOG_MAX_LINES);
+  if (activeTab !== id) {
+    if (!tab.hot) {
+      tab.hot = true;
+      tab.label.before(el('<span class="badge"></span>'));
+    }
+    return;
+  }
+  // Background windows may suspend animation frames. Only track a count,
+  // so pending output cannot outlive the bounded tab buffer.
+  pendingLines = Math.min(LOG_MAX_LINES, pendingLines + lines.length);
   if (paneFlushHandle) return;
   paneFlushHandle = requestAnimationFrame(() => {
     paneFlushHandle = 0;
-    const writes = pendingPaneWrites.splice(0);
-    if (!activeTab || !writes.length) return;
-    const pane = document.getElementById('pane');
-    const fragment = document.createDocumentFragment();
-    for (const write of writes) {
-      if (write.id !== activeTab) continue;
-      const node = write.err ? el(`<span class="err">${esc(write.text)}</span>`) : document.createTextNode(write.text);
-      fragment.appendChild(node);
-    }
-    if (!fragment.childNodes.length) return;
-    pane.appendChild(fragment);
-    while (pane.childNodes.length > LOG_MAX_LINES) pane.firstChild.remove();
-    pane.scrollTop = pane.scrollHeight;
-    const copy = document.getElementById('tab-copy');
-    if (copy) copy.disabled = false;
+    const current = tabs[activeTab];
+    if (current && pendingLines) renderLines(current, current.lines.length - pendingLines);
+    pendingLines = 0;
   });
 }
 
-function trimLogBuffer(lines) {
-  const overflow = lines.length - LOG_MAX_LINES;
-  if (overflow > 0) lines.splice(0, overflow);
+function updateLogFilter() {
+  const tab = tabs[activeTab];
+  if (!tab) return;
+  tab.filter = logQuery.value;
+  tab.query = tab.filter.toLowerCase().trim();
+  tab.stderr = logStderr.checked;
+  renderPane(activeTab);
 }
+logQuery.addEventListener('input', updateLogFilter);
+logStderr.addEventListener('change', updateLogFilter);
+logFollow.addEventListener('change', () => {
+  if (logFollow.checked) pane.scrollTop = pane.scrollHeight;
+});
+pane.addEventListener('scroll', () => {
+  if (pane.scrollHeight - pane.clientHeight - pane.scrollTop > 3) logFollow.checked = false;
+});
+document.addEventListener('keydown', event => {
+  if (activeTab && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'f' &&
+      !document.querySelector('#modal-host .modal')) {
+    event.preventDefault();
+    logQuery.focus();
+    logQuery.select();
+  }
+});
 
 function serviceIcon(id) {
   const paths = {
@@ -803,7 +874,7 @@ async function init() {
   await refreshPreflightStatus();
   initTcpToggle();
   initExtractScope();
-  updateRunningHealth();
+  updateServiceButtons();
 }
 
 // TCP toggle persistence — three independent checkboxes (server / admin /
@@ -865,26 +936,20 @@ function initTcpToggle() {
   }
 }
 
-function refreshButtonStates() {
-  uo.listServices().then((services) => {
-    // Apply BTN_STATE_ALIASES so admin → server is reflected on the
-    // SERVER button when "+ Admin" co-start was used. Without this the
-    // listServices() round-trip would clobber the green state the
-    // onState handler had applied (admin.running=true, server.running
-    // =false from the main process viewpoint).
-    const aliased = { ...services };
-    for (const [src, dst] of Object.entries(BTN_STATE_ALIASES ?? {})) {
-      if (services[src]?.running && aliased[dst]) {
-        aliased[dst] = { ...aliased[dst], running: true };
-      }
-    }
-    SERVICES_INFO = aliased;
-    for (const [id, s] of Object.entries(aliased)) {
-      const btn = document.querySelector(`.svc-btn[data-id="${id}"]`);
-      if (btn) btn.classList.toggle('running', !!s.running);
-    }
-    updateRunningHealth();
-  });
+function updateServiceButtons() {
+  for (const button of document.querySelectorAll('.svc-btn')) {
+    const id = button.dataset.id;
+    // The Server button represents both modes. Keep the actual service
+    // records distinct for stop/restart and the running-process count.
+    button.classList.toggle('running',
+      !!SERVICES_INFO[id]?.running || (id === 'server' && !!SERVICES_INFO.admin?.running));
+  }
+  updateRunningHealth();
+}
+
+async function refreshButtonStates() {
+  SERVICES_INFO = await uo.listServices();
+  updateServiceButtons();
 }
 
 function adminPanelUrl() {
@@ -919,10 +984,13 @@ async function startAdminAndOpen(base) {
     costart.checked = true;
     localStorage.setItem(COSTART_ADMIN_KEY, '1');
   }
-  ensureTab('admin');
   selectTab('admin');
-  clearTabLog('admin');
-  const result = await uo.startService('admin', readEnvOverride('admin'), {});
+  const alreadyRunning = SERVICES_INFO.admin?.running;
+  if (!alreadyRunning) {
+    clearTabLog('admin');
+    clearTabLog(SERVER_TCP_TAB_ID);
+  }
+  const result = alreadyRunning ? null : await uo.startService('admin', readEnvOverride('admin'), {});
   if (result?.ok === false && !/already running/i.test(result.error || '')) {
     showModal('Admin server failed to start', esc(result.error || 'Unknown launcher error.'), [
       { label: 'Open logs', action: () => selectTab('admin') },
@@ -1084,73 +1152,46 @@ function buildServiceOptions(id) {
   return opts;
 }
 
-async function onServiceClick(id) {
-  // Re-clicking a running service does nothing — closing its tab is the
-  // canonical "stop" gesture. This avoids the "I clicked Server twice and now it died"
-  // surprise common in launcher UIs.
-  const svc = SERVICES_INFO[id];
-  if (svc?.running) {
-    selectTab(id === 'server' && SERVICES_INFO.admin?.running ? 'admin' : id); return;
-  }
-  const earlyServiceOptions = buildServiceOptions(id);
-  if (earlyServiceOptions.selectionError) {
-    showModal('Nothing selected', esc(earlyServiceOptions.selectionError), [
-      { label: 'OK', action: closeModal },
-    ]);
-    return;
-  }
-  ensureTab(id);
+function selectedService(id) {
+  if (id !== 'server' && id !== 'admin') return id;
+  return document.getElementById('costart-admin-with-server')?.checked ? 'admin' : 'server';
+}
+
+function prepareServiceTab(id) {
   selectTab(id);
-  document.getElementById('pane').classList.remove('welcome');
-  // Wipe whatever log lines this tab carried over from the previous
-  // run; stale
-  // logs from a prior crashed session were stacking on top of the
-  // fresh boot stream and made debugging the current launch noisy.
-  // Server/admin starts also clear the virtual Bridge tab since it
-  // tees off the same process.
   clearTabLog(id);
   if (id === 'server' || id === 'admin') clearTabLog(SERVER_TCP_TAB_ID);
-  // CLIENT path honours the "+ Admin" toggle: when unticked, pass
-  // `skipCoStart: ['admin']` so main.cjs's co-start loop omits it and
-  // we get Vite only. The default-on tick keeps the canonical workflow
-  // (admin + client together → in-game "Open Admin Panel" pill works).
-  const opts = {};
-  // SERVER + "+ Admin" toggle: when ON, route to the `admin` variant of
-  // the same `@uo/server` process (adds UO_ADMIN_HOST/PORT/USER/PASS env
-  // vars so the HTTP admin panel binds on :2596 alongside the game
-  // server). Admin lives in apps/server/src/admin/ — it's part of the
-  // server module, so the toggle belongs in the SERVER group.
-  let effectiveId = id;
-  if (id === 'server') {
-    const costartCb = document.getElementById('costart-admin-with-server');
-    const want = !!costartCb?.checked;
-    {
-      const t = ensureTab(id);
-      const ln = `[launcher] "+ Admin" toggle = ${want ? 'ON (server + admin panel)' : 'OFF (game server only)'}\n`;
-      t.lines.push({ text: ln, err: false });
-      if (activeTab === id) {
-        document.getElementById('pane').appendChild(document.createTextNode(ln));
-      }
-    }
-    if (want) {
-      // Swap the spawn target onto the `admin` service entry (same
-      // pnpm cmd plus admin env). Logs route to the `admin` tab so
-      // close the just-created `server` tab and bring up an `admin`
-      // one instead — otherwise the operator sees an empty `server`
-      // tab plus the live admin process logs elsewhere.
-      effectiveId = 'admin';
-      ensureTab('admin');
-      selectTab('admin');
-    }
-  }
-  const serviceOptions = earlyServiceOptions;
-  if (serviceOptions.selectionError) {
-    showModal('Nothing selected', esc(serviceOptions.selectionError), [
+}
+
+async function ensureClientBridge() {
+  if (!document.getElementById('tcp-enable-client')?.checked || SERVICES_INFO['bridge-out']?.running) return;
+  const result = await uo.startService('bridge-out', readEnvOverride('bridge-out'), {});
+  if (result?.ok === false) {
+    showModal('Cannot start TCP bridge', esc(result.error || 'Unknown launcher error.'), [
       { label: 'OK', action: closeModal },
     ]);
     return;
   }
-  Object.assign(opts, serviceOptions);
+  ensureTab('bridge-out');
+}
+
+async function onServiceClick(id) {
+  // Clicking an already-running service selects its real log tab.
+  if (id === 'server' && SERVICES_INFO.admin?.running) return selectTab('admin');
+  if (SERVICES_INFO[id]?.running) {
+    selectTab(id);
+    if (id === 'client') await ensureClientBridge();
+    return;
+  }
+  const effectiveId = selectedService(id);
+  const opts = buildServiceOptions(effectiveId);
+  if (opts.selectionError) {
+    showModal('Nothing selected', esc(opts.selectionError), [
+      { label: 'OK', action: closeModal },
+    ]);
+    return;
+  }
+  prepareServiceTab(effectiveId);
   const startResult = await uo.startService(effectiveId, readEnvOverride(effectiveId), opts);
   if (startResult?.ok === false) {
     if (id === 'extract' && /KTX2 is selected/i.test(startResult.error || '')) {
@@ -1181,21 +1222,7 @@ async function onServiceClick(id) {
     setTimeout(refreshButtonStates, 50);
     return;
   }
-  // CLIENT TCP toggle → start the browser-bridge (ws→external tcp
-  // proxy). Tab labeled "Client TCP Bridge" to distinguish from the
-  // virtual server-side "Bridge" tab below.
-  if (id === 'client' && document.getElementById('tcp-enable-client')?.checked) {
-    if (!SERVICES_INFO['bridge-out']?.running) {
-      const bridgeResult = await uo.startService('bridge-out', {});
-      if (bridgeResult?.ok === false) {
-        showModal('Cannot start TCP bridge', esc(bridgeResult.error || 'Unknown launcher error.'), [
-          { label: 'OK', action: closeModal },
-        ]);
-        return;
-      }
-      ensureTab('bridge-out');
-    }
-  }
+  if (id === 'client') await ensureClientBridge();
   // SERVER / ADMIN TCP toggle → pre-create the virtual "Bridge" tab so
   // the operator sees it immediately, before any CUO/Razor client has
   // connected. Without this the tab only popped up on the first TCP
@@ -1230,7 +1257,7 @@ function ensureTab(id) {
     else selectTab(id);
   });
   document.getElementById('tabs').appendChild(wrap);
-  tabs[id] = { btn: wrap, label: labelEl, lines: [], hot: false };
+  tabs[id] = { btn: wrap, label: labelEl, lines: [], hot: false, filter: '', query: '', stderr: false };
   return tabs[id];
 }
 
@@ -1270,6 +1297,10 @@ function closeTab(id) {
     if (remaining.length) selectTab(remaining[remaining.length - 1]);
     else {
       activeTab = null;
+      pendingLines = 0;
+      document.getElementById('tab-restart').disabled = true;
+      document.getElementById('tab-copy').disabled = true;
+      document.getElementById('log-tools').hidden = true;
       document.getElementById('pane').classList.add('welcome');
       document.getElementById('pane').innerHTML = 'all tabs closed — pick a service from the top toolbar.';
     }
@@ -1277,8 +1308,12 @@ function closeTab(id) {
 }
 
 function selectTab(id) {
-  ensureTab(id);
+  const tab = ensureTab(id);
   activeTab = id;
+  document.getElementById('log-tools').hidden = false;
+  logQuery.value = tab.filter;
+  logStderr.checked = tab.stderr;
+  logFollow.checked = true;
   for (const [tid, t] of Object.entries(tabs)) {
     t.btn.classList.toggle('active', tid === id);
     if (tid === id) {
@@ -1291,12 +1326,7 @@ function selectTab(id) {
   // Restart button only enables for tabs that map to a real spawned
   // service. The virtual Bridge tab and the "all tabs closed"
   // sentinel disable it so the user doesn't try to restart nothing.
-  const restartBtn = document.getElementById('tab-restart');
-  const copyBtn    = document.getElementById('tab-copy');
-  const isVirtual  = id === SERVER_TCP_TAB_ID;
-  const hasService = !isVirtual && !!SERVICES_INFO[id];
-  if (restartBtn) restartBtn.disabled = !hasService;
-  if (copyBtn)    copyBtn.disabled    = !tabs[id]?.lines?.length;
+  document.getElementById('tab-restart').disabled = id === SERVER_TCP_TAB_ID || !SERVICES_INFO[id];
 }
 
 /** Stop + re-start the service backing the active tab. Useful when
@@ -1329,35 +1359,17 @@ async function restartActiveTab() {
     ]);
     return;
   }
-  // Wipe the pane before the fresh process starts spitting lines so
-  // the operator's not staring at the previous run's stack trace
-  // mingled with the new boot log.
-  clearTabLog(id);
-  if (id === 'server' || id === 'admin') clearTabLog(SERVER_TCP_TAB_ID);
-  // Restart for the server/admin tab honours the same "+ Admin" toggle
-  // as the toolbar click — when ticked we restart the admin variant of
-  // the @uo/server process.
-  const opts = {};
-  let effectiveId = id;
-  if (id === 'server') {
-    const costartCb = document.getElementById('costart-admin-with-server');
-    if (costartCb?.checked) effectiveId = 'admin';
-  }
-  const serviceOptions = earlyServiceOptions;
-  if (serviceOptions.selectionError) {
-    showModal('Nothing selected', esc(serviceOptions.selectionError), [
-      { label: 'OK', action: closeModal },
-    ]);
-    return;
-  }
-  Object.assign(opts, serviceOptions);
+  const effectiveId = selectedService(id);
+  if (effectiveId !== id) closeTab(id);
+  prepareServiceTab(effectiveId);
+  const opts = earlyServiceOptions;
   try {
     const result = await uo.startService(effectiveId, readEnvOverride(effectiveId), opts);
     if (result?.ok === false) {
       showModal('Cannot restart service', esc(result.error || 'Unknown launcher error.'), [
         { label: 'OK', action: closeModal },
       ]);
-    }
+    } else if (effectiveId === 'client') await ensureClientBridge();
   } catch (e) {
     console.error('[restart] failed', e);
   }
@@ -1374,10 +1386,7 @@ function clearTabLog(id) {
   t.hot = false;
   const badge = t.btn?.querySelector?.('.badge');
   if (badge) badge.remove();
-  if (activeTab === id) {
-    const pane = document.getElementById('pane');
-    if (pane) pane.textContent = '';
-  }
+  if (activeTab === id) renderPane(id);
 }
 
 /** Copy the active tab's log lines to the clipboard as plain text. */
@@ -1385,7 +1394,8 @@ async function copyActiveTabLogs() {
   if (!activeTab) return;
   const t = tabs[activeTab];
   if (!t || !t.lines?.length) return;
-  const text = t.lines.map((l) => l.text).join('');
+  const text = t.lines.filter(line => matchesLog(t, line)).map(line => line.text).join('');
+  if (!text) return;
   try {
     await navigator.clipboard.writeText(text);
     const btn = document.getElementById('tab-copy');
@@ -1403,19 +1413,10 @@ document.getElementById('tab-restart').addEventListener('click', restartActiveTa
 document.getElementById('tab-copy').addEventListener('click', copyActiveTabLogs);
 
 function renderPane(id) {
-  pendingPaneWrites.length = 0;
-  const pane = document.getElementById('pane');
+  pendingLines = 0;
   pane.classList.remove('welcome');
-  if (!tabs[id]) { pane.textContent = ''; return; }
-  const fragment = document.createDocumentFragment();
-  for (const line of tabs[id].lines) {
-    const node = document.createElement('span');
-    if (line.err) node.className = 'err';
-    node.textContent = line.text;
-    fragment.appendChild(node);
-  }
-  pane.replaceChildren(fragment);
-  pane.scrollTop = pane.scrollHeight;
+  pane.replaceChildren();
+  if (tabs[id]) renderLines(tabs[id], 0);
 }
 
 function confirmStopAll() {
@@ -1465,19 +1466,8 @@ uo.onLog(({ id, text, err }) => {
       _tcpToggleEnabled(id)) {
     _teeServerTcp(text, err);
   }
-  const t = ensureTab(id);
-  t.lines.push({ text, err });
   if (err && /Port \d+ is already in use/.test(text)) maybeOfferPortKill(text);
-  trimLogBuffer(t.lines);
-  if (activeTab === id) {
-    queuePaneWrite(id, text, err);
-  } else if (!t.hot) {
-    t.hot = true;
-    if (!t.btn.querySelector('.badge')) {
-      const badge = el('<span class="badge"></span>');
-      t.label.before(badge);
-    }
-  }
+  appendLog(id, text, err);
   // Live extract progress in the toolbar — every line that contains a
   // step tag (`[hues]`, `[anim]`, etc.) updates the green progress
   // chip so the user sees movement during a long extract instead of
@@ -1521,40 +1511,12 @@ function _teeServerTcp(text, err) {
   if (!SERVICES_INFO[SERVER_TCP_TAB_ID]) {
     SERVICES_INFO[SERVER_TCP_TAB_ID] = { label: SERVER_TCP_TAB_LABEL, running: true, hidden: true, group: 'server' };
   }
-  const t = ensureTab(SERVER_TCP_TAB_ID);
-  t.lines.push({ text, err });
-  trimLogBuffer(t.lines);
-  if (activeTab === SERVER_TCP_TAB_ID) {
-    queuePaneWrite(SERVER_TCP_TAB_ID, text, err);
-  } else if (!t.hot) {
-    t.hot = true;
-    if (!t.btn.querySelector('.badge')) {
-      const badge = el('<span class="badge"></span>');
-      t.label.before(badge);
-    }
-  }
+  appendLog(SERVER_TCP_TAB_ID, text, err);
 }
 
-// When "+ Admin" co-start is on, clicking the SERVER button spawns the
-// `admin` service variant (see onServiceClick). The admin service has
-// no toolbar button of its own (deliberately — the toggle replaced the
-// standalone admin workflow), so without an alias the SERVER button
-// would never turn green. Map admin → server for visual state purposes
-// so the operator gets the expected feedback.
-const BTN_STATE_ALIASES = { admin: 'server' };
-
 uo.onState(({ id, running }) => {
-  const visualId = BTN_STATE_ALIASES[id] ?? id;
-  const btn = document.querySelector(`.svc-btn[data-id="${visualId}"]`);
-  if (btn) btn.classList.toggle('running', !!running);
   if (SERVICES_INFO[id]) SERVICES_INFO[id].running = !!running;
-  // Mirror the running flag onto the visual-alias entry too so
-  // refreshButtonStates() (and isRunning checks in tab handlers) keep
-  // matching what the user sees on the toolbar.
-  if (visualId !== id && SERVICES_INFO[visualId]) {
-    SERVICES_INFO[visualId].running = !!running;
-  }
-  updateRunningHealth();
+  updateServiceButtons();
 });
 
 // ---------------------------- Settings ------------------------------------
@@ -1633,7 +1595,7 @@ function applySettings(values) {
     const el2 = document.getElementById('env-' + k);
     if (!el2) continue;
     el2.value = values[k] ?? '';
-    el2.placeholder = `default: ${DEFAULTS[k] ?? ''}`;
+    if (k !== 'UO_BRIDGE_DEFAULT') el2.placeholder = SECRET_SETTINGS_FIELDS.has(k) ? '' : `default: ${DEFAULTS[k] ?? ''}`;
   }
 }
 function loadSettings() {

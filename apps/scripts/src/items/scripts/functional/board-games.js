@@ -26,7 +26,7 @@ export class MahjongPlayers {
   constructor() {
     this.servuoClass = 'MahjongPlayers';
     this.seats = [null, null, null, null];
-    this.scores = [25_000, 25_000, 25_000, 25_000];
+    this.scores = [30_000, 30_000, 30_000, 30_000];
   }
 }
 
@@ -78,6 +78,14 @@ function handMessage(user, text) {
   user?.client?.sendSystemMessage?.(text);
 }
 
+function tableState(item) {
+  const game = item.mahjong ??= buildMahjongState();
+  // JSON saves do not retain the shared identity of these arrays.
+  game.players.seats = game.seats;
+  game.players.scores = game.scores;
+  return game;
+}
+
 function seatFor(game, serial) {
   return game.seats.findIndex((s) => (s >>> 0) === (serial >>> 0));
 }
@@ -86,12 +94,15 @@ function joinGame(game, user) {
   let seat = seatFor(game, user.serial);
   if (seat >= 0) return seat;
   seat = game.seats.findIndex((serial) => !serial);
-  if (seat >= 0) game.seats[seat] = user.serial;
+  if (seat >= 0) {
+    game.seats[seat] = user.serial;
+    if (!game.seats[game.dealer]) game.dealer = seat;
+  }
   return seat;
 }
 
 function drawTile(game, seat) {
-  if (seat < 0 || seat > 3 || game.wall.length === 0) return null;
+  if (seat < 0 || seat > 3 || game.wall.length === 0 || game.hands[seat].length >= 17) return null;
   const tile = game.wall.pop();
   game.hands[seat] ??= [];
   game.hands[seat].push(tile);
@@ -101,7 +112,8 @@ function drawTile(game, seat) {
 function discardTile(game, seat, index = -1) {
   const hand = game.hands?.[seat] ?? [];
   if (hand.length === 0) return null;
-  const i = index >= 0 && index < hand.length ? index : hand.length - 1;
+  if (!Number.isInteger(index) || index < -1 || index >= hand.length) return null;
+  const i = index < 0 ? hand.length - 1 : index;
   const [tile] = hand.splice(i, 1);
   game.discards[seat] ??= [];
   game.discards[seat].push({ ...tile, faceUp: true });
@@ -121,36 +133,49 @@ function registerMahjongCommand(api) {
         ctx.state?.sendSystemMessage?.('Pass a mahjong set serial.');
         return;
       }
-      item.mahjong ??= buildMahjongState();
+      if (!ctx.state?.prepareMahjong?.(item)) {
+        ctx.state?.sendSystemMessage?.('Stand near a mahjong table placed on the ground.');
+        return;
+      }
       const action = String(args?.[1] ?? 'info').toLowerCase();
-      const game = item.mahjong;
+      const game = tableState(item);
       const user = ctx.sender;
       if (action === 'reset') {
-        game.wall = [];
-        item.mahjong = buildMahjongState();
+        if (game.seats[game.dealer] !== user.serial) {
+          ctx.state.sendSystemMessage('Only the seated dealer may reset the table.');
+          return;
+        }
+        const fresh = buildMahjongState();
+        fresh.seats = fresh.players.seats = [...game.seats];
+        fresh.dealer = game.dealer;
+        item.mahjong = fresh;
+        ctx.state.syncMahjong(item);
         ctx.state?.sendSystemMessage?.('Mahjong game reset.');
         return;
       }
       if (action === 'join') {
         const seat = joinGame(game, user);
+        if (seat >= 0) ctx.state.syncMahjong(item);
         ctx.state?.sendSystemMessage?.(seat >= 0 ? `You join seat ${seat + 1}.` : 'The table is full.');
         return;
       }
       if (action === 'leave') {
         const seat = seatFor(game, user.serial);
-        if (seat >= 0) game.seats[seat] = null;
+        if (seat >= 0) ctx.state.leaveMahjong();
         ctx.state?.sendSystemMessage?.(seat >= 0 ? 'You leave the mahjong game.' : 'You are not seated.');
         return;
       }
       const seat = seatFor(game, user.serial);
       if (action === 'draw') {
         const tile = drawTile(game, seat);
-        ctx.state?.sendSystemMessage?.(tile ? `You draw ${tile.type}.` : 'You must be seated and the wall must contain tiles.');
+        if (tile) ctx.state.syncMahjong(item);
+        ctx.state?.sendSystemMessage?.(tile ? `You draw ${tile.type}.` : 'Check your seat, hand size and the remaining wall.');
         return;
       }
       if (action === 'discard') {
-        const tile = discardTile(game, seat, parseInt(args?.[2] ?? '-1', 10));
-        ctx.state?.sendSystemMessage?.(tile ? `You discard ${tile.type}.` : 'You have no tile to discard.');
+        const tile = discardTile(game, seat, Number(args?.[2] ?? -1));
+        if (tile) ctx.state.syncMahjong(item);
+        ctx.state?.sendSystemMessage?.(tile ? `You discard ${tile.type}.` : 'Select a tile in your hand.');
         return;
       }
       const info = MahjongGeneralInfo(game);
@@ -169,8 +194,15 @@ export function buildMahjongSet(api) {
       item.servuoClasses ??= item.mahjong.servuoClasses;
     },
     onUse(_world, item, user) {
-      item.mahjong ??= buildMahjongState();
-      if (user?.serial) joinGame(item.mahjong, user);
+      if (!user?.client?.prepareMahjong?.(item)) {
+        handMessage(user, 'Stand near a mahjong table placed on the ground.');
+        return true;
+      }
+      if (joinGame(tableState(item), user) < 0) {
+        handMessage(user, 'The table is full.');
+        return true;
+      }
+      user.client.syncMahjong(item);
       const packets = [
         MahjongGeneralInfo(item.mahjong),
         MahjongPlayersInfo(item.mahjong),
@@ -178,6 +210,7 @@ export function buildMahjongSet(api) {
       ];
       item.mahjong.lastPacketSummary = packets;
       handMessage(user, `Mahjong table: ${item.mahjong.wall.length} tiles in wall, dealer seat ${item.mahjong.dealer + 1}.`);
+      handMessage(user, `Use [mahjong ${item.serial} draw or [mahjong ${item.serial} discard <index> (from 0).`);
       return true;
     },
   };

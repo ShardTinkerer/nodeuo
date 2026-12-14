@@ -21,8 +21,7 @@ export class SkillButtonGump extends Gump {
     super();
     this.skill = skill;
     const saved = profile.loadGumpState(`skill-btn:${skill.id}`) ?? {};
-    this.node.x = saved.x ?? x;
-    this.node.y = saved.y ?? y;
+    this.setPosition(saved.x ?? x, saved.y ?? y);
     this.acceptMouseInput = true;
     this.isDragHandle = true;
     this.width = SIZE;
@@ -53,7 +52,7 @@ export class SkillButtonGump extends Gump {
 
   onClick(btn) {
     if (btn !== 0) return;
-    const skillId = skillIdFromName(this.skill.name) ?? ((this.skill.id | 0) + 1);
+    const skillId = skillIdFromName(this.skill.name) ?? (this.skill.id | 0);
     try { net.send(buildUseSkill(skillId)); }
     catch { /* socket transient */ }
   }

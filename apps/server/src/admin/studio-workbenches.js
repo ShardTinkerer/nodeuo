@@ -308,7 +308,7 @@
     const width = clamp(num(value.width, 320), 40, 1600), height = clamp(num(value.height, 240), 40, 1200);
     const selected = controls[local.selectedControl];
     return `<div class="domain-workbench special-editor" data-special-editor="gump">
-      ${sourceLinked ? `<div class="special-section"><h5>Server source link</h5><div class="quick-grid">${quickField('Enable visual layout override', 'enabled', value.enabled ?? false, 'boolean')}${quickField('Source module', 'source', value.source)}${quickField('Source line', 'sourceLine', value.sourceLine ?? 0, 'number')}${quickField('Optional stable gump ID', 'gumpId', value.gumpId, 'number')}</div><div class="row" style="margin-top:8px"><button data-open-server-gump-source>Edit functional server source</button>${controls.length === 0 ? '<button class="primary" data-create-gump-override>Create editable visual override</button>' : ''}<span class="muted">The definition ID links this editor to the existing server gump. A numeric gump ID is optional and no longer shown as a fake 0.</span></div></div>` : ''}
+      ${sourceLinked ? `<div class="special-section"><h5>Server source link</h5><div class="quick-grid">${quickField('Source module', 'source', value.source)}${quickField('Source line', 'sourceLine', value.sourceLine ?? 0, 'number')}${quickField('Optional stable gump ID', 'gumpId', value.gumpId, 'number')}</div><div class="row" style="margin-top:8px"><button data-open-server-gump-source>Edit functional server source</button>${controls.length === 0 ? '<button class="primary" data-create-gump-override>Start a custom layout</button>' : ''}<span class="muted">The script builds the default window at runtime. A visual override replaces the layout. Keep the original button and input IDs for server actions. Editing JavaScript changes the source itself.</span></div></div>` : ''}
       <div class="special-section"><h5>Definition</h5><div class="quick-grid">
         ${quickField('Definition ID', 'definitionId', value.definitionId ?? value.id)}${quickField('Name', 'name', value.name)}
         ${quickField('X', 'x', value.x ?? 100, 'number')}${quickField('Y', 'y', value.y ?? 100, 'number')}
@@ -329,54 +329,7 @@
   }
 
   function renderClientGump(value) {
-    value.frame ??= { enabled: false, x: 0, y: 0, width: 320, height: 240, opacity: 1 };
-    value.behavior ??= { enabled: false, canMove: true, canClose: true, canCloseWithEsc: true, canCloseWithRMB: true };
-    value.controlOverrides ??= [];
-    const frame = value.frame;
-    const overrides = value.controlOverrides;
-    local.selectedControl = clamp(local.selectedControl, 0, Math.max(0, overrides.length - 1));
-    const width = clamp(num(frame.width, 320), 40, 1600), height = clamp(num(frame.height, 240), 40, 1200);
-    const previewControls = overrides.map((override) => ({
-      ...override,
-      type: override.previewType ?? (override.itemId != null ? 'tilepic' : override.gumpId != null ? 'image' : override.text != null ? 'label' : 'alpha'),
-      artId: override.gumpId ?? override.itemId ?? 0,
-      text: override.text ?? override.controlId ?? override.path ?? override.className ?? 'override',
-      width: override.width ?? 80,
-      height: override.height ?? 24,
-    }));
-    const overrideEditor = (override, index) => `<details class="client-control-override" ${index === local.selectedControl ? 'open' : ''}><summary>#${index + 1} · ${esc(override.controlId || override.path || override.className || 'unmapped control')}</summary><div class="quick-grid">
-      ${quickField('Enabled', `controlOverrides.${index}.enabled`, override.enabled ?? true, 'boolean')}
-      ${quickField('Stable control ID', `controlOverrides.${index}.controlId`, override.controlId ?? '')}
-      ${quickField('Child path', `controlOverrides.${index}.path`, override.path ?? '')}
-      ${quickField('Or class name', `controlOverrides.${index}.className`, override.className ?? '')}
-      ${quickField('Class occurrence', `controlOverrides.${index}.classIndex`, override.classIndex ?? 0, 'number')}
-      ${quickField('X', `controlOverrides.${index}.x`, override.x ?? 0, 'number')}${quickField('Y', `controlOverrides.${index}.y`, override.y ?? 0, 'number')}
-      ${quickField('Width', `controlOverrides.${index}.width`, override.width ?? 80, 'number')}${quickField('Height', `controlOverrides.${index}.height`, override.height ?? 24, 'number')}
-      ${quickField('Visible', `controlOverrides.${index}.visible`, override.visible ?? true, 'boolean')}${quickField('Opacity', `controlOverrides.${index}.opacity`, override.opacity ?? 1, 'number')}
-      ${quickField('Text', `controlOverrides.${index}.text`, override.text ?? '')}${visualField('Hue', `controlOverrides.${index}.hue`, override.hue ?? 0, 'hue')}
-      ${visualField('Gump art', `controlOverrides.${index}.gumpId`, override.gumpId ?? 0, 'gump')}${visualField('Item art', `controlOverrides.${index}.itemId`, override.itemId ?? 0, 'item')}
-    </div><div class="row" style="margin-top:7px"><button data-select-client-control="${index}">Show on canvas</button><button data-duplicate-client-control="${index}">Duplicate</button><button class="danger" data-delete-client-control="${index}">Delete</button></div></details>`;
-    return `<div class="domain-workbench special-editor" data-special-editor="client-gump">
-      <div class="special-section"><h5>Bundled client gump</h5><div class="quick-grid">
-        ${quickField('Definition ID', 'definitionId', value.definitionId)}${quickField('Display name', 'name', value.name)}
-        ${quickField('JavaScript class', 'className', value.className)}${quickField('Runtime type', 'type', value.type ?? '')}
-        ${quickField('Source module', 'source', value.source)}${quickField('Abstract base', 'abstract', value.abstract ?? false, 'boolean')}
-      </div><div class="row" style="margin-top:8px"><button data-open-client-gump-source>Edit functional JavaScript source</button><a class="button" href="/docs#gumps">Gump documentation</a><span class="muted">JSON stays local to the web client; other UO emulators need no extension.</span></div></div>
-      <div class="special-section"><h5>Optional frame override</h5><div class="quick-grid">
-        ${quickField('Enable override', 'frame.enabled', frame.enabled ?? false, 'boolean')}
-        ${quickField('X', 'frame.x', frame.x ?? 0, 'number')}${quickField('Y', 'frame.y', frame.y ?? 0, 'number')}
-        ${quickField('Width', 'frame.width', width, 'number')}${quickField('Height', 'frame.height', height, 'number')}
-        ${quickField('Opacity', 'frame.opacity', frame.opacity ?? 1, 'number')}
-      </div></div>
-      <div class="special-section"><h5>Optional behavior override</h5><div class="quick-grid">
-        ${quickField('Enable behavior', 'behavior.enabled', value.behavior.enabled ?? false, 'boolean')}
-        ${quickField('Movable', 'behavior.canMove', value.behavior.canMove ?? true, 'boolean')}${quickField('Closable', 'behavior.canClose', value.behavior.canClose ?? true, 'boolean')}
-        ${quickField('Close with Esc', 'behavior.canCloseWithEsc', value.behavior.canCloseWithEsc ?? true, 'boolean')}${quickField('Close with RMB', 'behavior.canCloseWithRMB', value.behavior.canCloseWithRMB ?? true, 'boolean')}
-      </div></div>
-      <div class="gump-designer"><div class="gump-canvas-wrap"><div class="gump-stage client-gump-stage" data-client-gump-stage style="width:${width}px;height:${height}px">${previewControls.map((control, index) => gumpNode(control, index, width, height)).join('')}</div></div>
-      <aside class="gump-inspector"><h5>Control overrides</h5><p class="muted"><code>Stable control ID</code> is the preferred mapping and survives code reordering. Child path and class occurrence remain available for legacy gumps.</p><button data-add-client-control>＋ Add control override</button><div class="client-control-overrides">${overrides.map(overrideEditor).join('') || '<p class="muted">No control overrides. The code-authored layout is used unchanged.</p>'}</div></aside></div>
-      <p class="muted">The canvas shows authored overrides, not a fake reconstruction of dynamic game state. Reopen a gump after publishing to apply the new catalogue.</p>
-    </div>`;
+    return global.StudioGumps.render(value, { quickField, esc });
   }
 
   function renderWorld(value) {
@@ -472,6 +425,7 @@
     ctx.root.querySelectorAll('[data-quick-path]').forEach((input) => {
       input.disabled = !ctx.canEdit;
       input.addEventListener('change', () => {
+        if (!ctx.canEdit) return;
         ctx.beforeMutate();
         if (input.dataset.optionalNumber && !input.value.trim()) deletePath(ctx.value, input.dataset.quickPath);
         else setPath(ctx.value, input.dataset.quickPath, parseQuickValue(input));
@@ -488,7 +442,7 @@
     return `<button type="button" class="asset-choice" data-asset-id="${num(entry.id)}" title="${esc(entry.name)}">${art}<b>${esc(entry.name)}</b><small>${num(entry.id)} · 0x${num(entry.id).toString(16)}${entry.width ? ` · ${num(entry.width)}×${num(entry.height)}` : ''}</small><i class="asset-origin ${entry.source === 'ultima' ? 'native' : 'custom'}">${source}</i></button>`;
   }
 
-  async function showAssetPicker(ctx, trigger) {
+  async function showAssetPicker(ctx, trigger, onSelect) {
     const kind = trigger.dataset.visualPicker;
     const path = trigger.dataset.visualPath;
     const scope = trigger.dataset.visualScope ?? 'quick';
@@ -559,6 +513,7 @@
         next.disabled = offset + entries.length >= total;
         grid.querySelectorAll('[data-asset-id]').forEach((button) => button.onclick = () => {
           const value = num(button.dataset.assetId);
+          if (onSelect) { close(); onSelect(value); return; }
           ctx.beforeMutate();
           if (scope === 'control') {
             const control = ctx.value.controls?.[local.selectedControl];
@@ -785,14 +740,12 @@
     }));
     ctx.root.querySelectorAll('[data-add-control]').forEach((button) => button.onclick = () => {
       ctx.beforeMutate();
-      if (ctx.value.scope === 'server' && ctx.value.mode === 'source-linked') ctx.value.enabled = true;
       controls.push(defaultControl(button.dataset.addControl, ctx.value));
       local.selectedControl = controls.length - 1;
       rerender();
     });
     ctx.root.querySelector('[data-create-gump-override]')?.addEventListener('click', () => {
       ctx.beforeMutate();
-      ctx.value.enabled = true;
       controls.push(
         defaultControl('panel', ctx.value),
         { ...defaultControl('label', ctx.value), x: 18, y: 14, text: ctx.value.name ?? 'New visual layout' },
@@ -826,11 +779,15 @@
       const startX = event.clientX, startY = event.clientY, x0 = num(control.x), y0 = num(control.y), w0 = num(control.width, node.offsetWidth), h0 = num(control.height, node.offsetHeight);
       const grid = Math.max(1, num(ctx.root.querySelector('[data-gump-grid]')?.value, 5));
       const snap = (v) => Math.round(v / grid) * grid;
+      let moved = false;
       node.onpointermove = (move) => {
+        if (!moved && Math.abs(move.clientX - startX) + Math.abs(move.clientY - startY) < 3) return;
+        moved = true;
         if (resize) { control.width = Math.max(6, snap(w0 + move.clientX - startX)); control.height = Math.max(6, snap(h0 + move.clientY - startY)); node.style.width = `${control.width}px`; node.style.height = `${control.height}px`; }
         else { control.x = snap(x0 + move.clientX - startX); control.y = snap(y0 + move.clientY - startY); node.style.left = `${control.x}px`; node.style.top = `${control.y}px`; }
       };
-      node.onpointerup = () => { node.onpointermove = null; node.onpointerup = null; rerender(); };
+      node.onpointerup = () => { node.onpointermove = null; node.onpointerup = null; if (moved) rerender(); else ctx.rerender(); };
+      node.onpointercancel = () => ctx.rerender();
     }));
     ctx.root.querySelector('[data-browse-client-gumps]')?.addEventListener('click', () => showClientGumpPicker(ctx));
     ctx.root.querySelector('[data-open-server-gump-source]')?.addEventListener('click', () => {
@@ -841,60 +798,9 @@
   }
 
   function wireClientGump(ctx) {
-    const overrides = ctx.value.controlOverrides ?? (ctx.value.controlOverrides = []);
-    const rerender = () => ctx.mutated({ rerender: true });
-    ctx.root.querySelector('[data-open-client-gump-source]')?.addEventListener('click', () => openScriptEditor(ctx, ctx.value.source, { clientGump: true }));
-    ctx.root.querySelector('[data-add-client-control]')?.addEventListener('click', () => {
-      ctx.beforeMutate();
-      overrides.push({ enabled: true, controlId: '', path: '', className: '', classIndex: 0, x: 20, y: 20, width: 80, height: 24, visible: true, opacity: 1 });
-      local.selectedControl = overrides.length - 1;
-      rerender();
-    });
-    ctx.root.querySelectorAll('[data-select-client-control]').forEach((button) => button.onclick = () => {
-      local.selectedControl = Number(button.dataset.selectClientControl);
-      ctx.rerender();
-    });
-    ctx.root.querySelectorAll('[data-delete-client-control]').forEach((button) => button.onclick = () => {
-      ctx.beforeMutate();
-      overrides.splice(Number(button.dataset.deleteClientControl), 1);
-      local.selectedControl = clamp(local.selectedControl, 0, Math.max(0, overrides.length - 1));
-      rerender();
-    });
-    ctx.root.querySelectorAll('[data-duplicate-client-control]').forEach((button) => button.onclick = () => {
-      const index = Number(button.dataset.duplicateClientControl), current = overrides[index];
-      if (!current) return;
-      ctx.beforeMutate();
-      overrides.splice(index + 1, 0, { ...structuredClone(current), x: num(current.x) + 10, y: num(current.y) + 10 });
-      local.selectedControl = index + 1;
-      rerender();
-    });
-    ctx.root.querySelectorAll('[data-gump-control]').forEach((node) => {
-      node.addEventListener('click', (event) => {
-        if (event.target.closest('[data-resize-handle]')) return;
-        local.selectedControl = Number(node.dataset.gumpControl);
-        ctx.rerender();
-      });
-      node.addEventListener('pointerdown', (event) => {
-        if (!ctx.canEdit) return;
-        event.preventDefault(); event.stopPropagation();
-        const index = Number(node.dataset.gumpControl), override = overrides[index];
-        if (!override) return;
-        local.selectedControl = index; ctx.beforeMutate(); node.setPointerCapture(event.pointerId);
-        const resize = !!event.target.closest('[data-resize-handle]');
-        const startX = event.clientX, startY = event.clientY;
-        const x0 = num(override.x), y0 = num(override.y), w0 = num(override.width, node.offsetWidth), h0 = num(override.height, node.offsetHeight);
-        const snap = (value) => Math.round(value / 5) * 5;
-        node.onpointermove = (move) => {
-          if (resize) {
-            override.width = Math.max(6, snap(w0 + move.clientX - startX)); override.height = Math.max(6, snap(h0 + move.clientY - startY));
-            node.style.width = `${override.width}px`; node.style.height = `${override.height}px`;
-          } else {
-            override.x = snap(x0 + move.clientX - startX); override.y = snap(y0 + move.clientY - startY);
-            node.style.left = `${override.x}px`; node.style.top = `${override.y}px`;
-          }
-        };
-        node.onpointerup = () => { node.onpointermove = null; node.onpointerup = null; rerender(); };
-      });
+    global.StudioGumps.wire(ctx, {
+      openSource: () => openScriptEditor(ctx, ctx.value.source, { clientGump: true }),
+      pick: (kind, onSelect) => showAssetPicker(ctx, { dataset: { visualPicker: kind } }, onSelect),
     });
   }
 
@@ -990,7 +896,17 @@
     wireQuickFields(ctx);
     wireAssetPickers(ctx);
     if (ctx.domain === 'items') wireItemAppearance(ctx);
-    if (ctx.domain === 'gumps') ctx.value?.scope === 'client' ? wireClientGump(ctx) : wireGump(ctx);
+    if (ctx.domain === 'gumps') {
+      if (!ctx.root.querySelector('[data-special-editor]')) return;
+      if (ctx.value?.scope === 'client') wireClientGump(ctx);
+      else {
+        wireGump(ctx);
+        if (!ctx.canEdit) {
+          ctx.root.querySelectorAll('[data-special-editor="gump"] button:not([data-open-server-gump-source],[data-browse-client-gumps])')
+            .forEach(button => { button.disabled = true; });
+        }
+      }
+    }
     if (ctx.domain === 'world') wireWorld(ctx);
     if (ctx.domain === 'game-systems') wireGameSystem(ctx);
     if (ctx.domain === 'items' || (ctx.domain === 'create' && ctx.value?.bodyId == null && ctx.value?.body == null)) wireProperties(ctx);

@@ -1,15 +1,9 @@
 // Runtime application and loading of shard-authored visual overrides.
 
 import { Assets } from 'pixi.js';
-import { loadGfxV2Texture, trackGfxV2Texture } from './gfxv2.js';
+import { deferGfxRetry, loadGfxV2Texture, trackGfxV2Texture } from './gfxv2.js';
 
 const BASE = '/assets';
-const GFX_RETRY_DELAY_MS = 5000;
-function deferGfxRetry(manager, key) {
-  manager._gfxV2RetryAt ??= new Map();
-  manager._gfxV2RetryAt.set(key, Date.now() + GFX_RETRY_DELAY_MS);
-  if (manager._gfxV2RetryAt.size > 256) manager._gfxV2RetryAt.delete(manager._gfxV2RetryAt.keys().next().value);
-}
 
 /** Install same-id PNG replacements, multi definitions and custom animations. */
 export function applyAssetOverrideManifest(manager, manifest) {
@@ -142,18 +136,20 @@ export function applyAssetOverrideManifest(manager, manifest) {
   manager._gfxV2RetryAt?.clear();
 }
 
-export async function loadGraphicOverride(manager, kind, id, cache, limit) {
-  const record = manager._assetOverrides?.[kind]?.get(id | 0);
+export async function loadGraphicOverride(manager, kind, id, cache, limit, placement) {
+  const record = placement ?? manager._assetOverrides?.[kind]?.get(id | 0);
   if (!record) return null;
-  const cached = cache.get(id | 0);
-  if (cached) return manager._touchCache(cache, id | 0, cached);
-  const key = `${kind}:${id | 0}`;
+  const cacheKey = placement ? record.file : id | 0;
+  const cached = cache.get(cacheKey);
+  if (cached) return manager._touchCache(cache, cacheKey, cached);
+  const key = `${kind}:${cacheKey}`;
   if (record.gfxV2 && manager._gfxV2RetryAt?.get(key) > Date.now()) return null;
   const pending = manager._overrideTextureLoads.get(key);
   if (pending) return pending;
   const load = manager._decodePool.run(`override:${key}`, async () => {
     try {
-      const url = `${BASE}/${record.file}${record.revision ? `?v=${record.revision}` : ''}`;
+      const url = placement ? record.file
+        : `${BASE}/${record.file}${record.revision ? `?v=${record.revision}` : ''}`;
       const texture = record.gfxV2
         ? await loadGfxV2Texture(manager, record.file, record)
         : await Assets.load(url);
@@ -161,9 +157,9 @@ export async function loadGraphicOverride(manager, kind, id, cache, limit) {
       texture.source.scaleMode = record.gfxV2 ? 'linear' : 'nearest';
       texture._uoAssetOverride = true;
       texture._uoAssetOverrideUrl = url;
-      cache.set(id | 0, texture);
+      cache.set(cacheKey, texture);
       manager._gfxV2RetryAt?.delete(key);
-      trackGfxV2Texture(manager, texture, cache, id | 0);
+      trackGfxV2Texture(manager, texture, cache, cacheKey);
       manager._capCache(cache, limit);
       return texture;
     } catch (error) {
@@ -184,24 +180,32 @@ export async function loadCustomMobileFrame(manager, info, key, mobileFrameCache
   const existing = manager._mobileTextures.get(key);
   if (existing) return existing;
   const retryKey = `mobile:${key}`;
-  if (info.meta.customScale && manager._gfxV2RetryAt?.get(retryKey) > Date.now()) return null;
+  const { meta } = info;
+  const scale = meta.customFile ? meta.customScale : 4;
+  if (scale && manager._gfxV2RetryAt?.get(retryKey) > Date.now()) return null;
   let pending = manager._customMobileTextureLoads.get(key);
   if (!pending) {
+    // Derive only requested frame keys. A full mobile atlas has over 860k
+    // frames, and the same verified metadata also serves Classic.
+    const file = meta.customFile ?? `gfxv2/ai4x/hd/mobiles/${String(meta.page).padStart(3, '0')}/${meta.u}-${meta.v}-${meta.w}-${meta.h}.png`;
+    const atlasFallback = scale === 4 && file.startsWith('gfxv2/ai4x/hd/mobiles/')
+      && Number.isInteger(meta.page) && Number.isInteger(meta.u) && Number.isInteger(meta.v);
     pending = manager._decodePool.run(`custom-animation:${key}`, async () => {
-      const url = `${BASE}/${info.meta.customFile}${info.meta.customRevision ? `?v=${info.meta.customRevision}` : ''}`;
-      const texture = info.meta.customScale
-        ? await loadGfxV2Texture(manager, info.meta.customFile, { scale: info.meta.customScale, width: info.meta.w, height: info.meta.h })
+      const root = file.startsWith('/custom/') ? file : `${BASE}/${file}`;
+      const url = `${root}${info.meta.customRevision ? `?v=${info.meta.customRevision}` : ''}`;
+      const texture = scale
+        ? await loadGfxV2Texture(manager, file, {
+          scale, width: meta.w, height: meta.h,
+          mobile: true, originalFile: meta.originalFile, atlasFallback,
+        })
         : await Assets.load(url);
       if (!texture?.source) return null;
-      texture.source.scaleMode = info.meta.customScale ? 'linear' : 'nearest';
+      texture.source.scaleMode = scale ? 'linear' : 'nearest';
       texture._uoCustomAnimation = true;
       texture._uoAssetOverrideUrl = url;
+      const { cx, cy, w, h } = texture._uoOriginalMobileGeometry ?? info.meta;
       const wrapped = {
-        texture,
-        cx: info.meta.cx,
-        cy: info.meta.cy,
-        w: info.meta.w,
-        h: info.meta.h,
+        texture, cx, cy, w, h,
         frameCount: info.frameCount,
       };
       manager._mobileTextures.set(key, wrapped);
@@ -209,8 +213,20 @@ export async function loadCustomMobileFrame(manager, info, key, mobileFrameCache
       trackGfxV2Texture(manager, texture, manager._mobileTextures, key);
       manager._capCache(manager._mobileTextures, manager._cacheLimit('mobile', mobileFrameCacheMax));
       return wrapped;
-    }, { priority: 0 }).catch((error) => {
-      if (info.meta.customScale) { manager.gfxV2Stats.failures++; deferGfxRetry(manager, retryKey); }
+    }, { priority: 0 }).then(async frame => {
+      if (frame || !atlasFallback) return frame;
+      // Atlas loads use the same bounded decode pool. Wait until the custom
+      // job has released its slot, including on single-worker devices.
+      const page = await manager._loadAtlasPage('mobiles', meta.page);
+      if (!page?.source) {
+        manager.gfxV2Stats.failures++;
+        deferGfxRetry(manager, retryKey);
+        return null;
+      }
+      manager._gfxV2RetryAt?.delete(retryKey);
+      return manager._cacheMobileAtlasFrame(info, key, page);
+    }).catch((error) => {
+      if (scale) { manager.gfxV2Stats.failures++; deferGfxRetry(manager, retryKey); }
       console.warn(`[assets] custom animation frame failed ${key}:`, error?.message ?? error);
       return null;
     }).finally(() => manager._customMobileTextureLoads.delete(key));

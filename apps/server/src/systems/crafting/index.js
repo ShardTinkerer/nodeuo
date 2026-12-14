@@ -9,6 +9,7 @@
 //           success roll, exceptional roll, consume + spawn).
 
 import { effectiveSkill } from '../../combat-formulas.js';
+import { containerChildren } from '../../world/items.js';
 import {
   getRecipe,
   registerRecipe,
@@ -124,8 +125,8 @@ export { extractedRecipesForSkill, extractedRecipeSkills, extractedRecipeCount }
 function resolveBackpack(world, mob) {
   if (mob?.backpack) return mob.backpack; // stub-friendly override
   if (!world?.items) return null;
-  for (const it of world.items.values()) {
-    if (it.parent === mob.serial && (it.layer ?? 0) === 21) return it.serial;
+  for (const it of containerChildren(world, mob.serial)) {
+    if (it.layer === 21) return it.serial;
   }
   return null;
 }
@@ -145,6 +146,7 @@ function resolveBackpack(world, mob) {
  * @property {number} minSkill
  * @property {number} maxSkill
  * @property {number} outputItemId
+ * @property {string} [outputDefinitionId]
  * @property {number} outputCount
  * @property {Ingredient[]} inputs
  * @property {number} [exceptionalChance]
@@ -224,17 +226,15 @@ function craftCore(ctx) {
   // Audit #35 P2 #6 — recipe-declared mana cost gate. Inscription
   // recipes ship with `manaCost` per ServUO `DefInscription.SetManaReq`.
   // Skip when running from a test fixture without mana fields.
-  if ((recipe.manaCost | 0) > 0 && Number.isFinite(ctx.crafter?.mana)) {
-    if ((ctx.crafter.mana | 0) < (recipe.manaCost | 0)) {
-      return { ok: false, reason: 'no-mana' };
-    }
-    ctx.crafter.mana = Math.max(0, ctx.crafter.mana - (recipe.manaCost | 0));
-  }
+  const manaCost = Number.isFinite(ctx.crafter?.mana) ? Math.max(0, recipe.manaCost | 0) : 0;
+  if (manaCost > 0 && ctx.crafter.mana < manaCost) return { ok: false, reason: 'no-mana' };
 
   if (Math.random() > pSuccess) {
-    const failedReservation = ctx.itemStore?.reserveIngredients?.(ctx.crafter, inputs, 0.5);
-    if (failedReservation) failedReservation.commit();
-    else ctx.itemStore?.consumeIngredients?.(ctx.crafter, inputs, 0.5);
+    const paid = ctx.itemStore.reserveIngredients
+      ? ctx.itemStore.reserveIngredients(ctx.crafter, inputs, 0.5)?.commit()
+      : ctx.itemStore.consumeIngredients(ctx.crafter, inputs, 0.5);
+    if (!paid) return { ok: false, reason: 'insufficient-materials' };
+    if (manaCost) ctx.crafter.mana -= manaCost;
     // ServUO `BaseTool.OnFailedCraft` debits one charge on failure too.
     // Without this the SUCCESS branch was the only path that ticked
     // down the hammer/saw/kit — a 50% crafter got full charge value
@@ -273,6 +273,7 @@ function craftCore(ctx) {
 
   const item = ctx.itemStore?.spawnItem?.({
     itemId: recipe.outputItemId,
+    ...(recipe.outputDefinitionId ? { definitionId: recipe.outputDefinitionId } : {}),
     amount: recipe.outputCount,
     container: resolveBackpack(ctx.world, ctx.crafter),
     crafter: isExceptional ? ctx.crafter.name : null,
@@ -295,6 +296,8 @@ function craftCore(ctx) {
     ctx.itemStore?.destroyItem?.(item.serial);
     return { ok: false, reason: 'insufficient-materials' };
   }
+  // Charge the inscription only after allocation and material commit.
+  if (manaCost) ctx.crafter.mana -= manaCost;
   // Runic-tool overlay: when the crafter has a matching runic hammer /
   // sewing kit / fletcher tool in pack, consume one charge and bump
   // the item's hue + stat bonuses to that tier (dull-copper → valorite,

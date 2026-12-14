@@ -1,6 +1,35 @@
-import { resolveStandingZ } from './world/movement.js';
+import { findStandingZ, resolveStandingZ, resolveStep } from './world/movement.js';
+import { landProvider } from './world/land-provider.js';
 import { applySpawnDirectives } from './systems/xml-spawner.js';
 import { runtimeGovernor } from './systems/runtime-governor.js';
+
+// Spawn regions span many 8-tile movement sectors. Using separate 64-tile
+// cells bounds the index cost and reduces a normal wake-up to 3 × 3 cells.
+// groupsNear performs the exact rectangle test after this broad phase.
+const SPAWN_CELL_BITS = 6;
+
+const spawnCap = (group, density) => Math.max(0,
+  Math.round((group.maxCount | 0) * (group.fixedCount ? 1 : density)));
+
+// Spawning inside a closed room, on a cliff or on a blocked wet tile can make
+// a quest impossible. Require an actual return step from an adjacent tile.
+const NEIGHBORS = [[0, 1], [1, 0], [0, -1], [-1, 0]];
+function accessibleZ(world, map, x, y, floor) {
+  if (!landProvider.landAt(map, x, y)) return null;
+  const z = findStandingZ(map, x, y, floor ?? 0);
+  if (z == null || (floor != null && Math.abs(z - floor) > 8)) return null;
+  if (resolveStep(map, x, y, z, x, y) !== z) return null;
+  for (const serial of world.sectors?.mobileSerialsNear(map, x, y, 0) ?? []) {
+    const mob = world.mobiles.get(serial);
+    if (mob?.x === x && mob.y === y && mob.map === map && Math.abs(mob.z - z) < 16) return null;
+  }
+  for (const [dx, dy] of NEIGHBORS) {
+    const nx = x + dx, ny = y + dy;
+    const nz = resolveStep(map, x, y, z, nx, ny);
+    if (nz != null && resolveStep(map, nx, ny, nz, x, y) === z) return z;
+  }
+  return null;
+}
 
 // ServUO keeps runtime spawn ownership and its save/restart adapter in two
 // classes. NodeUO deliberately owns both capabilities in this single service:
@@ -36,6 +65,9 @@ export const SERVUO_SPAWNER_CLASSES = Object.freeze(['Spawner', 'SpawnerPersiste
  *  @property {number} map
  *  @property {{x1:number,y1:number,x2:number,y2:number}} rect
  *  @property {number} maxCount
+ *  @property {boolean} [fixedCount]     ignore global density for named encounters
+ *  @property {boolean} [walkable]       entry.z is a floor hint, require a two-way step
+ *  @property {number} [recoveryMs]      cooldown after an occupant is released
  *  @property {[number, number]} respawnMs           min..max ms between respawns
  *  @property {(string | [string, number])[]} kinds   uniform OR weighted
  *  @property {number} [proximityRange]              0 = always; >0 = require player within N tiles
@@ -84,6 +116,12 @@ export class Spawner {
     for (const mobile of world.mobiles?.values?.() ?? []) {
       const groupId = String(mobile.spawnerId ?? '').trim();
       if (!groupId) continue;
+      // Older saves retained the wilderness id after taming. Never adopt a
+      // player or follower, even for the short window before the first tick.
+      if (mobile.controlMaster || mobile.isPlayer) {
+        delete mobile.spawnerId;
+        continue;
+      }
       const serials = this._restoredByGroup.get(groupId) ?? new Set();
       serials.add(mobile.serial >>> 0);
       this._restoredByGroup.set(groupId, serials);
@@ -142,7 +180,7 @@ export class Spawner {
       get: () => due,
       set: (next) => {
         due = Number.isFinite(Number(next)) ? Number(next) : Date.now();
-        this._enqueue(group.id, due);
+        if (this.groups.get(group.id) === group) this._enqueue(group.id, due);
       },
     });
     group.nextSpawnAt = due;
@@ -183,7 +221,8 @@ export class Spawner {
     this._densityFactor = Math.max(0.1, Math.min(10, Number(factor) || 1));
     const now = Date.now();
     for (const group of this.groups.values()) {
-      const cap = Math.max(0, Math.round((group.maxCount | 0) * this._densityFactor));
+      if (group.fixedCount) continue;
+      const cap = spawnCap(group, this._densityFactor);
       if (group.spawnedSerials.size < cap) group.nextSpawnAt = Math.min(group.nextSpawnAt, now);
     }
     return this._densityFactor;
@@ -197,7 +236,8 @@ export class Spawner {
   }
   _indexGroup(g) {
     this._unindexGroup(g.id);
-    const sx0 = g.rect.x1 >> 3, sy0 = g.rect.y1 >> 3, sx1 = g.rect.x2 >> 3, sy1 = g.rect.y2 >> 3;
+    const sx0 = g.rect.x1 >> SPAWN_CELL_BITS, sy0 = g.rect.y1 >> SPAWN_CELL_BITS;
+    const sx1 = g.rect.x2 >> SPAWN_CELL_BITS, sy1 = g.rect.y2 >> SPAWN_CELL_BITS;
     const count = (sx1 - sx0 + 1) * (sy1 - sy0 + 1);
     if (count > 4096) { this._globalGroups.add(g.id); return; }
     const keys = [];
@@ -221,6 +261,7 @@ export class Spawner {
       ?? detached?.spawnedSerials ?? this._restoredByGroup.get(g.id) ?? new Set();
     this._restoredByGroup.delete(g.id);
     let nextSpawnAt = g.nextSpawnAt ?? previous?.nextSpawnAt ?? detached?.nextSpawnAt;
+    g.recoverUntil = previous?.recoverUntil ?? detached?.recoverUntil ?? 0;
     this._detachedRuntime.delete(g.id);
     // Validate respawn bounds — bug-hunt #9 #1. A swapped `[hi, lo]` would
     // collapse to `lo` and effectively pin respawn to a single value.
@@ -247,29 +288,36 @@ export class Spawner {
   }
 
   remove(id, { preserveRuntime = false, despawn = false } = {}) {
-    const group = this.groups.get(id);
+    const group = this.groups.get(id) ?? this._detachedRuntime.get(id);
     if (preserveRuntime && group) {
       this._detachedRuntime.set(id, {
         spawnedSerials: group.spawnedSerials,
         nextSpawnAt: group.nextSpawnAt,
+        recoveryMs: group.recoveryMs, recoverUntil: group.recoverUntil,
       });
     } else this._detachedRuntime.delete(id);
     this._unindexGroup(id);
     this.groups.delete(id);
     this._dueVersions.set(id, (this._dueVersions.get(id) ?? 0) + 1);
     if (!preserveRuntime && group) {
-      if (despawn) {
-        for (const serial of [...(group.spawnedSerials ?? [])]) {
-          this._mobileToGroup.delete(serial >>> 0);
-          try { this.world.destroyMobile?.(serial); }
-          catch { /* already removed */ }
-        }
-        group.spawnedSerials?.clear?.();
-      }
       for (const serial of group.spawnedSerials ?? []) {
-        if (this._mobileToGroup.get(serial >>> 0) === id) this._mobileToGroup.delete(serial >>> 0);
+        this._detachOccupant(id, serial, despawn);
       }
+      if (despawn) group.spawnedSerials?.clear?.();
     }
+  }
+
+  _detachOccupant(id, serial, despawn) {
+    const owner = this._mobileToGroup.get(serial >>> 0);
+    if (owner && owner !== id) return false;
+    this._mobileToGroup.delete(serial >>> 0);
+    const mob = this.world.mobiles.get(serial >>> 0);
+    if (!mob || (mob.spawnerId && mob.spawnerId !== id)) return false;
+    if (mob.spawnerId === id) delete mob.spawnerId;
+    // Ownership may have changed since the last scheduled check.
+    if (!despawn || mob.controlMaster || mob.isPlayer || mob.client || !this.world.destroyMobile) return false;
+    this.world.destroyMobile(serial);
+    return true;
   }
 
   /** Release a destroyed, tamed or otherwise detached mobile immediately.
@@ -280,20 +328,32 @@ export class Spawner {
     const id = this._mobileToGroup.get(serial);
     if (!id) return false;
     this._mobileToGroup.delete(serial);
-    const group = this.groups.get(id);
+    const group = this.groups.get(id) ?? this._detachedRuntime.get(id);
     if (!group?.spawnedSerials?.delete(serial)) return false;
-    group.nextSpawnAt = Math.min(group.nextSpawnAt || Date.now(), Date.now());
+    const mob = typeof mobOrSerial === 'object' ? mobOrSerial : this.world.mobiles.get(serial);
+    if (mob?.spawnerId === id) delete mob.spawnerId;
+    if (group.recoveryMs > 0) {
+      group.recoverUntil = Date.now() + group.recoveryMs;
+      group.nextSpawnAt = group.recoverUntil;
+    } else group.nextSpawnAt = Math.min(group.nextSpawnAt || Date.now(), Date.now());
     this.diagnostics.releasedMobiles++;
     return true;
   }
 
   *groupsNear(map, x, y, range = 0) {
     const seen = new Set(this._globalGroups);
-    const sx0 = (x - range) >> 3, sy0 = (y - range) >> 3, sx1 = (x + range) >> 3, sy1 = (y + range) >> 3;
+    const sx0 = (x - range) >> SPAWN_CELL_BITS, sy0 = (y - range) >> SPAWN_CELL_BITS;
+    const sx1 = (x + range) >> SPAWN_CELL_BITS, sy1 = (y + range) >> SPAWN_CELL_BITS;
     for (let sx = sx0; sx <= sx1; sx++) for (let sy = sy0; sy <= sy1; sy++) {
       for (const id of this._groupsBySector.get(this._sectorKey(map, sx, sy)) ?? []) seen.add(id);
     }
-    for (const id of seen) { const group = this.groups.get(id); if (group) yield group; }
+    for (const id of seen) {
+      const group = this.groups.get(id);
+      if (!group || group.map !== map) continue;
+      const { x1, y1, x2, y2 } = group.rect;
+      if (x + range < x1 || x - range > x2 || y + range < y1 || y - range > y2) continue;
+      yield group;
+    }
   }
 
   /** Event-driven wake-up when a player enters a new sector. Only groups
@@ -307,7 +367,8 @@ export class Spawner {
       const proximity = group.proximityRange | 0;
       if (center.x < group.rect.x1 - proximity || center.x > group.rect.x2 + proximity
           || center.y < group.rect.y1 - proximity || center.y > group.rect.y2 + proximity) continue;
-      const cap = Math.max(0, Math.round((group.maxCount | 0) * this._densityFactor));
+      if (group.recoverUntil > now) continue;
+      const cap = spawnCap(group, this._densityFactor);
       if (group.spawnedSerials.size >= cap || group.nextSpawnAt <= now) continue;
       group.nextSpawnAt = now;
       activated++;
@@ -317,8 +378,10 @@ export class Spawner {
   }
 
   validateIndex({ repair = false } = {}) {
-    const indexed = new Set([...this._groupsBySector.values()].flatMap((set) => [...set]));
-    for (const id of this._globalGroups) indexed.add(id);
+    const indexed = new Set(this._globalGroups);
+    for (const ids of this._groupsBySector.values()) {
+      for (const id of ids) indexed.add(id);
+    }
     const missing = [...this.groups.keys()].filter((id) => !indexed.has(id));
     const orphaned = [...indexed].filter((id) => !this.groups.has(id));
     if (repair && (missing.length || orphaned.length)) {
@@ -346,16 +409,12 @@ export class Spawner {
 
   /** Despawn occupants of matching groups while retaining definitions. */
   despawnWhere(predicate = () => true) {
-    const destroyMobile = this.world.destroyMobile?.bind(this.world);
     let groupsMatched = 0; let mobilesRemoved = 0;
     for (const group of this.groups.values()) {
       if (!predicate(group)) continue;
       groupsMatched++;
       for (const serial of [...(group.spawnedSerials ?? [])]) {
-        this._mobileToGroup.delete(serial >>> 0);
-        if (!destroyMobile || !this.world.mobiles?.has?.(serial >>> 0)) continue;
-        try { destroyMobile(serial); mobilesRemoved++; }
-        catch { /* mob may have died already — ignore */ }
+        if (this._detachOccupant(group.id, serial, true)) mobilesRemoved++;
       }
       group.spawnedSerials?.clear?.();
       group.nextSpawnAt = 0;
@@ -379,6 +438,7 @@ export class Spawner {
     let trackedMobilesForgotten = 0;
     this._mobileToGroup.clear();
     this._restoredByGroup.clear();
+    this._detachedRuntime.clear();
     for (const group of this.groups.values()) {
       trackedMobilesForgotten += group.spawnedSerials?.size ?? 0;
       group.spawnedSerials ??= new Set();
@@ -438,12 +498,12 @@ export class Spawner {
     // instead of calling World.markMobileOnline(). Keep their historical
     // immediate re-check semantics without penalising the real server, whose
     // authoritative online index wakes nearby groups on sector/login events.
-    const compatibilityDeferred = [];
+    const deferred = [];
     while (checked < budget && this._dueHeap.length) {
+      if (this._dueHeap[0].due > now) break;
       const deadline = this._heapPop();
       const g = this._validDeadline(deadline);
       if (!g) { this.diagnostics.staleDeadlines++; continue; }
-      if (deadline.due > now) { this._heapPush(deadline); break; }
       checked++;
       // Conditions are polled only as a safety net. Player sector crossings
       // call `activateNear`, so proximity-gated groups wake immediately while
@@ -452,7 +512,7 @@ export class Spawner {
         if (this.world._onlineMobilesAuthoritative) {
           g.nextSpawnAt = now + (g.enabled === false || !this._scheduleActive(g, now) ? 60_000 : 10_000);
         } else {
-          compatibilityDeferred.push(deadline);
+          deferred.push(deadline);
         }
         continue;
       }
@@ -463,12 +523,17 @@ export class Spawner {
       // group's spawn rect — let the spawner refill the wild.
       for (const serial of g.spawnedSerials) {
         const m = this.world.mobiles.get(serial);
-        if (!m || m.controlMaster || (g.map != null && m.map !== g.map)) {
+        if (!m || m.controlMaster || m.isPlayer || (g.map != null && m.map !== g.map)) {
+          if (m?.spawnerId === g.id) delete m.spawnerId;
           g.spawnedSerials.delete(serial);
           this._mobileToGroup.delete(serial >>> 0);
         }
       }
-      const effectiveMax = Math.max(0, Math.round((g.maxCount | 0) * this._densityFactor));
+      if (g.recoverUntil > now) {
+        g.nextSpawnAt = g.recoverUntil;
+        continue;
+      }
+      const effectiveMax = spawnCap(g, this._densityFactor);
       if (g.spawnedSerials.size >= effectiveMax) {
         g.nextSpawnAt = now + 60_000;
         continue;
@@ -478,18 +543,24 @@ export class Spawner {
       if (g.proximityRange && g.proximityRange > 0) {
         if (!this._playerNear(g)) {
           // Re-check soon, but no faster than the lower respawn bound.
-          g.nextSpawnAt = now + g.respawnMs[0];
+          g.nextSpawnAt = now + Math.max(1, g.respawnMs[0]);
           continue;
         }
       }
       const [lo, hi] = g.respawnMs;
-      g.nextSpawnAt = now + lo + Math.floor(Math.random() * Math.max(1, hi - lo + 1));
+      const delay = lo + Math.floor(Math.random() * Math.max(1, hi - lo + 1));
+      // A zero-delay definition is eligible on every tick, once per tick.
+      // Requeue it after this pass to avoid burning the entire budget when
+      // its factory cannot spawn or the target tile is blocked.
+      if (delay <= 0) deferred.push(deadline);
+      else g.nextSpawnAt = now + delay;
       const entry = this._pickKindEntry(g.kinds);
       const kind = entry?.kind;
       if (!kind) continue;
-      const pos = this._pickPos(g.rect, g.map);
+      const pos = this._pickPos(g.rect, g.map, entry.z, g.walkable);
       if (!pos) continue;
-      if (entry.z != null) pos.z = entry.z | 0;
+      if (entry.displayName) pos.name = entry.displayName;
+      if (entry.spawnAs) pos.spawnAs = entry.spawnAs;
       let mob;
       try { mob = this.factory(this.world, kind, pos); }
       catch (e) { console.error('[spawner] factory threw:', e); continue; }
@@ -512,7 +583,10 @@ export class Spawner {
       catch (e) { console.error(`[spawner ${g.id}] onSpawn threw:`, e); }
       this.diagnostics.groupsSpawned++;
     }
-    for (const deadline of compatibilityDeferred) this._heapPush(deadline);
+    for (const deadline of deferred) {
+      const group = this._validDeadline(deadline);
+      if (group) group.nextSpawnAt = now;
+    }
     this._compactDeadlines();
     const tickMs = performance.now() - tickStarted;
     this.diagnostics.ticks++;
@@ -538,7 +612,7 @@ export class Spawner {
     if (this.world?._spawner === this) this.world._spawner = null;
   }
 
-  _pickPos(rect, map) {
+  _pickPos(rect, map, fixedZ = null, walkable = false) {
     // Audit #40 P3 #18 — ServUO `Spawner.cs:574 GetSpawnPosition` retries
     // up to 10 times when the random tile fails `CanSpawnMobile`. Was:
     // we picked any (x,y), resolved standing Z, and dropped the mob
@@ -547,13 +621,17 @@ export class Spawner {
     for (let attempt = 0; attempt < 10; attempt++) {
       const x = rect.x1 + Math.floor(Math.random() * (rect.x2 - rect.x1 + 1));
       const y = rect.y1 + Math.floor(Math.random() * (rect.y2 - rect.y1 + 1));
-      let z = 0;
-      try {
-        const standZ = resolveStandingZ(map | 0, x, y, 0);
-        if (Number.isFinite(standZ)) z = standZ;
-      } catch { /* fall back to z=0 */ }
-      const canSpawn = this.world?.canSpawnMobile;
-      if (!canSpawn || canSpawn(x, y, z, map)) return { x, y, z, map };
+      let z = fixedZ | 0;
+      if (walkable) {
+        z = accessibleZ(this.world, map, x, y, fixedZ);
+        if (z == null) continue;
+      } else if (fixedZ == null) {
+        try {
+          const standZ = resolveStandingZ(map | 0, x, y, 0);
+          if (Number.isFinite(standZ)) z = standZ;
+        } catch { /* fall back to z=0 */ }
+      }
+      if (!this.world.canSpawnMobile || this.world.canSpawnMobile(x, y, z, map)) return { x, y, z, map };
     }
     return null;     // 10 misses — skip this tick
   }
@@ -607,9 +685,8 @@ export class Spawner {
   }
 
   /**
-   * True when any player-controlled mobile is within `g.proximityRange`
-   * Manhattan tiles of the rectangle's centre. Manhattan keeps it cheap
-   * — no sqrt — and matches how ServUO does proximity gating.
+   * Match activateNear's expanded rectangle, including its corners. Large
+   * dungeons can extend well beyond the proximity radius of their centre.
    *
    * Prefers the sector index when available: walking only the buckets
    * that overlap the range drops the inner loop from ~11.7k mobs to
@@ -620,27 +697,23 @@ export class Spawner {
   _playerNear(g) {
     const cx = (g.rect.x1 + g.rect.x2) >> 1;
     const cy = (g.rect.y1 + g.rect.y2) >> 1;
-    const r  = g.proximityRange | 0;
+    const pad = g.proximityRange | 0;
+    const r = Math.max(g.rect.x2 - cx, g.rect.y2 - cy) + pad;
+    const rect = {
+      x1: g.rect.x1 - pad, x2: g.rect.x2 + pad,
+      y1: g.rect.y1 - pad, y2: g.rect.y2 + pad,
+    };
     const sectors = this.world.sectors;
     if (this.world._onlineMobilesAuthoritative && sectors?.onlineCountNear) {
-      return sectors.onlineCountNear(this.world, g.map, cx, cy, r) > 0;
+      return sectors.onlineCountNear(this.world, g.map, cx, cy, r, rect) > 0;
     }
-    if (sectors?.mobileSerialsNear) {
-      for (const serial of sectors.mobileSerialsNear(g.map, cx, cy, r)) {
-        const m = this.world.mobiles.get(serial);
-        if (!m || !m.client) continue;
-        if (m.map !== g.map) continue;
-        if (Math.abs(m.x - cx) > r) continue;
-        if (Math.abs(m.y - cy) > r) continue;
-        return true;
-      }
-      return false;
-    }
-    for (const m of this.world.mobiles.values()) {
-      if (!m.client) continue;
-      if (m.map !== g.map) continue;
-      if (Math.abs(m.x - cx) > r) continue;
-      if (Math.abs(m.y - cy) > r) continue;
+    const serials = sectors?.mobileSerialsNear
+      ? sectors.mobileSerialsNear(g.map, cx, cy, r)
+      : this.world.mobiles.keys();
+    for (const serial of serials) {
+      const m = this.world.mobiles.get(serial);
+      if (!m?.client || m.map !== g.map) continue;
+      if (m.x < rect.x1 || m.x > rect.x2 || m.y < rect.y1 || m.y > rect.y2) continue;
       return true;
     }
     return false;

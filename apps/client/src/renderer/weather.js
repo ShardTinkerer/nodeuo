@@ -101,6 +101,8 @@ export class Weather {
     ];
   }
 
+  get precipitation() { return this._intensity ? this._kind : KIND_OFF; }
+
   set({ kind = KIND_OFF, particles = 0, temperature = 0 } = {}) {
     const previousKind = this._kind;
     this._kind = kind & 0xff;

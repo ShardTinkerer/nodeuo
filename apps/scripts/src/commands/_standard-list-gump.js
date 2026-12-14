@@ -32,7 +32,10 @@ export function openStandardList(api, state, { title, rows, page = 0, onSelect,
     texts.push('Next');
     layout.push('{ button 450 350 4005 4007 1 0 11 }', `{ text 483 352 70 ${texts.length - 1} }`);
   }
-  api.gumps.send(state, { gumpId, layout: layout.join(' '), texts }, (response) => {
+  api.gumps.send(state, {
+    definitionId: 'server:commands-standard-list-gump:open-standard-list',
+    gumpId, layout: layout.join(' '), texts,
+  }, (response) => {
     const button = response?.buttonId | 0;
     if (button === 10 || button === 11) return openStandardList(api, state, {
       title, rows, page: selected + (button === 10 ? -1 : 1), onSelect, emptyText, gumpId,

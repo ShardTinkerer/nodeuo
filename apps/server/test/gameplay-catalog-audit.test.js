@@ -31,7 +31,7 @@ describe('gameplay data catalog audit', () => {
       const desired = desiredAiForMob({ definitionId: template.definitionId, kind: template.definitionId }, template);
       if (!executable.has(desired)) unresolved.push(`${template.definitionId}:${desired}`);
     }
-    expect(monsters).toHaveLength(803);
+    expect(monsters).toHaveLength(833);
     expect(unresolved).toEqual([]);
   });
 

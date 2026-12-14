@@ -1,5 +1,6 @@
 import { Graphics } from 'pixi.js';
-import { WindowGump } from './window-gump.js';
+import { Gump } from '../gump.js';
+import { BRASS, IVORY, JADE, INK, addHudFrame, fitHud, fitHudLabel, hudViewport, watchHudLayout } from './hud-frame.js';
 import { Control } from '../control.js';
 import { GumpPic } from '../controls/gump-pic.js';
 import { Label } from '../controls/label.js';
@@ -10,7 +11,6 @@ import { NodeUOCooldownMessage } from '@uo/nodeuo-protocol';
 import { bus } from '../../core/event-bus.js';
 import { tooltips } from '../../managers/tooltip-manager.js';
 import { camera } from '../../renderer/camera.js';
-import { profile } from '../../managers/profile-manager.js';
 import { spellById, spellIconId } from './spell-data.js';
 import {
   ACTION_BAR_SLOT_COUNT, ACTION_BAR_PAGE_COUNT, beginSpellShortcutDrag, clearActionBarSlot,
@@ -21,6 +21,8 @@ import {
 const SLOT = 48;
 const SLOT_GAP = 4;
 const COUNT = ACTION_BAR_SLOT_COUNT;
+const WIDTH = 16 + COUNT * (SLOT + SLOT_GAP) - SLOT_GAP;
+const HEIGHT = 82;
 
 class ActionSlot extends Control {
   constructor(index, action) {
@@ -29,50 +31,67 @@ class ActionSlot extends Control {
     this.spell = action?.type === 'spell' ? spellById(action.id) : null;
     this.actionBarSlotIndex = index;
     this.width = SLOT; this.height = SLOT; this.acceptMouseInput = true;
-    this._frame = new Graphics(); this.node.addChild(this._frame);
+    this._frame = new Graphics();
+    this.node.addChild(this._frame);
     if (this.spell) {
-      this._pic = new GumpPic(spellIconId(this.spell) || 0x08C0, { width: 36, height: 36 });
-      this._pic.setPosition(6, 4); this._pic.acceptMouseInput = false; this.add(this._pic);
+      this._pic = new GumpPic(spellIconId(this.spell) || 0x08C0, { width: 32, height: 32 });
+      this._pic.setPosition(8, 2);
+      this._pic.acceptMouseInput = false;
+      this.add(this._pic);
     } else if (action?.type === 'skill') {
-      this._skillLabel = new Label((action.name || `Skill ${action.id}`).slice(0, 9), {
-        fontSize: 11, hue: 0xbfe7ff, stroke: true, maxWidth: 38, wordWrap: true,
-      });
-      this._skillLabel.setPosition(5, 9);
-      this.add(this._skillLabel);
-    } else {
-      this._empty = new Label('+', { fontSize: 19, hue: 0x8d846e, fontWeight: 400 });
-      this._empty.setPosition(18, 10);
-      this.add(this._empty);
+      const initial = (action.name || 'Skill').trim().slice(0, 1).toUpperCase();
+      const monogram = this.add(new Label(initial, { font: 'Georgia', fontSize: 17, hue: 0xbaf1db }));
+      fitHudLabel(monogram, 12, 6, 24, 21);
     }
-    const caption = this.spell?.name ?? action?.name ?? '';
+    const caption = this.spell?.name || (action && (action.name || `Skill ${action.id}`));
     if (caption) {
-      this._caption = new Label(caption.slice(0, 7), {
-        fontSize: 9, hue: 0xf4e7c5, stroke: true, maxWidth: 40,
-      });
-      this._caption.setPosition(4, 34);
-      this.add(this._caption);
+      this._caption = this.add(new Label(caption, { fontSize: 10, hue: IVORY }));
+      if (this._caption.width > 48) {
+        this._caption.setText(caption.slice(0, 6).trimEnd() + '…');
+      }
+      fitHudLabel(this._caption, 2, 34, 44, 13);
     }
-    this._key = new Label(index === 9 ? '0' : String(index + 1), {
-      fontSize: 10, hue: 0xffdf8a, stroke: true, fontWeight: 700,
-    });
-    this._key.setPosition(4, 2); this.add(this._key);
-    this._draw(false, 0);
+    const keycap = new Graphics().roundRect(1, 1, 13, 14, 2)
+      .fill({ color: INK, alpha: this.action ? .94 : .45 });
+    this.node.addChild(keycap);
+    this._key = this.add(new Label(String((index + 1) % 10), {
+      fontSize: 10, hue: this.action ? 0xf8d697 : 0xb6ab92, fontWeight: 700,
+    }));
+    fitHudLabel(this._key, 1, 1, 13, 14);
+    // Keep the veil ABOVE the spell sprite and redraw only on pixel
+    // transitions. An idle ten-slot bar should do no graphics work.
+    this._veil = new Graphics();
+    this.node.addChild(this._veil);
+    this._cooldown = 0;
+    this._draw(false);
   }
-  _draw(hover, cooldown) {
-    this._frame.clear();
-    this._frame.roundRect(0, 0, SLOT, SLOT, 5)
-      .fill({ color: hover ? 0x263850 : 0x0d141d, alpha: 0.97 })
-      .stroke({ width: hover ? 2 : 1, color: hover ? 0xffd36a : 0x8a672e, alpha: 1 })
-      .roundRect(3, 3, SLOT - 6, SLOT - 6, 3)
-      .stroke({ width: 1, color: 0xffffff, alpha: hover ? 0.10 : 0.045 })
-      .rect(2, SLOT - 14, SLOT - 4, 12)
-      .fill({ color: 0x080b0f, alpha: 0.72 });
-    if (cooldown > 0) this._frame.rect(1, 1, SLOT - 2, (SLOT - 2) * cooldown)
-      .fill({ color: 0x101010, alpha: 0.62 });
+  _draw(hover) {
+    const g = this._frame.clear();
+    g.roundRect(0, 0, SLOT, SLOT, 4)
+      .fill(hover ? 0x254942 : this.action ? 0x10181c : 0x0b1417)
+      .stroke({ width: hover ? 1.5 : 1, color: hover ? JADE : this.action ? BRASS : 0x504936 });
+    if (this.action) {
+      g.rect(1, 34, SLOT - 2, 13).fill(hover ? 0x1b4039 : 0x152729);
+      if (this.action.type === 'skill') {
+        g.poly([24, 3, 38, 17, 24, 31, 10, 17]).fill(0x193631)
+          .stroke({ width: 1, color: 0x417c68 });
+      }
+    } else {
+      g.moveTo(19, 25).lineTo(29, 25).moveTo(24, 20).lineTo(24, 30)
+        .stroke({ width: 1.5, color: hover ? IVORY : 0x516664 });
+    }
   }
-  setCooldown(ratio) { this._cooldown = ratio; this._draw(false, ratio); }
+  setCooldown(ratio) {
+    const height = Math.ceil(32 * ratio);
+    if (this._cooldown === height) return;
+    this._cooldown = height;
+    this._veil.clear();
+    if (height > 0) this._veil.rect(2, 34 - height, SLOT - 4, height)
+      .fill({ color: 0x050c0d, alpha: .68 })
+      .rect(2, 34 - height, SLOT - 4, 1).fill(JADE);
+  }
   onMouseEnter(e) {
-    this._draw(true, this._cooldown ?? 0);
+    this._draw(true);
     tooltips.showText(e.global.x, e.global.y, this.spell
       ? `${this.spell.name}\nMana ${this.spell.mana ?? 0}\nKey ${this.index === 9 ? 0 : this.index + 1}` +
         '\nDrag to move/remove · RMB to clear'
@@ -80,7 +99,7 @@ class ActionSlot extends Control {
         ? `${this.action.name || 'Skill'}\nKey ${this.index === 9 ? 0 : this.index + 1}\nDrag to move/remove · RMB to clear`
         : 'Empty slot — drag a spell or active skill here.');
   }
-  onMouseLeave() { this._draw(false, this._cooldown ?? 0); tooltips.hide(); }
+  onMouseLeave() { this._draw(false); tooltips.hide(); }
   onClick(btn = 0) {
     if (btn === 2) { clearActionBarSlot(this.index); return; }
     if (btn !== 0) return;
@@ -99,53 +118,65 @@ class ActionSlot extends Control {
   onDrop() { return dropSpellShortcutOnActionBar(this.index); }
 }
 
-export class ActionBarGump extends WindowGump {
+export class ActionBarGump extends Gump {
   constructor() {
-    const width = 16 + COUNT * (SLOT + SLOT_GAP);
-    const height = 82;
-    const uiScale = Math.max(0.75, Math.min(2, Number(profile.get?.('ui.scale')) || 1));
-    // Dock below the centered world, in logical UI coordinates (UIManager
-    // applies uiScale to its whole Pixi container). This avoids restoring the
-    // legacy y=620 bar underneath the fixed chat strip at 1.25x UI scale.
-    const screenX = camera.viewX + Math.max(0, (camera.viewW - width * uiScale) / 2);
-    const preferredScreenY = camera.viewY + camera.viewH + 10;
-    const maxScreenY = Math.max(8, (globalThis.innerHeight || 900) - 60 - height * uiScale - 8);
-    super({
-      title: 'Action Bar', width, height,
-      x: Math.round(screenX / uiScale),
-      y: Math.round(Math.min(preferredScreenY, maxScreenY) / uiScale),
-    });
+    super();
     this.canCloseWithRMB = false;
-    this._toggleKey = 'actionbar'; this._cooldowns = new Map();
-    this._pageLabel = new Label('', { fontSize: 11, hue: 0xffdf8a, fontWeight: 700 });
-    this._pageLabel.setPosition(width - 116, 6); this.add(this._pageLabel);
-    this._previousPage = new Button({ label: '‹', width: 20, height: 18, flat: true });
-    this._previousPage.setPosition(width - 45, 3);
+    this._toggleKey = 'actionbar';
+    this._cooldowns = new Map();
+    const g = addHudFrame(this, WIDTH, HEIGHT, 'Actions');
+    g.moveTo(95, 14).lineTo(WIDTH - 120, 14).stroke({ width: 1, color: BRASS, alpha: .42 });
+    this._pageLabel = this.add(new Label('', { fontSize: 11, hue: IVORY }));
+    this._previousPage = this.add(new Button({ label: '‹', width: 23, height: 18, flat: true }));
+    this._previousPage.setPosition(WIDTH - 114, 5);
     this._previousPage.onClick = () => setActionBarPage((readActionBarPage() + ACTION_BAR_PAGE_COUNT - 1) % ACTION_BAR_PAGE_COUNT);
-    this.add(this._previousPage);
-    this._nextPage = new Button({ label: '›', width: 20, height: 18, flat: true });
-    this._nextPage.setPosition(width - 23, 3);
+    this._nextPage = this.add(new Button({ label: '›', width: 23, height: 18, flat: true }));
+    this._nextPage.setPosition(WIDTH - 31, 5);
     this._nextPage.onClick = () => setActionBarPage((readActionBarPage() + 1) % ACTION_BAR_PAGE_COUNT);
-    this.add(this._nextPage);
     this._unsubs = [
       bus.on('actionbar:changed', () => this._rebuild()),
       bus.on('nodeuo:cooldown', (message) => this._cooldownMessage(message)),
+      watchHudLayout(this, () => this._layout()),
     ];
+    this._layout();
     this._rebuild();
+  }
+  _layout() {
+    const viewport = hudViewport(this);
+    // Remember a manually positioned deck. In the default position, stay
+    // centered under the game view even when UI scale or viewport changes.
+    const dock = this._dock === undefined || (this.x === this._dock.x && this.y === this._dock.y);
+    fitHud(this, viewport);
+    if (!dock) { this._dock = false; return; }
+    const { scale, width, height } = viewport;
+    const w = WIDTH * this.contentScale, h = HEIGHT * this.contentScale;
+    const cx = camera.viewW ? (camera.viewX + camera.viewW / 2) / scale : width / 2;
+    const y = camera.viewH ? (camera.viewY + camera.viewH + 6) / scale : height - h - 4;
+    this.setPosition(Math.max(0, Math.min(cx - w / 2, width - w - 4)),
+      Math.max(0, Math.min(y, height - h - 4)));
+    this._dock = { x: this.x, y: this.y };
   }
   get type() { return 'actionbar'; }
   _entries() {
     return readActionBarActions();
   }
   _rebuild() {
-    for (const slot of this._slots ?? []) { try { this.remove(slot); } catch {} slot.dispose?.(); }
+    // A right-click can replace the hovered slot during mouseup. Do not
+    // let the next mousemove repaint a destroyed Pixi Graphics instance.
+    if (this._slots?.includes(this._uiManager?.hovered)) {
+      this._uiManager.hovered.onMouseLeave();
+      this._uiManager.hovered = null;
+    }
+    for (const slot of this._slots ?? []) slot.dispose();
     this._slots = [];
     const entries = this._entries();
-    this._pageLabel.setText?.(`Set ${readActionBarPage() + 1}/${ACTION_BAR_PAGE_COUNT}`);
+    this._pageLabel.setText(`Set ${readActionBarPage() + 1} / ${ACTION_BAR_PAGE_COUNT}`);
+    fitHudLabel(this._pageLabel, WIDTH - 90, 5, 58, 18);
     for (let i = 0; i < COUNT; i++) {
       const slot = new ActionSlot(i, entries[i] ?? null);
-      slot.setPosition(8 + i * (SLOT + SLOT_GAP), 25); this.add(slot); this._slots.push(slot);
+      slot.setPosition(8 + i * (SLOT + SLOT_GAP), 26); this.add(slot); this._slots.push(slot);
     }
+    this.tick(0);
   }
   findAction(query) {
     const q = String(query ?? '').trim().toLowerCase();
@@ -179,12 +210,14 @@ export class ActionBarGump extends WindowGump {
   }
   activate(index) { this._slots?.[index]?.onClick?.(); }
   tick(_dt, now = performance.now()) {
+    for (const [id, cooldown] of this._cooldowns) {
+      if (now - cooldown.start >= cooldown.duration) this._cooldowns.delete(id);
+    }
     for (const slot of this._slots ?? []) {
       const cooldown = slot.action?.type === 'spell' ? this._cooldowns.get(slot.spell?.id) : null;
       if (!cooldown) { slot.setCooldown(0); continue; }
       const ratio = Math.max(0, Math.min(1, 1 - (now - cooldown.start) / cooldown.duration));
       slot.setCooldown(ratio);
-      if (ratio <= 0) this._cooldowns.delete(slot.spell?.id);
     }
   }
   dispose() { this._unsubs.forEach((fn) => fn?.()); super.dispose(); }

@@ -13,6 +13,7 @@ import { cleanupEditorTransactions, handleEditorTransaction } from './nodeuo-edi
 import { cleanupEditorCollaboration, handleEditorCollaboration } from './nodeuo-editor-collaboration.js';
 import { cleanupNodeUORpc } from './nodeuo-rpc.js';
 import { sendNodeUOFeature } from './nodeuo-modern.js';
+import { houseEditError, sendHouseDesignDetails } from './client-extensions.js';
 import { cleanupNodeUOWave3State, handleNodeUOWave3Feature } from './nodeuo-wave3.js';
 import { cleanupNodeUOWave4State, handleNodeUOWave4Feature } from './nodeuo-wave4.js';
 import { cleanupNodeUOWave5State, handleNodeUOWave5Feature } from './nodeuo-wave5.js';
@@ -51,19 +52,27 @@ function signedToken(claims, secret) {
 function houseTool(state, operation, payload = {}) {
   if (!state.mobile) return { ok: false, message: 'Player is unavailable.' };
   const registry = state.ctx.houses ?? state.ctx.systems?.houses;
-  const house = registry?.activeHouseFor?.(state.mobile, state._activeHouseId)
-    ?? registry?.housesOf?.(state.mobile.serial)?.[0] ?? null;
-  const finish = (result) => ({
-    ...result,
-    history: house ? registry.customHistory?.(house) : null,
-    templates: house ? Object.values(house.customTemplates ?? {}).map((template) => ({
-      name: template.name,
-      savedAt: template.savedAt,
-      tileCount: template.tiles?.length ?? 0,
-    })) : [],
-  });
-  if (!house) return finish({ ok: false, message: 'You do not own a house to customize.' });
-  if (!house.editing) registry.beginEditing?.(house, state.mobile);
+  const house = registry?.activeHouseFor?.(state.mobile, state._activeHouseId, payload.houseSerial);
+  const error = houseEditError(state, house);
+  if (error) return { ok: false, operation, message: error };
+  const houseSerial = (house.multiSerial ?? house.id) >>> 0;
+  if (!house.editing || (payload.houseSerial != null && (Number(payload.houseSerial) >>> 0) !== houseSerial)) {
+    return { ok: false, operation, message: 'This house design session is no longer active.' };
+  }
+  const finish = (result) => {
+    if (result.ok && ['undo', 'redo', 'paste', 'apply-template'].includes(operation)) {
+      sendHouseDesignDetails(state, house);
+    }
+    return {
+      ...result, operation, houseSerial,
+      history: registry.customHistory(house),
+      templates: Object.values(house.customTemplates ?? {}).map((template) => ({
+        name: template.name,
+        savedAt: template.savedAt,
+        tileCount: template.tiles?.length ?? 0,
+      })),
+    };
+  };
   if (operation === 'undo') {
     const ok = registry.undoCustom?.(house) ?? false;
     return finish({ ok, message: ok ? 'Undid the last house edit.' : 'Nothing to undo.' });
@@ -458,6 +467,10 @@ export function handleNodeUOFeatureRequest(state, message, options = {}) {
   }
 
   if (message.feature === 'spell.composer') {
+    if (operation === 'codex-cast') return state.ctx?.spellComposer?.castLearned?.(state, requestId, payload);
+    if (operation === 'ward-book' || operation === 'ward-bind') {
+      return state.ctx?.spellComposer?.houseMagic?.(state, requestId, operation, payload);
+    }
     const eventKind = Number(envelope.eventKind);
     if (!operation) operation = eventKind === NodeUOSpellComposerMessage.Publish ? 'publish'
       : eventKind === NodeUOSpellComposerMessage.Scribe ? 'scribe' : 'save';

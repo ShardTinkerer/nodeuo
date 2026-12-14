@@ -115,7 +115,8 @@ export class DayNightCycle {
         channel: NodeUOChannel.World, namespace: 'nodeuo.timeline',
         kind: NodeUOChannelMessage.Delta,
         payload: { serverTime: now, hour: this.hourOfDay(now), phase, lightLevel: level,
-          season: this.season, weather: this.weatherKind },
+          season: this.season, weather: this.weatherKind, cyclePeriodMs: this.cyclePeriodMs,
+          intensity: this.weatherIntensity, temperature: this.weatherTemperature },
       });
       if (enhanced) continue;
       if (m.client?.sendCosmetic) m.client.sendCosmetic(bytes, 'world-light');
@@ -151,7 +152,8 @@ export class DayNightCycle {
       const enhanced = mobile.client && sendNodeUOChannel(mobile.client, {
         channel: NodeUOChannel.World, namespace: 'nodeuo.timeline', kind: NodeUOChannelMessage.Delta,
         payload: { serverTime: now, hour: this.hourOfDay(now), phase: this.currentPhase(now),
-          lightLevel: this.currentLevel(now), season: this.season, weather: kind, intensity, temperature },
+          lightLevel: this.currentLevel(now), season: this.season, weather: kind, intensity, temperature,
+          cyclePeriodMs: this.cyclePeriodMs },
       });
       if (!enhanced) legacyRecipients.push(mobile);
     }

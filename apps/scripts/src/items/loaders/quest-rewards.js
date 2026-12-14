@@ -18,24 +18,24 @@ export default function register(api) {
   try { list = JSON.parse(fs.readFileSync(DATA, 'utf8')); }
   catch (e) { api.log?.(`quest-rewards: ${e.message}`); return () => {}; }
   const registered = [];
+  const existing = tag => api.templates.getTemplate?.(tag) ?? api.templates.get?.(tag);
   for (const a of list) {
     try {
+      if (existing(a.tag)) continue;
+      const { tag, itemId, label, hue = 0, ...properties } = a;
+      if (!tag || !Number.isInteger(itemId) || itemId < 1 || itemId > 0xFFFF || !label) continue;
       api.templates.registerTemplate({
-        name: a.tag,
-        itemId: a.itemId,
-        hue: a.hue ?? 0,
-        label: a.label,
-        movable: true,
-        _questReward: true,
+        ...properties, name: tag, itemId, hue, label, movable: true, _questReward: true,
       });
-      registered.push(a.tag);
+      registered.push([tag, existing(tag)]);
     } catch (e) {
       api.log?.(`quest-rewards: ${a.tag} — ${e.message}`);
     }
   }
   api.log?.(`quest-rewards: registered ${registered.length} reward templates`);
   return () => {
-    for (const tag of registered) {
+    for (const [tag, owned] of registered) {
+      if (owned && existing(tag) !== owned) continue;
       try { api.templates.unregisterTemplate?.(tag); }
       catch { /* hot-reload tolerant */ }
     }

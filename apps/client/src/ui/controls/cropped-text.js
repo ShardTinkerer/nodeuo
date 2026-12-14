@@ -8,13 +8,13 @@ import { Label } from './label.js';
 const ELLIPSIS = '...';
 
 export class CroppedText extends Control {
-  constructor(text = '', { width = 0, height = 0, hue = 0xfff0c0, fontSize = 12 } = {}) {
+  constructor(text = '', { width = 0, height = 0, hue = 0xfff0c0, fontSize = 12, serverText = false } = {}) {
     super();
     this.acceptMouseInput = false;
     this.width = width | 0;
     this.height = height | 0;
     this._rawText = String(text ?? '');
-    this._label = new Label('', { hue, fontSize });
+    this._label = new Label('', { hue, fontSize, serverText });
     this._mask = new Graphics();
     this.node.addChild(this._label.node);
     this.node.addChild(this._mask);

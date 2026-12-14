@@ -5,6 +5,19 @@
 //   u8 0x9B
 //   257 bytes of payload (mostly zeros).
 
+import { PacketWriter } from '../buffer.js';
+
+/** ServUO ObjectHelpResponse. The text is UTF-16BE, unlike OPL arguments. */
+export function objectHelpResponse(serial, text) {
+  const message = String(text).slice(0, 0x7ffb);
+  const w = new PacketWriter(9 + message.length * 2);
+  w.writeU8(0xB7);
+  w.writeU16(9 + message.length * 2);
+  w.writeU32(serial);
+  w.writeUnicodeNull(message);
+  return w.bytes();
+}
+
 /**
  * @param {Uint8Array} pkt
  */

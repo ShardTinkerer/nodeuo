@@ -1,14 +1,8 @@
-// SkillsGump — list of skills with values + lock cycling. Mirrors
-// ClassicUO's Game/UI/Gumps/StandardSkillsGump.cs (without the grouping
-// folders for now).
-//
-// Receives full snapshots via the 0x3A SkillsList packet and updates
-// in-place. Clicking the lock cycles up/down/locked → emits 0x3A
-// ChangeSkillLock back to the server.
-
+// Classic folder view. ScrollArea owns the hit tests for every header
+// and skill so mouse handling respects UI scaling and the viewport.
 import { WindowGump } from './window-gump.js';
 import { Label } from '../controls/label.js';
-import { Container } from 'pixi.js';
+import { Control } from '../control.js';
 import { ScrollArea } from '../controls/scroll-area.js';
 import { bus } from '../../core/event-bus.js';
 import { skillsGroupManager } from '../../managers/skills-group-manager.js';
@@ -17,393 +11,242 @@ import { buildChangeSkillLock, buildStatusRequest, buildUseSkill } from '../../n
 import { world } from '../../world/world.js';
 import { skillClientIndexHasAction, skillNameFromClientIndex } from '../../shared/skill-ids.js';
 
-function scheduleFrame(fn) {
-  if (typeof globalThis.requestAnimationFrame === 'function') {
-    globalThis.requestAnimationFrame(fn);
-  } else {
-    setTimeout(fn, 0);
-  }
+const ROW_H = 18;
+const HEADER_H = 20;
+const LOCK_W = 26;
+const LOCK_GLYPHS = ['↑', '↓', '🔒'];
+const LOCK_COLORS = [0x9de7bc, 0xeea18a, 0xf2c375];
+
+function fit(label, text, x, middle, width, align = 0) {
+  label.setText(text);
+  const scale = Math.min(1, width / Math.max(1, label.width), (ROW_H - 1) / Math.max(1, label.height));
+  label.node.scale.set(scale);
+  label.setPosition(Math.round(x - align * label.width * scale), Math.round(middle - label.height * scale / 2));
 }
 
-function resetPooledLabel(label, text, hue) {
-  label.setText?.(text);
-  label.setHue?.(hue);
-  label.node.visible = true;
-  label.node.eventMode = 'none';
-  label.node.cursor = '';
-  label.node.removeAllListeners?.();
-  return label;
+class StandardSkillRow extends Control {
+  constructor(panel) {
+    super();
+    this.panel = panel;
+    this.width = panel._scroll.contentWidth;
+    this.height = ROW_H;
+    // Only the skill row consumes RMB. The title, scrollbar and background
+    // retain the normal right-click-to-close behaviour.
+    this.contextMenuOnRightClick = true;
+    this.name = this.add(new Label('', { fontSize: 12 }));
+    this.points = this.add(new Label('', { fontSize: 12, hue: 0xe7d3ae }));
+    this.lock = this.add(new Label('', { fontSize: 14, fontWeight: 600 }));
+  }
+
+  bind(id, skill, y) {
+    this.skillId = id;
+    this.setPosition(0, y);
+    const usable = skillClientIndexHasAction(id);
+    const lockX = this.width - LOCK_W;
+    this.name.setHue(usable ? 0x88ddff : 0xc0b890);
+    fit(this.name, (usable ? '◆ ' : '') + skillNameFromClientIndex(id), usable ? 3 : 16, ROW_H / 2, lockX - 115);
+    fit(this.points, `${(skill.value / 10).toFixed(1)} / ${(skill.cap / 10).toFixed(1)}`,
+      lockX - 5, ROW_H / 2, 91, 1);
+    this.lock.setHue(LOCK_COLORS[skill.lock] ?? LOCK_COLORS[0]);
+    fit(this.lock, LOCK_GLYPHS[skill.lock] ?? LOCK_GLYPHS[0], lockX + LOCK_W / 2, ROW_H / 2, LOCK_W, .5);
+  }
+
+  onMouseDown(button, x, _y, event) {
+    if (button === 2 || (button === 0 && x >= this.width - LOCK_W)) {
+      this.panel._cancelDrag?.();
+      const state = this.panel._skills.get(this.skillId)?.lock ?? 0;
+      this.panel._setLock(this.skillId, (state + 1) % 3);
+    } else if (button === 0) {
+      this.panel._startDrag(this, event);
+    }
+  }
 }
 
 export class SkillsGump extends WindowGump {
   constructor() {
-    super({ title: 'Skills', width: 320, height: 360, x: 80, y: 80, backgroundId: 0x0A28 });
-
-    this._scroll = new ScrollArea({ width: 300, height: 320 });
-    this.addContent(this._scroll, 10, 28);
-
-    this._inner = new Container();
-    this._scroll.addContent(this._inner);
-
-    /** @type {Map<number, {value:number, base:number, lock:number, cap:number}>} */
+    super({ title: 'Skills', width: 320, height: 360, x: 80, y: 80, backgroundId: 0x0A28, originalsChrome: true });
+    this._scroll = this.addContent(new ScrollArea({ width: 300, height: 320 }), 10, 28);
+    this._inner = this._scroll.add(new Control());
     this._skills = new Map();
-    this._sortedSkillIds = [];
-    this._headerLabelPool = [];
-    this._rowLabelPool = [];
-    this._footerLabelPool = [];
-
+    this._collapsed = new Set();
+    this._headers = [];
+    this._rows = [];
+    this._total = this._inner.add(new Label('', { fontSize: 12, hue: 0xfff0c0 }));
+    this._training = this._inner.add(new Label('', { fontSize: 12, hue: 0xfff0c0 }));
     this._unsubs = [
-      bus.on('skills:list',   (info) => this._onList(info)),
-      bus.on('skills:update', (info) => this._onUpdate(info)),
+      bus.on('skills:list', ({ skills }) => {
+        this._skills.clear();
+        for (const skill of skills) this._skills.set(skill.id, skill);
+        this._redraw();
+      }),
+      bus.on('skills:update', ({ skill }) => {
+        const current = this._skills.get(skill.id) ?? { value: 0, base: 0, lock: 0, cap: 1000 };
+        this._skills.set(skill.id, { ...current, ...skill });
+        this._redraw();
+      }),
       bus.on('nodeuo:skill-insight', ({ payload }) => {
-        this._skillInsight = payload ?? null;
+        this._skillInsight = payload;
         this._redraw();
       }),
     ];
-    // Ask the server for our skills list. CUO sends 0x34 StatusReq with
-    // kind=5 (skills) the moment the gump opens; without it the server
-    // never pushes 0x3A and the panel stays blank.
     try {
-      const s = world.player?.serial;
-      if (s) net.send(buildStatusRequest(s, 5));
-    } catch { /* ignore — module not yet ready */ }
-    this._redraw(true);
+      const serial = world.player?.serial;
+      if (serial) net.send(buildStatusRequest(serial, 5));
+    } catch { /* disconnected */ }
+    this._doRedraw();
   }
 
   get type() { return 'skills'; }
 
   dispose() {
-    // Mark dead BEFORE running children's destroy() — any window-bound
-    // pointerup handler (per-skill drag, see :243-301) that fires after
-    // dispose will see this flag and bail instead of touching the now-
-    // destroyed Pixi Graphics inside ScrollArea (`Cannot read 'clear' of
-    // null` crash trail).
     this._destroyed = true;
-    for (const u of this._unsubs) u();
-    this._destroyLabelPools();
+    this._cancelDrag?.();
+    for (const off of this._unsubs) off();
+    // The control tree owns the pools and disposes their Pixi nodes.
     super.dispose();
   }
 
-  _destroyLabelPools() {
-    for (const pool of [this._headerLabelPool, this._rowLabelPool, this._footerLabelPool]) {
-      for (const lbl of pool) {
-        try { lbl?.node?.destroy?.({ children: true }); } catch { /* ignore */ }
-      }
-      pool.length = 0;
-    }
-  }
-
-  _beginLabelFrame() {
-    this._headerLabelIndex = 0;
-    this._rowLabelIndex = 0;
-    this._footerLabelIndex = 0;
-  }
-
-  _finishLabelFrame() {
-    const hide = (pool, from) => {
-      for (let i = from; i < pool.length; i++) {
-        const node = pool[i]?.node;
-        if (!node || node.destroyed) continue;
-        node.visible = false;
-        node.eventMode = 'none';
-        node.removeAllListeners?.();
-      }
-    };
-    hide(this._headerLabelPool, this._headerLabelIndex | 0);
-    hide(this._rowLabelPool, this._rowLabelIndex | 0);
-    hide(this._footerLabelPool, this._footerLabelIndex | 0);
-  }
-
-  _acquireHeaderLabel(text, hue = 0xfff0c0) {
-    const idx = this._headerLabelIndex++ | 0;
-    let lbl = this._headerLabelPool[idx];
-    if (!lbl || lbl.node.destroyed) {
-      lbl = new Label('', { fontSize: 12, hue, stroke: false });
-      this._headerLabelPool[idx] = lbl;
-      this._inner.addChild(lbl.node);
-    }
-    return resetPooledLabel(lbl, text, hue);
-  }
-
-  _acquireRowLabel(text, hue) {
-    const idx = this._rowLabelIndex++ | 0;
-    let lbl = this._rowLabelPool[idx];
-    if (!lbl || lbl.node.destroyed) {
-      lbl = new Label('', { fontSize: 11, hue, stroke: false });
-      this._rowLabelPool[idx] = lbl;
-      this._inner.addChild(lbl.node);
-    }
-    return resetPooledLabel(lbl, text, hue);
-  }
-
-  _acquireFooterLabel(text) {
-    const idx = this._footerLabelIndex++ | 0;
-    let lbl = this._footerLabelPool[idx];
-    if (!lbl || lbl.node.destroyed) {
-      lbl = new Label('', { fontSize: 12, hue: 0xfff0c0 });
-      this._footerLabelPool[idx] = lbl;
-      this._inner.addChild(lbl.node);
-    }
-    return resetPooledLabel(lbl, text, 0xfff0c0);
-  }
-
-  _redraw(immediate = false) {
-    if (this._destroyed) return;
-    if (immediate) {
-      this._redrawQueued = false;
-      this._doRedraw();
-      return;
-    }
-    if (this._redrawQueued) return;
+  _redraw() {
+    if (this._destroyed || this._redrawQueued) return;
     this._redrawQueued = true;
-    scheduleFrame(() => {
+    const run = () => {
       this._redrawQueued = false;
       if (!this._destroyed) this._doRedraw();
-    });
+    };
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(run);
+    else setTimeout(run, 0);
   }
 
-  _onList({ skills }) {
-    this._skills.clear();
-    this._sortedSkillIds.length = 0;
-    for (const s of skills) {
-      this._skills.set(s.id, s);
-      this._sortedSkillIds.push(s.id | 0);
-    }
-    this._sortedSkillIds.sort((a, b) => a - b);
+  _setLock(id, lock) {
+    const skill = this._skills.get(id);
+    if (!skill) return;
+    try { net.send(buildChangeSkillLock(id, lock)); }
+    catch { return; }
+    this._skills.set(id, { ...skill, lock });
     this._redraw();
   }
-  _onUpdate({ skill }) {
-    const cur = this._skills.get(skill.id) ?? { value: 0, base: 0, lock: 0, cap: 1000 };
-    if (!this._skills.has(skill.id)) {
-      this._sortedSkillIds.push(skill.id | 0);
-      this._sortedSkillIds.sort((a, b) => a - b);
+
+  _startDrag(row, event) {
+    this._cancelDrag?.();
+    const id = row.skillId;
+    const moved = e => (e.clientX - event.clientX) ** 2 + (e.clientY - event.clientY) ** 2 > 16;
+    let ghost = null;
+    const move = e => {
+      if (!ghost && moved(e)) {
+        ghost = document.createElement('div');
+        ghost.style.cssText = 'position:fixed;pointer-events:none;background:#1c1208;color:#fff0c0;border:1px solid #b88040;padding:3px 6px;font:12px system-ui;border-radius:3px;z-index:99999;box-shadow:0 3px 8px #000a;';
+        ghost.textContent = skillNameFromClientIndex(id);
+        document.body.appendChild(ghost);
+      }
+      if (ghost) {
+        ghost.style.left = `${e.clientX + 8}px`;
+        ghost.style.top = `${e.clientY + 8}px`;
+      }
+    };
+    const cancel = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      window.removeEventListener('pointercancel', cancel);
+      window.removeEventListener('blur', cancel);
+      ghost?.remove();
+      this._cancelDrag = null;
+    };
+    const up = e => {
+      if (e.button !== 0) return;
+      const dragged = !!ghost || moved(e);
+      cancel();
+      if (this._destroyed || !this._skills.has(id)) return;
+      const hit = this._uiManager?.pickAtScreen(e.clientX, e.clientY);
+      if (hit?.gump !== this) return;
+      if (dragged) {
+        const folder = hit.control.skillGroup;
+        if (folder != null) {
+          skillsGroupManager.setGroupFor(id, folder);
+          this._redraw();
+        }
+      } else if (hit.control === row && row.skillId === id && hit.lx < row.width - LOCK_W && skillClientIndexHasAction(id)) {
+        // buildUseSkill accepts one-based ids. Lock requests use client indexes.
+        try { net.send(buildUseSkill(id + 1)); } catch { /* disconnected */ }
+      }
+    };
+    this._cancelDrag = cancel;
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
+    window.addEventListener('pointercancel', cancel);
+    window.addEventListener('blur', cancel);
+  }
+
+  _headerClick(folder, index, list, event) {
+    if (event.shiftKey) {
+      const label = skillsGroupManager.labelFor(folder);
+      const next = window.prompt?.(`Rename group "${label}":`, label)?.trim();
+      if (next) skillsGroupManager.renameGroup(folder, next);
+    } else if (event.ctrlKey) {
+      const current = skillsGroupManager.getGroupLock(folder);
+      const lock = current == null ? 0 : (current + 1) % 3;
+      skillsGroupManager.lockAll(folder, lock);
+      for (const id of list) this._setLock(id, lock);
+    } else if (event.altKey) {
+      skillsGroupManager.reorderGroup(index, Math.max(0, index - 1));
+    } else if (!this._collapsed.delete(folder)) {
+      this._collapsed.add(folder);
     }
-    this._skills.set(skill.id, { ...cur, ...skill });
     this._redraw();
   }
 
   _doRedraw() {
-    this._beginLabelFrame();
-
-    // Group skills by SkillsGroupManager folder. Each folder gets a
-    // header line; collapsed/expanded state is held on the gump itself
-    // (not persisted — refreshes back to expanded after reopening).
-    if (!this._collapsed) this._collapsed = new Set();
-    // Audit rev.9 P2 #5 — record header hit-rect ranges so per-skill
-    // drag can resolve target group from cursor screen coords.
-    this._headerRects = [];
-    /** @type {Map<string, {id:number, s:any}[]>} */
-    const groups = new Map();
-    for (const folder of skillsGroupManager.groups()) groups.set(folder, []);
-    for (const id of this._sortedSkillIds) {
-      const s = this._skills.get(id);
-      if (!s) continue;
+    const groups = new Map(skillsGroupManager.groups().map(name => [name, []]));
+    for (const id of [...this._skills.keys()].sort((a, b) => a - b)) {
       const folder = skillsGroupManager.groupFor(id);
       if (!groups.has(folder)) groups.set(folder, []);
-      groups.get(folder).push({ id, s });
+      groups.get(folder).push(id);
     }
-
-    let y = 0, totalSum = 0;
-    // Audit #46 P2 — drag-reorder + per-folder lock-all + rename. Folders
-    // walked in `skillsGroupManager.groups()` order (now user-mutable).
-    let folderIdx = -1;
+    let y = 0, sum = 0, headerIndex = 0, rowIndex = 0, folderIndex = -1;
+    const width = this._scroll.contentWidth;
     for (const [folder, list] of groups) {
-      folderIdx++;
-      if (list.length === 0) continue;
-      const isCollapsed = this._collapsed.has(folder);
-      const sum = list.reduce((a, e) => a + (e.s.value | 0), 0);
-      totalSum += sum;
-      const label = skillsGroupManager.labelFor?.(folder) ?? folder;
-      // Header shows: chevron + label + count + sum + lock-all glyph.
-      const groupLock = skillsGroupManager.getGroupLock?.(folder);
-      const lockGlyph = groupLock != null ? [' ↑', ' ↓', ' 🔒'][groupLock] : '';
-      const hdr = this._acquireHeaderLabel(
-        `${isCollapsed ? '▶' : '▼'} ${label} (${list.length})  ${(sum / 10).toFixed(1)}${lockGlyph}`,
-      );
-      hdr.node.position.set(2, y);
-      hdr.node.eventMode = 'static';
-      hdr.node.cursor = 'pointer';
-      const fIdxClosure = folderIdx;
-      hdr.node.on('pointerdown', (ev) => {
-        ev.stopPropagation?.();
-        // Shift+click → rename. Ctrl+click → lock-all cycle. Alt+click →
-        // move up in folder order. Plain click → collapse toggle.
-        const ne = ev.nativeEvent ?? ev.data?.originalEvent ?? ev;
-        if (ne?.shiftKey) {
-          const next = window.prompt?.(`Rename group "${label}":`, label);
-          if (next && next.trim()) skillsGroupManager.renameGroup?.(folder, next.trim());
-          this._redraw();
-          return;
-        }
-        if (ne?.ctrlKey) {
-          const cur = skillsGroupManager.getGroupLock?.(folder);
-          const nxt = cur == null ? 0 : (cur + 1) % 3;
-          skillsGroupManager.lockAll?.(folder, nxt);
-          for (const { id } of list) {
-            try { net.send(buildChangeSkillLock(id, nxt)); } catch { /* ignore */ }
-          }
-          this._redraw();
-          return;
-        }
-        if (ne?.altKey) {
-          skillsGroupManager.reorderGroup?.(fIdxClosure, Math.max(0, fIdxClosure - 1));
-          this._redraw();
-          return;
-        }
-        if (this._collapsed.has(folder)) this._collapsed.delete(folder);
-        else this._collapsed.add(folder);
-        this._redraw();
-      });
-      // Stash the header rect (in inner-content coords) for DnD drop
-      // hit-test. The drop handler converts cursor screen→inner via
-      // the gump's getBounds().
-      this._headerRects.push({ group: folder, y, h: 16 });
-      y += 16;
-      if (isCollapsed) continue;
-      for (const { id, s } of list) {
-        const name = skillNameFromClientIndex(id);
-        const lockChar = ['↑', '↓', '🔒'][s.lock] ?? ' ';
-        // Crystal indicator (◆) marks an INVOKABLE skill — click to
-        // trigger via 0x12 (TextCommand type 0x24 = UseSkill, payload
-        // is the skill id). Passive skills (Tactics, weapon skills,
-        // Eval Int, Magic Resist, etc.) render a non-clickable spacer
-        // so column alignment stays consistent.
-        const isUsable = skillClientIndexHasAction(id);
-        const crystal = isUsable ? '◆ ' : '  ';
-        const lbl = this._acquireRowLabel(
-          `${crystal}${name.padEnd(18, ' ')} ${(s.value / 10).toFixed(1).padStart(5)}  / ${(s.cap / 10).toFixed(1).padStart(5)}  ${lockChar}`,
-          isUsable ? 0x88ddff : 0xc0b890,
-        );
-        lbl.node.position.set(2, y);
-        // Swap the click semantics — canonical UO has LMB on the blue
-        // diamond INVOKE the skill (open craft menu, evaluate target,
-        // etc.) and RMB or the small lock-arrow column cycle the
-        // up/down/locked state. The previous code had it inverted:
-        // every plain click cycled the lock and the invoke was hidden
-        // behind right-click and repeated reopen cycles could stop rendering rows.
-        //
-        // We keep the lock-cycle wired but move it to the lock glyph
-        // column at the end of the row — see the `lockHit` rect below.
-        if (isUsable) {
-          // Left-click → invoke skill via 0x12 textCommand type 0x24.
-          // `decodeSkills` stores skill ids as 0-indexed (`wireId - 1`)
-          // so the gump's keys agree with client-side row indexes; the server's
-          // `useSkill` handler expects the canonical 1-indexed wire id
-          // back. Without the `+1` correction a click on Evaluating
-          // Intelligence (idx 16) sent `16` which the server matched
-          // to Discordance (canon id 16, a bard skill) and replied
-          // "needs musical instrument" (user report 2026-05-17).
-          lbl.node.on('pointertap', (ev) => {
-            const btn = ev.button ?? ev.data?.originalEvent?.button ?? 0;
-            if (btn !== 0) return;     // right-button → lock-cycle path
-            ev.stopPropagation?.();
-            try { net.send(buildUseSkill(id + 1)); }
-            catch { /* socket transient */ }
-          });
-        }
-        // Right-click → cycle the lock state (up → down → locked → up).
-        // Bound on every row, not just isUsable, because every skill has
-        // a lock state (passive skills can still be capped).
-        lbl.node.on('rightdown', (ev) => {
-          ev.stopPropagation?.();
-          const cur = (this._skills.get(id)?.lock ?? 0);
-          const next = (cur + 1) % 3;
-          const entry = this._skills.get(id);
-          if (entry) this._skills.set(id, { ...entry, lock: next });
-          try { net.send(buildChangeSkillLock(id, next)); }
-          catch { /* socket transient */ }
-          this._redraw();
-        });
-        // Click anywhere on the row to cycle the lock state up→down→lock→up
-        // — matches CUO StandardSkillsGump where the lock arrow is the
-        // hit target. We use the whole row because the glyph is part of
-        // the same Label and we don't have a sub-region picker; close
-        // enough for MVP. ServUO `Mobile.OnSkillLock` accepts 0=up,
-        // 1=down, 2=lock.
-        lbl.node.eventMode = 'static';
-        lbl.node.cursor = 'pointer';
-        // Audit rev.9 P2 #5 — per-skill drag-to-reorder between groups.
-        // Capture pointerdown coordinates; if the cursor leaves the row
-        // by more than 4 px before pointerup, treat it as a drag and
-        // open a DOM ghost label that follows the cursor. On drop over
-        // a header row we call `skillsGroupManager.setGroupFor(id,
-        // group)` and re-render.
-        lbl.node.on('pointerdown', (ev) => {
-          ev.stopPropagation?.();
-          const ne = ev.nativeEvent ?? ev.data?.originalEvent ?? ev;
-          const startX = ne?.clientX ?? 0;
-          const startY = ne?.clientY ?? 0;
-          const skillId = id;
-          let dragging = false;
-          let ghost = null;
-          const onMove = (mEv) => {
-            const dx = (mEv.clientX | 0) - startX;
-            const dy = (mEv.clientY | 0) - startY;
-            if (!dragging && dx * dx + dy * dy > 16) {
-              dragging = true;
-              try {
-                ghost = document.createElement('div');
-                ghost.style.cssText = 'position:fixed;pointer-events:none;background:#1c1208;color:#fff0c0;border:1px solid #b88040;padding:3px 6px;font:11px Consolas;border-radius:3px;z-index:99999;box-shadow:0 3px 8px #000a;';
-                ghost.textContent = `${skillNameFromClientIndex(skillId)}`;
-                document.body?.appendChild(ghost);
-              } catch { /* SSR safe */ }
-            }
-            if (ghost) {
-              ghost.style.left = `${mEv.clientX + 8}px`;
-              ghost.style.top  = `${mEv.clientY + 8}px`;
-            }
-          };
-          const onUp = (mEv) => {
-            window.removeEventListener('pointermove', onMove);
-            window.removeEventListener('pointerup',   onUp);
-            if (ghost?.parentNode) ghost.parentNode.removeChild(ghost);
-            // Plain (non-drag) click: do nothing here. The blue-diamond
-            // pointertap above handles `invoke skill` for usable rows,
-            // and the row's `rightdown` handler below cycles the lock
-            // state — canonical UO LMB invokes, RMB cycles lock. The
-            // previous code cycled lock on every LMB which made every
-            // gain-tracked skill toggle ↑↓🔒 instead of opening the
-            // craft menu (user report 2026-05-17).
-            if (!dragging) return;
-            // Drag: locate the header underneath the cursor by mapping
-            // the cursor's screen coords into the inner-content space
-            // and walking `_headerRects` for a Y-range hit.
-            try {
-              const bnd = this._inner?.getBounds?.();
-              if (bnd && this._headerRects) {
-                const localY = mEv.clientY - bnd.y;
-                for (const r of this._headerRects) {
-                  if (localY >= r.y && localY < r.y + r.h) {
-                    skillsGroupManager.setGroupFor?.(skillId, r.group);
-                    this._redraw();
-                    break;
-                  }
-                }
-              }
-            } catch { /* getBounds may throw if Pixi v8 stale */ }
-          };
-          window.addEventListener('pointermove', onMove);
-          window.addEventListener('pointerup',   onUp);
-        });
-        y += 14;
+      const index = ++folderIndex;
+      if (!list.length) continue;
+      const collapsed = this._collapsed.has(folder);
+      const subtotal = list.reduce((n, id) => n + this._skills.get(id).value, 0);
+      sum += subtotal;
+      const label = skillsGroupManager.labelFor(folder);
+      const lock = skillsGroupManager.getGroupLock(folder);
+      const title = `${collapsed ? '▶' : '▼'} ${label} (${list.length})  ${(subtotal / 10).toFixed(1)}${lock == null ? '' : ' ' + LOCK_GLYPHS[lock]}`;
+      const header = this._headers[headerIndex++] ??= this._inner.add(new Control());
+      if (!header.title) header.title = header.add(new Label('', { fontSize: 12, hue: 0xfff0c0 }));
+      header.skillGroup = folder;
+      header.setSize(width, HEADER_H);
+      header.setPosition(0, y);
+      fit(header.title, title, 2, HEADER_H / 2, width - 4);
+      header.onMouseDown = (button, _x, _y, event) => {
+        if (button === 0) this._headerClick(folder, index, list, event);
+      };
+      y += HEADER_H;
+      if (collapsed) continue;
+      for (const id of list) {
+        const row = this._rows[rowIndex++] ??= this._inner.add(new StandardSkillRow(this));
+        row.bind(id, this._skills.get(id), y);
+        y += ROW_H;
       }
-      y += 4;       // breathing room between folders
+      y += 4;
     }
-    // Total at the bottom — CUO StandardSkillsGump shows the sum of all
-    // current skill values, an at-a-glance progress hint.
-    const total = this._acquireFooterLabel(`Total: ${(totalSum / 10).toFixed(1)}`);
-    total.node.position.set(2, y);
-    y += 16;
-    if (this._skillInsight?.lifecycle) {
-      const insight = this._skillInsight;
-      const life = insight.lifecycle;
-      const training = this._acquireFooterLabel(
-        `Training #${insight.skillId}: ${Number(insight.base).toFixed(1)}/${Number(insight.cap).toFixed(1)} · uses ${life.attempts} · gains tracked server-side`,
-      );
-      training.node.position.set(2, y);
-      y += 16;
+    const show = (control, visible) => {
+      control.visible = visible;
+      control._applyPageVisibility();
+    };
+    this._headers.forEach((header, i) => show(header, i < headerIndex));
+    this._rows.forEach((row, i) => show(row, i < rowIndex));
+    fit(this._total, `Total: ${(sum / 10).toFixed(1)}`, 2, y + ROW_H / 2, width - 4);
+    y += ROW_H;
+    const insight = this._skillInsight;
+    show(this._training, !!insight?.lifecycle);
+    if (insight?.lifecycle) {
+      const text = `Training #${insight.skillId}: ${Number(insight.base).toFixed(1)}/${Number(insight.cap).toFixed(1)} · uses ${insight.lifecycle.attempts}`;
+      fit(this._training, text, 2, y + ROW_H / 2, width - 4);
+      y += ROW_H;
     }
+    this._inner.setSize(width, y);
     this._scroll.setContentHeight(y);
-    this._finishLabelFrame();
+    this._invalidateUiPickCache();
   }
 }

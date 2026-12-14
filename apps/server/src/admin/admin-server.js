@@ -23,6 +23,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { Readable, pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
+import { studioBundle } from './script-studio/bundle.js';
 import { buildHandlers } from './routes.js';
 import { safeJoin } from './route-helpers.js';
 import { resolveAdminCharacters } from './admin-characters.js';
@@ -42,6 +43,11 @@ const ADMIN_ASSETS_DIR = HERE;
 // read-only static so the iso editor in /editor can reuse the same art
 // the client uses, without depending on Vite running.
 const CLIENT_ASSETS_DIR = path.resolve(HERE, '..', '..', '..', 'client', 'public', 'assets');
+const DIRECTOR_MEDIA = new Map([
+  ['vesper-night.webp','ui'], ['vesper-dawn.webp','ui'],
+  ['seven-ports.webp','ui'], ['mentor.webp','ui'], ['noticeboard.webp','ui'], ['drawing-room.webp','ui'],
+  ['vesper-nocturne.mp3','music'], ['vesper-daybreak.mp3','music'],
+]);
 // Shared browser-safe ESM modules (iso math, tiledata flag constants,
 // notoriety hue table) live in `apps/client/src/shared/`. Both the in-
 // game client and the admin editor `import` them — one source of truth
@@ -74,8 +80,10 @@ function executesCode(method, pathname) {
 }
 function requiredRank(method, pathname) {
   if (pathname === '/api/preferences' || pathname === '/api/operations/client-metrics') return 1;
-  // Source validation imports modules into the shard process. Editing or
-  // reloading code therefore grants the same authority as running the server.
+  // Match the Script Studio page, including source search, backups and drafts.
+  // Activation can run the module with the same authority as the server.
+  if (pathname.startsWith('/api/script-studio/')) return 4;
+  if (pathname.startsWith('/api/quests/player/') || pathname==='/api/quests/dialogs') return 4;
   if (executesCode(method, pathname) || pathname.startsWith('/api/accounts')) return 4;
   if (method === 'GET') return 1;
   if (pathname.startsWith('/api/accounts') || pathname === '/api/world/shutdown'
@@ -185,6 +193,7 @@ const MUTABLE_CLIENT_ASSETS = new Set([
  *   sharedCtx: any,
  *   scriptRuntime: any,
  *   scriptsDir: string,
+ *   clientAppDir?: string,
  *   saveDir: string,
  *   persistence: any,
  *   accounts: any,
@@ -262,10 +271,13 @@ export function startAdminServer(opts) {
     : setInterval(sweepSessions, 5 * 60 * 1000);
   sessionSweep.unref?.();
 
+  const lifetime = new AbortController();
   const handlers = buildHandlers({
+    signal:lifetime.signal,
     sharedCtx: opts.sharedCtx,
     scriptRuntime: opts.scriptRuntime,
     scriptsDir: opts.scriptsDir,
+    clientAppDir: opts.clientAppDir,
     saveDir: opts.saveDir,
     persistence: opts.persistence,
     accounts: accountsApi,
@@ -423,17 +435,35 @@ export function startAdminServer(opts) {
       // the same directory also contains private server-side modules.
       if (req.method === 'GET' && req.url?.startsWith('/admin-assets/')) {
         const name = decodeURIComponent(new URL(req.url, 'http://x').pathname.replace('/admin-assets/', ''));
-        if (!new Set(['admin.css', 'admin-core.js', 'map-worker.js', 'studio-workbenches.js']).has(name)) {
+        if (!DIRECTOR_MEDIA.has(name) && !new Set(['admin.css', 'admin-core.js', 'map-worker.js', 'studio-workbenches.js',
+          'director.js', 'director.css', 'director-cast.js', 'director-checks.js', 'director-scenes.js', 'director-player.js',
+          'movement-core.js', 'quest-playthrough.js', 'dialog-registry.js', 'walk-preview.js', 'walk-preview.css', 'landscape-brush.js',
+          'studio-gumps.js', 'studio-gumps.css', 'studio-gump-samples.json', 'script-studio/workspace.css', 'script-studio/workspace.js']).has(name)) {
           res.writeHead(404); res.end('not found'); return;
         }
         if (name !== 'admin.css' && !readSession(req)) {
           res.writeHead(401); res.end('unauthorized'); return;
         }
-        const full = path.join(ADMIN_ASSETS_DIR, name);
+        if (name==='script-studio/workspace.js') {
+          const {code,etag}=await studioBundle();
+          res.setHeader('etag',etag);
+          res.setHeader('cache-control','private, no-cache');
+          if (req.headers['if-none-match']===etag) { res.writeHead(304); res.end(); return; }
+          res.writeHead(200,{'content-type':'application/javascript; charset=utf-8'});
+          res.end(code);
+          return;
+        }
+        const full = DIRECTOR_MEDIA.has(name) ? path.join(CLIENT_ASSETS_DIR,'../custom',DIRECTOR_MEDIA.get(name),name)
+          : name === 'movement-core.js' ? path.join(HERE, '../world/movement-core.js')
+          : name === 'quest-playthrough.js' ? path.join(HERE, '../systems/quests/quests.js')
+          : name === 'dialog-registry.js' ? path.join(HERE, '../systems/quests/dialog-registry.js')
+          : path.join(ADMIN_ASSETS_DIR, name);
         try {
           sendCachedStatic(
             req, res, full,
-            name.endsWith('.css') ? 'text/css; charset=utf-8' : 'application/javascript; charset=utf-8',
+            name.endsWith('.css') ? 'text/css; charset=utf-8'
+              : name.endsWith('.mp3') ? 'audio/mpeg' : name.endsWith('.webp') ? 'image/webp'
+              : name.endsWith('.json') ? 'application/json; charset=utf-8' : 'application/javascript; charset=utf-8',
           );
         } catch { res.writeHead(404); res.end('not found'); }
         return;
@@ -784,6 +814,7 @@ export function startAdminServer(opts) {
     console.log(`[admin] panel on http://${host === '0.0.0.0' ? 'localhost' : host}:${port}/  (login at /login)`);
   });
   server.once('close', () => {
+    lifetime.abort();
     if (typeof sessionSweep?.cancel === 'function') sessionSweep.cancel();
     else clearInterval(sessionSweep);
   });

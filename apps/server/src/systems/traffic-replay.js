@@ -1,4 +1,4 @@
-const SENSITIVE_OPCODES = new Set([0x80, 0x91, 0xcf]);
+import { isPrivateClassicOpcode } from '@uo/protocol';
 
 function packetFingerprint(bytes) {
   let hash = 2166136261;
@@ -32,14 +32,14 @@ export class PacketReplayRecorder {
     const bytes = packet instanceof Uint8Array ? packet : new Uint8Array(packet ?? 0);
     if (!bytes.length) return null;
     const opcode = bytes[0] & 0xff;
-    const sensitive = SENSITIVE_OPCODES.has(opcode);
+    const sensitive = isPrivateClassicOpcode(opcode);
     const entry = {
       sequence: this.stats.recorded + 1,
       offsetMs: Number((performance.now() - this._startedAt).toFixed(3)),
       direction: direction === 'tx' ? 'tx' : 'rx', opcode,
       bytes: bytes.length, sessionId: session?.id == null ? null : String(session.id),
       stage: session?.stage == null ? null : String(session.stage),
-      hash: packetFingerprint(bytes),
+      hash: sensitive ? null : packetFingerprint(bytes),
     };
     if (sensitive) this.stats.redacted++;
     else if (this.capturePayloads) {

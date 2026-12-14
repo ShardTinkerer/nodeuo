@@ -1,94 +1,145 @@
 import { Texture, ImageSource } from 'pixi.js';
+import { LAND_COUNT } from '../shared/tiledata.js';
 import { fetchJson } from './asset-fetch.js';
-import artisticStatics from './gfxv2-art.json' with { type: 'json' };
-import artisticPaperdolls from './gfxv2-paperdoll-art.json' with { type: 'json' };
-import { imagegenShardKey, validImagegenShardPath } from './gfxv2-imagegen-index.js';
+import { ORIGINALS_ROOT, ORIGINALS_FORMAT, ORIGINALS_SHARD_FORMAT, ORIGINALS_FILE,
+  isOriginalsRecordMap, originalArtShardKey, validOriginalArtShardPath } from './original-art-index.js';
+import { originalCreatureDefinitionKey, parseOriginalCreatureAnimation, parseOriginalEquipmentAnimation } from './originals-creature-animations.js';
 
 const STORAGE_KEY = 'uo.graphicsVersion';
+const ORIGINALS_SUPPORT = 'nodeuo-originals-support';
+const NATIVE_MOBILE_FILE = /^(?:nodeuo-originals-support|gfxv2)\/(original\/mobiles\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.png)$/i;
+const GFX_IMAGE_REQUEST_TIMEOUT_MS = 6000;
+const GFX_BACKGROUND_RETRY_TIMEOUT_MS = 18000;
+const GFX_PARALLEL_IMAGE_REQUESTS = 6;
+const GFX_FOREGROUND_BURST = 4;
+const GFX_RETRY_DELAY_MS = 5000;
+
+export class GfxV2TransportTimeoutError extends Error {
+  constructor(file, cause) {
+    super(`Sprite image request timed out: ${file}`, { cause });
+    this.name = 'GfxV2TransportTimeoutError';
+  }
+}
+
+export function deferGfxRetry(manager, key) {
+  manager._gfxV2RetryAt ??= new Map();
+  manager._gfxV2RetryAt.set(key, Date.now() + GFX_RETRY_DELAY_MS);
+  if (manager._gfxV2RetryAt.size > 256) manager._gfxV2RetryAt.delete(manager._gfxV2RetryAt.keys().next().value);
+}
+
+export function usesGfxV2(version) { return version === 'originals'; }
+
 export function graphicsVersion() {
   try {
     const query = new URL(globalThis.location?.href ?? 'http://localhost').searchParams.get('graphicsVersion');
-    return (query ?? globalThis.localStorage?.getItem(STORAGE_KEY)) === 'gfxv2' ? 'gfxv2' : 'classic';
+    const saved = globalThis.localStorage?.getItem(STORAGE_KEY);
+    if (saved === 'gfxv2') saveGraphicsVersion('classic');
+    const version = query ?? saved;
+    return usesGfxV2(version) ? version : 'classic';
   } catch { return 'classic'; }
 }
 export function saveGraphicsVersion(version) {
-  try { globalThis.localStorage?.setItem(STORAGE_KEY, version === 'gfxv2' ? 'gfxv2' : 'classic'); } catch { /* Storage unavailable. */ }
+  try { globalThis.localStorage?.setItem(STORAGE_KEY, usesGfxV2(version) ? version : 'classic'); } catch { /* Storage unavailable. */ }
 }
-export async function gfxV2Catalog() {
+async function fetchCatalog(path, accepts, cache = 'no-cache') {
   try {
-    const response = await fetch('/assets/gfxv2/index.json', { cache: 'no-cache' });
+    const response = await fetch(path, { cache });
     if (!response.ok || !response.headers.get('content-type')?.includes('json')) return null;
     const index = await response.json();
-    return index?.schemaVersion === 1 && index.format === 'nodeuo.gfxv2' && index.complete === true ? index : null;
+    return accepts(index) ? index : null;
   } catch { return null; }
 }
+
+export async function gfxV2Catalog() {
+  const support = await fetchCatalog(`/assets/${ORIGINALS_SUPPORT}/index.json`, () => true);
+  if (support != null) {
+    // An explicitly incomplete publication must stay unavailable.
+    return support.schemaVersion === 1 && support.format === 'nodeuo.gfxv2' && support.complete === true
+      ? support : null;
+  }
+  // A standalone Originals folder uses the geometry of the standard UO
+  // extraction. The manifest keys are derived locally, never fetched as PNGs.
+  const atlas = await fetchCatalog('/assets/mobiles-atlas-index.json', index =>
+    index?.format === 'nodeuo.mobile-atlas-shards' && index.schemaVersion >= 4
+    && Number.isInteger(index.shardSize) && index.shardSize > 0
+    && Object.keys(index.shards ?? {}).length > 0 && Object.keys(index.pages ?? {}).length > 0);
+  return atlas && { scale: 4, useClassicAtlas: true, finishedAt: `atlas-${atlas.revision ?? 'local'}` };
+}
+
+export function originalArtCatalog() {
+  return fetchCatalog(`${ORIGINALS_ROOT}index.json`, index => {
+    if (index?.format !== ORIGINALS_FORMAT || ![1, 2].includes(index.schemaVersion)) return false;
+    const records = index.schemaVersion === 1 ? index.replacements : index.shards;
+    return isOriginalsRecordMap(records) && Object.keys(records).length > 0;
+  });
+}
+
 export async function initializeGfxV2(manager, kinds = ['land', 'static', 'gump', 'texmap']) {
-  if (manager.graphicsVersion !== 'gfxv2') return null;
+  if (!usesGfxV2(manager.graphicsVersion)) return null;
   manager._gfxV2IndexPromise ??= gfxV2Catalog();
   const index = await manager._gfxV2IndexPromise;
-  if (!index) {
+  if (index?.scale === 4) {
+    manager._originalArtPromise ??= originalArtCatalog();
+    manager._originalArt = await manager._originalArtPromise;
+  }
+  if (index?.scale !== 4 || !manager._originalArt) {
     manager.graphicsVersion = 'classic';
     saveGraphicsVersion('classic');
     return null;
   }
-  manager._gfxV2ImagegenPromise ??= fetch('/custom/gfxv2/imagegen-library/index.json', { cache: 'no-cache' })
-    .then(async response => {
-      if (!response.ok || !response.headers.get('content-type')?.includes('json')) return null;
-      const art = await response.json();
-      return [1, 2].includes(art?.schemaVersion) && art.format === 'nodeuo.imagegen-library' ? art : null;
-    }).catch(() => null);
-  manager._gfxV2ImagegenArt = await manager._gfxV2ImagegenPromise;
+  manager._originalCreatureAnimations ??= new Map(Object.entries(manager._originalArt.creatureAnimations ?? {})
+    .map(([id, value]) => [Number(id), parseOriginalCreatureAnimation(Number(id), value)])
+    .filter(([, value]) => value));
+  if (!manager._originalCreatureDefinitions) {
+    const byDefinition = new Map();
+    for (const [body, { variantOf }] of manager._originalCreatureAnimations) {
+      if (!variantOf) continue;
+      const key = originalCreatureDefinitionKey(variantOf.body, variantOf.definitionId);
+      byDefinition.set(key, byDefinition.has(key) ? null : body);
+    }
+    manager._originalCreatureDefinitions = byDefinition;
+  }
+  manager._originalEquipmentAnimations ??= new Map(Object.entries(manager._originalArt.equipmentAnimations ?? {})
+    .map(([id, value]) => [Number(id), parseOriginalEquipmentAnimation(Number(id), value)])
+    .filter(([, value]) => value));
   manager._gfxV2Revision = index.finishedAt ?? index.startedAt ?? '';
+  manager._originalsFromClassic = index.useClassicAtlas === true;
   manager._gfxV2KindLoads ??= new Map();
   await Promise.all(kinds.map(async (kind) => {
-    if (!manager._gfxV2KindLoads.has(kind)) manager._gfxV2KindLoads.set(kind,
-      fetchJson(`/assets/${index.metadata[kind]}?v=${encodeURIComponent(manager._gfxV2Revision)}`));
-    const manifest = await manager._gfxV2KindLoads.get(kind);
-    const records = new Map(Object.entries(manifest.tiles).map(([id, tile]) => [Number(id), tile]));
-    const artistic = kind === 'static' ? artisticStatics : kind === 'gump' ? artisticPaperdolls : {};
-    for (const [id, variants] of Object.entries(artistic)) {
-      const tile = index.scale >= 4 && variants.variant4x ? variants.variant4x : variants;
-      if (manifest.tiles[id] && tile.scale <= index.scale) { manifest.tiles[id] = tile; records.set(Number(id), tile); }
+    let manifest = manager[`${kind}Atlas`];
+    if (!manager._originalsFromClassic) {
+      if (!manager._gfxV2KindLoads.has(kind)) manager._gfxV2KindLoads.set(kind,
+        fetchJson(`/assets/${index.metadata[kind]}?v=${encodeURIComponent(manager._gfxV2Revision)}`));
+      manifest = await manager._gfxV2KindLoads.get(kind);
     }
-    if (kind === 'static') {
-      // Match the original resolver: network art IDs are usually local,
-      // while extracted static IDs have the 0x4000 art offset.
-      for (let id = 0; id < 0xc000; id++) {
-        const tile = manifest.tiles[id] ?? manifest.tiles[id + 0x4000];
-        if (tile) records.set(id, tile);
-      }
-    }
-    for (const [id, tile] of records) {
-      // Explicit shard custom art keeps precedence over the experimental pack.
-      if (manager._assetOverrides[kind].has(Number(id)) && !manager._assetOverrides[kind].get(Number(id)).gfxV2) continue;
-      manager._assetOverrides[kind].set(Number(id), { file: tile.file, width: tile.w, height: tile.h,
-        scale: tile.scale, gfxV2: true, sampling: 'linear', metadata: {} });
+    if (!manifest?.tiles) return;
+    // Maps, multis and network items supply local static IDs. An extracted
+    // key k >= LAND_COUNT belongs to local ID k - LAND_COUNT, even when k
+    // is also a valid local ID. Keep any low keys from older compact packs.
+    const overrides = manager._assetOverrides[kind];
+    for (const [key, tile] of Object.entries(manifest.tiles)) {
+      const sourceId = Number(key);
+      const id = kind === 'static' && sourceId >= LAND_COUNT ? sourceId - LAND_COUNT : sourceId;
+      if (kind === 'static' && sourceId < LAND_COUNT && Object.hasOwn(manifest.tiles, sourceId + LAND_COUNT)) continue;
+      // Explicit shard custom art keeps precedence over Originals.
+      if (overrides.has(id) && !overrides.get(id).gfxV2) continue;
+      const file = manager._originalsFromClassic
+        ? `gfxv2/ai4x/hd/${kind}/${sourceId.toString(16).padStart(4, '0')}.png` : tile.file;
+      overrides.set(id, { file, width: tile.w || manifest.tileW, height: tile.h || manifest.tileH,
+        scale: manager._originalsFromClassic ? 4 : tile.scale, gfxV2: true, sampling: 'linear', metadata: {} });
     }
   }));
   return index;
 }
 
-// These textures own their image and GPU source. They deliberately bypass
-// Pixi's global Assets cache, which would retain every separate sprite forever.
-export async function imagegenReplacement(manager, file) {
-  const index = manager._gfxV2ImagegenArt;
-  if (index?.schemaVersion !== 2) return index?.replacements?.[file];
-  const key = imagegenShardKey(file, index.mobilePageBuckets), descriptor = index.shards?.[key];
-  if (!key || !validImagegenShardPath(descriptor?.file)) return null;
-  const path = descriptor.file;
-  const cache = manager._gfxV2ImagegenShards ??= new Map();
+async function findShardReplacement(key, file, path, format, cache, pending) {
   if (cache.has(path)) {
     const shard = cache.get(path); cache.delete(path); cache.set(path, shard);
     return shard?.replacements?.[file];
   }
-  const pending = manager._gfxV2ImagegenShardLoads ??= new Map();
   if (!pending.has(path)) {
-    const request = fetch(path, { cache: 'force-cache' }).then(async response => {
-      if (!response.ok || !response.headers.get('content-type')?.includes('json')) return null;
-      const shard = await response.json();
-      return shard?.schemaVersion === 1 && shard.format === 'nodeuo.imagegen-shard'
-        && shard.key === key ? shard : null;
-    }).catch(() => null).then(shard => {
+    const request = fetchCatalog(path, shard => shard?.schemaVersion === 1 && shard.format === format
+      && shard.key === key && isOriginalsRecordMap(shard.replacements), 'force-cache').then(shard => {
       cache.set(path, shard);
       while (cache.size > 32) cache.delete(cache.keys().next().value);
       return shard;
@@ -99,27 +150,128 @@ export async function imagegenReplacement(manager, file) {
   return shard?.replacements?.[file];
 }
 
-export async function loadGfxV2Texture(manager, file, { scale = 2, width, height } = {}) {
-  const artistic = await imagegenReplacement(manager, file);
-  if (artistic?.scale === scale && artistic.w === width && artistic.h === height
-    && artistic.file?.startsWith('/custom/gfxv2/') && !artistic.file.includes('..')) file = artistic.file;
-  const stats = manager.gfxV2Stats;
-  stats.requests++;
-  const url = file.startsWith('/custom/gfxv2/') ? file : `/assets/${file}`;
-  const response = await fetch(`${url}${url.includes('?') ? '&' : '?'}v=${encodeURIComponent(manager._gfxV2Revision ?? '')}`);
-  if (!response.ok) throw new Error(`GFX v2 image ${response.status}: ${file}`);
-  if (!response.headers.get('content-type')?.startsWith('image/'))
-    throw new Error(`GFX v2 image missing or invalid content type: ${file}`);
-  const bitmap = await globalThis.createImageBitmap(await response.blob(), { premultiplyAlpha: 'premultiply' });
-  if (bitmap.width !== width * scale || bitmap.height !== height * scale) {
-    bitmap.close(); throw new Error(`GFX v2 dimensions do not match metadata: ${file}`);
+export async function originalArtReplacement(manager, file) {
+  const index = manager._originalArt;
+  if (index?.schemaVersion !== 2) return index?.replacements?.[file];
+  const key = originalArtShardKey(file), path = index.shards?.[key]?.file;
+  if (!key || !validOriginalArtShardPath(path, key)) return null;
+  return findShardReplacement(key, file, path, ORIGINALS_SHARD_FORMAT,
+    manager._originalArtShards ??= new Map(), manager._originalArtShardLoads ??= new Map());
+}
+
+async function takeImageRequestSlot(manager, foreground) {
+  const queue = manager._gfxV2Transport ??= { active: 0, foreground: [], background: [], foregroundCount: 0 };
+  if (queue.active < GFX_PARALLEL_IMAGE_REQUESTS) {
+    queue.active++;
+  } else {
+    await new Promise(resolve => (foreground ? queue.foreground : queue.background).push(resolve));
   }
+  return () => {
+    const next = queue.foreground.length && (!queue.background.length || queue.foregroundCount < GFX_FOREGROUND_BURST)
+      ? queue.foreground : queue.background;
+    queue.foregroundCount = next === queue.foreground ? queue.foregroundCount + 1 : 0;
+    const resume = next.shift();
+    if (resume) resume();
+    else queue.active--;
+  };
+}
+
+async function fetchGfxImage(manager, file, foreground, reload = false) {
+  // The timeout is for transport. A sprite waiting behind the current terrain
+  // requests has no socket yet and must not time out before it is sent.
+  const release = await takeImageRequestSlot(manager, foreground);
+  manager.gfxV2Stats.requests++;
+  const path = file.startsWith('/custom/') ? file : `/assets/${file}`;
+  const url = `${path}${path.includes('?') ? '&' : '?'}v=${encodeURIComponent(manager._gfxV2Revision ?? '')}`;
+  const controller = new AbortController();
+  const timeout = reload && !foreground ? GFX_BACKGROUND_RETRY_TIMEOUT_MS : GFX_IMAGE_REQUEST_TIMEOUT_MS;
+  const deadline = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await fetch(url, { signal: controller.signal, ...(reload ? { cache: 'reload' } : {}) });
+    if (!response.ok) throw new Error(`Sprite image ${response.status}: ${file}`);
+    if (!response.headers.get('content-type')?.startsWith('image/'))
+      throw new Error(`Sprite image missing or invalid content type: ${file}`);
+    return await response.blob();
+  } catch (error) {
+    if (controller.signal.aborted) throw new GfxV2TransportTimeoutError(file, error);
+    throw error;
+  } finally {
+    clearTimeout(deadline);
+    release();
+  }
+}
+
+async function requestGfxImage(manager, file, foreground) {
+  const attempts = foreground ? 2 : 3;
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fetchGfxImage(manager, file, foreground, attempt > 1);
+    } catch (error) {
+      if (!(error instanceof GfxV2TransportTimeoutError) || attempt === attempts) throw error;
+    }
+  }
+}
+
+async function decodeGfxV2Bitmap(manager, file, scale, width, height, foreground) {
+  const pending = manager._gfxV2ImageLoads ??= new Map();
+  if (!pending.has(file)) {
+    const request = requestGfxImage(manager, file, foreground).finally(() => pending.delete(file));
+    pending.set(file, request);
+  }
+  // Several adjacent terrain IDs can intentionally refer to the same painted
+  // PNG. Share the immutable response bytes, but keep each bitmap independently owned.
+  const blob = await pending.get(file);
+  const bitmap = await globalThis.createImageBitmap(blob, { premultiplyAlpha: 'premultiply' });
+  if (bitmap.width !== width * scale || bitmap.height !== height * scale) {
+    bitmap.close(); throw new Error(`Sprite dimensions do not match metadata: ${file}`);
+  }
+  return bitmap;
+}
+
+// These textures own their image and GPU source. They deliberately bypass
+// Pixi's global Assets cache, which would retain every separate sprite forever.
+export async function loadGfxV2Texture(manager, file, { scale = 4, width, height, mobile = false, originalFile, atlasFallback = false, dyeMode } = {}) {
+  if (!usesGfxV2(manager.graphicsVersion)) return null;
+  const foreground = mobile || /(?:^|\/)gumps?\//.test(file);
+  let bitmap;
+  let mobileGeometry;
+  if (ORIGINALS_FILE.test(file)) {
+    bitmap = await decodeGfxV2Bitmap(manager, file, scale, width, height, foreground);
+  } else {
+    // Older serialized frame metadata can still carry the previous native path.
+    const nativeFallback = mobile ? NATIVE_MOBILE_FILE.exec(originalFile)?.[1] : null;
+    const original = await originalArtReplacement(manager, file);
+    const hasMobileGeometry = mobile && Number.isSafeInteger(original?.cx) && Number.isSafeInteger(original?.cy)
+      && Number.isSafeInteger(original.w) && original.w > 0 && Number.isSafeInteger(original.h) && original.h > 0;
+    if (original?.scale === scale && ORIGINALS_FILE.test(original.file)
+      && (hasMobileGeometry || (original.w === width && original.h === height))) {
+      bitmap = await decodeGfxV2Bitmap(manager, original.file, scale, original.w, original.h, foreground).catch(error => {
+        // Keep timeout recovery on the caller's retry path.
+        if ((!nativeFallback && !atlasFallback) || error instanceof GfxV2TransportTimeoutError) throw error;
+        return null;
+      });
+      if (bitmap) {
+        file = original.file;
+        dyeMode = original.dyeMode;
+        if (hasMobileGeometry) mobileGeometry = { w: original.w, h: original.h, cx: original.cx, cy: original.cy };
+      }
+    }
+    if (!bitmap && nativeFallback && !atlasFallback) {
+      file = `${ORIGINALS_SUPPORT}/${nativeFallback}`;
+      scale = 1;
+      bitmap = await decodeGfxV2Bitmap(manager, file, scale, width, height, foreground);
+    }
+  }
+  if (!bitmap) return null;
+  const stats = manager.gfxV2Stats;
   const source = new ImageSource({ resource: bitmap, resolution: scale, scaleMode: 'linear',
     alphaMode: 'premultiplied-alpha', autoGenerateMipmaps: false });
   const texture = new Texture({ source });
   texture._uoGfxV2 = true;
   texture._uoGfxV2Bytes = bitmap.width * bitmap.height * 4;
   texture._uoGfxV2File = file;
+  if (dyeMode === 'skin' || dyeMode === 'partial' || dyeMode === 'full') texture._uoDyeMode = dyeMode;
+  if (mobileGeometry) texture._uoOriginalMobileGeometry = mobileGeometry;
   stats.decoded++; stats.liveTextures++; stats.liveBytes += texture._uoGfxV2Bytes;
   stats.peakBytes = Math.max(stats.peakBytes, stats.liveBytes);
   return texture;

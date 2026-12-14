@@ -10,6 +10,10 @@ shared only by the NodeUO server and client.
 This repository does not include game files. You generate runtime assets
 locally from your own legal Ultima Online Classic installation.
 
+The [Seven Ports guide (PL)](docs/game-systems/seven-ports.md) covers the
+Folio, player campaigns, house magic and Director. Run `pnpm audit:voyage`
+for focused checks of these systems.
+
 ## Release 1.1
 
 The 1.1 release hardens classic TCP login, streamed packet decoding, admin
@@ -217,6 +221,37 @@ available.
 KTX2 is mainly useful for large texture atlases: smaller transfer, lower VRAM
 use, and faster GPU upload after transcoding. PNG remains the required fallback
 and the easiest format for debugging.
+
+### NodeUO Originals graphics
+
+After the standard UO extraction the client starts in **Classic**. Both
+graphics profiles use the shared artwork in Git. Place individual illustrations
+for login, character creation, equipment and the Codex in
+`apps/client/public/custom/ui/` and NPC dialogue backgrounds in
+`apps/client/public/custom/npc-dialog/`. These files load independently of the
+optional world and character graphics. Keep a single copy of each file.
+
+To enable **NodeUO Originals · 4×**, unpack the single private folder into
+`apps/client/public/custom/nodeuo-originals/`. Its `index.json` must be
+directly inside that directory. Refresh the login screen or rebuild a
+production client. The **Graphics** choice appears only when the artwork
+and compatible atlas data are available. Removing the folder restores
+Classic even if the previous session used Originals. Git ignores the entire
+Originals folder. No installer or extra graphics extraction is needed.
+
+The client uses the standard UO atlases for sprite geometry and missing
+frames when legacy `assets/nodeuo-originals-support/` data is absent.
+The `art/` directory
+groups terrain into `lands/` and `texmaps/`, scenery into `statics/`, and
+interface art into `gumps/`. `mobs/` groups creatures by body, animation group,
+and direction. `mobiles/` groups players, equipment, and fitted animations.
+Local builds link the published PNGs and support data. Set
+`GFXV2_DIST_COPY=1` to copy those assets into a portable build.
+
+The optional `.sources/` subdirectory of `nodeuo-originals/` holds working
+images, prompts, recipes and the archive of the previous layout. Leave it
+out of player downloads. The Vite development server blocks access to these
+files and the production build excludes them.
 
 ## Runtime Modes
 

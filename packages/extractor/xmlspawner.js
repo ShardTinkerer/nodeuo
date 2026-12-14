@@ -82,7 +82,7 @@ function parsePointsBlock(block, fileTag) {
   const map = MAP_NAME_TO_ID[(tagText(block, 'Map') || '').toLowerCase()];
   if (map == null) return null;
   const x = tagInt(block, 'X', NaN);
-  const y = tagInt(block, 'Y', NaN);
+  let y = tagInt(block, 'Y', NaN);
   const w = tagInt(block, 'Width', 0);
   const h = tagInt(block, 'Height', 0);
   if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
@@ -99,6 +99,11 @@ function parsePointsBlock(block, fileTag) {
   const kinds = parseObjects2(tagText(block, 'Objects2') || tagText(block, 'Objects') || '');
   if (!kinds.length) return null;
   const name = (tagText(block, 'Name') || `${fileTag}#${x},${y}`).trim();
+  // Underworld.xml's single-tile MagicKey has Y=2150 (outside the
+  // dungeon) but CentreY=1150, next to the Puzzle Book. Keep all other
+  // rectangles intact: their origins form persistent XML group IDs.
+  if (map === 5 && x === 1109 && y === 2150 && w === 0 && h === 0
+    && kinds.length === 1 && kinds[0].name === 'MagicKey' && tagInt(block, 'CentreY', 0) === 1150) y = 1150;
   return {
     name, map,
     x1: x, y1: y, x2: x + Math.max(0, w), y2: y + Math.max(0, h),

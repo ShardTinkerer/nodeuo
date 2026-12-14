@@ -42,6 +42,53 @@ function fixture(extraCtx = {}, scriptRuntime = null) {
 }
 
 describe('admin route safety and editor behavior', () => {
+  it('publishes only the live dialog tree, preserving rewards, and detects stale changes',()=>{
+    const source={id:'greeting',name:'A gift',dialog:{intro:{text:'Hello'}},reward:{gold:8},objectives:[]};
+    let active=source;
+    const {route}=fixture({quests:{getQuest:()=>active,registerQuest:q=>{active=q;}}});
+    const send=dialog=>route('POST','/api/quests').run({body:{
+      editor:'dialog',id:'greeting',expectedDialog:source.dialog,dialog,reward:{gold:9999},
+    }});
+    expect(send({intro:{text:'Hello',options:[{reply:'Yes',accept:true}]}}).error).toMatch(/Missing dialogue/);
+    expect(send({intro:{text:'Hello',options:[{reply:'Yes',accept:true,exit:true}]}}).error).toMatch(/single dialogue action/);
+    expect(send({intro:{text:'Hello'},stages:{}}).error).toMatch(/metadata/);
+    expect(send({intro:{text:'Welcome'}}).ok).toBe(true);
+    expect(active.reward.gold).toBe(8);
+    expect(active.dialog.intro.text).toBe('Welcome');
+    expect(send({intro:{text:'Stale'}}).conflict).toBe(true);
+  });
+
+  it('does not replace another editor’s timeline when settings advanced',()=>{
+    const update=vi.fn();
+    const {route}=fixture({nodeUOSettings:{snapshot:()=>({revision:4}),update}});
+    const result=route('PUT','/api/nodeuo/settings').run({body:{expectedRevision:3,cinematics:{}}});
+    expect(result.conflict).toBe(true);
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it('uses an opt-in collision slice for doors and multi floors without exposing other properties',()=>{
+    const door={serial:4,map:1,itemId:10,x:12,y:14,z:3,door:{isOpen:false,key:'hidden'}};
+    const world={items:new Map([[4,door]]),mobiles:new Map(),
+      multiSpatial:{surfacesAt:()=>[{serial:6,z:10,height:1,surface:true,description:'hidden'}]}};
+    const {route}=fixture({world,landProvider:{staticsAt:()=>[]}});
+    const load=flag=>route('GET','/api/statics/slice').run({query:new URLSearchParams('facet=1&x=12&y=14&w=1&h=1'+flag)});
+    expect(load('')).not.toHaveProperty('walk');
+    const result=load('&collision=1');
+    expect(result.walk['0|0']).toMatchObject([{door:{isOpen:false}},{z:10,surface:true}]);
+    expect(JSON.stringify(result)).not.toContain('hidden');
+  });
+  it('uses the online index for dashboard polls and still supports plain mobile maps', () => {
+    const { route, world } = fixture();
+    const stats = route('GET', '/api/world/stats');
+    world.mobiles.set(1, { client: {} });
+    world.mobiles.set(2, { client: null });
+    expect(stats.run()).toMatchObject({ onlinePlayers: 1, mobiles: 2 });
+    world.onlineMobiles = () => [world.mobiles.get(1)];
+    const enumerateAll = vi.spyOn(world.mobiles, 'values');
+    expect(stats.run()).toMatchObject({ onlinePlayers: 1, mobiles: 2 });
+    expect(enumerateAll).not.toHaveBeenCalled();
+  });
+
   it('restores legacy editor source when explicit activation is rejected', async () => {
     const runtime = { loaded: [], reloadOne: vi.fn(async () => ({ ok: false, error: 'dependency unavailable' })) };
     const { route, scriptsDir } = fixture({}, runtime);
@@ -182,6 +229,30 @@ describe('admin route safety and editor behavior', () => {
       definitionId: 'katana', ownerSerial: '0x100', ownerName: 'Alice', location: 'backpack',
       containerPath: [{ name: 'backpack' }, { name: 'bag' }],
     }] });
+  });
+
+  it('uses the parent index for inventory leaves and stops fetching after the preview limit', () => {
+    const { route, world } = fixture();
+    const inspect = route('GET', '/api/mobiles/:serial');
+    const params = { serial: '0x100' };
+    world.mobiles.set(0x100, { serial: 0x100, name: 'Indexed' });
+    world._childrenByParent = new Map();
+    const scan = vi.spyOn(world.items, 'values');
+    expect(inspect.run({ params }).equipped).toEqual([]);
+    world.items.set(0x200, { serial: 0x200, parent: 0x100, layer: 21 });
+    world._childrenByParent.set(0x100, [0x200]);
+    const pack = new Set();
+    for (let serial = 0x300; serial < 0x300 + 1100; serial++) {
+      pack.add(serial);
+      world.items.set(serial, { serial, parent: 0x200 });
+    }
+    world._childrenByParent.set(0x200, pack);
+    const lookup = vi.spyOn(world.items, 'get');
+    const result = inspect.run({ params });
+    expect(result.backpack).toMatchObject({ count: 750, truncated: true });
+    expect(result.backpack.items).toHaveLength(750);
+    expect(scan).not.toHaveBeenCalled();
+    expect(lookup.mock.calls.length).toBeLessThan(760);
   });
 
   it('blocks self-demotion and self-deletion using the string session account', async () => {

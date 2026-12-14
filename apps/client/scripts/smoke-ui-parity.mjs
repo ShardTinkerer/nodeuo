@@ -101,9 +101,14 @@ requireNeedles('CombatBook ability source', read('../src/ui/gumps/combat-book-gu
 ]);
 
 requireNeedles('ResizableJournal', read('../src/ui/gumps/journal-gump.js'), [
-  '_resizeHandle',
-  '_resizeTo(w, h)',
+  'new ResizeGrip(this)',
+  'owner._resizeTo(',
+  'this._bg.setSize(',
+  'this._scroll.setSize(',
+  'this._resizeHandle.setPosition(',
   "profile.set('ui.journal'",
+  'saved.size?.w',
+  'saved.size?.h',
   'normalizeJournalFilters',
 ]);
 
@@ -160,8 +165,9 @@ requireNeedles('StatusGump values/locks', read('../src/ui/gumps/status-gump.js')
 
 requireNeedles('Paperdoll layer hit tests', read('../src/ui/gumps/paperdoll-gump.js'), [
   'PaperDollInteractable',
-  'PAPERDOLL_DRAW_ORDER',
-  'const layers = [...PAPERDOLL_LAYERS, LAYER_BACKPACK]',
+  'const order = paperdollLayerOrder(',
+  'for (const layer of [...order, LAYER_BACKPACK])',
+  'this._orderPaperdollControls(mob, desired)',
   'dragDrop.dropToEquip',
   'dragDrop.dropToContainer',
   '_openSkinHuePicker',
@@ -190,12 +196,13 @@ requireNeedles('OptionsGump lazy tabs', read('../src/ui/gumps/options-gump.js'),
   'this._tabContent = []',
   "this._showTab('audio')",
   '_showTab(id)',
-  'this._contentScroll?.beginBulkUpdate?.()',
-  'this._contentScroll?.remove?.(c)',
-  'this._contentScroll?.scrollTo(0)',
-  'target?.build(CONTENT_START_Y)',
-  'this._contentScroll?.endBulkUpdate?.()',
-  '_refreshContentHeight()',
+  'this._search.onChange',
+  'scroll.beginBulkUpdate()',
+  'for (const c of this._tabContent) c.dispose()',
+  'active.rows.filter(',
+  'scroll.endBulkUpdate()',
+  'scroll.setContentHeight(',
+  'scroll.scrollTo(',
 ]);
 
 const vendorSearch = read('../src/ui/gumps/vendor-search-gump.js');

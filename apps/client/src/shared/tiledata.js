@@ -17,6 +17,8 @@
 // owns the JSON (asset-manager.js on the client, AT.tiledata in the
 // admin editor) and just hands it in.
 
+import { FLAG_NO_DIAGONAL } from './tiledata-flags.js';
+
 /** Local→global static graphic offset. CUO + ServUO + extractor all
  *  use 0x4000 as the boundary between land (0..0x3FFF) and static
  *  (0x4000+) ids inside a unified `tiledata` table. */
@@ -51,11 +53,13 @@ export function staticNameOf(tiledata, id) {
 }
 
 /** Implementation-marker art is present under both `nodraw` and
- * `no draw` spellings (plus suffixes such as `nodraw_hover`). It is map
- * scaffolding and must never reach a player's renderer. */
+ * `no draw` spellings (plus suffixes such as `nodraw_hover`). The exact
+ * Hover Over tile also marks flight height in the map data. */
 export function isNoDrawStatic(tiledata, id) {
-  const name = String(staticEntry(tiledata, id)?.name ?? '').trim();
-  return /^no\s*draw(?:\b|_)/i.test(name);
+  const entry = staticEntry(tiledata, id);
+  const name = String(entry?.name ?? '').trim();
+  return /^no\s*draw(?:\b|_)/i.test(name)
+    || (id === 0x5690 && /^hover over$/i.test(name) && (entry.flags & FLAG_NO_DIAGONAL) !== 0);
 }
 
 export function landNameOf(tiledata, id) {

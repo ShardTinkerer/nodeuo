@@ -37,6 +37,13 @@ export class ResizePic extends Control {
     this._layout();
   }
 
+  setGumpId(id) {
+    if (this.gumpId === id) return;
+    this.gumpId = id;
+    this.beginAsyncGeneration();
+    void this._mountSlices();
+  }
+
   async _mountSlices() {
     const generation = this.captureAsyncGeneration();
     const promises = [];
@@ -45,6 +52,12 @@ export class ResizePic extends Control {
     }
     const results = await Promise.all(promises);
     if (!this.asyncGenerationValid(generation)) return;
+    if (!results.some(result => result.tex)) return;
+    for (let i = 0; i < this._slices.length; i++) {
+      if (this._slices[i]) releaseUiSprite(this._slices[i]);
+      this._slices[i] = null;
+      this._sizes[i] = { w: 0, h: 0 };
+    }
     for (const { i, tex } of results) {
       if (!tex) continue;
       const sp = acquireUiSprite(tex);

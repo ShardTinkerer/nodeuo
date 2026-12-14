@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { compileGumpDefinition, configuredGump, interpolateGumpText } from '../../scripts/src/gumps/definition-runtime.js';
+import {
+  compileGumpDefinition, configuredGump, createServerGumpRegistry,
+  effectiveGumpDefinition, interpolateGumpText,
+} from '../../scripts/src/gumps/definition-runtime.js';
 import { openConfiguredGump } from '../../scripts/src/gumps/server-gumps.js';
+import { mergeServerGumpCatalog } from '../../../tools/audit/server-gump-catalog.mjs';
 
 describe('data-driven gump definitions', () => {
   it('interpolates values and compiles visual controls to unchanged UO layout syntax', () => {
@@ -47,5 +51,90 @@ describe('data-driven gump definitions', () => {
     expect(sent[0][1]).toMatchObject({ x: 40, y: 50, texts: ['Welcome Admin'] });
     expect(sent[0][2]).toBe(callback);
     expect(openConfiguredGump(gumps, state, definitions, 'missing')).toBe(false);
+  });
+});
+
+describe('reversible server gump layouts', () => {
+  const controls = [{ type: 'label', text: 'Base' }, { type: 'button', buttonId: 99 }];
+  const original = { definitionId: 'welcome', gumpId: 52, x: 8, y: 9, noMove: true, controls };
+  const linked = { ...original, mode: 'source-linked', enabled: false };
+  const source = { gumpId: 52, layout: 'JS', texts: ['hello'], serial: 12, values: { name: 'GM' } };
+  const edits = [{ type: 'label', text: '{{texts.0}} {{name}} ({{original.serial}})' }];
+
+  it('replaces controls as one array and only changes layout fields on configured gumps', () => {
+    const changes = {
+      x: 0, width: 400, height: 200, noMove: false, noClose: true, noResize: true, noDispose: true,
+      controls: [{ type: 'label', text: 'Welcome {{name}}' }],
+      definitionId: 'other', gumpId: 100, enabled: true, mode: 'source-linked', scope: 'client',
+    };
+    const entry = { ...original, override: { enabled: true, changes } };
+    const saved = structuredClone(entry);
+    const active = effectiveGumpDefinition(entry);
+    expect(active).toMatchObject({ definitionId: 'welcome', gumpId: 52, width: 400, height: 200 });
+    expect(active).not.toHaveProperty('mode');
+    expect(active).not.toHaveProperty('enabled');
+    expect(active).not.toHaveProperty('scope');
+    for (const definitions of [[entry], new Map([['welcome', entry]])]) {
+      expect(configuredGump(definitions, 'welcome', { name: 'GM' })).toEqual({
+        x: 0, y: 9, gumpId: 52, texts: ['Welcome GM'],
+        layout: '{ noclose } { nodispose } { noresize } { text 0 0 1149 0 }',
+      });
+    }
+    expect(entry).toEqual(saved);
+    entry.override.enabled = false;
+    expect(effectiveGumpDefinition(entry)).toBe(entry);
+    expect(compileGumpDefinition(entry)).toEqual(compileGumpDefinition(original));
+  });
+
+  it('selects by numeric ID, keeps source metadata and returns to JS or an enabled legacy layout', () => {
+    const entry = { ...linked, override: { enabled: true, changes: { controls: edits } } };
+    const { registry, resolve } = createServerGumpRegistry([entry]);
+    expect(registry.get('welcome')).toBe(entry);
+    expect(resolve(source)).toMatchObject({ gumpId: 52, texts: ['hello GM (12)'], serial: 12, values: source.values });
+    expect(resolve({ ...source, definitionId: 'welcome', gumpId: 82 })).toMatchObject({ gumpId: 82, texts: ['hello GM (12)'] });
+    entry.override.enabled = false;
+    expect(resolve(source)).toBe(source);
+    entry.enabled = true;
+    expect(resolve(source).texts).toEqual(['Base']);
+    entry.override.enabled = true;
+    expect(resolve(source).texts).toEqual(['hello GM (12)']);
+    entry.override.changes.controls = [];
+    expect(resolve(source).texts).toEqual(['Base']);
+  });
+
+  it('does not capture ambiguous gump IDs or enable malformed drafts', () => {
+    const active = { ...linked, override: { enabled: true, changes: { controls: edits } } };
+    const { resolve } = createServerGumpRegistry(['one', 'two', 'three'].map(definitionId => ({ ...active, definitionId })));
+    expect(resolve(source)).toBe(source);
+    expect(resolve({ ...source, definitionId: 'two' }).texts).toEqual(['hello GM (12)']);
+    for (const changes of [
+      null, [], {}, { enabled: true, definitionId: 'other' }, { x: 42, noClose: 1 }, { y: Infinity },
+      { width: -8 }, { controls: null }, { controls: [] }, { controls: [null] },
+      { controls: [{ type: 'button' }] }, { controls: [{ type: 'label', hidden: true }] },
+      { controls: [{ type: 'button', buttonId: null }] }, { controls: [{ type: 'textentry', entryId: 65536 }] },
+      { controls: [{ type: 'textentry', entryId: 5 }, { type: 'textentry', entryId: 5 }] },
+      { controls: [{ type: 'page' }] }, { controls: [...edits, { type: 'unknown' }] },
+    ]) {
+      const bad = { ...linked, override: { enabled: true, changes } };
+      expect(createServerGumpRegistry([bad]).resolve(source)).toBe(source);
+    }
+    const empty = { ...linked, controls: [], override: { enabled: true, changes: { x: 45 } } };
+    expect(createServerGumpRegistry([empty]).resolve(source)).toBe(source);
+    const invalid = { ...linked, override: { enabled: 'true', changes: { controls: edits } } };
+    expect(createServerGumpRegistry([invalid]).resolve(source)).toBe(source);
+  });
+
+  it('retains user edits and explicit false flags when refreshing the source catalogue', () => {
+    const generated = { ...linked, sourceLine: 20, controls: [] };
+    const authored = {
+      ...linked, sourceLine: 13, enabled: true, noMove: false, noClose: true, noResize: false, noDispose: true,
+      override: { enabled: false, changes: { controls: edits, x: 88 } },
+    };
+    const [merged] = mergeServerGumpCatalog([generated], [authored]);
+    expect(merged).toMatchObject({ ...authored, sourceLine: 20 });
+    expect(mergeServerGumpCatalog([generated], [])).toEqual([generated]);
+    expect(() => mergeServerGumpCatalog([], [authored])).toThrow(/discard/);
+    expect(() => mergeServerGumpCatalog([generated], [authored, authored])).toThrow(/duplicate/);
+    expect(() => mergeServerGumpCatalog([generated], {})).toThrow(/array/);
   });
 });

@@ -26,11 +26,15 @@ import { SPELL_MANTRAS } from './_helpers.js';
 
 const _HERE = path.dirname(url.fileURLToPath(import.meta.url));
 const _SPELLS_JSON = path.resolve(_HERE, '../data/config/spells.json');
+// Cold boot can still isolate a bad spell. During hot reload the runtime
+// has a working registry, so reject an incomplete candidate before swap.
+const _RELOADING = new URL(import.meta.url).searchParams.get('nodeuoScript')?.startsWith('reload-');
 
 /** Raw catalog rows keyed by id-string. */
 const SPELL_DATA = (() => {
   try { return JSON.parse(fs.readFileSync(_SPELLS_JSON, 'utf8')); }
   catch (e) {
+    if (_RELOADING) throw e;
     console.warn('[spells] cannot read spells.json:', e.message);
     return {};
   }
@@ -48,8 +52,12 @@ const _CAST_ENTRIES = await Promise.all(
     .map(async (row) => {
       try {
         const mod = await import(/* @vite-ignore */ `./${row.script}`);
+        if (_RELOADING && typeof mod.default?.cast !== 'function') {
+          throw new Error('expected a default export with cast(api, ctx, target)');
+        }
         return [row, mod.default];
       } catch (e) {
+        if (_RELOADING) throw new Error(`failed to load ${row.script}: ${e.message}`, { cause: e });
         console.warn(`[spells] failed to load ${row.script}: ${e.message}`);
         return null;
       }
@@ -162,9 +170,9 @@ export default function register(rootApi) {
     return () => {};
   }
   const api = _buildScriptApi(rootApi);
-  let registered = 0;
+  const registered = [];
   for (const spell of ALL) {
-    spellSys.registerSpell({
+    const definition = {
       id:       spell.id,
       name:     spell.name,                  // proper-case from JSON
       school:   spell.school,
@@ -214,9 +222,12 @@ export default function register(rootApi) {
           if (globalThis.process?.env?.DEBUG_SPELL_THROW) console.error(`[spell ${spell.name}]`, e);
         }
       },
-    });
-    registered++;
+    };
+    spellSys.registerSpell(definition);
+    registered.push(definition);
   }
-  rootApi.log?.(`spells/index: registered ${registered} spells from data/config/spells.json`);
-  return () => {};
+  rootApi.log?.(`spells/index: registered ${registered.length} spells from data/config/spells.json`);
+  return () => {
+    for (const definition of registered) spellSys.unregisterSpell?.(definition.id, definition);
+  };
 }

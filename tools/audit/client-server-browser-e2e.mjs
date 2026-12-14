@@ -9,9 +9,24 @@ import { config as serverConfig } from '../../apps/server/src/config.js';
 import { World } from '../../apps/server/src/world/world.js';
 import { NetState, Stage } from '../../apps/server/src/net/net-state.js';
 import { AuthKeyRegistry } from '../../apps/server/src/net/auth.js';
-import { buildHandlers, refreshSurroundings } from '../../apps/server/src/net/handlers.js';
+import { buildHandlers, refreshSurroundings, gumps, handleNodeUOText,
+  handleNodeUOFeatureRequest, cleanupNodeUOFeatureState } from '../../apps/server/src/net/handlers.js';
+import { DayNightCycle } from '../../apps/server/src/day-night.js';
+import { HouseRegistry } from '../../apps/server/src/systems/housing/houses.js';
+import { HouseWards } from '../../apps/server/src/systems/housing/wards.js';
+import { SpellComposerService } from '../../apps/server/src/systems/spells/composer.js';
+import * as protocol from '../../packages/protocol/src/index.js';
+import * as spells from '../../apps/server/src/systems/spells/index.js';
+import { createScriptGameApi } from '../../apps/server/src/script-game-api.js';
+import { registerItemScript, unregisterItemScript } from '../../apps/server/src/world/item-scripts.js';
+import { buildSpellSchemaCodexScript } from '../../apps/scripts/src/items/scripts/functional/spell-schema.js';
 import { CommandRegistry } from '../../apps/server/src/net/commands.js';
 import { AccountDB } from '../../apps/server/src/net/accounts.js';
+import registerGo from '../../apps/scripts/src/commands/go.js';
+import registerCouncil from '../../apps/scripts/src/commands/system/council.js';
+import * as maginciaPlants from '../../apps/server/src/systems/housing/magincia-plants.js';
+import { pushCommandCatalogue } from '../../apps/server/src/net/handlers/command-catalogue.js';
+import { mobileUpdate } from '../../packages/protocol/src/packets/mobile.js';
 import { displayContextMenu } from '../../packages/protocol/src/packets/context-menu.js';
 
 const distRoot = resolve('apps/client/dist');
@@ -19,16 +34,35 @@ assert.ok(existsSync(join(distRoot, 'index.html')), 'client dist missing; run bu
 const accountDir = mkdtempSync(join(tmpdir(), 'nodeuo-browser-e2e-'));
 const world = new World();
 const states = [];
+const frames = [];
 const cfg = { ...serverConfig, port: 0, logPackets: false, huffmanOutgoing: true, devAutoAccept: true };
 const authKeys = new AuthKeyRegistry();
 const handlers = buildHandlers();
 const commands = new CommandRegistry();
 const accounts = new AccountDB(accountDir);
 
+// Only --wards opts the temporary shard into the real JSON session handshake.
+// The default audit still runs with the regular binary UO handlers alone.
+function houseMagicContext() {
+  const houses = new HouseRegistry();
+  const dayNight = new DayNightCycle(world);
+  return {
+    game:createScriptGameApi({ world, protocol }), protocol,
+    houses, dayNight, wards: new HouseWards({ world, houses, dayNight }),
+    spellComposer: new SpellComposerService(accountDir),
+    handleNodeUOText, handleNodeUOFeatureRequest, cleanupNodeUOFeatureState,
+  };
+}
+const houseMagic = process.argv.includes('--wards') ? houseMagicContext() : null;
+
 const gameHttp = createServer();
 const wss = new WebSocketServer({ server: gameHttp, path: '/game' });
 wss.on('connection', (ws) => {
-  const state = new NetState(ws, { world, authKeys, accounts, config: cfg, handlers, commands, id: states.length + 1 });
+  ws.on('message',(data,binary)=>{
+    if (frames.length<48 && binary) frames.push([data[0],data.length]);
+  });
+  const state = new NetState(ws, { world, authKeys, accounts, config: cfg, handlers, commands, id: states.length + 1,
+    ...(houseMagic && { ...houseMagic, nodeUOTransportVersion: ws.protocol }) });
   states.push(state);
 });
 await new Promise((ok, fail) => { gameHttp.once('error', fail); gameHttp.listen(0, '127.0.0.1', ok); });
@@ -37,7 +71,7 @@ const gamePort = gameHttp.address().port;
 const mime = new Map([
   ['.html', 'text/html; charset=utf-8'], ['.js', 'text/javascript; charset=utf-8'],
   ['.css', 'text/css; charset=utf-8'], ['.json', 'application/json; charset=utf-8'],
-  ['.png', 'image/png'], ['.bin', 'application/octet-stream'], ['.wasm', 'application/wasm'],
+  ['.png', 'image/png'], ['.webp', 'image/webp'], ['.bin', 'application/octet-stream'], ['.wasm', 'application/wasm'],
 ]);
 const web = createServer((req, res) => {
   const pathname = decodeURIComponent(new URL(req.url || '/', 'http://127.0.0.1').pathname);
@@ -105,11 +139,139 @@ const waitForRenderedWorld = async (position = null) => {
     throw error;
   });
 };
+async function checkHouseMagic(state) {
+  const { houses, wards, spellComposer } = houseMagic;
+  const owner = state.mobile;
+  const { x, y, z, map } = owner;
+  const home = houses.place(owner, { x1: x - 3, x2: x + 3, y1: y - 3, y2: y + 3, map, z, title: 'Audit Academy' });
+  const statue = world.createItem({ itemId: 0x1224, x: x + 1, y, z, map, movable: false, name: 'Stone statue' });
+  home.lockdowns.add(statue.serial);
+  const previousAccess = state.account.accessLevel;
+  const book = page.getByRole('dialog', { name: 'Arcane Codex' });
+  const status = book.locator('[role=status]');
+  const seeItem = itemId => page.waitForFunction(({ serial, itemId }) =>
+    globalThis.__uo.world.items.get(serial)?.itemId === itemId,
+  { serial: statue.serial, itemId }, { timeout: 8000 });
+  const submit = async (action, notice) => {
+    const button = book.locator('[data-action=' + action + ']');
+    assert.ok(await button.isEnabled(), action + ' unavailable: ' + await status.innerText());
+    await button.click();
+    await book.locator('[role=status]').filter({ hasText: /Bound to the house|Book refreshed/ })
+      .or(book.locator('.ab-error')).first().waitFor({ timeout: 15000 });
+    assert.match(await status.innerText(), notice);
+  };
+  try {
+    assert.ok(state.supportsNodeUO('spell.composer'), 'server did not negotiate spell.composer');
+    assert.ok(await page.evaluate(() => globalThis.__uo.net.supportsNodeUO('spell.composer')),
+      'client did not negotiate spell.composer');
+    refreshSurroundings(state);
+    await seeItem(statue.itemId);
+    state.account.accessLevel = 'Admin';
+    assert.ok(spellComposer.open(state), 'server did not open an authoring session');
+    await book.waitFor({ timeout: 10000 });
+    await book.locator('[data-action=wards]').click();
+    await book.locator('[data-effect=change]').click();
+    await book.locator('[data-field=when]').selectOption('always');
+    await book.locator('[data-field=name]').fill('Library lantern');
+    assert.ok(await book.locator('[data-action=bind]').isDisabled(), 'a decoration must be selected first');
+    await book.locator('input[data-pick=targets][value="' + statue.serial + '"]').check();
+    await submit('bind', /Bound to the house/);
+    assert.equal(home.wardRevision, 1);
+    assert.equal(home.wards.length, 1);
+    assert.equal(home.wards[0].name, 'Library lantern');
+    assert.equal(home.wards[0].form, 'lantern');
+    assert.deepEqual(home.wards[0].targets, [statue.serial]);
+    wards.tick();
+    await seeItem(0x0a15);
+    assert.equal(statue.itemId, 0x1224, 'the illusion changed the source decoration');
+    await submit('refresh', /Book refreshed/);
+    assert.equal(await book.locator('[data-field=name]').inputValue(), 'Library lantern');
+    assert.equal(home.wardRevision, 1, 'reloading should be read-only');
+    if (process.env.UO_KEEP_AUDIT_SCREENSHOTS === '1') {
+      await book.screenshot({ path: resolve('apps/client/.screenshots/runtime-audit/arcane-book.png') });
+    }
+    await book.locator('[data-field=enabled]').uncheck();
+    await submit('bind', /Bound to the house/);
+    assert.equal(home.wardRevision, 2);
+    assert.equal(home.wards[0].enabled, false);
+    wards.tick();
+    await seeItem(0x1224);
+    await book.locator('[data-action=close]').click();
+    await book.waitFor({ state: 'hidden' });
+    await checkCodex(state, book);
+    console.log('[audit:wards] spell.composer negotiated, bound, reloaded, paused and original art restored');
+  } catch (error) {
+    console.error('[audit:wards]', { protocol: state.nodeUOProtocol, revision: home.wardRevision,
+      notice: await status.textContent({ timeout: 500 }).catch(() => null), pageErrors });
+    throw error;
+  } finally { state.account.accessLevel = previousAccess; }
+}
+// Enter the graph from the physical starter book, publish over the negotiated
+// channel, scribe as a player, drop on the book, then cast from the new page.
+async function checkCodex(state, book) {
+  const { spellComposer, game }=houseMagic;
+  const user=state.mobile;
+  const pack=game.inventory.findBackpack(user);
+  const codex=[...world.items.values()].find(item=>item.script==='spell-schema-codex' && game.inventory.isInPack(item,user));
+  assert.ok(codex&&pack,'missing starter book or pack');
+  const script=buildSpellSchemaCodexScript({world,game,spellComposer,protocol,systems:{spells}});
+  registerItemScript(script);
+  state.account.accessLevel='Player';
+  const action=key=>book.locator('[data-action='+key+']');
+  const use=()=>{
+    const packet=Buffer.alloc(5); packet[0]=6;
+    packet.writeUInt32BE(codex.serial,1);
+    handlers[6](state,packet);
+  };
+  try {
+    use();
+    await book.waitFor({timeout:6000});
+    await book.locator('[data-template="0"]').click();
+    await page.evaluate(()=>globalThis.__uo.gc.scene._ui.findGump(g=>g._toggleKey==='spell-composer')._publish());
+    await page.waitForFunction(()=>globalThis.__uo.gc.scene._ui.findGump(g=>g._toggleKey==='spell-composer')?._spellId, null, {timeout:5000});
+    const draft=[...spellComposer.drafts.values()].find(row=>row.name==='Signal flare');
+    assert.ok(draft?.published);
+    const letter=[...world.items.values()].find(item=>item.name==='a scroll of introduction');
+    const blank=game.mobile.giveItem(user,{definitionId:'blank-scroll',artId:0x0e34,amount:1});
+    await page.evaluate(()=>globalThis.__uo.gc.scene._ui.findGump(g=>g._toggleKey==='spell-composer')._showBook());
+    await action('scribe').click();
+    await book.locator('[role=status]').filter({hasText:'Scroll in your backpack'}).waitFor({timeout:6000});
+    await action('close').click();
+    assert.ok(!world.items.has(blank.serial));
+    assert.ok(letter&&world.items.has(letter.serial),'the starter introduction letter was consumed');
+    const scroll=[...world.items.values()].find(item=>item.customSpellId===draft.spellId);
+    assert.ok(scroll && game.inventory.isInPack(scroll,user));
+    state.openContainers.add(pack.serial);
+    const lift=Buffer.alloc(7); lift[0]=7; lift.writeUInt32BE(scroll.serial,1); lift.writeUInt16BE(1,5);
+    handlers[7](state,lift);
+    const drop=Buffer.alloc(15); drop[0]=8; drop.writeUInt32BE(scroll.serial,1); drop.writeUInt32BE(codex.serial,11);
+    handlers[8](state,drop);
+    assert.deepEqual(codex.schemaSpells,[draft.spellId]);
+    assert.ok(!world.items.has(scroll.serial));
+    user.skills={26:120};
+    user._weapon=null;
+    user.mana=user.manaMax=100;
+    use();
+    await action('cast').waitFor({timeout:6000});
+    if (process.env.UO_KEEP_AUDIT_SCREENSHOTS === '1') {
+      await book.screenshot({path:resolve('apps/client/.screenshots/runtime-audit/grimoire.png')});
+    }
+    await action('cast').click();
+    await book.waitFor({state:'hidden',timeout:6000});
+    assert.equal(user.mana,100-draft.mana);
+    assert.ok(user._castReadyAt>Date.now());
+    console.log('[audit:codex] player published, scribed, learned and cast Signal flare with mana and recovery');
+  } finally { unregisterItemScript(script.name); }
+}
+
 try {
   await page.goto(`${webUrl}?runtimeAudit=1`, { waitUntil: 'domcontentloaded' });
   await page.waitForSelector('#m-account', { timeout: 30_000 });
+  const register = process.argv.includes('--register');
+  if (register) await page.click('#m-register');
   await page.fill('#m-account', 'browser-audit');
   await page.fill('#m-password', 'audit-password');
+  if (register) await page.fill('#m-confirm', 'audit-password');
   await page.locator('details summary').click();
   await page.fill('#m-host', '127.0.0.1');
   await page.fill('#m-port', String(gamePort));
@@ -138,6 +300,13 @@ try {
     await new Promise((ok) => setTimeout(ok, 50));
   }
   const state = states.find((entry) => entry.mobile && entry.stage === Stage.InWorld);
+  if (!state?.mobile) {
+    console.error('[audit:character-entry]', JSON.stringify({
+      pageErrors, frames, stages: states.map(entry => ({stage:entry.stage,unread:entry._rx?.length})),
+      client:await page.evaluate(()=>({sent:globalThis.__uo?.net?.stats?.packetsSent,queued:globalThis.__uo?.net?.ws?.bufferedAmount})),
+      message: await page.evaluate(() => document.querySelector('#m-msg, #uo-loading-detail, .uo-login-surface')?.innerText?.slice(0,320)),
+    }));
+  }
   assert.ok(state?.mobile, 'browser did not create and enter a character');
   assert.equal(state.mobile.name, 'AuditHero');
   // The server can enter InWorld a moment before the browser has completed
@@ -214,6 +383,98 @@ try {
   });
   assert.equal(playerDebugHidden, true, 'Debug must stay hidden for Player access');
   await waitForRenderedWorld();
+  if (houseMagic) await checkHouseMagic(state);
+  if (process.argv.includes('--travel')) {
+    // Use the real GM command only in the temporary world. Verify its
+    // layout and callback over the network, including both page turns.
+    const unregister = registerGo({ commands, world, gumps, protocol: { mobileUpdate } });
+    page.on('console', m => { if (m.type() === 'error' || m.text().includes('[gump]')) console.error('[audit:travel]', m.text().slice(0, 256)); });
+    const previousAccess = state.account.accessLevel;
+    const clickTravel = async (label, buttonId, save = false) => {
+      const match = await page.waitForFunction(({ label, buttonId }) => {
+        const ui = globalThis.__uo.gc.scene?._ui;
+        const menu = ui?.findGump(g => g.gumpSerial && g.children.some(c => c._cachedText?.startsWith(label)));
+        if (!menu || menu.children.some(c => c._shimmer)) return false;
+        const button = menu.children.find(c => c.buttonId === buttonId && c.normalGumpId);
+        if (!button?._sprite) return false;
+        const bounds = button.node.getBounds();
+        const rect = menu.node.getBounds();
+        const blocked = [...document.querySelectorAll('.uo-chatbar,.uo-journal-panel')].some(panel => {
+          const r = panel.getBoundingClientRect();
+          return r.width && r.height && rect.x < r.right && rect.y < r.bottom
+            && rect.x + rect.width > r.left && rect.y + rect.height > r.top;
+        });
+        return { blocked,
+          x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2,
+          clip: { x: rect.x, y: rect.y, width: rect.width, height: rect.height },
+          id: menu.gumpSerial,
+        };
+      }, { label, buttonId }, { timeout: 30_000 }).catch(async error => {
+        const observed = await page.evaluate(() => globalThis.__uo.gc.scene._ui.gumps.map(g => ({
+          id: g.gumpSerial, type: g.type, labels: g.children.filter(c => c._cachedText).map(c => c._cachedText).slice(-5),
+          buttons: g.children.filter(c => c.normalGumpId).map(c => [c.buttonId, !!c._sprite]).slice(-3),
+          loading: g.children.filter(c => c._shimmer).length,
+        })));
+        console.error('[audit:travel]', JSON.stringify({ observed, pageErrors, active: [...state.activeGumps.keys()] }));
+        throw error;
+      });
+      const { x, y, clip, id, blocked } = await match.jsonValue();
+      assert.equal(blocked, false, `travel gump under chat or journal: ${JSON.stringify(clip)}`);
+      assert.ok(state.activeGumps.has(id), 'client travel page must match an active server menu');
+      if (save && process.env.UO_KEEP_AUDIT_SCREENSHOTS === '1') {
+        await page.screenshot({ path: resolve('apps/client/.screenshots/runtime-audit/travel.png'), clip });
+      }
+      await page.mouse.click(x, y);
+      await page.waitForFunction(old => !globalThis.__uo.gc.scene._ui.findGump(g => g.gumpSerial === old),
+        id, { timeout: 5_000 });
+    };
+    try {
+      state.account.accessLevel = 'GM';
+      assert.ok(commands.dispatch('go', { state, sender: state.mobile, world }));
+      await clickTravel('Page 1 of ', 2001, true);
+      await clickTravel('Page 2 of ', 2000);
+      await clickTravel('Page 1 of ', 100);
+      await waitForRenderedWorld({ x: 1495, y: 1629, map: 1 });
+      assert.deepEqual([state.mobile.x, state.mobile.y], [1495, 1629]);
+      console.log('[audit:travel] ok next, previous, Britain');
+    } finally {
+      state.account.accessLevel = previousAccess;
+      unregister();
+    }
+  }
+  if (process.argv.includes('--travel')) {
+    const unregister = registerCouncil({ world, commands, gumps, systems: { maginciaPlants } });
+    const previousAccess = state.account.accessLevel;
+    try {
+      if (houseMagic) {
+        pushCommandCatalogue(state);
+        await page.waitForFunction(()=>globalThis.__uo.world.commandCatalogue?.commands?.some(c=>c.name==='council'));
+        await page.keyboard.press('Alt+Shift+f');
+        await page.locator('dialog.vf-book').waitFor({timeout:6000});
+        await page.getByRole('button',{name:'Shard',exact:true}).click();
+        await page.getByText('Chamber of the Seven Ports',{exact:true}).click();
+      } else {
+        state.account.accessLevel = 'Player';
+        assert.ok(commands.dispatch('council',{state,sender:state.mobile,world}));
+      }
+      const council = async label => (await page.waitForFunction(label=>{
+        const g=globalThis.__uo.gc.scene._ui.findGump(g=>g.gumpSerial===0x43495649);
+        if (!g || !g.children.some(c=>c._rawText===label) || g.children.some(c=>c._shimmer)) return false;
+        const b=g.children.find(c=>c.buttonId===1 && c.normalGumpId);
+        if(!b?._sprite)return false;
+        const r=b.node.getBounds();
+        return {x:r.x+r.width/2,y:r.y+r.height/2};
+      },label,{timeout:12000})).jsonValue();
+      const position=await council('Join the register');
+      if (process.env.UO_KEEP_AUDIT_SCREENSHOTS==='1') await page.screenshot({path:resolve('apps/client/.screenshots/runtime-audit/council.png')});
+      await page.mouse.click(position.x,position.y);
+      const again=await council('Start patrol');
+      assert.equal(world._councils.towns.Britain.members.length,1);
+      await page.mouse.click(again.x+100,again.y,{button:'right'});
+      await page.waitForFunction(()=>!globalThis.__uo.gc.scene._ui.findGump(g=>g.gumpSerial===0x43495649),null,{timeout:6000});
+      console.log('[audit:council] joined Britain via',houseMagic?'negotiated catalogue and Folio':'standard player gump');
+    } finally { state.account.accessLevel=previousAccess;unregister(); }
+  }
   const before = { x: state.mobile.x, y: state.mobile.y, direction: state.mobile.direction };
   // A fixed first step is not reliable: the canonical New Haven spawn can
   // legitimately have a blocked tile on one side. Exercise the CUO turn-then-
@@ -426,6 +687,18 @@ try {
       path: resolve('apps/client/.screenshots/runtime-audit/trinsic-coast-spellbook-1914-2861.png'),
       fullPage: true,
     });
+  }
+  if (process.env.UO_KEEP_AUDIT_SCREENSHOTS === '1') {
+    const result = await page.evaluate(async () => {
+      const times=[];
+      const gl=globalThis.__uo.gc.app.renderer.gl;
+      const info=gl?.getExtension('WEBGL_debug_renderer_info');
+      const renderer=info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : 'unreported';
+      for (let i=0;i<32;i++) times.push(await new Promise(resolve=>requestAnimationFrame(resolve)));
+      const samples=times.slice(1).map((t,i)=>t-times[i]).sort((a,b)=>a-b);
+      return {renderer,p50:Math.round(samples[15]),p95:Math.round(samples[29])};
+    });
+    console.log('[audit:frame-ms] Trinsic coast',JSON.stringify(result));
   }
   assert.deepEqual(pageErrors, [], `client page errors: ${pageErrors.join('\n')}`);
 } finally {

@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { buildHandlers, gumps } from '../src/net/handlers.js';
+import registerGo from '../../scripts/src/commands/go.js';
+import { createServerGumpRegistry } from '../../scripts/src/gumps/definition-runtime.js';
 import {
   GUMP_LIMITS,
   allowHeavyGump,
@@ -34,6 +36,47 @@ function state() {
 }
 
 describe('server gump security boundary', () => {
+  it('switches [go from JS to an authored layout and back with standard packets and the same callback', () => {
+    const override = { enabled: false, changes: { x: 62, controls: [
+      { type: 'label', text: 'Route: {{texts.2}}' },
+      { type: 'button', x: 8, y: 23, buttonId: 100 },
+    ] } };
+    const { resolve } = createServerGumpRegistry([{
+      definitionId: 'server:commands-go:page', mode: 'source-linked', gumpId: null,
+      enabled: false, controls: [], override,
+    }]);
+    const client = { ...state(), ctx: { systems: { resolveServerGumpOverride: resolve } } };
+    const ctx = { sender: client.mobile, state: client };
+    const commands = { register: vi.fn(), dispatch: vi.fn() };
+    registerGo({ commands, gumps });
+    const go = commands.register.mock.calls[0][0];
+    const reply = buildHandlers()[0xB1];
+    const open = () => {
+      go.run(ctx, []);
+      const p = Buffer.from(client.send.mock.calls.at(-1)[0]);
+      expect([0xb0, 0xdd]).toContain(p[0]);
+      const id = p.readUInt32BE(7);
+      expect(id).toBeGreaterThan(0);
+      return { id, packet: p, buttons: client.activeGumps.get(id).buttons };
+    };
+    const baseline = open();
+    expect(baseline.buttons.has(2001)).toBe(true);
+    reply(client, responsePacket({ serial: client.mobile.serial, gumpId: baseline.id }));
+    override.enabled = true;
+    const edited = open();
+    expect(edited.packet[0]).toBe(0xb0);
+    expect(edited.id).not.toBe(baseline.id);
+    expect(edited.packet.readUInt32BE(11)).toBe(62);
+    expect(edited.packet.includes(Buffer.from('Route: Britain (center)', 'utf16le').swap16())).toBe(true);
+    expect([...edited.buttons]).toEqual([0, 100]);
+    reply(client, responsePacket({ serial: client.mobile.serial, gumpId: edited.id, buttonId: 100 }));
+    expect(commands.dispatch).toHaveBeenCalledWith('go britain', ctx);
+    override.enabled = false;
+    const restored = open();
+    expect(restored.packet.subarray(11)).toEqual(baseline.packet.subarray(11));
+    gumps.close(client, restored.id);
+  });
+
   it('extracts only response controls declared in a valid layout', () => {
     const metadata = inspectGumpLayout([
       '{ page 0 }',

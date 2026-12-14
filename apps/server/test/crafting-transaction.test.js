@@ -59,12 +59,13 @@ describe('crafting transactions', () => {
     registerRecipe({
       id, name: 'Transactional test', category: 'Tests', skillId: 8,
       minSkill: 0, maxSkill: 100, outputItemId: 0x0F51, outputCount: 1,
-      inputs: [{ itemId: 0x1BF2, count: 1 }], exceptionalChance: 0, toolKind: 'smith',
+      inputs: [{ itemId: 0x1BF2, count: 1 }], exceptionalChance: 0, toolKind: 'smith', manaCost: 10,
     });
     const commit = vi.fn(() => true);
+    const crafter = { serial: 1, name: 'smith', mana: 15, skills: { 8: 100 } };
     const result = craft({
       recipeId: id,
-      crafter: { serial: 1, name: 'smith', skills: { 8: 100 } },
+      crafter,
       world: { items: new Map() },
       itemStore: {
         checkIngredients: () => true,
@@ -74,6 +75,30 @@ describe('crafting transactions', () => {
     });
     expect(result).toMatchObject({ ok: false, reason: 'output-failed' });
     expect(commit).not.toHaveBeenCalled();
+    expect(crafter.mana).toBe(15);
+  });
+
+  it('commits mana and tool use only after both output and resources are secured', () => {
+    const f = inventory();
+    f.crafter.mana = 25;
+    const tool = { tool: { charges: 8 } };
+    const id = 99122;
+    registerRecipe({ id, name: 'Test scroll', category: 'Tests', skillId: 8,
+      minSkill: 0, maxSkill: 100, manaCost: 10, outputItemId: 0x1F2D, outputCount: 1,
+      inputs: [{ itemId: 0x0EF3, count: 1 }], exceptionalChance: 0, toolKind: 'inscribe' });
+    const blank = createItem(f.world, { itemId: 0x0EF3, amount: 2, parent: f.pack.serial });
+    const store = buildItemStore(f.api);
+    const ctx = { recipeId: id, crafter: f.crafter, world: f.world, tool, emitSfx: false };
+    const before = f.world.items.size;
+    const failed = craft({ ...ctx, itemStore: { ...store, reserveIngredients: () => ({ commit: () => false }) } });
+    expect(failed).toMatchObject({ ok: false, reason: 'insufficient-materials' });
+    expect(f.world.items.size).toBe(before);
+    expect(f.crafter.mana).toBe(25);
+    expect(tool.tool.charges).toBe(8);
+    expect(craft({ ...ctx, itemStore: store })).toMatchObject({ ok: true, item: { parent: f.pack.serial } });
+    expect(blank.amount).toBe(1);
+    expect(f.crafter.mana).toBe(15);
+    expect(tool.tool.charges).toBe(7);
   });
 
   it('keeps authoritative carried weight unchanged after a craft rollback', () => {

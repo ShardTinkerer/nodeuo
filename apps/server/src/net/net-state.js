@@ -31,6 +31,11 @@ import {
 } from '@uo/nodeuo-protocol';
 import * as chatChannels from '../chat-channels.js';
 import { nearbyClients } from '../world/visibility.js';
+import { setItemParent } from '../world/items.js';
+import { hidesPublicInterior, MAX_UPDATE_RANGE } from './handlers/query-visibility.js';
+import { leaveConference } from './handlers/conference.js';
+import { openMenu, showTips } from './handlers/menus.js';
+import { canUseMahjong, leaveMahjong, prepareMahjong, syncMahjong } from './handlers/mahjong.js';
 import * as diagnostics from '../systems/operational-diagnostics.js';
 import { sharedPacketTemplates } from './packet-template-cache.js';
 import { checkpointNodeUOResume, sendNodeUOFeature, trySendNodeUOEntityDelta, trySendNodeUOEntityRemoved } from './handlers/nodeuo-modern.js';
@@ -799,6 +804,17 @@ export class NetState {
     this._onClose();
   }
 
+  /** 0x7C question or item list. onResponse(state, index) receives a zero-based index. */
+  openMenu(options) { return openMenu(this, options); }
+
+  /** 0xA6 scroll with classic 0xA7 page navigation. */
+  showTips(pages, index = 0) { showTips(this, pages, index); }
+
+  canUseMahjong(item) { return canUseMahjong(this, item); }
+  prepareMahjong(item) { return prepareMahjong(this, item); }
+  syncMahjong(item) { syncMahjong(this, item); }
+  leaveMahjong() { leaveMahjong(this); }
+
   /** Convenience: push a system message to this client. Accepts an
    *  optional hue (defaults to the standard system grey via the
    *  protocol helper). Pass `0x59` for the blue skill-advance line
@@ -866,6 +882,12 @@ export class NetState {
 
   /** Convenience: emit a 0xF3 WorldItemSA for an item. */
   packetForItem(item) {
+    if (hidesPublicInterior(this, item)) return removeEntity(item.serial);
+    if (item && this.ctx?.wards) {
+      const projection = this.ctx.wards.streamed(item, this);
+      if (!projection) return removeEntity(item.serial);
+      item = projection;
+    }
     if (!item || item.visible === false) {
       if (item?.serial != null && this._visibleItems?.has?.(item.serial >>> 0)) {
         this.sendRemove(item.serial);
@@ -895,22 +917,28 @@ export class NetState {
     const packet = this.packetForItem(item);
     if (!packet) return false;
     this.send(packet);
+    const revision = this.packetForHouseRevision(item);
+    if (revision) this.send(revision);
+    return true;
+  }
+
+  packetForHouseRevision(item) {
     // Standard clients discover custom designs through BF/1D and answer with
     // BF/1E. Advertise only when a foundation first enters visibility or its
     // revision changes; ordinary static houses and boats pay no extra packet.
     if (item?._multiAnchor === true || item?.multiId != null) {
       const houses = this.ctx.houses ?? this.ctx.systems?.houses;
       const house = houses?.houseByMultiSerial?.(item.serial) ?? null;
-      if (house?.customizable) {
+      if (house?.customizable && !this.ctx.wards?.concealed(house, this.mobile)) {
         const serial = item.serial >>> 0;
         const revision = house.revision >>> 0;
         if (this._houseRevisions.get(serial) !== revision) {
           this._houseRevisions.set(serial, revision);
-          this.send(extHouseRevision({ serial, revision }));
+          return extHouseRevision({ serial, revision });
         }
       }
     }
-    return true;
+    return null;
   }
 
   supportsNodeUO(capability) {
@@ -936,6 +964,9 @@ export class NetState {
   _onClose() {
     if (this._cleanupDone) return;
     this._cleanupDone = true;
+    this._classicMenus?.clear();
+    this._classicTips = null;
+    try { leaveMahjong(this); } catch (error) { console.error('[mahjong] session cleanup failed', error); }
     checkpointNodeUOResume(this);
     this.ctx.cleanupNodeUOFeatureState?.(this);
     this.ctx.connections?.delete?.(this);
@@ -973,8 +1004,11 @@ export class NetState {
     this._lastEntityDelta.clear();
     this._closed = true;
     diagnostics.connectionClosed(this, 'socket closed');
-    if (this.mobile) {
+    // A delayed close on a replaced socket must not detach the new owner.
+    const ownsMobile = !!this.mobile && this.mobile.client === this;
+    if (ownsMobile) {
       const mob = this.mobile;
+      leaveConference(this);
       // If we disconnect with an item on the cursor, the item is in limbo:
       // pickup set parent=self mob and (for worn items) layer=0, so neither
       // equipmentFor() nor any container query would find it on next login.
@@ -983,11 +1017,11 @@ export class NetState {
       // "po zalogowaniu plecaczek znikl z paperdoll".)
       if (this.heldItem) {
         const it = this.heldItem;
-        it.parent = null;
         it.x = mob.x; it.y = mob.y; it.z = mob.z;
         it.map = mob.map;
         it.gridX = 0; it.gridY = 0; it.gridLocation = 0;
         it.layer = 0;
+        setItemParent(this.ctx.world, it, null);
         this.heldItem = null;
         const msg = worldItemSA({
           serial: it.serial, itemId: it.itemId, amount: it.amount,
@@ -1000,6 +1034,9 @@ export class NetState {
         for (const other of nearbyClients(this.ctx.world, it, mob)) {
           other.client.send(msg);
         }
+      }
+      if (this.stage === Stage.InWorld) {
+        this.ctx.world.events?.emit?.('player:logout', { mobile: mob, state: this });
       }
       mob.client = null;
       this.ctx.world?.markMobileOffline?.(mob);
@@ -1039,6 +1076,7 @@ export class NetState {
               }
               // Remove from the world map so it doesn't tick AI.
               this.ctx.world.destroyMobile?.(candidate.serial);
+              this.ctx.ai?.detach?.(candidate);
             }
           }
         }
@@ -1047,7 +1085,8 @@ export class NetState {
       }
       // Tell nearby clients to drop this mobile from their world view.
       // BUGFIX #65: visibility-gate.
-      for (const other of nearbyClients(this.ctx.world, mob, mob)) {
+      for (const other of nearbyClients(this.ctx.world, mob, mob, MAX_UPDATE_RANGE)) {
+        other.client._visibleMobiles?.delete(mob.serial >>> 0);
         other.client.sendRemove(mob.serial);
       }
       // Keep `mob` in `world.mobiles` so the next login on the same account
@@ -1071,8 +1110,9 @@ export class NetState {
     cancelTimer(this._gumpExpiryTimer);
     this._gumpExpiryTimer = null;
     this.activePrompts?.clear?.();
+    this.contextMenuEntries = null;
     this.openContainers?.clear?.();
-    if (this.mobile) chatChannels.leaveAll(this.mobile);
+    if (ownsMobile) chatChannels.leaveAll(this.mobile);
     // Cancel any in-flight secure-trade session this NetState is part of.
     // Without this the partner's side stays open referencing a dead
     // NetState, items A reparented to a virtual container with

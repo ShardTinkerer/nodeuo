@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>UO-Node Admin</title>
 <link rel="stylesheet" href="/admin-assets/admin.css" />
+<link rel="stylesheet" href="/admin-assets/director.css" />
 <script src="/admin-assets/admin-core.js"></script>
 <style>
   * { box-sizing: border-box; }
@@ -121,17 +122,18 @@
 <body>
 
 <header>
-  <h1>UO·NODE · ADMIN</h1>
+  <h1>NodeUO <span>Admin</span></h1>
+  <span id="hd-state" class="shard-state" role="status">Connecting</span>
   <div class="stat">shard: <b id="hd-shard">…</b></div>
   <div class="stat">uptime: <b id="hd-up">…</b></div>
   <div class="stat">mobs: <b id="hd-mobs">…</b></div>
   <div class="stat">items: <b id="hd-items">…</b></div>
   <div class="stat">online: <b id="hd-online">…</b></div>
   <div class="stat">mem: <b id="hd-mem">…</b> MB</div>
-  <div style="margin-left:auto;display:flex;gap:8px;align-items:center">
+  <div class="admin-actions">
     <span class="stat" id="hd-who" style="opacity:.8">…</span>
-    <button onclick="refreshDashboard()">⟳ refresh</button>
-    <button onclick="logout()" class="danger">logout</button>
+    <button id="hd-refresh" onclick="refreshDashboard()">Refresh</button>
+    <button onclick="logout()" class="danger">Log out</button>
   </div>
 </header>
 
@@ -143,6 +145,7 @@
   <button data-tab="assets" data-min-rank="3" style="color:#7ed39a">Assets</button>
   <button data-tab="scriptstudio" data-min-rank="4" style="color:#f0c878">Script Studio</button>
   <button data-tab="isoeditor" data-min-rank="3" style="color:#80ff80">World Editor</button>
+  <button data-tab="director" data-min-rank="4">Director</button>
   <button data-tab="ai-graphs" data-min-rank="3" style="color:#80d8ff">AI Graphs</button>
   <button data-tab="simulators" style="color:#ffd080">Simulators</button>
   <button data-tab="platform" data-min-rank="3" style="color:#9de5c6">Platform</button>
@@ -162,10 +165,10 @@
 // Cookie-based session — `uo_admin` set by POST /api/auth/login. We don't
 // touch headers manually; the browser ships the cookie via `credentials:
 // 'same-origin'`. A 401 means the session expired → bounce to /login.
-async function api(method, url, body, retriedAfterReauth = false) {
+async function api(method, url, body, retriedAfterReauth = false, signal = AdminCore.viewSignal()) {
   try {
     return await AdminCore.requestBroker.request(method, url, body, {
-      signal: AdminCore.viewSignal(), dedupe: method === 'GET',
+      signal, dedupe: method === 'GET',
       cacheTtlMs: method === 'GET' ? 1_000 : 0,
       priority: method === 'GET' ? 1 : 0,
       invalidate: method === 'GET' ? null : '/api/',
@@ -175,7 +178,7 @@ async function api(method, url, body, retriedAfterReauth = false) {
       const password = prompt('This critical operation requires your password again.');
       if (password == null) throw new Error('fresh authentication cancelled');
       await AdminCore.requestBroker.request('POST', '/api/auth/reauth', { password }, { dedupe: false, timeoutMs: 8_000 });
-      return api(method, url, body, true);
+      return api(method, url, body, true, signal);
     }
     throw error;
   }
@@ -188,20 +191,39 @@ window.logout = logout;
 
 // ---------------------------- Tabs ----------------------------------------
 const tabs = {};
+let activeView;
+let directorDirty;
 function registerTab(name, fn) { tabs[name] = fn; }
 function activate(name) {
-  const current = document.querySelector('nav button.active')?.dataset?.tab;
-  if (current === 'scripts' && name !== 'scripts' && scriptDirty()
-      && !confirm('Discard unsaved script changes?')) return;
+  if(activeView==='director' && directorDirty?.() && !confirm('Leave Director and discard unsaved drafts?')) {
+    history.replaceState(null,'','#director');
+    return;
+  }
+  if (activeView === 'scripts' && name !== 'scripts' && scriptDirty()
+      && !confirm('Discard unsaved script changes?')) {
+    history.replaceState(null, '', '#scripts');
+    return;
+  }
+  // External workbenches have their own history entry. Retain the current
+  // shell location so that Back does not immediately redirect again.
+  if (['studio', 'scriptstudio', 'docs'].includes(name)) return tabs[name]();
+  activeView = name;
   if (name !== 'logs' && logTimer) { clearInterval(logTimer); logTimer = null; }
   if (name !== 'animations' && animTimer) { clearInterval(animTimer); animTimer = null; }
-  if (name !== 'characters' && liveFollowTimer) { clearInterval(liveFollowTimer); liveFollowTimer = null; }
+  stopLiveFollow();
   if (name !== 'operations' && opsTestPoll) { clearInterval(opsTestPoll); opsTestPoll = null; }
   const viewSignal = AdminCore.beginView();
-  for (const b of document.querySelectorAll('nav button'))
+  for (const b of document.querySelectorAll('nav button')) {
     b.classList.toggle('active', b.dataset.tab === name);
+    if (b.dataset.tab === name) {
+      b.setAttribute('aria-current', 'page');
+      b.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    } else b.removeAttribute('aria-current');
+  }
   document.getElementById('main').innerHTML = '';
-  const rendered = Promise.resolve().then(() => tabs[name]?.()).catch((error) => {
+  const rendered = Promise.resolve().then(() => {
+    if (!viewSignal.aborted) return tabs[name]?.();
+  }).catch((error) => {
     if (viewSignal.aborted || error?.name === 'AbortError') return;
     console.error(`[admin-ui] tab ${name} failed`, error);
     AdminCore.renderState(document.getElementById('main'), 'error', {
@@ -215,92 +237,206 @@ document.querySelectorAll('nav button').forEach((b) =>
   b.addEventListener('click', () => activate(b.dataset.tab)));
 
 // ---------------------------- Dashboard -----------------------------------
-async function refreshDashboard() {
-  if (document.hidden || refreshDashboard.inFlight) return;
-  refreshDashboard.inFlight = true;
-  try {
-    const refreshIdentity = !refreshDashboard.me || Date.now() - (refreshDashboard.meAt || 0) >= 60_000;
-    const [s, me] = await Promise.all([
-      api('GET', '/api/world/stats'),
-      refreshIdentity ? api('GET', '/api/auth/me').catch(() => null) : Promise.resolve(refreshDashboard.me),
-    ]);
-    if (refreshIdentity && me) {
-      refreshDashboard.me = me;
-      refreshDashboard.meAt = Date.now();
-    }
-    document.getElementById('hd-shard').textContent  = s.shard;
-    document.getElementById('hd-up').textContent     = formatUptime(s.uptime);
-    document.getElementById('hd-mobs').textContent   = s.mobiles;
-    document.getElementById('hd-items').textContent  = s.items;
-    document.getElementById('hd-online').textContent = s.onlinePlayers;
-    document.getElementById('hd-mem').textContent    = s.memoryMB;
-    if (me) {
-      const ranks = { Player:0, Counselor:1, Counsellor:1, Seer:2, GameMaster:3, GM:3, Admin:4 };
-      const rank = ranks[me.accessLevel] ?? 0;
-      document.querySelectorAll('[data-min-rank]').forEach((element) => {
-        element.hidden = rank < Number(element.dataset.minRank);
-      });
-      const cnt = (me.characters || []).length;
-      document.getElementById('hd-who').textContent =
-        `▣ ${me.account} (${me.accessLevel}, ${cnt} char${cnt === 1 ? '' : 's'})`;
-    }
-  } catch { /* ignore */ }
-  finally { refreshDashboard.inFlight = false; }
-}
-function formatUptime(s) {
-  s = s | 0;
-  const d = Math.floor(s / 86400); s -= d * 86400;
-  const h = Math.floor(s / 3600);  s -= h * 3600;
-  const m = Math.floor(s / 60);
-  return `${d}d ${h}h ${m}m`;
+const dashboard = { samples: [], identity: null, identityAt: 0, pending: false, error: '', busy: new Set() };
+const numberFormat = new Intl.NumberFormat('en-US');
+const timeFormat = new Intl.DateTimeFormat([], { timeStyle: 'medium' });
+
+function showIdentity(me) {
+  const ranks = { Player:0, Counselor:1, Counsellor:1, Seer:2, GameMaster:3, GM:3, Admin:4 };
+  const rank = ranks[me?.accessLevel] ?? 0;
+  document.querySelectorAll('[data-min-rank]').forEach((element) => {
+    element.hidden = rank < Number(element.dataset.minRank);
+  });
+  const count = me?.characters?.length ?? 0;
+  document.getElementById('hd-who').textContent = me
+    ? `${me.account} · ${me.accessLevel} · ${count} char${count === 1 ? '' : 's'}` : '…';
 }
 
-registerTab('dashboard', async () => {
-  const s = await api('GET', '/api/world/stats');
+async function refreshDashboard() {
+  if (document.hidden || dashboard.pending) return;
+  dashboard.pending = true;
+  document.getElementById('hd-refresh').disabled = true;
+  // The header outlives individual views. Switching tabs must not cancel its requests.
+  const read = url => AdminCore.requestBroker.request('GET', url, null, {
+    cacheTtlMs: 0, retries: 1, timeoutMs: 4500,
+  });
+  if (!dashboard.identity || Date.now() - dashboard.identityAt >= 60_000) {
+    read('/api/auth/me').then(me => {
+      dashboard.identity = me;
+      dashboard.identityAt = Date.now();
+      showIdentity(me);
+    }).catch(() => { dashboard.identity = null; showIdentity(null); });
+  }
+  try {
+    const stats = await read('/api/world/stats');
+    if (!Number.isFinite(stats?.uptime)) throw new Error('Invalid shard response');
+    const samples = dashboard.samples;
+    const previous = samples.at(-1);
+    const now = Date.now();
+    // Never draw a continuous graph across an outage, shard restart or suspended window.
+    if (previous && (stats.shard !== previous.shard || stats.uptime < previous.uptime ||
+        now - previous.at > 25_000 || dashboard.error)) samples.length = 0;
+    samples.push({ ...stats, at: now });
+    if (samples.length > 31) samples.shift();
+    dashboard.error = '';
+  } catch (error) {
+    dashboard.error = error.message || 'Update failed';
+  } finally {
+    dashboard.pending = false;
+    document.getElementById('hd-refresh').disabled = false;
+    paintDashboard();
+  }
+}
+
+function formatUptime(s) {
+  const days = Math.floor(s / 86400);
+  const hours = Math.floor(s / 3600) % 24;
+  const minutes = Math.floor(s / 60) % 60;
+  return days ? `${days}d ${hours}h ${minutes}m` : `${hours}h ${minutes}m ${s % 60}s`;
+}
+
+function paintTrend(key) {
+  const chart = document.getElementById('trend-' + key);
+  const samples = dashboard.samples;
+  const values = samples.map(sample => sample[key]);
+  const low = Math.min(...values), high = Math.max(...values);
+  const span = samples.at(-1).at - samples[0].at;
+  const points = samples.map((sample, index) => {
+    const x = span ? 4 + 472 * (sample.at - samples[0].at) / span : 476;
+    const y = high > low ? 69 - 62 * (values[index] - low) / (high - low) : 38;
+    return [x.toFixed(1), y.toFixed(1)];
+  });
+  const path = 'M' + points.join(' L');
+  chart.querySelector('path.line').setAttribute('d', path);
+  chart.querySelector('path.fill').setAttribute('d', span ? path + ' V76 H4 Z' : '');
+  chart.querySelector('circle').setAttribute('cy', points.at(-1)[1]);
+  const caption = !span ? 'First sample' : `${timeFormat.format(samples[0].at)} – ${timeFormat.format(samples.at(-1).at)} · Min ${numberFormat.format(low)} · Max ${numberFormat.format(high)}`;
+  document.getElementById('range-' + key).textContent = caption;
+}
+
+function paintDashboard() {
+  const s = dashboard.samples.at(-1);
+  const state = document.getElementById('hd-state');
+  const label = dashboard.error ? (s ? 'Stale' : 'Unavailable') : s ? 'Live' : 'Connecting';
+  state.dataset.state = label;
+  if (state.textContent !== label) state.textContent = label;
+  state.title = dashboard.error || (s ? 'Last update ' + timeFormat.format(s.at) : '');
+  if (s) {
+    for (const [id, value] of Object.entries({
+      shard: s.shard, up: formatUptime(s.uptime), mobs: numberFormat.format(s.mobiles),
+      items: numberFormat.format(s.items), online: s.onlinePlayers, mem: numberFormat.format(s.memoryMB),
+    })) document.getElementById('hd-' + id).textContent = value;
+  }
+  const main = document.getElementById('shard-overview');
+  if (!main) return;
+  const updated = s ? 'Updated ' + timeFormat.format(s.at) : 'Waiting for first sample';
+  const notice = document.getElementById('shard-updated');
+  notice.classList.toggle('is-stale', !!dashboard.error);
+  notice.textContent = dashboard.error ? `${updated} · ${dashboard.error} · Retrying automatically` : updated;
+  if (!s) return;
+  main.querySelectorAll('[data-metric]').forEach(node => {
+    const key = node.dataset.metric;
+    const value = s[key];
+    node.textContent = key === 'uptime' ? formatUptime(value) :
+      typeof value === 'number' ? numberFormat.format(value) : value ?? '—';
+  });
+  paintTrend('onlinePlayers');
+  paintTrend('memoryMB');
+}
+
+function trendPanel(key, title, unit = '') {
+  return `<section class="shard-trend">
+    <h3>${title}</h3>
+    <div><strong data-metric="${key}">—</strong> ${unit}</div>
+    <svg id="trend-${key}" viewBox="0 0 480 76" preserveAspectRatio="none" aria-hidden="true">
+      <defs><linearGradient id="wash-${key}" x1="0" x2="0" y1="0" y2="1">
+        <stop stop-color="currentColor" stop-opacity=".26"/><stop offset="1" stop-color="currentColor" stop-opacity=".01"/>
+      </linearGradient></defs>
+      <path d="M4 7H476M4 38H476M4 69H476" stroke="currentColor" opacity=".14" stroke-dasharray="4 4"/>
+      <path class="fill" fill="url(#wash-${key})"/>
+      <path class="line" stroke="currentColor" stroke-width="2" fill="none" vector-effect="non-scaling-stroke" stroke-linejoin="round"/>
+      <circle cx="476" cy="-10" r="3.5" fill="currentColor"/>
+    </svg>
+    <small id="range-${key}">Waiting for samples</small>
+  </section>`;
+}
+
+registerTab('dashboard', () => {
   document.getElementById('main').innerHTML = `
-    <div class="card">
-      <h2>Shard overview</h2>
-      <div class="stats-grid">
-        <div class="stat-tile"><div class="v">${s.mobiles}</div><div class="k">MOBILES</div></div>
-        <div class="stat-tile"><div class="v">${s.items}</div><div class="k">ITEMS</div></div>
-        <div class="stat-tile"><div class="v">${s.onlinePlayers}</div><div class="k">ONLINE</div></div>
-        <div class="stat-tile"><div class="v">${s.accounts}</div><div class="k">ACCOUNTS</div></div>
-        <div class="stat-tile"><div class="v">${s.scripts}</div><div class="k">SCRIPTS</div></div>
-        <div class="stat-tile"><div class="v">${s.memoryMB}M</div><div class="k">RSS</div></div>
-        <div class="stat-tile"><div class="v">${formatUptime(s.uptime)}</div><div class="k">UPTIME</div></div>
-        <div class="stat-tile"><div class="v">${s.nodeVersion}</div><div class="k">NODE</div></div>
+    <section id="shard-overview" aria-live="off">
+      <div class="shard-banner">
+        <svg class="shard-compass" viewBox="-180 -180 360 360" fill="none" stroke="currentColor" aria-hidden="true">
+          <circle r="174" opacity=".3"/><circle r="148"/><circle r="139" stroke-width="9" stroke-dasharray="1 6.28"/>
+          <circle r="124"/><circle r="94" opacity=".6"/><circle r="61"/>
+          <path d="M-180 0H180 M0-180V180 M-123-123L123 123 M123-123L-123 123" opacity=".5"/>
+          <g id="compass-needle">
+            <path d="M0-156L22-22L0 0L-22-22Z" fill="#19242c"/>
+            <path d="M0-156L22-22L0 0Z" fill="currentColor" opacity=".7"/>
+          </g>
+          <use href="#compass-needle" transform="rotate(90)"/><use href="#compass-needle" transform="rotate(180)"/>
+          <use href="#compass-needle" transform="rotate(270)"/>
+          <circle r="14" fill="#19242c"/><circle r="6" fill="currentColor"/>
+        </svg>
+        <div class="shard-label">Shard overview</div>
+        <h2 data-metric="shard">—</h2>
+        <div class="shard-runtime">Uptime <b data-metric="uptime">—</b> · Node <b data-metric="nodeVersion">—</b></div>
+        <div id="shard-updated"></div>
+        <div class="shard-actions">
+          <button data-min-rank="3" data-action="save" class="primary" onclick="doSave()">Save world</button>
+          <button data-min-rank="4" data-action="reload" onclick="doReload()">Reload scripts</button>
+          <button data-min-rank="2" data-action="broadcast" onclick="doBroadcast()">Broadcast…</button>
+          <button onclick="AdminCore.openPalette()">Find tools <kbd>Ctrl K</kbd></button>
+        </div>
       </div>
-    </div>
-    <div class="card">
-      <h2>Quick actions</h2>
-      <div class="row">
-        <button class="primary" onclick="doSave()">💾 Save world</button>
-        <button onclick="doReload()">↻ Reload scripts</button>
-        <button onclick="doBroadcast()">📢 Broadcast…</button>
+      <dl class="shard-totals">
+        <div><dt>Mobiles</dt><dd data-metric="mobiles">—</dd></div>
+        <div><dt>World items</dt><dd data-metric="items">—</dd></div>
+        <div><dt>Accounts</dt><dd data-metric="accounts">—</dd></div>
+        <div><dt>Loaded scripts</dt><dd data-metric="scripts">—</dd></div>
+      </dl>
+      <div class="shard-trends">
+        ${trendPanel('onlinePlayers', 'Players online')}
+        ${trendPanel('memoryMB', 'Resident memory', 'MB')}
       </div>
-    </div>
-  `;
+    </section>`;
+  showIdentity(dashboard.identity);
+  for (const action of dashboard.busy) document.querySelector(`[data-action="${action}"]`).disabled = true;
+  paintDashboard();
+  if (Date.now() - (dashboard.samples.at(-1)?.at ?? 0) > 10_000) refreshDashboard();
 });
 
-async function doSave() {
+async function runShardAction(action, url, body, describe) {
+  if (dashboard.busy.has(action)) return;
+  dashboard.busy.add(action);
+  const button = () => document.querySelector(`#shard-overview [data-action="${action}"]`);
+  if (button()) button().disabled = true;
   try {
-    const r = await api('POST', '/api/world/save');
-    alert(`saved: ${r.bytes ?? 0} bytes in ${r.ms ?? 0} ms`);
-  } catch (e) { alert('save failed: ' + e.message); }
+    // Keep an operator's explicit action alive while they navigate the shell.
+    const result = await api('POST', url, body, false, null);
+    if (!result?.ok) throw new Error(result?.error || 'No confirmation received');
+    AdminCore.toast(describe(result), 'success');
+    refreshDashboard();
+  } catch (error) {
+    AdminCore.toast(error.name === 'AbortError' || error.name === 'TimeoutError'
+      ? 'No confirmation received. Check the operation before retrying.'
+      : error.message, 'error', 7000);
+  } finally {
+    dashboard.busy.delete(action);
+    if (button()) button().disabled = false;
+  }
 }
-async function doReload() {
-  try {
-    const r = await api('POST', '/api/scripts/reload');
-    alert(`scripts reloaded (${r.loaded} loaded in ${r.ms} ms)`);
-  } catch (e) { alert('reload failed: ' + e.message); }
+function doSave() {
+  return runShardAction('save', '/api/world/save', null, r =>
+    `World saved · ${numberFormat.format(r.bytes ?? 0)} bytes in ${r.ms ?? 0} ms`);
 }
-async function doBroadcast() {
-  const text = prompt('Broadcast text to every online player:');
-  if (!text) return;
-  try {
-    const r = await api('POST', '/api/world/broadcast', { text });
-    alert(`sent to ${r.sentTo} players`);
-  } catch (e) { alert('broadcast failed: ' + e.message); }
+function doReload() {
+  return runShardAction('reload', '/api/scripts/reload', null, r =>
+    `Reloaded ${r.loaded} scripts in ${r.ms} ms`);
+}
+function doBroadcast() {
+  const text = prompt('Broadcast text to every online player:')?.trim();
+  if (text) return runShardAction('broadcast', '/api/world/broadcast', { text }, r =>
+    `Broadcast sent to ${r.sentTo} players`);
 }
 
 // ---------------------------- Accounts ------------------------------------
@@ -376,6 +512,8 @@ async function deleteAccount(username) {
 let mobsKind = 'players';     // 'players' | 'npcs' | 'all'
 let mobOffset = 0;
 let liveFollowTimer = null;
+let mobileSelection = 0;
+let mobileListRequest = 0;
 const MOB_PAGE = 200;
 registerTab('characters', async () => {
   document.getElementById('main').innerHTML = `
@@ -388,10 +526,10 @@ registerTab('characters', async () => {
         <button data-kind="all"     class="kindbtn ${mobsKind === 'all' ? 'primary' : ''}">All</button>
         <span id="m-count" style="margin-left:auto;opacity:.6"></span>
       </div>
-      <div class="row" style="margin-top:6px">
+      <form class="row" style="margin-top:6px" onsubmit="event.preventDefault();searchMobiles()">
         <input id="m-filter" placeholder="filter by name or 0xSerial" />
-        <button onclick="searchMobiles()">search</button>
-      </div>
+        <button type="submit">Search</button>
+      </form>
       <div id="mobs-result"></div>
     </div>
     <div class="card inventory-locator">
@@ -413,12 +551,23 @@ registerTab('characters', async () => {
     document.querySelectorAll('.kindbtn').forEach((x) => x.classList.toggle('primary', x === b));
     loadMobiles();
   }));
-  loadMobiles();
+  await loadMobiles();
 });
 async function loadMobiles() {
+  const request = ++mobileListRequest;
+  const result = document.getElementById('mobs-result');
+  if (!result) return;
   const f = document.getElementById('m-filter').value;
-  const r = await api('GET', `/api/mobiles?filter=${encodeURIComponent(f)}&kind=${mobsKind}&limit=${MOB_PAGE}&offset=${mobOffset}`);
-  document.getElementById('mobs-result').innerHTML = `
+  let r;
+  try { r = await api('GET', `/api/mobiles?filter=${encodeURIComponent(f)}&kind=${mobsKind}&limit=${MOB_PAGE}&offset=${mobOffset}`); }
+  catch (error) {
+    if (error.name !== 'AbortError' && result.isConnected && request === mobileListRequest) {
+      AdminCore.renderState(result, 'error', { message: error.message, retry: loadMobiles });
+    }
+    return;
+  }
+  if (!result.isConnected || request !== mobileListRequest) return;
+  result.innerHTML = `
     <div id="mobiles-table"></div>
     <div class="row" style="justify-content:flex-end;margin-top:8px">
       <button ${mobOffset <= 0 ? 'disabled' : ''} onclick="mobOffset=Math.max(0,mobOffset-MOB_PAGE);loadMobiles()">← Previous</button>
@@ -443,9 +592,17 @@ async function loadMobiles() {
 }
 function searchMobiles() { mobOffset = 0; loadMobiles(); }
 async function viewMob(serial) {
+  if (activeView !== 'characters') await activate('characters');
+  if (activeView !== 'characters') return;
+  stopLiveFollow();
+  const selection = mobileSelection;
   let m;
   try { m = await api('GET', `/api/mobiles/${serial}`); }
-  catch (e) { alert('view failed: ' + e.message); return; }
+  catch (e) {
+    if (selection === mobileSelection && e.name !== 'AbortError') AdminCore.toast(e.message, 'error');
+    return;
+  }
+  if (selection !== mobileSelection) return;
   if (m?.error) { alert('view failed: ' + m.error); return; }
   // Defensive defaults — when the API returns a partial payload (e.g. an
   // offline NPC with no equipped/backpack arrays) the .map() calls used
@@ -459,11 +616,12 @@ async function viewMob(serial) {
   const bank = renderInventoryTree(m.bank.items);
   localStorage.setItem('uo-admin-tp-mob', m.serial);
   const panel = document.getElementById('mob-detail');
-  if (!panel) { alert('mob-detail panel missing'); return; }
+  if (!panel) return;
+  panel.dataset.serial = String(Number(m.serial));
   panel.style.display = '';
   panel.innerHTML = `
     <h2>${esc(m.name ?? '?')} (${m.serial})  <button class="small" onclick="(async()=>{const r=await api('GET','/api/mobiles/'+'${m.serial}');alert(JSON.stringify(r,null,2));})()">raw</button></h2>
-    <div style="display:grid;grid-template-columns:280px 1fr;gap:14px;align-items:start">
+    <div class="mob-detail-layout">
       <div>
         <div style="background:#000;border:1px solid #4a3818;padding:4px;text-align:center">
           <img alt="paperdoll" src="/api/mobiles/${m.serial}/paperdoll" style="image-rendering:pixelated;max-width:100%"
@@ -473,6 +631,7 @@ async function viewMob(serial) {
           <button class="small" onclick="setTpTarget('${m.serial}')">use as tp target</button>
           <button class="small" onclick="loadAiDebug('${m.serial}')">AI debug</button>
           <button class="small" onclick="followLive('${m.serial}')">follow</button>
+          <button class="small" id="stop-follow" hidden onclick="stopLiveFollow()">Stop following</button>
           <button class="small" onclick="loadEntityEvents('${m.serial}')">events</button>
           <button class="small" onclick="liveHue('${m.serial}',${m.hue??0})">hue</button>
           <button class="small" onclick="liveMove('${m.serial}',${m.x},${m.y},${m.z},${m.map})">move</button>
@@ -481,6 +640,7 @@ async function viewMob(serial) {
         </div>
       </div>
       <div>
+        <div id="live-follow" aria-live="off"></div>
         <div class="preview">${renderMobileKV(m)}</div>
         <div class="inventory-columns">
           <section class="inventory-pane"><h3>Equipped <span>${m.equipped.length}</span></h3><div class="inventory-tree">${eq || '<i class="muted">none</i>'}</div></section>
@@ -488,10 +648,12 @@ async function viewMob(serial) {
           <section class="inventory-pane"><h3>Bank <span>${m.bank.count ?? 0}</span></h3><div class="inventory-tree">${bank || '<i class="muted">empty</i>'}</div>${m.bank.truncated ? '<p class="muted">List truncated.</p>' : ''}</section>
         </div>
         <div id="ai-debug-${m.serial}"></div>
-        <div id="live-follow"></div><div id="live-events"></div>
+        <div id="live-events"></div>
       </div>
     </div>
   `;
+  panel.scrollIntoView({ block: 'start' });
+  return panel;
 }
 function renderInventoryItem(item, depth = 0, prefix = '') {
   const artId = Number(item.artId ?? item.itemId ?? 0);
@@ -526,10 +688,54 @@ async function locateCharacterItems() {
   } catch (error) { host.innerHTML = `<p class="admin-inline-error">${esc(error.message)}</p>`; }
 }
 Object.assign(window, { locateCharacterItems, renderInventoryTree });
-async function followLive(serial){
-  clearInterval(liveFollowTimer);
-  const refresh=async()=>{const host=document.getElementById('live-follow');if(!host){clearInterval(liveFollowTimer);return}try{const r=await api('GET',`/api/live/follow/${serial}`);host.innerHTML=`<h3>Live follow · ${esc(serial)}</h3><div class="kv"><b>Position</b><div>${r.entity.x},${r.entity.y},${r.entity.z} map ${r.entity.map}</div><b>HP</b><div>${r.entity.hp??'—'}/${r.entity.hpMax??'—'}</div><b>Client</b><div>${esc(r.client?.clientVersion??r.entity.client?.version??'offline')} · ${esc(r.client?.transport??r.entity.client?.transport??'—')}</div><b>Ping</b><div>${Number.isFinite(r.client?.pingMs)?r.client.pingMs.toFixed(1)+' ms':r.client?'unavailable on this transport':'offline'}</div><b>Packets</b><div>${r.client?.rxPackets??0} RX / ${r.client?.txPackets??0} TX · last ${r.client?.lastPacketAt?new Date(r.client.lastPacketAt).toLocaleTimeString():'—'}</div><b>Pending</b><div>${r.client?.pendingBytes??r.entity.client?.pendingBytes??0} B</div><b>Regions</b><div>${esc(r.regions.map(x=>x.name).join(', ')||'none')}</div><b>Spawners</b><div>${esc(r.spawners.join(', ')||'none')}</div></div>`}catch(e){if(e.name!=='AbortError')host.textContent=e.message}};
-  await refresh();liveFollowTimer=setInterval(refresh,1000);
+function stopLiveFollow() {
+  mobileSelection++;
+  clearTimeout(liveFollowTimer);
+  liveFollowTimer = null;
+  const host = document.getElementById('live-follow');
+  if (host) host.replaceChildren();
+  const button = document.getElementById('stop-follow');
+  if (button) button.hidden = true;
+}
+
+async function followLive(serial) {
+  // A row or operations link can start following before the detail pane exists.
+  // Never reuse a previous character's panel for a different serial.
+  let panel = document.getElementById('mob-detail');
+  if (panel?.dataset.serial !== String(Number(serial))) panel = await viewMob(serial);
+  if (!panel?.isConnected) return;
+  stopLiveFollow();
+  const selection = mobileSelection;
+  const host = panel.querySelector('#live-follow');
+  panel.querySelector('#stop-follow').hidden = false;
+  panel.scrollIntoView({ block: 'start' });
+  host.textContent = 'Connecting…';
+  const refresh = async () => {
+    if (selection !== mobileSelection || !host.isConnected) return;
+    if (!document.hidden) {
+      try {
+        const { entity, client, regions, spawners } = await api('GET', `/api/live/follow/${serial}`);
+        if (selection !== mobileSelection || !host.isConnected) return;
+        const ping = Number.isFinite(client?.pingMs) ? client.pingMs.toFixed(1) + ' ms'
+          : client ? 'unavailable on this transport' : 'offline';
+        host.innerHTML = `<h3>Live follow · ${esc(serial)}</h3><div class="kv">
+          <b>Position</b><div>${entity.x},${entity.y},${entity.z} map ${entity.map}</div>
+          <b>HP</b><div>${entity.hp ?? '—'}/${entity.hpMax ?? '—'}</div>
+          <b>Client</b><div>${esc(client?.clientVersion ?? entity.client?.version ?? 'offline')} · ${esc(client?.transport ?? entity.client?.transport ?? '—')}</div>
+          <b>Ping</b><div>${ping}</div>
+          <b>Packets</b><div>${client?.rxPackets ?? 0} RX / ${client?.txPackets ?? 0} TX · last ${client?.lastPacketAt ? new Date(client.lastPacketAt).toLocaleTimeString() : '—'}</div>
+          <b>Pending</b><div>${client?.pendingBytes ?? entity.client?.pendingBytes ?? 0} B</div>
+          <b>Regions</b><div>${esc(regions.map(x => x.name).join(', ') || 'none')}</div>
+          <b>Spawners</b><div>${esc(spawners.join(', ') || 'none')}</div>
+        </div>`;
+      } catch (error) {
+        if (selection !== mobileSelection || error.name === 'AbortError') return;
+        host.textContent = error.message;
+      }
+    }
+    liveFollowTimer = setTimeout(refresh, 1000);
+  };
+  await refresh();
 }
 async function loadEntityEvents(serial){const host=document.getElementById('live-events');host.innerHTML='<p class="muted">Loading entity events…</p>';const r=await api('GET',`/api/live/entity/${serial}/events?limit=100`);host.innerHTML=`<h3>Packets / events for ${esc(serial)}</h3><pre>${esc(JSON.stringify({packets:r.packets,events:r.structured,audit:r.audit},null,2))}</pre>`}
 async function liveHue(serial,current){const hue=prompt('Hue (0..65535)',String(current));if(hue==null)return;await api('POST','/api/live/mutate',{serial,action:'hue',hue:+hue});await viewMob(serial)}
@@ -684,7 +890,23 @@ function flashToast(text) {
   AdminCore.toast(text, 'success');
 }
 async function inspectItem(serial){const [ctx,events]=await Promise.all([api('GET',`/api/live/entity/${serial}`),api('GET',`/api/live/entity/${serial}/events?limit=50`)]);const it=ctx.entity,links=ctx.quickLinks??{},artId=it.artId??it.itemId;showModal(`Item ${serial}`,`<div style="display:grid;grid-template-columns:130px 1fr;gap:12px"><div class="preview-art"><img src="/api/studio/art/${artId}" alt="item art" style="max-width:100%;max-height:100%;image-rendering:pixelated"></div><div class="kv"><b>Definition</b><div>${esc(it.definitionId??'—')}</div><b>Name</b><div>${esc(it.name??'—')}</div><b>Art/hue</b><div>0x${(+artId).toString(16)} / ${it.hue??0}</div><b>Position</b><div>${it.x},${it.y},${it.z} map ${it.map}</div><b>Parent/layer</b><div>${esc(it.parent??'ground')} / ${it.layer??0}</div><b>Regions</b><div>${esc(ctx.regions.map(x=>x.name).join(', ')||'none')}</div><b>Spawners</b><div>${esc(ctx.spawners.join(', ')||'none')}</div></div></div><div class="toolbar"><button onclick="closeModal();liveHue('${serial}',${it.hue??0})">Hue</button><button onclick="closeModal();liveMove('${serial}',${it.x},${it.y},${it.z},${it.map})">Move</button>${links.owner?`<button onclick="closeModal();adminQuickLink('entity','${links.owner.serial}')">Owner</button>`:''}${(links.regions??[]).slice(0,1).map(link=>`<button onclick="closeModal();adminQuickLink('region','${escJS(link.name)}')">Region</button>`).join('')}${links.template?`<button onclick="closeModal();adminQuickLink('template','${escJS(links.template.name)}')">Template</button>`:''}</div><details><summary>Events</summary><pre>${esc(JSON.stringify({packets:events.packets,events:events.structured,audit:events.audit},null,2))}</pre></details>`)}
-async function adminQuickLink(type,value){if(type==='entity'){const ctx=await api('GET',`/api/live/entity/${encodeURIComponent(value)}`);return ctx.type==='mobile'?viewMob(value):inspectItem(value)}if(type==='region'){await showTab('world-design');const index=wdRegions.findIndex(region=>region.name===value);if(index>=0){document.getElementById('wd-region-select').value=String(index);wdPickRegion(index)}return}if(type==='template'){AdminCore.openPalette();setTimeout(()=>{const input=document.querySelector('.admin-command-palette input');if(input){input.value=value;input.dispatchEvent(new Event('input',{bubbles:true}))}},0)}}
+async function adminQuickLink(type, value) {
+  if (type === 'entity') {
+    const ctx = await api('GET', `/api/live/entity/${encodeURIComponent(value)}`);
+    return ctx.type === 'mobile' ? viewMob(value) : inspectItem(value);
+  }
+  if (type === 'region') {
+    await activate('world-design');
+    const index = wdRegions.findIndex(region => region.name === value);
+    const select = document.getElementById('wd-region-select');
+    if (index >= 0 && select) { select.value = String(index); wdPickRegion(index); }
+  }
+  if (type === 'template') {
+    AdminCore.openPalette();
+    const input = document.querySelector('.admin-palette input');
+    if (input) { input.value = value; input.dispatchEvent(new Event('input', { bubbles: true })); }
+  }
+}
 window.inspectItem=inspectItem;
 window.flashToast = flashToast;
 
@@ -1356,7 +1578,7 @@ async function opsRefresh(){const auditFilter=document.getElementById('ops-audit
   const rt=overview.runtime,mem=rt.memory??{};document.getElementById('ops-runtime').innerHTML=`<div class="stats"><div><b>${rt.eventLoop.currentLagMs} ms</b><span>event loop</span></div><div><b>${rt.eventLoop.p95LagMs} ms</b><span>p95 lag</span></div><div><b>${opsBytes(mem.rss??0)}</b><span>RSS</span></div><div><b>${opsBytes(mem.heapUsed??0)}</b><span>heap</span></div><div><b>${rt.scheduler?.activeJobs??0}</b><span>scheduled jobs</span></div></div><table><thead><tr><th>Tick</th><th>Calls</th><th>Avg</th><th>Max</th><th>Slow</th></tr></thead><tbody>${rt.ticks.slice(0,30).map(t=>`<tr><td>${esc(t.name)}</td><td>${t.calls}</td><td>${t.averageMs} ms</td><td>${t.maxMs} ms</td><td>${t.slow}</td></tr>`).join('')}</tbody></table><details><summary>Deadline scheduler / queues / active resources</summary><pre>${esc(JSON.stringify({scheduler:rt.scheduler,queues:rt.queues,activeResources:rt.activeResources},null,2))}</pre></details>`;
   const profiler=rt.profiler??{},elu=profiler.eventLoopUtilizationPercent??{},gc=profiler.gcPauseMs??{},admission=rt.admission??{};document.getElementById('ops-profiler').innerHTML=`<div class="stats"><div><b>${elu.p95??0}%</b><span>ELU p95</span></div><div><b>${gc.p99??0} ms</b><span>GC p99</span></div><div><b>${admission.active??0}</b><span>admitted</span></div><div><b>${Math.round((admission.pressure??0)*100)}%</b><span>pressure</span></div><div><b>${replay.entriesCount??0}</b><span>replay rows</span></div></div><div class="toolbar"><button onclick="opsCpuProfile()">Capture 1s CPU profile</button><label><input id="ops-replay-enabled" type="checkbox" ${replay.enabled?'checked':''}> replay enabled</label><label><input id="ops-replay-payloads" type="checkbox" ${replay.capturePayloads?'checked':''}> capture non-sensitive payloads</label><button onclick="opsReplayConfigure()">Apply replay mode</button><button onclick="opsReplayExport()">Export replay</button><button class="danger" onclick="opsReplayClear()">Clear replay</button></div><details><summary>Tail latency / hottest systems / admission</summary><pre>${esc(JSON.stringify({profiler,admission,replay:{...replay,entries:undefined}},null,2))}</pre></details>`;
   const scriptProfile=overview.scripts.profile??{};document.getElementById('ops-scripts').innerHTML=`<div class="stats"><div><b>${overview.scripts.loaded}</b><span>loaded</span></div><div><b>${scriptProfile.totalMs??0} ms</b><span>last load</span></div><div><b>${scriptProfile.failed??0}</b><span>failed</span></div><div><b>${overview.scripts.collisions}</b><span>collisions</span></div></div><details><summary>Load phases / slowest / errors</summary><pre>${esc(JSON.stringify({profile:scriptProfile,reloads:overview.scripts.reloadHistory},null,2))}</pre></details>`;
-  document.getElementById('ops-ai').innerHTML=`<h3>AI/pathfinding budget</h3><table><thead><tr><th>Tick</th><th>Avg</th><th>Max</th><th>Total</th></tr></thead><tbody>${overview.ai.expensive.map(t=>`<tr><td>${esc(t.name)}</td><td>${t.averageMs}</td><td>${t.maxMs}</td><td>${t.totalMs}</td></tr>`).join('')||'<tr><td colspan="4">No measured AI tick yet.</td></tr>'}</tbody></table><h3>Most expensive entities</h3><table><thead><tr><th>Serial</th><th>Name / behavior</th><th>Last tick</th><th>Status</th><th>Errors</th></tr></thead><tbody>${overview.ai.expensiveEntities.map(entity=>`<tr><td><button onclick="showTab('characters');setTimeout(()=>followLive('${esc(entity.serial)}'),50)">${esc(entity.serial)}</button></td><td>${esc(entity.name)} · ${esc(entity.behavior)}</td><td>${entity.lastTickMs??0} ms</td><td>${esc(entity.status??'—')}</td><td>${esc(entity.lastError??'')}</td></tr>`).join('')||'<tr><td colspan="5">No AI entity samples yet.</td></tr>'}</tbody></table><details><summary>Scheduler budget</summary><pre>${esc(JSON.stringify(overview.ai.scheduler,null,2))}</pre></details>`;
+  document.getElementById('ops-ai').innerHTML=`<h3>AI/pathfinding budget</h3><table><thead><tr><th>Tick</th><th>Avg</th><th>Max</th><th>Total</th></tr></thead><tbody>${overview.ai.expensive.map(t=>`<tr><td>${esc(t.name)}</td><td>${t.averageMs}</td><td>${t.maxMs}</td><td>${t.totalMs}</td></tr>`).join('')||'<tr><td colspan="4">No measured AI tick yet.</td></tr>'}</tbody></table><h3>Most expensive entities</h3><table><thead><tr><th>Serial</th><th>Name / behavior</th><th>Last tick</th><th>Status</th><th>Errors</th></tr></thead><tbody>${overview.ai.expensiveEntities.map(entity=>`<tr><td><button onclick="followLive('${esc(entity.serial)}')">${esc(entity.serial)}</button></td><td>${esc(entity.name)} · ${esc(entity.behavior)}</td><td>${entity.lastTickMs??0} ms</td><td>${esc(entity.status??'—')}</td><td>${esc(entity.lastError??'')}</td></tr>`).join('')||'<tr><td colspan="5">No AI entity samples yet.</td></tr>'}</tbody></table><details><summary>Scheduler budget</summary><pre>${esc(JSON.stringify(overview.ai.scheduler,null,2))}</pre></details>`;
   const cap=insights.capacity??{},atlas=insights.atlas??{},worldHeat=insights.world?.heatmap??[],atlasHeat=atlas.heatmap??[];document.getElementById('ops-intelligence').innerHTML=`<div class="stats"><div><b>${esc(insights.machine?.id??'—')}</b><span>machine profile</span></div><div><b>${Math.round((cap.cpuHeadroom??0)*100)}%</b><span>CPU headroom</span></div><div><b>${cap.memoryHeadroomMB??0} MiB</b><span>memory headroom</span></div><div><b>${cap.estimatedAdditionalEntities??0}</b><span>estimated entities</span></div><div><b>${esc(cap.confidence??'warming-up')}</b><span>${cap.samples??0} samples</span></div></div><div class="toolbar"><button onclick="opsEvidenceBundle()">Export evidence bundle</button></div><h3>Recommendations</h3>${(insights.recommendations??[]).map(row=>`<div class="card"><b>${esc(row.title)}</b> <span class="pill">${esc(row.severity)}</span><p>${esc(row.evidence)}</p>${row.draft?`<button onclick="opsRecommendationDraft('${esc(row.id)}')">Open reviewable draft</button>`:''}</div>`).join('')}<details><summary>Atlas page heatmap · ${atlas.reportingClients??0} reporting clients · ${(100*(atlas.cachePressure??0)).toFixed(1)}% pressure</summary><table><thead><tr><th>Page</th><th>Touches</th><th>Clients</th><th>Transfer</th><th>Load</th></tr></thead><tbody>${atlasHeat.slice(0,40).map(row=>`<tr><td>${esc(row.key)}</td><td>${row.touches}</td><td>${row.clients}</td><td>${opsBytes(row.transferredBytes)}</td><td>${Number(row.loadMs??0).toFixed(1)} ms</td></tr>`).join('')||'<tr><td colspan="5">Waiting for consented enhanced-client telemetry.</td></tr>'}</tbody></table></details><details><summary>World activity heatmap · ${worldHeat.length} active cells</summary><table><thead><tr><th>Map / cell</th><th>Players</th><th>AI</th></tr></thead><tbody>${worldHeat.slice(0,60).map(row=>`<tr><td>${row.map} · ${row.x},${row.y}</td><td>${row.players}</td><td>${row.ai}</td></tr>`).join('')||'<tr><td colspan="3">No active cells.</td></tr>'}</tbody></table></details><details><summary>Hottest guarded script callbacks</summary><pre>${esc(JSON.stringify(insights.scripts??[],null,2))}</pre></details>`;
   const saveDb=overview.storage.saves?.database??overview.storage.database??{};document.getElementById('ops-storage').innerHTML=`<div class="stats"><div><b>${opsBytes((saveDb.databaseBytes??0)+(saveDb.walBytes??0))}</b><span>SQLite + WAL</span></div><div><b>${overview.storage.saves?.lastMs??'—'} ms</b><span>last commit</span></div><div><b>${overview.storage.saves?.mutationJournal?.pending??0}</b><span>dirty rows</span></div><div><b>${saveDb.entities??0}</b><span>entities</span></div></div><details><summary>SQLite WAL and save queue</summary><pre>${esc(JSON.stringify(overview.storage,null,2))}</pre></details>`;
   document.getElementById('ops-alerts').innerHTML=`<p class="${alerts.ok?'muted':'error'}">${alerts.ok?'No active alerts.':alerts.active.length+' active alert(s)'}</p><div class="toolbar">${Object.entries(alerts.thresholds).map(([k,v])=>`<label>${esc(k)} <input data-alert-key="${esc(k)}" type="number" value="${v}"></label>`).join('')}</div><div class="toolbar"><label><input id="ops-alert-webhook-enabled" type="checkbox" ${alerts.notifications?.enabled?'checked':''}> webhook enabled</label><input id="ops-alert-webhook" style="min-width:360px" placeholder="https://monitor.example/hooks/…" value="${esc(alerts.notifications?.webhookUrl??'')}"><label>Cooldown ms <input id="ops-alert-cooldown" type="number" min="10000" max="86400000" value="${alerts.notifications?.cooldownMs??300000}"></label><button onclick="opsSaveAlerts()">Save alert policy</button></div>${alerts.active.map(a=>`<a href="${a.href}">${esc(a.key)} ${a.value} > ${a.threshold}</a>`).join('<br>')}<p class="muted">Deliveries: ${alerts.delivery?.sent??0} · suppressed by cooldown: ${alerts.delivery?.suppressed??0}${alerts.delivery?.lastError?` · last error: ${esc(alerts.delivery.lastError)}`:''}</p>`;
@@ -1644,6 +1866,13 @@ registerTab('assets', () => renderEmbeddedWorkbench({
 // interactions. studio.html already exposes a persistent "← Admin" return.
 registerTab('studio', () => { location.assign('/studio'); });
 registerTab('scriptstudio', () => { location.assign('/script-studio'); });
+registerTab('director', async () => {
+  const signal=AdminCore.viewSignal();
+  const {mountDirector}=await import('/admin-assets/director.js');
+  if (signal.aborted) return;
+  directorDirty=mountDirector({root:document.getElementById('main'),signal,api,esc,activate});
+  signal.addEventListener('abort',()=>{directorDirty=null;},{once:true});
+});
 registerTab('docs', () => { location.assign('/docs'); });
 
 
@@ -1697,7 +1926,13 @@ function escJS(s) {
 // ---------------------------- Boot ----------------------------------------
 const initialTab = (location.hash || '#dashboard').slice(1);
 AdminCore.boot();
-activate(tabs[initialTab] ? initialTab : 'dashboard');
+showIdentity(null);
+activate(Object.hasOwn(tabs, initialTab) ? initialTab : 'dashboard');
+window.addEventListener('hashchange', () => {
+  const requested = location.hash.slice(1);
+  const name = Object.hasOwn(tabs, requested) ? requested : 'dashboard';
+  if (name !== activeView) activate(name);
+});
 // Header telemetry is useful on every tab, but polling a background browser
 // window and re-fetching the immutable identity on every tick only wastes
 // server work. Ten seconds is still responsive for operator telemetry.

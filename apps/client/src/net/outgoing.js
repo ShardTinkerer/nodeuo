@@ -17,9 +17,7 @@ function writeUtf8Fixed(w, value, fixedLen) {
   if (n < fixedLen) w.writeZero(fixedLen - n);
 }
 
-// Default client version we advertise. ServUO's PacketHandlers reads only
-// the seed from 0xEF; the version bytes are informational. 7.0.95.0 keeps
-// us in modern packet variants (post-7.0.16 CreateCharacter, etc.).
+// ServUO uses the 0xEF version to select the packet layouts after relay.
 export const CLIENT_VERSION = { major: 7, minor: 0, revision: 95, prototype: 0 };
 
 /** 0xEF LoginServerSeed — 21 bytes. */
@@ -369,25 +367,25 @@ export function buildWarMode(warMode) {
   return w.bytes();
 }
 
-/** 0xBF subop 0x15 — context-menu REQUEST (C→S). Server replies with
+/** 0xBF subop 0x13 — context-menu REQUEST (C→S). Server replies with
  *  0xBF subop 0x14 listing the entries available for the target. The
  *  ServUO header is `op + len + sub`; nothing else for the request. */
 export function buildPopupMenuRequest(serial) {
   const w = new PacketWriter(9);
   w.writeU8(0xBF);
   w.writeU16(9);
-  w.writeU16(0x0015);
+  w.writeU16(0x0013);
   w.writeU32(serial >>> 0);
   return w.bytes();
 }
 
-/** 0xBF subop 0x16 — context-menu CHOICE (C→S). Sent after the user
+/** 0xBF subop 0x15 — context-menu CHOICE (C→S). Sent after the user
  *  picks one of the entries the server delivered via 0xBF 0x14. */
 export function buildPopupMenuChoice(serial, responseId) {
   const w = new PacketWriter(11);
   w.writeU8(0xBF);
   w.writeU16(11);
-  w.writeU16(0x0016);
+  w.writeU16(0x0015);
   w.writeU32(serial >>> 0);
   w.writeU16(responseId & 0xffff);
   return w.bytes();
@@ -441,10 +439,10 @@ export function buildTextCommand(type, text) {
   return w.bytes();
 }
 
-/** 0x12 subtype 0x24 UseSkill. CUO writes the canonical 1-indexed skill
- *  id followed by a zero arg (`"<id> 0"`) without an extra terminator. */
+/** The UI uses 1..58. ClassicUO Send_UseSkill sends a zero-based index
+ *  followed by a zero argument, without an extra terminator. */
 export function buildUseSkill(skillId) {
-  const ascii = `${skillId | 0} 0`;
+  const ascii = `${(skillId | 0) - 1} 0`;
   const w = new PacketWriter(4 + ascii.length);
   w.writeU8(0x12);
   w.writeU16(4 + ascii.length);
@@ -556,12 +554,12 @@ export function buildChangeSkillLock(skillId, lockState) {
 }
 
 /** 0xB6 ObjectHelpRequest — 9 bytes. */
-export function buildObjectHelpRequest(serial) {
+export function buildObjectHelpRequest(serial, language = 'ENU') {
   const w = new PacketWriter(9);
   w.writeU8(0xB6);
   w.writeU32(serial >>> 0);
-  w.writeU16(0);
-  w.writeU16(0);
+  w.writeU8(0);
+  w.writeAsciiFixed(language, 3);
   return w.bytes();
 }
 
@@ -668,7 +666,7 @@ export function buildSellRequest(vendorSerial, picks) {
 export function buildLogoutRequest() {
   const w = new PacketWriter(2);
   w.writeU8(0xD1);
-  w.writeU8(0x01);
+  w.writeU8(0x00);
   return w.bytes();
 }
 
@@ -682,18 +680,18 @@ export function buildClearAttack() {
 /** 0x66 BookPageData — variable. Submits an edited page back to the server.
  *  Layout:
  *    1B op + 2B len + 4B bookSerial + 2B pageCount(=1)
- *    + 2B pageNum + 2B lineCount + lineCount × ASCII-null lines */
+ *    + 2B pageNum + 2B lineCount + lineCount × UTF-8 lines with NUL */
 export function buildBookPage(bookSerial, pageNum, lines) {
-  // Pre-size: header 11B + each line ASCII+null.
-  let total = 11;
-  for (const l of lines) total += String(l ?? '').length + 1;
+  const encoded = lines.map(line => utf8Bytes(String(line ?? '').replace(/[\r\n\0]/g, '')));
+  const total = encoded.reduce((length, line) => length + line.length + 1, 13);
+  if (total > 0xffff) throw new RangeError('book page exceeds the packet length');
   const w = new PacketWriter(total);
   w.writeU8(0x66); w.writeU16(total);
   w.writeU32(bookSerial >>> 0);
   w.writeU16(0x0001);              // pages-in-this-packet
   w.writeU16(pageNum & 0xffff);
   w.writeU16(lines.length & 0xffff);
-  for (const l of lines) w.writeAsciiNull(String(l ?? ''));
+  for (const line of encoded) { w.writeBytes(line); w.writeU8(0); }
   return w.bytes();
 }
 
@@ -727,24 +725,22 @@ export function buildBookHeaderOld(bookSerial, title, author) {
   return w.bytes();
 }
 
-/** 0x98 NameRequest — 9 bytes. CUO uses this for "all-names" macro and
+/** 0x98 NameRequest — 7 bytes. CUO uses this for "all-names" macro and
  *  hover labels on followers; server replies with the name in 0x98. */
 export function buildNameRequest(serial) {
-  const w = new PacketWriter(9);
-  w.writeU8(0x98); w.writeU16(9);
+  const w = new PacketWriter(7);
+  w.writeU8(0x98); w.writeU16(7);
   w.writeU32(serial >>> 0);
-  // 30 bytes of zeroed name buffer.
-  for (let i = 0; i < 2; i++) w.writeU8(0);
   return w.bytes();
 }
 
 /** 0xC8 ClientViewRange — 2 bytes. Sets the server-side update range
  *  (number of tiles around the player the server broadcasts updates for).
- *  Range 5..18; 18 is the canonical default. */
+ *  Range 5..24. The server may apply a narrower policy. */
 export function buildClientViewRange(range = 18) {
   const w = new PacketWriter(2);
   w.writeU8(0xC8);
-  w.writeU8(Math.max(5, Math.min(18, range | 0)));
+  w.writeU8(Math.max(5, Math.min(24, range | 0)));
   return w.bytes();
 }
 
@@ -813,8 +809,8 @@ export function buildDeleteCharacter(slot, password = '') {
   return w.bytes();
 }
 
-/** 0x7D MenuResponse — variable. Reply to server 0x7C OpenMenu.
- *  Layout: 1B op + 2B len + 4B dialogId + 2B menuId + 2B itemIndex
+/** 0x7D MenuResponse — fixed. Reply to server 0x7C OpenMenu.
+ *  Layout: 1B op + 4B dialogId + 2B menuId + 2B itemIndex
  *          + 2B itemGfx + 2B itemHue. itemIndex=0 = cancel. */
 export function buildMenuResponse(dialogId, menuId, itemIndex, itemGfx = 0, itemHue = 0) {
   // 0x7D is a FIXED-size 13-byte packet (no u16 size header). Prior
@@ -912,29 +908,27 @@ export function buildStatLockRequest(statId, lockState) {
   return w.bytes();
 }
 
-/** 0xB8 ProfileUpdate (write). Layout:
- *    1B op + 2B len + 4B serial + 1B(=1, write) + 2B unk + 2B titleLen + title
- *    + 2B bodyLen + UCS-2 BE body */
+/** 0xB8 ProfileUpdate. The command precedes the serial, followed by
+ *  0x0001, a character count and the UTF-16BE body without a terminator. */
 export function buildProfileUpdate(serial, body) {
-  const u = String(body ?? '');
-  const total = 1 + 2 + 4 + 1 + 2 + 2 + 2 + u.length * 2;
+  const u = String(body ?? '').slice(0, 511).replace(/[\uD800-\uDBFF]$/, '');
+  const total = 12 + u.length * 2;
   const w = new PacketWriter(total);
   w.writeU8(0xB8); w.writeU16(total);
-  w.writeU32(serial >>> 0);
   w.writeU8(0x01);
-  w.writeU16(0);                  // padding/unknown
-  w.writeU16(0);                  // titleLen (we don't change title)
-  w.writeU16(u.length & 0xffff);
-  for (let i = 0; i < u.length; i++) w.writeU16(u.charCodeAt(i));
+  w.writeU32(serial >>> 0);
+  w.writeU16(1);
+  w.writeU16(u.length);
+  w.writeUnicodeFixed(u, u.length);
   return w.bytes();
 }
 
-/** 0xB8 ProfileRequest (read). 1B + 4B serial + 1B(=0). */
+/** 0xB8 ProfileRequest (read). */
 export function buildProfileRequest(serial) {
   const w = new PacketWriter(8);
   w.writeU8(0xB8); w.writeU16(8);
-  w.writeU32(serial >>> 0);
   w.writeU8(0x00);
+  w.writeU32(serial >>> 0);
   return w.bytes();
 }
 
@@ -1322,89 +1316,60 @@ export function buildChangeRaceResponse(race, sex, confirm = true, appearance = 
 }
 
 // ============================================================================
-// Audit #46 P2 — Chat conference outgoing builders (0xB3 family).
-// CUO `OutgoingPackets.cs:2694-2880`. Each command shares the 0xB3 op
-// + len(u16) + cmd(u16) + Unicode payload(s) layout.
+// ClassicUO Send_OpenChat and Send_Chat*Command. B5 has a fixed name
+// field. B3 begins with a 4-byte language code and a 16-bit action.
 // ============================================================================
-function _chatHeader(cmd, w) {
+function chatAction(cmd, text, language = 'ENU') {
+  const w = new PacketWriter(16);
   w.writeU8(0xB3);
-  w.writeU16(0);            // patched
-  w.writeU16(cmd & 0xffff);
+  w.writeU16(0);
+  w.writeAsciiFixed(language, 4);
+  w.writeU16(cmd);
+  if (text != null) w.writeUnicodeNull(String(text).slice(0, 512));
+  w.setU16At(1, w.length);
+  return w.bytes();
 }
 
-function _writeUStr(w, s) {
-  for (let i = 0; i < s.length; i++) {
-    const c = s.charCodeAt(i);
-    w.writeU8((c >> 8) & 0xff);
-    w.writeU8(c & 0xff);
-  }
-  w.writeU16(0);            // null terminator
-}
-
-/** 0xB3 cmd 0x55 — open chat / set chat handle. */
 export function buildChatOpen(name = '') {
-  const s = String(name);
-  const total = 5 + s.length * 2 + 2;
-  const w = new PacketWriter(total);
-  _chatHeader(0x0055, w);
-  _writeUStr(w, s);
-  w.setU16At(1, total);
+  const w = new PacketWriter(64);
+  w.writeU8(0xB5);
+  w.writeU8(0);
+  w.writeUnicodeFixed(String(name), 30);
+  w.writeU16(0);
   return w.bytes();
 }
-/** 0xB3 cmd 0x58 — create conference. */
 export function buildChatCreateConf(name = '', password = '') {
-  const total = 5 + (name.length + password.length) * 2 + 4;
-  const w = new PacketWriter(total);
-  _chatHeader(0x0058, w);
-  _writeUStr(w, name);
-  _writeUStr(w, password);
-  w.setU16At(1, total);
-  return w.bytes();
+  // ClassicUO writes the terminating NUL for the channel name before
+  // appending the password. Name-only shards must never list the secret.
+  return password ? chatRoomAction(0x63, name, password) : chatAction(0x63, name);
 }
-/** 0xB3 cmd 0x59 — join conference. */
 export function buildChatJoinConf(name = '', password = '') {
-  const total = 5 + (name.length + password.length) * 2 + 4;
-  const w = new PacketWriter(total);
-  _chatHeader(0x0059, w);
-  _writeUStr(w, name);
-  _writeUStr(w, password);
-  w.setU16At(1, total);
+  return chatRoomAction(0x62, name, password);
+}
+function chatRoomAction(command, name, password) {
+  const w = new PacketWriter(32);
+  w.writeU8(0xB3); w.writeU16(0);
+  w.writeAsciiFixed('ENU', 4);
+  w.writeU16(command);
+  if (command === 0x62) w.writeU16(0x22);
+  w.writeUnicodeNull(name);
+  if (command === 0x62) {
+    w.writeU16(0x22);
+    w.writeU16(0x20);
+    if (password) w.writeUnicodeNull(password);
+  } else {
+    w.writeU16(0x7B);
+    w.writeUnicodeNull(password);
+    w.writeU16(0x7D);
+  }
+  w.setU16At(1, w.length);
   return w.bytes();
 }
-/** 0xB3 cmd 0x43 — leave current conference. */
 export function buildChatLeaveConf() {
-  const w = new PacketWriter(5);
-  _chatHeader(0x0043, w);
-  w.setU16At(1, 5);
-  return w.bytes();
+  return chatAction(0x43);
 }
-/** 0xB3 cmd 0x61 — say a message in the current conference. */
-export function buildChatMessage(text = '') {
-  const total = 5 + text.length * 2 + 2;
-  const w = new PacketWriter(total);
-  _chatHeader(0x0061, w);
-  _writeUStr(w, text);
-  w.setU16At(1, total);
-  return w.bytes();
-}
-/** 0xB3 cmd 0x62 — private msg to another chat user. */
-export function buildChatPrivate(target, text) {
-  const total = 5 + (target.length + text.length) * 2 + 4;
-  const w = new PacketWriter(total);
-  _chatHeader(0x0062, w);
-  _writeUStr(w, target);
-  _writeUStr(w, text);
-  w.setU16At(1, total);
-  return w.bytes();
-}
-/** 0xB3 cmd 0x65 — emote in current conference. */
-export function buildChatEmote(text = '') {
-  const total = 5 + text.length * 2 + 2;
-  const w = new PacketWriter(total);
-  _chatHeader(0x0065, w);
-  _writeUStr(w, text);
-  w.setU16At(1, total);
-  return w.bytes();
+export function buildChatMessage(text = '', language = 'ENU') {
+  return chatAction(0x61, text, language);
 }
 
 // ============================================================================
@@ -1421,25 +1386,18 @@ export function buildVirtueGumpResponse(virtueId) {
   w.writeU32(virtueId | 0);
   return w.bytes();
 }
-/** 0xBF sub 0x19 — Send_UseCombatAbility. ServUO `PacketHandlers.cs:3462`.
- *  op(1) + size(2) + sub(2) + abilityId(1) + pad(1) = 7 bytes.
- *  Prior version wrote 6 bytes while declaring 7 → server framer waited
- *  for the missing byte, eating the first byte of the next packet. */
-export function buildUseCombatAbility(abilityId) {
-  const w = new PacketWriter(7);
-  w.writeU8(0xBF);
-  w.writeU16(7);
-  w.writeU16(0x0019);
-  w.writeU8(abilityId & 0xff);
-  w.writeU8(0);                       // pad — CUO writes 7 bytes total
+/** ClassicUO Send_UseCombatAbility uses the D7 encoded-command envelope. */
+export function buildUseCombatAbility(abilityId, playerSerial) {
+  const w = _customHouseFrame(15, playerSerial, 0x19);
+  w.writeU8(0);
+  w.writeU32(abilityId & 0xff);
+  w.writeU8(0x0A);
   return w.bytes();
 }
-/** 0xBF sub 0x28 — Send_GuildMenuRequest (opens guild gump). */
-export function buildGuildMenuRequest() {
-  const w = new PacketWriter(5);
-  w.writeU8(0xBF);
-  w.writeU16(5);
-  w.writeU16(0x0028);
+/** 0xD7 sub 0x28 — Send_GuildMenuRequest. */
+export function buildGuildMenuRequest(playerSerial) {
+  const w = _customHouseFrame(10, playerSerial, 0x28);
+  w.writeU8(0x0A);
   return w.bytes();
 }
 /** 0xBF sub 0x1E — Send_EquipLastWeapon (toggle to last weapon). */
@@ -1464,21 +1422,12 @@ export function buildMultiBoatMoveRequest(playerSerial, direction, speed) {
   w.writeU8(0);                       // extra/pad — CUO writes 12 bytes total
   return w.bytes();
 }
-/** 0xBF sub 0x1C 0x02 — modern Send_CastSpell. CUO `OutgoingPackets.cs:1053`.
- *  op(1) + size(2)=11 + sub(2) + cmd(1) + 3 ASCII chars + null(1) + pad(1) = 11.
- *  Prior version wrote 10 bytes while declaring 11 → server waited for the
- *  missing byte, eating the first byte of the next packet. */
+/** ClassicUO Send_CastSpell uses two big-endian words after the subcommand.
+ *  Mode 2 lets the server select the appropriate book. */
 export function buildCastSpellModern(spellId) {
-  const w = new PacketWriter(11);
-  w.writeU8(0xBF);
-  w.writeU16(11);
-  w.writeU16(0x001C);
-  w.writeU8(0x02);
-  // CUO writes spellId as ASCII number padded to 3 chars.
-  const s = String(spellId | 0);
-  for (let i = 0; i < 3; i++) w.writeU8(i < s.length ? s.charCodeAt(i) : 0);
-  w.writeU8(0);
-  w.writeU8(0);                       // final pad — CUO writes 11 bytes total
+  const w = _extendedCommandFrame(9, 0x001C);
+  w.writeU16(2);
+  w.writeU16(spellId);
   return w.bytes();
 }
 

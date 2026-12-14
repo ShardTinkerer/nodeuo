@@ -150,7 +150,8 @@ const MONSTER_TEMPLATES = [
   {
     kind: 'tiger-cub',
     name: 'a tiger cub',
-    body: 0x00D6,
+    bodyId: 1309,
+    hue: 0, // The quest's 0x35 hue colors overhead text.
     hp: 35,
     hpMax: 35,
     str: 35,

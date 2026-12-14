@@ -41,10 +41,9 @@ export class ProfileGump extends WindowGump {
     }
 
     if (info.editable) {
-      // Small text-input + save button so the player can edit their
-      // own profile body. Server reads back via 0xB8 buttonId=1.
+      // ServUO ProfileReq accepts up to 511 UTF-16 code units.
       this._editor = new TextInput({
-        width: 376, height: 220, multiLine: true, maxLength: 1024, text: body,
+        width: 376, height: 220, multiLine: true, maxLength: 511, text: body,
       });
       this.addContent(this._editor, 12, 50);
       const save = new Button({
@@ -54,11 +53,6 @@ export class ProfileGump extends WindowGump {
       });
       save.setPosition(330, 290);
       save.onClick = () => {
-        // Audit #35 F1 — CUO `ProfileGump.cs:219` calls
-        // `Send_ProfileUpdate(LocalSerial, _textBox.Text)` which writes
-        // 0xB8 (op + serial + writeFlag=1 + 0x0000 + UnicodeBE body).
-        // Was emitting a 0xB1 gump response that the server profile-
-        // save path doesn't listen to — text dropped silently.
         try { net.send(buildProfileUpdate(this.info.serial, this._editor.value)); }
         catch { /* socket transient */ }
         this.close();

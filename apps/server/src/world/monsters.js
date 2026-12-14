@@ -74,9 +74,13 @@ export class MonsterRegistry {
     }
     this.unregister(normalized.definitionId);
     this.templates.set(normalized.definitionId, normalized);
+    // The extractor also records inheritance in servuoClasses. A parent
+    // class is not an alias: CasinoCashier must never claim "Banker".
     const aliases = new Set([
       normalized.servuoClass,
-      ...(Array.isArray(normalized.servuoClasses) ? normalized.servuoClasses : []),
+      ...(Array.isArray(normalized.servuoClasses)
+        ? normalized.servuoClasses.filter((name) => name !== normalized.servuoBaseClass)
+        : []),
     ].filter(Boolean));
     for (const alias of aliases) {
       this.aliases.set(String(alias), normalized);
@@ -89,8 +93,9 @@ export class MonsterRegistry {
     const aliases = this.aliasesByKind.get(kind);
     if (aliases) {
       for (const alias of aliases) {
-        this.aliases.delete(String(alias));
-        this.aliases.delete(String(alias).toLowerCase());
+        for (const key of [String(alias), String(alias).toLowerCase()]) {
+          if (this.aliases.get(key)?.definitionId === kind) this.aliases.delete(key);
+        }
       }
       this.aliasesByKind.delete(kind);
     }
@@ -99,7 +104,8 @@ export class MonsterRegistry {
 
   get(kind) {
     const key = String(kind ?? '');
-    return this.templates.get(key) ?? this.aliases.get(key) ?? this.aliases.get(key.toLowerCase());
+    const lower = key.toLowerCase();
+    return this.templates.get(key) ?? this.templates.get(lower) ?? this.aliases.get(key) ?? this.aliases.get(lower);
   }
 
   kinds() { return [...this.templates.keys()].sort(); }

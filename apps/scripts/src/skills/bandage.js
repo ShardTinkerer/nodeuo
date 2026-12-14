@@ -17,6 +17,7 @@ import { destroyItemBySerial } from '../_items.js';
 const SKILL_HEALING = 18;
 const SKILL_ANATOMY = 2;
 const BANDAGE_ITEM_ID = 0x0E21;
+const BANDAGE_RANGE = 2; // ServUO Bandage.Range for AOS and later
 const ENHANCED_BANDAGE_HUE = 0x08A5;
 const ENHANCED_BANDAGE_BONUS = 10;
 
@@ -166,12 +167,22 @@ export default function register(api) {
     return Math.max(4, base + 1 + Math.floor(Math.random() * 4));
   }
 
-  function applyBandage(caster, patient, state, context = null) {
-    if (!caster || !patient) return;
-    if (caster.map !== patient.map) {
-      state?.sendSystemMessage?.('Your target is no longer here.');
-      return;
+  function canHeal(caster, patient, state) {
+    if (state._closed || state.mobile !== caster || mobileBySerial(api, caster.serial) !== caster) return false;
+    if (caster.ghost || caster.hp <= 0) {
+      state.sendSystemMessage?.('You cannot apply a bandage while dead.');
+      return false;
     }
+    if (mobileBySerial(api, patient.serial) !== patient || caster.map !== patient.map
+        || Math.max(Math.abs(caster.x - patient.x), Math.abs(caster.y - patient.y)) > BANDAGE_RANGE) {
+      state.sendSystemMessage?.('Your patient is too far away.');
+      return false;
+    }
+    return true;
+  }
+
+  function applyBandage(caster, patient, state, context = null) {
+    if (!canHeal(caster, patient, state)) return;
     const difficulty = 50;
     const award = api.combat?.awardSkill ?? api.skillGain?.tryGain;
     const healing = skillOf(caster, SKILL_HEALING);
@@ -356,30 +367,26 @@ export default function register(api) {
       && skillOf(caster, SKILL_ANATOMY) >= 80;
     if (canMidCheck && applyMs >= 3000) {
       setTimeout(() => {
-        if (!busy.has(caster.serial)) return;
-        const liveCaster = mobileBySerial(api, caster.serial);
-        const livePatient = mobileBySerial(api, patient.serial);
-        if (!liveCaster || !livePatient) return;
-        if (liveCaster.map !== livePatient.map) return;
-        const poisoned = !!livePatient.poisoned;
-        const bleeding = (livePatient._bleedUntil ?? 0) > Date.now();
+        if (!busy.has(caster.serial) || !canHeal(caster, patient, state)) return;
+        const poisoned = !!patient.poisoned;
+        const bleeding = (patient._bleedUntil ?? 0) > Date.now();
         if (!poisoned && !bleeding) return;
-        const healing = skillOf(liveCaster, SKILL_HEALING);
-        const anatomy = skillOf(liveCaster, SKILL_ANATOMY);
+        const healing = skillOf(caster, SKILL_HEALING);
+        const anatomy = skillOf(caster, SKILL_ANATOMY);
         let chance = ((healing + anatomy) - 120) * 25;
-        const poisonLevel = Math.max(1, livePatient.poisonLevel | 0);
+        const poisonLevel = Math.max(1, patient.poisonLevel | 0);
         chance /= poisoned ? poisonLevel * 20 : 3 * 20;
         if (chance < Math.random() * 100) return;
         if (poisoned) {
-          livePatient.poisoned = false;
-          livePatient.poisonLevel = 0;
+          patient.poisoned = false;
+          patient.poisonLevel = 0;
           context.healedPoisonOrBleed = poisonLevel;
-          try { api.systems?.statusEffects?.clear?.(livePatient, 'poison'); }
+          try { api.systems?.statusEffects?.clear?.(patient, 'poison'); }
           catch { /* advisory */ }
           state?.sendSystemMessage?.('The poison begins to fade under the bandage.');
         } else if (bleeding) {
-          livePatient._bleedUntil = 0;
-          livePatient._bleedDmg = 0;
+          patient._bleedUntil = 0;
+          patient._bleedDmg = 0;
           context.healedPoisonOrBleed = 3;
           state?.sendSystemMessage?.('You bind the wound and stop the bleeding.');
         }
@@ -395,14 +402,7 @@ export default function register(api) {
           }));
         } catch { /* advisory */ }
       }
-      // Bail out if the caster vanished from the world in the meantime.
-      if (!mobileBySerial(api, caster.serial)) return;
-      const stillAlive = mobileBySerial(api, patient.serial);
-      if (!stillAlive) {
-        state?.sendSystemMessage?.('Your patient is gone.');
-        return;
-      }
-      try { applyBandage(caster, stillAlive, state, context); }
+      try { applyBandage(caster, patient, state, context); }
       catch (e) { console.error('[bandage] apply threw:', e); }
     }, applyMs).unref?.();
   }
@@ -414,7 +414,7 @@ export default function register(api) {
     run(ctx, args) {
       const state = ctx.state;
       const caster = ctx.sender;
-      if (!state?.mobile) return;
+      if (!state?.mobile || !canHeal(caster, caster, state)) return;
       if (busy.has(caster.serial)) {
         state.sendSystemMessage('You are already applying a bandage.');
         return;
@@ -424,14 +424,26 @@ export default function register(api) {
         state.sendSystemMessage('You have no clean bandages.');
         return;
       }
-      const wantsSelf = (args[0] ?? '').trim().toLowerCase() === 'self';
-      if (wantsSelf) {
-        const used = stack;
-        consumeOne(caster, stack);
+      const begin = (patient, used) => {
+        if (!canHeal(caster, patient, state)) return;
+        if (busy.has(caster.serial)) {
+          state.sendSystemMessage('You are already applying a bandage.');
+          return;
+        }
+        if (!used) {
+          state.sendSystemMessage('You have no clean bandages.');
+          return;
+        }
+        if (patient.hp > 0 && patient.hp >= patient.hpMax && !patient.ghost
+            && !patient.poisoned && !(patient._bleedUntil > Date.now())) {
+          state.sendSystemMessage('That being is not in need of healing.');
+          return;
+        }
+        consumeOne(caster, used);
         state.sendSystemMessage('You begin applying the bandages.');
-        startApply(caster, caster, state, used);
-        return;
-      }
+        startApply(caster, patient, state, used);
+      };
+      if ((args[0] ?? '').trim().toLowerCase() === 'self') return begin(caster, stack);
       state.sendSystemMessage('Who will you use the bandages on?');
       api.targeting.request(state, (picked) => {
         if (!picked || !picked.serial) {
@@ -443,10 +455,8 @@ export default function register(api) {
           state.sendSystemMessage('You cannot heal that.');
           return;
         }
-        const used = stack;
-        consumeOne(caster, stack);
-        state.sendSystemMessage('You begin applying the bandages.');
-        startApply(caster, patient, state, used);
+        // The original stack can change hands while the cursor is open.
+        begin(patient, findBandage(caster));
       });
     },
   });

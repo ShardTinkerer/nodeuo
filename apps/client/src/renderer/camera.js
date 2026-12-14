@@ -6,7 +6,7 @@
 // a small margin for the chat strip — when the user enlarges the tab,
 // the playable world grows with it.
 
-import { worldToScreenX, worldToScreenY } from './iso.js';
+import { TILE_HALF_W, worldToScreenX, worldToScreenY } from './iso.js';
 import { bus } from '../core/event-bus.js';
 import { assets } from '../assets/asset-manager.js';
 import { world } from '../world/world.js';
@@ -24,13 +24,9 @@ const SIDE_RAIL_MAX = 360;
 const COMPACT_SIDE_RAIL_MIN = 220;
 const COMPACT_SIDE_RAIL_MAX = 260;
 
-// Discrete zoom steps. Picked so TILE_HALF_W (22) × zoom lands on (or
-// very close to) integer pixels, keeping adjacent diamond edges in
-// register and avoiding the "gap between tiles at certain wheel
-// positions" rendering bug. Steps: 0.5, 0.75, 1.0, 1.25, 1.5, 2.0,
-// 3.0, 4.0 — matches CUO's wheel cadence except we drop the noisy
-// 0.6/0.7/0.8/0.9 stops that produced sub-pixel scales.
-const ZOOM_STEPS = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
+// Set wheel stops by the projected half-tile width. Adjacent diamonds
+// share the same pixel grid at every stop.
+const ZOOM_STEPS = [11, 17, 22, 28, 33, 44, 66, 88].map(pixels => pixels / TILE_HALF_W);
 
 // v2 intentionally ignores the old top-left 640/680×480 layout. Those
 // values were persisted when the canvas was a CUO-style floating window and
@@ -128,11 +124,7 @@ export class Camera {
    *  extents (TILE_HALF_W=22, TILE_HALF_H=22) align cleanly only when
    *  HALF * zoom is an integer — i.e. zoom ∈ multiples of 1/22.
    *
-   *  Picking values that ALSO map nicely to the static-art 22×anything
-   *  step gives us this curated table: 0.5, 0.75, 1.0, 1.25, 1.5, 2.0,
-   *  3.0, 4.0. zoomIn/zoomOut step through it instead of multiplying
-   *  by 1.25 (which produces 1.953125 and other half-pixel scales that
-   *  manifest as the gap-between-tiles bug at certain wheel positions).
+   *  zoomIn and zoomOut use the same pixel-aligned values.
    */
   setZoom(z) {
     this.zoom = ZOOM_STEPS.reduce(
@@ -228,6 +220,14 @@ export class Camera {
   }
   resetPan() { this._panOffsetX = 0; this._panOffsetY = 0; }
 
+  // A short, bounded look across the player's viewport. Keep it separate
+  // from manual panning and the actual player / map streaming position.
+  storyPan(direction) {
+    if (!Number.isInteger(direction) || direction < 0 || direction > 7) return;
+    this._storyPan = { start: performance.now(), angle: direction * Math.PI / 4 };
+  }
+  endStoryPan() { this._storyPan = null; }
+
   /** @param {import('pixi.js').Container} worldContainer */
   apply(worldContainer) {
     // Pixel-space offset (set by `followWithOffset`) so the camera
@@ -253,6 +253,16 @@ export class Camera {
     }
     this.cx += shakeX;
     this.cy += shakeY;
+    if (this._storyPan) {
+      const progress = (performance.now() - this._storyPan.start) / 3600;
+      if (progress >= 1 || this._panOffsetX || this._panOffsetY) this.endStoryPan();
+      else {
+        const distance = Math.min(88, this.viewW * .12, this.viewH * .15) *
+          Math.sin(Math.PI * progress) ** 2 / this.zoom;
+        this.cx += Math.sin(this._storyPan.angle) * distance;
+        this.cy -= Math.cos(this._storyPan.angle) * distance;
+      }
+    }
     // Manual peek/pan offset. Set by `panBy()` from GameScene while the
     // middle mouse button is held; `resetPan()` restores strict follow.
     if (this._panOffsetX || this._panOffsetY) {

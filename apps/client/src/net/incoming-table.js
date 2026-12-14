@@ -197,8 +197,8 @@ export const SERVER_OPCODES = Object.freeze({
   0xBE: { size: VAR, name: 'AssistVersion' },
   0xC3: { size: VAR, name: 'ParticleEffect' },
   0xC6: { size: 1,   name: 'NoticeBoard' },
-  0xC9: { size: 6,   name: 'HuedEffect' },
-  0xCA: { size: 6,   name: 'HighlightUI' },
+  0xC9: { size: 6,   name: 'TripTimeResponse' },
+  0xCA: { size: 6,   name: 'UTripTimeResponse' },
   0xD1: { size: 2,   name: 'LogoutAck' },
   // Audit #46 P3 rare-opcode stubs — CUO no-ops these but its table
   // declares sizes so the framer can skip past them cleanly without

@@ -30,11 +30,17 @@ export function placeCanonicalShrines(api) {
   if (!shrines || !canCreateItem(api, api.world)) return { added: 0, skipped: SHRINES.length };
   let added = 0;
   let skipped = 0;
+  const present = new Set();
+  for (const item of allItems(api)) {
+    if (item.script !== 'shrine' || item.map !== 1 || item.parent != null) continue;
+    const cfg = SHRINES.find(s => item.x === s.x && item.y === s.y);
+    if (!cfg) continue;
+    // Legacy shrines saved their name but omitted the runtime shrine object.
+    if (!item.shrine && item.name === `Shrine of ${cfg.name}`) item.shrine = { name: cfg.name, fullRestore: false };
+    if (item.shrine?.name === cfg.name) present.add(cfg.name);
+  }
   for (const cfg of SHRINES) {
-    const exists = [...allItems(api)].some((it) =>
-      it.script === 'shrine' && it.shrine?.name === cfg.name
-      && it.x === cfg.x && it.y === cfg.y);
-    if (exists) { skipped++; continue; }
+    if (present.has(cfg.name)) { skipped++; continue; }
     shrines.placeShrine(api, api.world, cfg);
     added++;
   }
@@ -58,9 +64,20 @@ export default function register(api) {
     return () => {};
   }
 
+  function visitHumility(item, player) {
+    if (!player?.client || player.ghost || item.parent != null || item.shrine?.name !== 'Humility'
+      || item.map !== player.map || Math.max(Math.abs(item.x - player.x), Math.abs(item.y - player.y)) > 2
+      || Math.abs(item.z - player.z) > 16) return false;
+    const visited = api.systems?.questChains?.recordVisit?.(player, 'shrine-of-humility');
+    if (!visited?.length) return false;
+    player.client.sendSystemMessage?.('You reflect on humility. Use [chain advance cloak-of-humility.');
+    return true;
+  }
+
   api.itemScripts?.register?.({
     name: 'shrine',
     onUse(world, item, user) {
+      if (visitHumility(item, user)) return true;
       if (!user?.ghost) {
         user?.client?.sendSystemMessage?.('The shrine accepts only the dead.');
         return true;
@@ -74,7 +91,7 @@ export default function register(api) {
       return true;
     },
     onWalkOn(world, item, mob) {
-      if (!mob?.ghost) return;
+      if (!mob?.ghost) { visitHumility(item, mob); return; }
       const ok = shrines.resurrectAtShrine(world, api.corpse, mob, item);
       if (ok) {
         mob.client?.sendSystemMessage?.(`The shrine of ${item.shrine?.name ?? 'Light'} restores you.`);

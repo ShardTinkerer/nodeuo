@@ -229,6 +229,7 @@ export function createNpcDialogController({ vendors, hasVendor }) {
         title: String(mob.title ?? mob.vocation ?? mob.role ?? '').slice(0, 120),
         portrait: {
           body: (dialogue?.portrait?.body ?? mob.body) | 0,
+          definitionId: dialogue?.portrait?.body == null ? mob.definitionId ?? mob.kind : undefined,
           hue: (dialogue?.portrait?.hue ?? mob.hue) | 0,
           equipment: equipmentFor(state.ctx.world, mob).slice(0, 32).map((item) => ({
             itemId: item.itemId | 0, hue: item.hue | 0, layer: item.layer | 0,

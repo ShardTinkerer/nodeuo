@@ -84,6 +84,9 @@ export default function register(api) {
               if (!b) { ctx.state.sendSystemMessage('Bad second target.'); return; }
               const r = BS.applyProvocation(api.world, sender, a, b, inst);
               if (!r.ok) { ctx.state.sendSystemMessage(`Provoke failed: ${r.reason}`); return; }
+              if (a.kind === 'daemon' && b.kind === 'balron') {
+                api.systems?.questChains?.recordAction?.(sender, 'special', 'provoke-daemon-on-balron');
+              }
               consumeInstrument(inst);
               ctx.state.sendSystemMessage(`${a.name ?? 'creature'} attacks ${b.name ?? 'creature'}!`);
             }, { kind: 0 });
@@ -99,6 +102,7 @@ export default function register(api) {
               const target = mobileBySerial(api, picked?.serial);
               if (!target) return;
               const r = BS.applyPeacemaking(api.world, sender, inst, { target });
+              if (r.ok && target.kind === 'dragon') api.systems?.questChains?.recordAction?.(sender, 'special', 'peacemaking-on-dragon');
               if (r.ok) consumeInstrument(inst);
               ctx.state.sendSystemMessage(r.ok ? `Calmed ${target.name ?? 'creature'}.` : `Peace failed: ${r.reason}`);
             }, { kind: 0 });

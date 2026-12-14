@@ -193,6 +193,8 @@ const DEFAULTS = Object.freeze({
     smoothMovement: true,                   // client-side movement prediction
   },
   ui: {
+    storyCards: true,
+    illustratedGumps: true,
     // Native UO artwork was authored for much smaller displays. A modest
     // default zoom keeps it readable on current 1080p/1440p monitors while
     // preserving the original logical layout and pixel proportions.
@@ -363,6 +365,7 @@ const DEFAULTS = Object.freeze({
   // some `ui.*` keys; the `graphics.*` block aggregates the strictly
   // visual feature flags that map 1:1 to CUO Profile.cs visual options.
   graphics: {
+    localAtmosphere: true,
     renderer:           'webgl',        // webgl/webgpu; WebGPU is opt-in and requires restart
     blackWhiteOnDeath: true,          // CUO `EnableBlackWhiteEffect` (death desat)
     hideUnderRoof:     true,          // CUO `NoDrawRoofs` (cut roofs when player covered)
@@ -433,6 +436,8 @@ class ProfileManager {
     this._load();
   }
 
+  get storageScope() { return this._activeKey(); }
+
   /** Get a dotted path setting. */
   get(path) {
     if (this._valueCache.has(path)) return this._valueCache.get(path);
@@ -471,7 +476,7 @@ class ProfileManager {
   bindCharacter(server, charName) {
     if (!server || !charName) { this._charKey = null; this._load(); return; }
     this._charKey = `uo.profile:${server}:${charName}`;
-    this._load();
+    this._load(`uo.profile:default:${charName}`);
     bus.emit('profile:bound', { server, charName });
   }
 
@@ -597,7 +602,7 @@ class ProfileManager {
     return parts;
   }
 
-  _load() {
+  _load(legacyKey) {
     this._valueCache.clear();
     try {
       const storage = globalThis.localStorage;
@@ -605,7 +610,10 @@ class ProfileManager {
         this.settings = structuredClone(DEFAULTS);
         return;
       }
-      const raw = storage.getItem(this._activeKey());
+      const current = storage.getItem(this._activeKey());
+      // Old clients used a single "default" shard. Copy once for each
+      // character, retaining the original for clients that still use it.
+      const raw = current ?? (legacyKey && storage.getItem(legacyKey));
       if (!raw) {
         // No per-character data yet — start from global defaults so a
         // freshly-bound character inherits sensible audio/UI settings.
@@ -620,7 +628,11 @@ class ProfileManager {
       }
       const parsed = migrateProfile(JSON.parse(raw));
       this.settings = deepMerge(structuredClone(DEFAULTS), parsed);
-    } catch (e) { console.warn('[profile] load failed', e); }
+      if (!current && legacyKey) this._save();
+    } catch (e) {
+      this.settings = structuredClone(DEFAULTS);
+      console.warn('[profile] load failed', e);
+    }
   }
   _save() {
     try { globalThis.localStorage?.setItem(this._activeKey(), JSON.stringify(this.settings)); }
@@ -630,6 +642,7 @@ class ProfileManager {
 
 function deepMerge(target, source) {
   for (const k of Object.keys(source)) {
+    if (k === '__proto__' || k === 'prototype' || k === 'constructor') continue;
     if (source[k] && typeof source[k] === 'object' && !Array.isArray(source[k])) {
       target[k] = deepMerge(target[k] ?? {}, source[k]);
     } else {

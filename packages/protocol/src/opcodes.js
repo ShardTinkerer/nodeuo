@@ -11,6 +11,13 @@
 
 export const VAR = 0;
 
+// Keep raw credentials, relay keys and character/account records out of
+// client diagnostics, bridge traces and both server replay recorders.
+const PRIVATE_OPCODES = new Set([0x00, 0x5D, 0x80, 0x83, 0x86, 0x8C, 0x8D, 0x91, 0xA9, 0xB3, 0xB5, 0xCF, 0xD9, 0xEF, 0xF8]);
+export function isPrivateClassicOpcode(opcode) {
+  return PRIVATE_OPCODES.has(opcode);
+}
+
 /**
  * @typedef {Object} OpcodeInfo
  * @property {number} opcode
@@ -66,6 +73,7 @@ export const INCOMING_OPCODES = Object.freeze({
   0x83: { opcode: 0x83, size: 39,  ingame: false, name: 'DeleteCharacter' },
   0x8D: { opcode: 0x8D, size: VAR, ingame: false, name: 'ECCreateCharacter' },
   0x91: { opcode: 0x91, size: 65,  ingame: false, name: 'GameLogin' },
+  0x93: { opcode: 0x93, size: 99,  ingame: true,  name: 'OldHeaderChange' },
   0x95: { opcode: 0x95, size: 9,   ingame: true,  name: 'HuePickerResponse' },
   0x96: { opcode: 0x96, size: VAR, ingame: true,  name: 'GameCentralMoniter' },
   0x98: { opcode: 0x98, size: VAR, ingame: true,  name: 'MobileNameRequest' },
@@ -78,6 +86,8 @@ export const INCOMING_OPCODES = Object.freeze({
   0xA7: { opcode: 0xA7, size: 4,   ingame: true,  name: 'RequestScrollWindow' },
   0xAD: { opcode: 0xAD, size: VAR, ingame: true,  name: 'UnicodeSpeech' },
   0xB1: { opcode: 0xB1, size: VAR, ingame: true,  name: 'DisplayGumpResponse' },
+  0xB3: { opcode: 0xB3, size: VAR, ingame: true,  name: 'ChatAction' },
+  0xB5: { opcode: 0xB5, size: 64,  ingame: true,  name: 'OpenChatWindowRequest' },
   0xB6: { opcode: 0xB6, size: 9,   ingame: true,  name: 'ObjectHelpRequest' },
   0xB8: { opcode: 0xB8, size: VAR, ingame: true,  name: 'ProfileReq' },
   0xBB: { opcode: 0xBB, size: 9,   ingame: false, name: 'AccountID' },
@@ -94,16 +104,17 @@ export const INCOMING_OPCODES = Object.freeze({
   0xD4: { opcode: 0xD4, size: VAR, ingame: true,  name: 'BookHeaderChange' },
   0xD6: { opcode: 0xD6, size: VAR, ingame: true,  name: 'BatchQueryProperties' },
   0xD7: { opcode: 0xD7, size: VAR, ingame: true,  name: 'EncodedCommand' },
+  0xD9: { opcode: 0xD9, size: 268, ingame: false, name: 'HardwareInfo' },
+  0xDA: { opcode: 0xDA, size: VAR, ingame: true,  name: 'Mahjong' },
   0xE1: { opcode: 0xE1, size: VAR, ingame: false, name: 'ClientType' },
   0xEC: { opcode: 0xEC, size: VAR, ingame: false, name: 'EquipMacro' },
   0xED: { opcode: 0xED, size: VAR, ingame: false, name: 'UnequipMacro' },
   0xEF: { opcode: 0xEF, size: 21,  ingame: false, name: 'LoginServerSeed' },
   // 0xF0 — Krrios / Razor / UOSteam assist API. Variable-length sub-op
   // protocol (sub 0x00 = world-map state request, 0x01 = response, etc.).
-  // ServUO doesn't ship a handler — we register the opcode so the framer
-  // doesn't drop the connection on assist-aware clients. Net handler is
-  // a no-op (see net/handlers.js).
-  0xF0: { opcode: 0xF0, size: VAR, ingame: true,  name: 'KrriosClientSpecial' },
+  // ServUO Scripts/Misc/ProtocolExtensions.cs registers this envelope
+  // without a mobile requirement and checks the subcommands separately.
+  0xF0: { opcode: 0xF0, size: VAR, ingame: false, name: 'KrriosClientSpecial' },
   0xF4: { opcode: 0xF4, size: VAR, ingame: false, name: 'CrashReport' },
   0xF8: { opcode: 0xF8, size: 106, ingame: false, name: 'CreateCharacter70160' },
   0xFA: { opcode: 0xFA, size: 1,   ingame: true,  name: 'UOStoreRequest' },

@@ -3,7 +3,7 @@
 // `[imbue` Soulforge-proximity gate (batch #18) finds it, and on
 // double-click we just remind the player how to use Imbuing.
 
-export default function buildSoulforge(_api) {
+export default function buildSoulforge(api) {
   return {
     name: 'soulforge',
     onCreate(_world, item) {
@@ -12,8 +12,13 @@ export default function buildSoulforge(_api) {
       item._soulforge = true;
       item.movable = false;
     },
-    onUse(_world, _item, user) {
+    onUse(_world, item, user) {
       if (!user?.client) return;
+      if (item.parent || item.map !== user.map || Math.max(Math.abs(user.x-item.x), Math.abs(user.y-item.y)) > 2) {
+        user.client.sendSystemMessage?.('You must be within two tiles of the Soulforge.');
+        return true;
+      }
+      api.systems?.questChains?.recordAction?.(user, 'use', 'soulforge');
       user.client.sendSystemMessage?.(
         'The Soulforge hums softly. Target an item to imbue.',
       );
@@ -21,7 +26,9 @@ export default function buildSoulforge(_api) {
       // client gump then asks the server for the IMBUE_ATTR list and
       // displays it for selection. Players still have access to the
       // raw `[imbue` / `[unravel` commands underneath.
-      user.client.sendSystemMessage?.('@@OPEN_IMBUING_GUMP@@');
+      if (user.client.supportsNodeUO?.('ui.rich-gumps')) user.client.sendSystemMessage?.('@@OPEN_IMBUING_GUMP@@');
+      else user.client.sendSystemMessage?.('Use [imbueattrs to browse attributes or [imbue for instructions.');
+      return true;
     },
   };
 }

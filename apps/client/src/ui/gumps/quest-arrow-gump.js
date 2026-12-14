@@ -2,8 +2,8 @@
 // destination at the screen edge. Mirrors ClassicUO
 // Game/UI/Gumps/QuestArrowGump.cs.
 //
-// Server drives this with 0xBA QuestArrow (1 byte active + 4 byte serial
-// + 2x i16 coords). Active=0 hides the arrow; non-zero shows.
+// Server drives this with 0xBA QuestArrow (active flag, x/y, target serial).
+// Active=0 hides the arrow; non-zero shows.
 //
 // Implementation: a fixed Pixi sprite anchored at the screen edge in the
 // direction (dx,dy) from the player to the target, with the arrow
@@ -14,6 +14,11 @@ import { world } from '../../world/world.js';
 import { camera } from '../../renderer/camera.js';
 import { net } from '../../net/net-client.js';
 import { buildClickQuestArrow } from '../../net/outgoing.js';
+import { assets } from '../../assets/asset-manager.js';
+import { ORIGINALS_FILE } from '../../assets/original-art-index.js';
+import { acquireUiSprite, releaseUiSprite } from '../../renderer/sprite-pool.js';
+
+const ORIGINAL_RIGHT_ARROW = 0x1196;
 
 class QuestArrow {
   constructor() {
@@ -35,6 +40,9 @@ class QuestArrow {
     this._gfx = new Graphics();
     this.container.addChild(this._gfx);
     this._draw();
+    this._face = null;
+    this._faceMode = null;
+    this._faceGeneration = 0;
     this._target = null;     // { x, y, serial }
     this._mounted = false;
     this._lastUpdateKey = '';
@@ -52,6 +60,29 @@ class QuestArrow {
     ]).fill({ color: 0xFFE060 }).stroke({ width: 2, color: 0x884400 });
   }
 
+  _resetFace() {
+    this._faceGeneration++;
+    this._faceMode = null;
+    if (this._face) releaseUiSprite(this._face);
+    this._face = null;
+    this._gfx.visible = true;
+  }
+
+  async _loadOriginalFace(generation) {
+    let texture;
+    try { texture = await assets.gumpTexture(ORIGINAL_RIGHT_ARROW); }
+    catch { return; }
+    if (generation !== this._faceGeneration || !ORIGINALS_FILE.test(texture?._uoGfxV2File ?? '')) return;
+
+    const face = acquireUiSprite(texture);
+    face.anchor.set(.5);
+    face.scale.set(.56);
+    face.position.set(8, 0);
+    this.container.addChild(face);
+    this._face = face;
+    this._gfx.visible = false;
+  }
+
   setTarget(t) {
     this._target = t ? {
       x: t.x | 0,
@@ -60,10 +91,9 @@ class QuestArrow {
     } : null;
     this._lastUpdateKey = '';
     if (!t) {
-      if (this._mounted && this.container.parent) {
-        this.container.parent.removeChild(this.container);
-        this._mounted = false;
-      }
+      if (this._mounted) this.container.parent?.removeChild(this.container);
+      this._mounted = false;
+      this._resetFace();
     }
   }
 
@@ -84,6 +114,12 @@ class QuestArrow {
     if (!this._mounted) {
       stage.addChild(this.container);
       this._mounted = true;
+    }
+    const mode = assets.graphicsVersion;
+    if (this._faceMode !== mode) {
+      this._resetFace();
+      this._faceMode = mode;
+      if (mode === 'originals') void this._loadOriginalFace(this._faceGeneration);
     }
     const player = world.player;
     if (!player) return;

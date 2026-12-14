@@ -13,6 +13,8 @@
 
 import { Graphics } from 'pixi.js';
 import { WindowGump } from './window-gump.js';
+import { resolveContainerInterior } from './container-interior.js';
+import { assignContainerSlots, preferredSlot } from './container-grid.js';
 import { Label } from '../controls/label.js';
 import { ItemPic } from '../controls/item-pic.js';
 import { Button, ButtonAction } from '../controls/button.js';
@@ -28,6 +30,7 @@ import { Control } from '../control.js';
 import { SplitMenuGump } from './split-menu-gump.js';
 import { uiManagerInstance } from '../ui-manager-singleton.js';
 import { containerManager } from '../../managers/container-manager.js';
+import { LAYER_BACKPACK } from '../../shared/layers.js';
 import { displayItemIdForAmount } from '../../shared/stack-graphics.js';
 import { tooltips } from '../../managers/tooltip-manager.js';
 
@@ -59,65 +62,6 @@ const CONTAINER_TITLE_BY_GUMP = new Map([
   [0x0009, 'Corpse'],
 ]);
 
-// Per-gump interior rect — the rectangular area inside each container
-// art where items are visually allowed to sit. Mirrors CUO's
-// `ContainerManager.cs` `_data` table. Coordinates are LOCAL to the
-// container's gump sprite (top-left of the art at 0,0). Containers
-// not listed fall back to the full chrome rect (legacy behaviour);
-// `_resolveInterior()` also has heuristics for unknown ids. User
-// asked to "dostosuj inne kontenery: skrzynia, bank, woreczek" so
-// every container art now sets its drop area to the visible bag/bin
-// interior, not the wood frame / lid / handles.
-const CONTAINER_INTERIOR = {
-  // Backpack / cloth bag family ----------------------------------------
-  0x003C: { x: 44, y: 65,  w: 142, h: 94 },   // standard backpack
-  0x003D: { x: 29, y: 34,  w: 108, h: 94 },   // small bag
-  0x003E: { x: 33, y: 36,  w: 109, h: 58 },   // pouch
-  0x003F: { x: 19, y: 47,  w: 163, h: 60 },   // square cloth pouch
-  0x004A: { x: 18, y: 105, w: 142, h: 65 },   // leather / cloth bag (wide)
-  0x004B: { x: 16, y: 51,  w: 159, h: 54 },   // book / journal container
-  // Wooden / metal chest + box family ---------------------------------
-  0x0040: { x: 16, y: 51,  w: 145, h: 79 },   // wooden box (small)
-  0x0041: { x: 35, y: 38,  w: 110, h: 80 },   // small wooden crate
-  0x0042: { x: 18, y: 105, w: 162, h: 65 },   // wooden box (large)
-  0x0043: { x: 16, y: 51,  w: 168, h: 73 },   // metal chest
-  0x0044: { x: 20, y: 10,  w: 170, h: 100 },  // metal locked chest
-  0x0048: { x: 16, y: 51,  w: 168, h: 73 },   // wooden chest
-  0x0049: { x: 20, y: 10,  w: 150, h: 90 },   // small chest / gold chest
-  0x004C: { x: 18, y: 105, w: 162, h: 65 },   // covered chest
-  0x004D: { x: 18, y: 105, w: 162, h: 65 },   // drawer
-  0x004E: { x: 16, y: 47,  w: 147, h: 60 },   // drawer
-  0x004F: { x: 16, y: 47,  w: 147, h: 60 },   // armoire / drawer
-  0x0050: { x: 18, y: 105, w: 162, h: 65 },   // chess board container
-  0x0051: { x: 18, y: 105, w: 162, h: 65 },   // jewelry / chess
-  0x009B: { x: 18, y: 105, w: 145, h: 75 },   // generic chest (custom shards)
-  0x09A8: { x: 18, y: 105, w: 127, h: 55 },   // metal chest (gold-rim)
-  0x09AA: { x: 18, y: 105, w: 127, h: 55 },   // wooden chest (alt)
-  // Bank box — most shards send 0x003C (backpack art), some use 0x09B6
-  // (vault). Both rects below match CUO's BankGump bounds.
-  0x09B6: { x: 18, y: 30,  w: 175, h: 100 },  // bank-vault style
-  // Corpse art — CUO ships 0x0009 as the body container; some shards
-  // use 0x009B as a "decay corpse" alt sprite.
-  0x0009: { x: 20, y: 85,  w: 104, h: 111 },
-};
-
-/** Resolve the interior rect for a given container gump id. Falls
- *  back to a sensible inset when the id isn't in the table — most
- *  unknown server-shipped containers use a roughly-centred interior
- *  with ~16 px chrome padding on all sides. */
-function resolveContainerInterior(gumpId, naturalW, naturalH) {
-  const explicit = CONTAINER_INTERIOR[gumpId];
-  if (explicit) return explicit;
-  if (!naturalW || !naturalH) return null;
-  const inset = 16;
-  return {
-    x: inset,
-    y: inset,
-    w: Math.max(0, naturalW  - inset * 2),
-    h: Math.max(0, naturalH - inset * 2),
-  };
-}
-
 /** Fit the optional Tibia-style grid into the native container artwork.
  *  The background is never stretched to a global 7x6 rectangle: backpacks,
  *  pouches, chests and custom containers retain their native proportions.
@@ -139,15 +83,15 @@ export function resolveContainerGridLayout(naturalW, naturalH) {
   };
 }
 
-/** Single positioned item entry. Sized to ITEM_BOX × ITEM_BOX, holds the
- *  ItemPic + amount label, and forwards drag/drop to the host gump. */
+/** A positioned item icon and amount label with drag/drop handled by the host gump. */
 class ItemEntry extends Control {
-  constructor(item) {
+  constructor(item, boxSize, useNaturalArtwork = false, badge = false) {
     super();
-    this.width = ITEM_BOX;
-    this.height = ITEM_BOX;
+    this.width = this.height = this._boxSize = boxSize;
     this.acceptMouseInput = true;
     this.item = item;
+    this._useNaturalArtwork = useNaturalArtwork;
+    this._badge = badge;
     /** @type {ItemPic | null} */
     this.tile = null;
     /** @type {Label | null} */
@@ -163,13 +107,12 @@ class ItemEntry extends Control {
     if (this.amount) { this.amount.dispose(); this.amount = null; }
     const it = this.item;
     if (!it) return;
-    this.width = ITEM_BOX;
-    this.height = ITEM_BOX;
+    const fit = this._useNaturalArtwork ? 0 : this._boxSize;
     const tile = new ItemPic(it.itemId, {
       hue: it.hue,
       amount: it.amount,
-      maxWidth: ITEM_BOX,
-      maxHeight: ITEM_BOX,
+      maxWidth: fit,
+      maxHeight: fit,
     });
     tile.setPosition(0, 0);
     tile.acceptMouseInput = false;
@@ -186,10 +129,20 @@ class ItemEntry extends Control {
         this.amount.setText(text);
       } else {
         const lbl = new Label(text, { fontSize: 9, hue: 0xffe0a0, stroke: true });
-        lbl.setPosition(0, ITEM_BOX - 12);
+        lbl.setPosition(0, Math.max(0, this._boxSize - 12));
         lbl.acceptMouseInput = false;
         this.add(lbl);
         this.amount = lbl;
+      }
+      if (this._badge) {
+        const label = this.amount;
+        const bg = label._backing ??= label.node.addChildAt(new Graphics(), 0);
+        const scale = Math.min(1, (this._boxSize - 2) / Math.max(1, label.width));
+        label.node.scale.set(scale);
+        label.setPosition(Math.round(this._boxSize - 1 - label.width * scale),
+          Math.round(this._boxSize - label.height * scale));
+        bg.clear().roundRect(-2, 0, label.width + 4, label.height, 3)
+          .fill({ color: 0x170f0b, alpha: .9 }).stroke({ color: 0xb68e55, width: .75 });
       }
     } else if (this.amount) {
       this.amount.dispose();
@@ -276,16 +229,25 @@ export class ContainerGump extends WindowGump {
     this._gridMode = gridMode;
     this._gridCols = gridLayout.cols;
     this._gridRows = gridLayout.rows;
+    const painted = assets.graphicsVersion === 'originals' && assets._assetOverrides?.gump?.get(gumpId)?.gfxV2;
+    // The board's 0x3C positions are absolute sprite origins on its gump.
+    // Its tall pieces and near-edge counters use their full archive sizes.
+    this._boardCoordinates = !gridMode && useNative && gumpId === 0x091a && containerItem?.itemId === 0x0fa6;
     /** Interior rect inside which items live. Resolved against the
      *  per-gump table; falls back to a centred rect with ~16 px
      *  chrome inset for unknown ids (custom-shard containers etc).
      *  When we couldn't load the native art, use the slot grid. */
     this._interior = gridMode
       ? gridLayout
+      : this._boardCoordinates ? { x: 0, y: 0, w, h }
       : (useNative
-        ? (resolveContainerInterior(gumpId, w, h) ??
+        ? (resolveContainerInterior(gumpId, w, h, painted) ??
            { x: PAD, y: HEADER_H + PAD, w: w - PAD * 2, h: h - HEADER_H - PAD * 2 })
         : { x: PAD, y: HEADER_H + PAD, w: CONTENT_W, h: CONTENT_H });
+    this._itemBox = painted && !gridMode
+      ? Math.max(1, Math.min(ITEM_BOX, this._interior.w, this._interior.h))
+      : ITEM_BOX;
+    this._positionMargin = this._boardCoordinates ? 1 : this._itemBox;
     /** @type {Map<number, ItemEntry>} item serial → entry control */
     this._byItem = new Map();
     this._contentsSeen = new Set();
@@ -310,24 +272,34 @@ export class ContainerGump extends WindowGump {
       const titleW = this._title?.width || containerName.length * 7;
       this._title?.setPosition(Math.max(4, Math.floor((w - titleW) / 2)), 4);
     }
+    this.contentScale = Math.max(.5, Math.min(2, Number(profile.get('ui.containerScale')) || 1));
+    this.node.scale.set(this.contentScale);
     this.restorePosition();
-    // Audit #39 client P2 #9 — `ui.containerScale` profile flag is the
-    // CUO `ContainerScale` slider (Options → Gumps & Cursor). Was set
-    // but never applied. Clamp to 0.5..2.0 to keep the gump useable.
-    try {
-      const s = Math.max(0.5, Math.min(2.0, profile.get?.('ui.containerScale') ?? 1.0));
-      if (s !== 1.0) this.scale.set(s, s);
-    } catch { /* profile optional */ }
 
     // Weight footer — sums tiledata weight × amount of every child
     // item every refresh. CUO `ContainerGump.cs DrawingState` paints
     // the same readout under the backpack art so the user can see
     // available capacity at a glance. Center it along the bottom edge
     // of the chrome and re-render on every contents / update event.
-    this._weightLbl = new Label('weight: -', { fontSize: 11, hue: 0xfff0c0, stroke: true });
-    this._weightLbl.acceptMouseInput = false;
-    this.add(this._weightLbl);
-    this._refreshWeight();
+    if (!this._boardCoordinates) {
+      this._weightLbl = new Label('weight: -', { fontSize: 11, hue: 0xfff0c0, stroke: true });
+      this._weightLbl.acceptMouseInput = false;
+      // The standard painted player's pack has room for a footer between
+      // its two buckles. The same gump ID can also represent a bank box.
+      if (painted && gumpId === 0x003c && w === 230 && h === 204 &&
+          world.player?.equipment?.get(LAYER_BACKPACK)?.serial === this.containerSerial) {
+        this._weightBacking = new Graphics({ eventMode: 'none' });
+        this._weightLbl.node.addChildAt(this._weightBacking, 0);
+        this._title.setText('');
+        this._layoutButton = new Button({ width: 68, height: 22, appearance: 'originals',
+          label: gridMode ? 'Bag view' : 'Grid view' });
+        this._layoutButton.setPosition((w - 68) / 2, 5);
+        this._layoutButton.onClick = () => this._toggleLayout(w, h, gridLayout);
+        this.add(this._layoutButton);
+      }
+      this.add(this._weightLbl);
+      this._refreshWeight();
+    }
 
     this._unsubs = [
       bus.on('container:contents',    (info) => this._onContents(info)),
@@ -341,7 +313,29 @@ export class ContainerGump extends WindowGump {
   }
 
   get type() { return 'container'; }
+  *listedItems() {
+    for (const entry of this._byItem.values()) yield entry.item;
+  }
   get positionKey() { return `container:${this.containerSerial}`; }
+
+  _toggleLayout(width, height, gridLayout) {
+    this._gridMode = !this._gridMode;
+    this._gridScrollRow = 0;
+    this._interior = this._gridMode ? gridLayout : resolveContainerInterior(this._gumpId, width, height, true);
+    if (!this._gridDecor) {
+      this._gridDecor = new Graphics();
+      this.node.addChildAt(this._gridDecor, 1);
+    }
+    this._gridDecor.visible = this._gridMode;
+    this._layoutButton.setLabel(this._gridMode ? 'Bag view' : 'Grid view');
+    const items = [];
+    for (const entry of this._byItem.values()) {
+      entry.visible = true;
+      entry._applyPageVisibility();
+      items.push(entry.item);
+    }
+    this._onContents({ containerSerial: this.containerSerial, items });
+  }
 
   dispose() {
     // Audit #46 P1 — remember per-graphic gump position so re-opening
@@ -364,8 +358,8 @@ export class ContainerGump extends WindowGump {
    *  Walks within the per-gump interior rect (CONTAINER_INTERIOR). */
   _autoPlaceCursor() {
     const inset = 4;
-    const maxX = Math.max(inset, this._interior.w - ITEM_BOX - inset);
-    const maxY = Math.max(inset, this._interior.h - ITEM_BOX - inset);
+    const maxX = Math.max(inset, this._interior.w - this._itemBox - inset);
+    const maxY = Math.max(inset, this._interior.h - this._itemBox - inset);
     if (this._autoX == null) { this._autoX = inset; this._autoY = inset; }
     const r = { x: this._autoX, y: this._autoY };
     this._autoX += SLOT_W;
@@ -390,8 +384,8 @@ export class ContainerGump extends WindowGump {
       const row = visibleRow + (this._gridScrollRow | 0);
       return { gx: col * SLOT_W, gy: row * SLOT_H };
     }
-    const gx = Math.max(0, Math.min(Math.max(0, this._interior.w - ITEM_BOX), ix));
-    const gy = Math.max(0, Math.min(Math.max(0, this._interior.h - ITEM_BOX), iy));
+    const gx = Math.max(0, Math.min(Math.max(0, this._interior.w - this._positionMargin), ix));
+    const gy = Math.max(0, Math.min(Math.max(0, this._interior.h - this._positionMargin), iy));
     return { gx, gy };
   }
 
@@ -405,19 +399,13 @@ export class ContainerGump extends WindowGump {
     entry.setPosition(this._interior.x + gx, this._interior.y + gy);
   }
 
-  _preferredGridSlot(it) {
-    const col = Math.max(0, Math.min(this._gridCols - 1, Math.floor(Math.max(0, it.gridX | 0) / SLOT_W)));
-    const row = Math.max(0, Math.floor(Math.max(0, it.gridY | 0) / SLOT_H));
-    return row * this._gridCols + col;
-  }
-
   _assignGridSlot(it) {
     const serial = it.serial >>> 0;
     const occupied = new Set();
     for (const [otherSerial, slot] of this._gridSlotBySerial) {
       if ((otherSerial >>> 0) !== serial) occupied.add(slot | 0);
     }
-    let slot = this._preferredGridSlot(it);
+    let slot = preferredSlot(it, this._gridCols, SLOT_W, SLOT_H);
     while (occupied.has(slot)) slot++;
     this._gridSlotBySerial.set(serial, slot);
     return slot;
@@ -527,27 +515,23 @@ export class ContainerGump extends WindowGump {
     if (entry) {
       entry.setItem(it);
     } else {
-      entry = new ItemEntry(it);
+      entry = new ItemEntry(it, this._itemBox, this._boardCoordinates, !!this._layoutButton);
       this._wireEntry(entry);
       this.add(entry);
       this._byItem.set(it.serial >>> 0, entry);
     }
-    if (this._gridMode) {
-      this._assignGridSlot(it);
-      this._reflowGrid();
-      return;
-    }
+    if (this._gridMode) return;
     let { gx, gy } = posPref ?? { gx: it.gridX | 0, gy: it.gridY | 0 };
     // Items with no stored coords (gridX = gridY = 0) get the
     // auto-place cascade so loot doesn't pile up at the corner.
-    if (!gx && !gy) {
+    if (!this._boardCoordinates && !gx && !gy) {
       const r = this._autoPlaceCursor();
       gx = r.x; gy = r.y;
     }
     // Clamp to interior so a corrupted/legacy gridX outside the bag
     // bounds still renders inside the visible area.
-    const maxX = Math.max(0, this._interior.w - ITEM_BOX);
-    const maxY = Math.max(0, this._interior.h - ITEM_BOX);
+    const maxX = Math.max(0, this._interior.w - this._positionMargin);
+    const maxY = Math.max(0, this._interior.h - this._positionMargin);
     gx = Math.max(0, Math.min(maxX, gx));
     gy = Math.max(0, Math.min(maxY, gy));
     this._placeEntryAtPixel(entry, gx, gy);
@@ -559,21 +543,14 @@ export class ContainerGump extends WindowGump {
     seen.clear();
     this._autoX = null; this._autoY = null;     // reset auto-place cascade
     if (this._gridMode) {
-      // Rebuild from persisted packet coordinates, not packet ordering.
-      this._gridSlotBySerial.clear();
-      // A deterministic serial tiebreak only matters for legacy items that
-      // occupy the exact same coordinate; non-colliding user placement is
-      // never reordered.
-      for (const it of [...items].sort((a, b) => (a.serial >>> 0) - (b.serial >>> 0))) {
-        this._assignGridSlot(it);
-      }
+      this._gridSlotBySerial = assignContainerSlots(items, this._gridCols, SLOT_W, SLOT_H);
     }
     for (const it of items) {
       const serial = it.serial >>> 0;
       seen.add(serial);
       this._addOrUpdate(it);
       const entry = this._byItem.get(serial);
-      if (entry?.parent === this && this.children[this.children.length - 1] !== entry) {
+      if (!this._gridMode && entry?.parent === this && this.children[this.children.length - 1] !== entry) {
         this.remove(entry);
         this.add(entry);
       }
@@ -589,7 +566,12 @@ export class ContainerGump extends WindowGump {
   }
 
   _onUpdate(it) {
-    if ((it.parent >>> 0) !== this.containerSerial) return;
+    // Some shards send only 0x25 when moving between two open bags.
+    if ((it.parent >>> 0) !== this.containerSerial) {
+      this._removeItem(it.serial);
+      return;
+    }
+    if (this._gridMode) this._assignGridSlot(it);
     this._addOrUpdate(it);
     if (this._gridMode) this._reflowGrid();
     this._refreshWeight();
@@ -614,13 +596,12 @@ export class ContainerGump extends WindowGump {
     this._gridScrollRow = Math.max(0, Math.min(maxScroll, this._gridScrollRow | 0));
     const firstVisible = this._gridScrollRow * this._gridCols;
     const lastVisible = firstVisible + this._gridCols * this._gridRows;
-    const placed = [...this._gridSlotBySerial.entries()].sort((a, b) => a[1] - b[1]);
-    for (const [serial, absolute] of placed) {
+    for (const [serial, absolute] of this._gridSlotBySerial) {
       const entry = this._byItem.get(serial >>> 0);
       if (!entry) continue;
       const visible = absolute >= firstVisible && absolute < lastVisible;
       entry.visible = visible;
-      entry.node.visible = visible;
+      entry._applyPageVisibility();
       if (!visible) continue;
       const local = absolute - firstVisible;
       const col = local % this._gridCols;
@@ -688,9 +669,32 @@ export class ContainerGump extends WindowGump {
 
   _positionWeightLabel() {
     if (!this._weightLbl) return;
-    const w = this._weightLbl.width || String(this._weightLbl._cachedText ?? '').length * 6;
+    const label = this._weightLbl;
+    const w = label.width || String(label._cachedText ?? '').length * 6;
     const x = Math.max(4, ((this.width - w) / 2) | 0);
-    this._weightLbl.setPosition(x, Math.max(0, this.height - 14));
+    const y = Math.max(0, this.height - 14);
+    if (!this._weightBacking) {
+      label.setPosition(x, y);
+      return;
+    }
+
+    const labelY = Math.min(y, this.height - label.height - 3);
+    label.setPosition(x, labelY);
+    const backing = this._weightBacking.clear();
+    const width = w + 12;
+    // Keep an accessibility-enlarged label legible without covering the
+    // buckles or an item in the bottom row of the optional grid.
+    const top = this._gridMode ? -1 : -2;
+    const contentBottom = this._gridMode
+      ? this._interior.y + (this._gridRows - 1) * SLOT_H + ITEM_BOX
+      : this._interior.y + this._interior.h;
+    if (width > 68 || labelY + top < contentBottom + 1) return;
+    const height = label.height + 2 - top;
+    backing.roundRect(-6, top + 1, width, height, 3).fill({ color: 0x150e0a, alpha: 0.75 });
+    backing.roundRect(-6, top, width, height, 3).fill({ color: 0x35241c })
+      .stroke({ width: 1, color: 0x9b7850 });
+    backing.moveTo(-2, top + 1).lineTo(w + 2, top + 1)
+      .stroke({ width: 1, color: 0xceab75, alpha: 0.45 });
   }
 
   /** Background drop — held item lands at the EXACT pixel under the

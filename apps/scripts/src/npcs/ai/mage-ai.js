@@ -137,7 +137,9 @@ export default function register(api) {
 
       // Casting cadence: ~3 s. Prefer spell over melee while we have mana.
       if (now >= state.nextCastAt) {
-        const affordable = (cfg.magery?.spells ?? []).filter(s => (mob.mana ?? 0) >= (s.mana ?? 0));
+        // The extracted catalogue usually supplies Magery as a skill number.
+        // Preserve an explicit empty spellbook, but allow basic casts otherwise.
+        const affordable = (cfg.magery?.spells ?? FALLBACK.magery.spells).filter(s => (mob.mana ?? 0) >= (s.mana ?? 0));
         const spell = pickSpell(affordable, target);
         if (spell && dist <= 8) {
           // Reuse the helper from aggressive.js's spell path, but simplified.

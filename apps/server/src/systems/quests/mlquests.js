@@ -1,5 +1,6 @@
 import { adjustKarma, adjustFame } from '../../notoriety.js';
 import { normalizeSkillValue } from '../../combat-formulas.js';
+import { creditGold, resolveBackpack } from '../economy/market-delivery.js';
 
 // MLQuests (Mondain's Legacy quest framework). Port of ServUO
 // `Scripts/Services/MondainsLegacyQuests/` core scaffolding —
@@ -90,12 +91,17 @@ export function offer(mob, questId) {
       return { ok: false, reason: 'prerequisite-not-complete', requires: def.requires };
     }
   }
-  const existing = mob.mlQuests.find((q) => q.id === questId);
+  const index = mob.mlQuests.findIndex((q) => q.id === questId);
+  const existing = mob.mlQuests[index];
   if (existing) {
     if (!existing.completed) return { ok: false, reason: 'already-active' };
     if (def.unique) return { ok: false, reason: 'already-completed' };
-    // Unique=false → reset for replay.
-    Object.assign(existing, _initProgress(def));
+    if (!existing.turnedIn && (def.rewards.length || def.rewardChoices.length)) {
+      return { ok: false, reason: 'reward-pending' };
+    }
+    // A repeat is a new run. Do not retain rewardChoice or turnedIn from
+    // the previous attempt, or allow its outstanding gump to claim this one.
+    mob.mlQuests[index] = { id: questId, ..._initProgress(def), acceptedAt: Date.now() };
     return { ok: true, def };
   }
   mob.mlQuests.push({
@@ -111,6 +117,7 @@ function _initProgress(def) {
   for (const o of def.objectives) {
     if (o.type === 'slay' || o.type === 'collect') progress[o.type + ':' + (o.kind ?? o.itemType)] = 0;
     else if (o.type === 'escort') progress.escort = false;
+    else if (o.type === 'rescue') progress['rescue:' + o.kind] = 0;
     else if (o.type === 'deliver') progress['deliver:' + (o.itemType ?? '?')] = false;
     else if (o.type === 'talk') progress['talk:' + (o.keyword ?? '?')] = false;
   }
@@ -191,10 +198,22 @@ export function trackEscortArrive(mob, region) {
   return out;
 }
 
+/** Only call after a living, released NPC reaches its rescue point. */
+export function trackRescue(mob, questId, kind) {
+  const q = mob?.mlQuests?.find(entry => entry.id === questId);
+  const def = getQuest(questId);
+  const goal = def?.objectives.find(o => o.type === 'rescue' && o.kind === kind);
+  if (!q || !goal || q.completed || q.turnedIn) return false;
+  const key = 'rescue:' + kind;
+  q.progress[key] = Math.min(goal.count ?? 1, (q.progress[key] ?? 0) + 1);
+  _maybeComplete(q, def);
+  return true;
+}
+
 function _maybeComplete(q, def) {
   for (const obj of def.objectives) {
-    if (obj.type === 'slay') {
-      const key = 'slay:' + obj.kind;
+    if (obj.type === 'slay' || obj.type === 'rescue') {
+      const key = obj.type + ':' + obj.kind;
       if ((q.progress[key] ?? 0) < (obj.count ?? 1)) return;
     } else if (obj.type === 'collect') {
       const key = 'collect:' + obj.itemType;
@@ -219,9 +238,16 @@ export function turnIn(mob, questId) {
   if (!q || !q.completed || q.turnedIn) return [];
   const def = getQuest(questId);
   if (!def) return [];
+  // NPC vendors spend actual coins from the backpack. Pay before applying
+  // permanent rewards so a failed allocation leaves the quest claimable.
+  const gold = def.rewards.reduce((sum, r) => r.type === 'gold' ? sum + (r.amount ?? 0) : sum, 0);
+  if (gold > 0) {
+    if (mob._world) {
+      if (!resolveBackpack(mob._world, mob) || !creditGold(mob._world, mob, gold)) return [];
+    } else mob.gold = (mob.gold ?? 0) + gold;
+  }
   for (const r of def.rewards) {
     switch (r.type) {
-      case 'gold': mob.gold = (mob.gold ?? 0) + (r.amount ?? 0); break;
       case 'fame': adjustFame(mob, r.amount ?? 0); break;
       case 'karma': adjustKarma(mob, r.amount ?? 0); break;
       case 'skill': {
@@ -265,7 +291,7 @@ export function turnIn(mob, questId) {
 export function abandon(mob, questId) {
   if (!mob.mlQuests) return false;
   const idx = mob.mlQuests.findIndex((x) => x.id === questId);
-  if (idx < 0) return false;
+  if (idx < 0 || mob.mlQuests[idx].turnedIn) return false;
   mob.mlQuests.splice(idx, 1);
   return true;
 }
@@ -333,15 +359,18 @@ export function openTurnInGump(gumps, state, mob, questId) {
   const gump = buildTurnInGump(def, q);
   gump.definitionId = 'server-engine:systems-quests-mlquests:open-turn-in-gump';
   gumps.send(state, gump, (resp) => {
-    if (resp.buttonId !== 1) return; // declined
+    if (resp?.buttonId !== 1 || q.turnedIn || !mob.mlQuests?.includes(q)
+        || getQuest(questId) !== def) return;
     let chosenKey = null;
     if (def.rewardChoices?.length) {
       // Find the first switch that was selected; gump radio switches
       // carry switchIDs 100..100+N.
-      const sw = resp.switches.find((s) => s >= 100);
-      if (sw != null) chosenKey = def.rewardChoices[sw - 100]?.key ?? null;
+      const sw = resp.switches?.find((s) => s >= 100 && s < 100 + def.rewardChoices.length);
+      chosenKey = def.rewardChoices[sw - 100]?.key;
+      if (!chosenKey) return;
     }
     const rewards = turnIn(mob, questId);
+    if (!q.turnedIn) return;
     if (chosenKey) {
       mob.client?.sendSystemMessage?.(`You chose: ${chosenKey}.`);
       // Spawning of the chosen item is left to the caller — we record

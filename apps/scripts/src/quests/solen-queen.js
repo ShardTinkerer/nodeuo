@@ -98,8 +98,6 @@ export default function register(api) {
         ctx.state.sendSystemMessage('Choose: red or black.');
         return;
       }
-      const chooseObj = STAGES[0].objectives.find((o) => o.kind === 'choose-side');
-      if (chooseObj) chooseObj.chosen = side;
       q.side = side;
       ctx.state.sendSystemMessage(`You have aligned with the ${side} Solen.`);
     },

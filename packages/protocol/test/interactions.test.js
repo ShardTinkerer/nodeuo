@@ -105,7 +105,7 @@ describe('openPaperdoll', () => {
 });
 
 describe('sendSkills', () => {
-  it('encodes 0xDF full list with caps', () => {
+  it('encodes a 13-byte zero-based ServUO SkillChange with cap and no terminator', () => {
     const p = sendSkills({
       skills: [{ id: 26, value: 100, base: 95, cap: 120, lock: 0 }], type: 0xDF,
     });
@@ -113,11 +113,22 @@ describe('sendSkills', () => {
     const dv = new DataView(p.buffer, p.byteOffset, p.byteLength);
     expect(dv.getUint16(1)).toBe(p.length);
     expect(dv.getUint8(3)).toBe(0xDF);
-    expect(dv.getUint16(4)).toBe(26);
+    expect(p.length).toBe(13);
+    expect(dv.getUint16(4)).toBe(25);
     expect(dv.getUint16(6)).toBe(1000);
     expect(dv.getUint16(8)).toBe(950);
     expect(dv.getUint8(10)).toBe(0);
     expect(dv.getUint16(11)).toBe(1200);
+  });
+
+  it('keeps index zero for Alchemy, and uses one-based ids and a terminator in lists', () => {
+    const first = { id: 1, value: 1, lock: 2 };
+    expect([...sendSkills({ skills: [first], type: 0xFF })]).toEqual(
+      [0x3A, 0, 11, 0xFF, 0, 0, 0, 10, 0, 10, 2],
+    );
+    expect([...sendSkills({ skills: [first, { ...first, id: 58 }] })]).toEqual(
+      [0x3A, 0, 24, 2, 0, 1, 0, 10, 0, 10, 2, 3, 232, 0, 58, 0, 10, 0, 10, 2, 3, 232, 0, 0],
+    );
   });
 });
 

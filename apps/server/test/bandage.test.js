@@ -221,7 +221,7 @@ describe('[bandage', () => {
   });
 
   it('rejects when the target is already at full HP', () => {
-    putBandage(world, mob.serial, 1);
+    const stack = putBandage(world, mob.serial, 1);
     mob.hp = mob.hpMax;
     bandage('self');
     // Audit #43 P2-7 — bandage timer now scales with DEX. Self-heal at
@@ -229,6 +229,41 @@ describe('[bandage', () => {
     // the advance to cover the worst-case 8s window.
     vi.advanceTimersByTime(10000);
     expect(state._sysmsgs.some((m) => /not in need/i.test(m))).toBe(true);
+    expect(world.items.get(stack).amount).toBe(1);
+  });
+
+  it('refuses remote targets and no longer owns a stack after it changed hands', () => {
+    const stack = putBandage(world, mob.serial, 2);
+    const patient = { ...mob, serial: 0x2020, x: 103 };
+    world.mobiles.set(patient.serial, patient);
+    let pick;
+    api.targeting.request = (_state, cb) => { pick = cb; };
+    bandage();
+    pick(patient);
+    expect(world.items.get(stack).amount).toBe(2);
+    patient.x = 102;
+    bandage();
+    world.items.get(stack).parent = patient.serial;
+    pick(patient);
+    vi.advanceTimersByTime(10_000);
+    expect(world.items.get(stack).amount).toBe(2);
+    expect(patient.hp).toBe(30);
+  });
+
+  it.each(['range', 'facet', 'death', 'logout'])('rechecks %s at the end of bandaging', reason => {
+    const stack = putBandage(world, mob.serial, 2);
+    const patient = { ...mob, serial: 0x2021, x: 102, y: 102 };
+    world.mobiles.set(patient.serial, patient);
+    api.targeting.request = (_state, cb) => cb(patient);
+    bandage();
+    expect(world.items.get(stack).amount).toBe(1);
+    if (reason === 'range') patient.y = 103;
+    if (reason === 'facet') patient.map = 0;
+    if (reason === 'death') mob.hp = 0;
+    if (reason === 'logout') state._closed = true;
+    vi.advanceTimersByTime(10_000);
+    expect(patient.hp).toBe(30);
+    expect(api.combat._awards).toHaveLength(0);
   });
 
   it('can heal another mobile via targeting', () => {

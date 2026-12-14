@@ -7,14 +7,13 @@
 //     u16 length              (~8)
 //     u8  command   (0 = view request)
 //     u32 targetSerial
-//     u8  unused (often 0)
 //
 //   Layout (write request):
 //     u8  0xB8
 //     u16 length
 //     u8  command   (1 = update)
 //     u32 targetSerial
-//     u16 commandType (0)
+//     u16 commandType (1)
 //     u16 charsCount
 //     [charsCount × u16] new body, big-endian unicode
 //
@@ -22,7 +21,6 @@
 //     u8  0xB8
 //     u16 length
 //     u32 serial
-//     u8  zero
 //     [ASCII null-terminated header]   ("Profile of <name>")
 //     [unicode-BE null-terminated title]
 //     [unicode-BE null-terminated body]
@@ -36,13 +34,13 @@ import { PacketWriter } from '../buffer.js';
 export function readProfileRequest(pkt) {
   if (pkt[0] !== 0xB8) throw new Error('not a 0xB8 profile packet');
   const dv = new DataView(pkt.buffer, pkt.byteOffset, pkt.byteLength);
-  /* const len = */ dv.getUint16(1);
+  if (dv.getUint16(1) !== pkt.length || pkt.length < 8) throw new Error('invalid profile packet length');
   const cmd = dv.getUint8(3);
   const target = dv.getUint32(4);
   if (cmd === 0) return { kind: 'view', target };
   if (cmd === 1) {
-    /* const cmdType = */ dv.getUint16(8);
     const chars = dv.getUint16(10);
+    if (chars > 511 || 12 + chars * 2 !== pkt.length) throw new Error('invalid profile text length');
     let body = '';
     for (let i = 0; i < chars; i++) {
       const o = 12 + i * 2;
@@ -68,22 +66,9 @@ export function profileResponse({ serial, header, title = '', body }) {
   const lenPos = w.length;
   w.writeU16(0);
   w.writeU32(serial >>> 0);
-  w.writeU8(0);
-  // ASCII header + NUL.
-  for (let i = 0; i < header.length; i++) w.writeU8(header.charCodeAt(i) & 0xff);
-  w.writeU8(0);
-  // Unicode-BE title + NUL terminator.
-  for (let i = 0; i < title.length; i++) {
-    const c = title.charCodeAt(i) & 0xffff;
-    w.writeU8((c >> 8) & 0xff); w.writeU8(c & 0xff);
-  }
-  w.writeU8(0); w.writeU8(0);
-  // Unicode-BE body + NUL terminator.
-  for (let i = 0; i < body.length; i++) {
-    const c = body.charCodeAt(i) & 0xffff;
-    w.writeU8((c >> 8) & 0xff); w.writeU8(c & 0xff);
-  }
-  w.writeU8(0); w.writeU8(0);
+  w.writeAsciiNull(header);
+  w.writeUnicodeNull(title);
+  w.writeUnicodeNull(body);
   w.setU16At(lenPos, w.length);
   return w.bytes();
 }

@@ -1,0 +1,52 @@
+dialog.book-reader{
+  width:min(940px,96vw);height:min(740px,94dvh);max-width:96vw;max-height:94dvh;
+  margin:auto;padding:0;border:1px solid #a87d45;border-radius:12px;
+  color:#efd9a5;background:#0d1921;box-shadow:inset 0 0 0 4px #0e161c,0 30px 75px #000b;
+  font:15px/1.45 'Segoe UI',sans-serif;overflow:hidden;color-scheme:dark;pointer-events:auto;
+}
+.book-reader[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+.book-reader::backdrop{background:#0009}
+.book-reader *{box-sizing:border-box}
+.book-reader [hidden]{display:none}
+.book-reader :is(button,input,textarea,select){color:inherit;font:inherit;border:1px solid #50616a;
+  background:#132631;border-radius:5px;padding:7px 12px;min-width:0}
+.book-reader button{cursor:pointer}
+.book-reader button:enabled:hover,.book-reader button[data-action=save]{border-color:#d6b77e;background:#244041;color:#fff4d9}
+.book-reader button:disabled{opacity:.42;cursor:default}
+.book-reader :is(input,textarea){width:100%;user-select:text;resize:none}
+.book-reader :is(header,footer,.br-shelf,.br-signature){display:flex;align-items:center;gap:12px}
+.book-reader :is(header,footer){padding:14px 22px;justify-content:space-between}
+.book-reader header>div{flex:auto;min-width:0}
+.book-reader header small{text-transform:uppercase;letter-spacing:2px;color:#99bfb9;font-size:11px}
+.book-reader header button{flex:none}
+.book-reader header input,.book-reader .br-signature input{display:block;color:inherit;background:none;padding:0;border:0;border-radius:0;font:24px/1.4 Georgia,serif}
+.book-reader input:not(:read-only){border-bottom:1px dashed #b39261}
+.book-reader .br-content{display:grid;grid-template-columns:1.55fr 1fr;overflow:auto;min-height:0;
+  border-block:1px solid #8e754a;background:#13212a}
+.book-reader article{color:#372310;background:linear-gradient(100deg,#d0aa72 0,#e6cca1 6%,#f6e8ca 57%,#ead3ac 93%,#bd9b6a);
+  display:grid;grid-template-rows:minmax(0,1fr) auto;padding:clamp(20px,4vw,48px);min-height:380px;min-width:0}
+.book-reader .br-page,.book-reader .br-page textarea{font:19px/1.65 Georgia,serif;white-space:pre-wrap;
+  user-select:text;overflow-wrap:anywhere;overflow:auto;min-height:0;scrollbar-color:#956a39 transparent}
+.book-reader .br-page textarea{height:100%;border:0;padding:0;background:transparent;color:inherit}
+.book-reader article ::placeholder{color:#856e4b}
+.book-reader .br-signature{border-top:1px solid #b39261;margin-top:20px;padding-top:10px}
+.book-reader .br-signature input{font-size:20px;font-style:italic}
+.book-reader aside{display:flex;flex-direction:column;gap:11px;min-width:0;padding:18px 22px;overflow:auto}
+.book-reader .br-plate{position:relative;flex:1;min-height:115px;border:1px solid #7e693e;border-radius:6px;overflow:hidden;background:#21343e}
+.book-reader .br-plate img{width:100%;height:100%;position:absolute;inset:0;object-fit:cover}
+.book-reader .br-plate span{position:absolute;inset:auto 0 0;padding:30px 14px 10px;background:linear-gradient(transparent,#071320dd);font:20px Georgia,serif}
+.book-reader aside label{font-size:13px;color:#b1d5ce;flex:1;min-width:0}
+.book-reader aside textarea,.book-reader aside select{display:block;width:100%;margin-top:5px;background:#0e1920;font-size:15px;color:#e5efee}
+.book-reader .br-shelf{align-items:flex-end}
+.book-reader aside button{font-size:14px;min-height:38px;flex:auto}
+.book-reader aside>button{flex:none}
+.book-reader footer output{color:#ace1d7;font-size:13px;flex:auto}
+.book-reader footer button{font-size:16px;line-height:1.3}
+@media(max-width:680px){
+  .book-reader .br-content{display:block}
+  .book-reader article{height:380px}
+  .book-reader :is(header,footer){padding:10px;gap:7px;flex-wrap:wrap}
+  .book-reader header>div{flex:1}
+  .book-reader footer output{order:10;flex-basis:100%}
+  .book-reader header input{font-size:20px}
+}

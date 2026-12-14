@@ -135,7 +135,7 @@
         "killsToAdvance": 12
       }
     ],
-    "bossKind": "Rikktor",
+    "bossKind": "rikktor",
     "rewardKind": "powerScroll"
   },
   {
@@ -207,7 +207,7 @@
         "killsToAdvance": 12
       }
     ],
-    "bossKind": "Mephitis",
+    "bossKind": "mephitis",
     "rewardKind": "powerScroll"
   },
   {
@@ -280,7 +280,7 @@
         "killsToAdvance": 12
       }
     ],
-    "bossKind": "Semidar",
+    "bossKind": "semidar",
     "rewardKind": "powerScroll"
   },
   {

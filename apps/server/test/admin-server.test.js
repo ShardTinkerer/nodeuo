@@ -43,7 +43,9 @@ describe('admin HTTP session authorization', () => {
 
   it('requires Admin for all code execution paths and account records', async () => {
     const { base, cookie } = await authenticatedPanel('GM');
-    for (const [method, route] of [...codeMutations, ['GET', '/api/accounts'], ['GET', '/api/accounts/release-auditor']]) {
+    for (const [method, route] of [...codeMutations, ['GET', '/api/accounts'], ['GET', '/api/accounts/release-auditor'],
+      ['GET', '/api/script-studio/search?q=test'], ['GET', '/api/script-studio/file?path=main.js'],
+      ['GET', '/api/script-studio/history?path=main.js'], ['GET', '/api/script-studio/archives']]) {
       const result = await fetch(`${base}${route}`, { method,
         headers: { cookie, origin: base, 'content-type': 'application/json' },
         ...(method === 'GET' ? {} : { body: '{}' }) });

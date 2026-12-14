@@ -33,17 +33,25 @@ const TIERS = Object.freeze([
 ]);
 
 const MAX_POINTS = 50_000;
+const accountKey = account => String(account ?? '').trim().toLowerCase();
 const DECAY_PER_DAY = 25;        // ServUO uses 0.5%/week — we use a flat ramp
 
 /** Per-account loyalty state. Persists via world saves under `_cityLoyalty`. */
 export class CityLoyaltyRegistry {
-  constructor() {
+  constructor(world = null) {
     /** @type {Map<string, { city: string, points: number, citizen: boolean, lastTouchedAt: number }[]>} */
     this._data = new Map();
+    this._changed = () => world?.mutationJournal?.markMetaDirty?.();
+    if (world) {
+      this.load(world._cityLoyalty?.serialize?.() ?? world._persistedCityLoyalty);
+      world._cityLoyalty = this;
+      world._persistedCityLoyalty = undefined;
+    }
   }
 
   _row(account, city) {
-    if (!CITIES.includes(city)) return null;
+    account = accountKey(account);
+    if (!account || !CITIES.includes(city)) return null;
     let rows = this._data.get(account);
     if (!rows) { rows = []; this._data.set(account, rows); }
     let row = rows.find((r) => r.city === city);
@@ -60,12 +68,13 @@ export class CityLoyaltyRegistry {
     if (!row) return 0;
     row.points = Math.min(MAX_POINTS, Math.max(0, row.points + (points | 0)));
     row.lastTouchedAt = Date.now();
+    this._changed();
     return row.points;
   }
 
   /** Read current points (0 for unknown account/city). */
   pointsOf(account, city) {
-    const rows = this._data.get(account);
+    const rows = this._data.get(accountKey(account));
     if (!rows) return 0;
     const row = rows.find((r) => r.city === city);
     return row?.points ?? 0;
@@ -82,7 +91,7 @@ export class CityLoyaltyRegistry {
   status(account, city) {
     const points = this.pointsOf(account, city);
     const tier = this.tierFor(points);
-    const rows = this._data.get(account) ?? [];
+    const rows = this._data.get(accountKey(account)) ?? [];
     const row = rows.find((r) => r.city === city);
     return {
       city, points, tierName: tier.name, discount: tier.discount,
@@ -96,9 +105,10 @@ export class CityLoyaltyRegistry {
     if (!row) return false;
     if (row.points < 2000) return false;
     // Drop other cities' citizenship
-    const rows = this._data.get(account) ?? [];
+    const rows = this._data.get(accountKey(account)) ?? [];
     for (const r of rows) r.citizen = (r.city === city);
     row.lastTouchedAt = Date.now();
+    this._changed();
     return true;
   }
 
@@ -107,6 +117,7 @@ export class CityLoyaltyRegistry {
     const row = this._row(account, city);
     if (!row || !row.citizen) return false;
     row.citizen = false;
+    this._changed();
     return true;
   }
 
@@ -120,13 +131,14 @@ export class CityLoyaltyRegistry {
         const days = Math.max(0, Math.floor((now - r.lastTouchedAt) / 86400_000));
         r.points = Math.max(0, r.points - DECAY_PER_DAY * days);
         r.lastTouchedAt = now;
+        this._changed();
       }
     }
   }
 
   /** Snapshot for persistence. */
   serialize() {
-    const out = {};
+    const out = Object.create(null);
     for (const [acc, rows] of this._data) out[acc] = rows.map((r) => ({ ...r }));
     return out;
   }
@@ -137,7 +149,16 @@ export class CityLoyaltyRegistry {
     if (!snapshot || typeof snapshot !== 'object') return;
     for (const [acc, rows] of Object.entries(snapshot)) {
       if (!Array.isArray(rows)) continue;
-      this._data.set(acc, rows.map((r) => ({ ...r })));
+      const key = accountKey(acc);
+      if (!key) continue;
+      const valid = [];
+      for (const row of rows) {
+        if (!CITIES.includes(row?.city) || valid.some(r => r.city === row.city)) continue;
+        valid.push({ city: row.city, points: Math.max(0, Math.min(MAX_POINTS, row.points | 0)),
+          citizen: row.citizen === true && !valid.some(r => r.citizen),
+          lastTouchedAt: Number.isSafeInteger(row.lastTouchedAt) ? row.lastTouchedAt : Date.now() });
+      }
+      if (valid.length) this._data.set(key, valid);
     }
   }
 }

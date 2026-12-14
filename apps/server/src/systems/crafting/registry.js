@@ -32,6 +32,9 @@ export function registerRecipe(r) {
   if (!Number.isSafeInteger(r.outputItemId) || r.outputItemId <= 0 || r.outputItemId > 0xffff) {
     throw new TypeError(`recipe ${r.id} has invalid outputItemId`);
   }
+  if (r.outputDefinitionId != null && (typeof r.outputDefinitionId !== 'string' || !r.outputDefinitionId.trim())) {
+    throw new TypeError(`recipe ${r.id} has invalid outputDefinitionId`);
+  }
   if (!Number.isSafeInteger(r.outputCount) || r.outputCount <= 0) {
     throw new TypeError(`recipe ${r.id} has invalid outputCount`);
   }

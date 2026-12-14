@@ -45,10 +45,15 @@ describe('performance wave 3 primitives', () => {
   it('records replay payloads but permanently redacts login credentials', async () => {
     const recorder = new PacketReplayRecorder({ capacity: 128, capturePayloads: true });
     recorder.record('rx', Buffer.from([0x73, 0x42]), { id: 1, stage: 'inWorld' });
-    recorder.record('rx', Buffer.from([0x80, 1, 2, 3]), { id: 1, stage: 'accountLogin' });
+    for (const opcode of [0x80, 0x83, 0x8C, 0x91]) {
+      recorder.record('rx', Buffer.from([opcode, 1, 2, 3]), { id: 1, stage: 'accountLogin' });
+    }
     const trace = recorder.exportTrace();
     expect(trace.entries[0].payload).toBe(Buffer.from([0x73, 0x42]).toString('base64'));
-    expect(trace.entries[1].payload).toBeUndefined();
+    for (const entry of trace.entries.slice(1)) {
+      expect(entry.payload).toBeUndefined();
+      expect(entry.hash).toBeNull();
+    }
     const replayed = [];
     expect(await recorder.replay(trace, (packet) => replayed.push([...packet]))).toEqual({ replayed: 1 });
     expect(replayed).toEqual([[0x73, 0x42]]);

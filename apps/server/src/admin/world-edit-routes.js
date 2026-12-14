@@ -6,7 +6,7 @@ import { tileDataTable } from '../world/movement.js';
 import { invalidateLosCache } from '../world/los.js';
 import { NodeUOFeature, NodeUOJsonKind } from '@uo/nodeuo-protocol';
 import { sendNodeUOFeature } from '../net/handlers/nodeuo-modern.js';
-import { parseSerial, safeJoin } from './route-helpers.js';
+import { parseSerial, safeJoin, validateServerGumpFile } from './route-helpers.js';
 
 export function registerWorldEditRoutes(routes, {
   scriptsDir, saveDir, scriptRuntime, world, mapProvider, sharedCtx, queryInt, registerUndoableMutation,
@@ -74,9 +74,12 @@ export function registerWorldEditRoutes(routes, {
         // JSON files: validate before writing — refusing a save with a
         // bad payload protects the live world from a typo that would
         // break the loader on next reload.
-        if (rel.endsWith('.json')) {
-          try { JSON.parse(content); }
+        if (/\.json$/i.test(rel)) {
+          let data;
+          try { data = JSON.parse(content); }
           catch (e) { return { error: `invalid JSON: ${e.message}` }; }
+          const validation = validateServerGumpFile(path.relative(DATA_ROOT, full), data);
+          if (validation && !validation.ok) return { error: validation.errors[0], errors: validation.errors, phase: 'validate' };
         }
         fs.mkdirSync(path.dirname(full), { recursive: true });
         fs.writeFileSync(full, content);
@@ -415,6 +418,18 @@ export function registerWorldEditRoutes(routes, {
       // source is 'static' (from chunk static layer, fixed) or 'item'
       // (from world.items, mutable via [del / build).
       const cells = {};
+      // Only a playtest requests the indexed multi geometry. Keep it separate
+      // from visible tile art and never serialize complete game objects.
+      const walk = query.get('collision') === '1' ? {} : null;
+      function recordCollision(x, y, it) {
+        if (!walk || !(it.solid || it.surface || it.door)) return;
+        const key = `${x - x0}|${y - y0}`;
+        (walk[key] ??= []).push({
+          serial: '0x' + (it.serial >>> 0).toString(16), z: it.z | 0, height: it.height,
+          solid: Boolean(it.solid), bridge: Boolean(it.bridge), surface: Boolean(it.surface),
+          door: it.door ? { isOpen: Boolean(it.door.isOpen) } : undefined,
+        });
+      }
       const stackFor = (wx, wy) => {
         const key = `${wx - x0}|${wy - y0}`;
         return (cells[key] ??= []);
@@ -442,6 +457,7 @@ export function registerWorldEditRoutes(routes, {
       const pushRuntime = (it) => {
         if (!it || it.parent != null || (it.map ?? 1) !== facet) return;
         if (it.x < x0 || it.x >= x0 + w || it.y < y0 || it.y >= y0 + h) return;
+        if (walk) recordCollision(it.x, it.y, it);
         stackFor(it.x, it.y).push({
           tileId: it.itemId, z: it.z, hue: it.hue ?? 0,
           source: (it.house != null || it.boat != null || it.multiId != null || it.addon != null || it.addonName != null) ? 'multi' : 'item',
@@ -466,7 +482,13 @@ export function registerWorldEditRoutes(routes, {
       } else {
         for (const it of (world?.items?.values?.() ?? [])) pushRuntime(it);
       }
-      return { facet, x: x0, y: y0, w, h, cells };
+      if (walk && world?.multiSpatial) {
+        for (let x = x0; x < x0 + w; x++) for (let y = y0; y < y0 + h; y++) {
+          for (const row of world.multiSpatial.blockersAt?.(facet, x, y) ?? []) recordCollision(x, y, row);
+          for (const row of world.multiSpatial.surfacesAt?.(facet, x, y) ?? []) recordCollision(x, y, row);
+        }
+      }
+      return { facet, x: x0, y: y0, w, h, cells, ...(walk && { walk }) };
     },
   });
 

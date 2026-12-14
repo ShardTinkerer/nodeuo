@@ -41,7 +41,8 @@ import net from 'node:net';
 import cluster from 'node:cluster';
 import os from 'node:os';
 import { WebSocketServer } from 'ws';
-import { UOHuffmanStreamDecoder } from '@uo/protocol';
+import { isPrivateClassicOpcode, UOHuffmanStreamDecoder } from '@uo/protocol';
+import { LoginRelayReader } from './login-relay.js';
 
 const BRIDGE_WORKERS = Math.max(1, Math.min(32, Number(process.env.UO_BRIDGE_WORKERS ?? 1) | 0));
 if (cluster.isPrimary && BRIDGE_WORKERS > 1) {
@@ -104,7 +105,7 @@ function initialClientPacketHasSeed(bytes) {
   // game handoff repeats that four-byte seed in the 0x91 auth-key field;
   // raw 65-byte 0x91 must still receive the synthetic preamble.
   if (bytes[4] === 0x91) {
-    return bytes.length >= 69 && bytes.readUInt32BE(0) === bytes.readUInt32BE(5);
+    return bytes.length >= 9 && bytes.readUInt32BE(0) === bytes.readUInt32BE(5);
   }
   return bytes.length === LOGIN_PACKET_LENGTHS[bytes[4]] + 4;
 }
@@ -285,19 +286,14 @@ function bridge(ws, host, port, fromAddr) {
   // client always sees plain bytes regardless of which side it talks to.
   let serverHuffman = false;
   let sawGameLogin = false;
-  let relayPacket = null;
+  let gameEntered = false;
+  const relayReader = ALLOWLIST.length ? new LoginRelayReader() : null;
   const huffmanDecoder = new UOHuffmanStreamDecoder();
-  // ServUO/RunUO `Encryption.cs::DetermineClientType` reads the FIRST 4
-  // bytes of the TCP stream as the client's "seed" (legacy: client IP
-  // packed BE), then peeks the byte at offset 4 — must be 0x80 / 0x91 /
-  // 0xEF for ServUO to accept the connection as NoEncryption. Without
-  // the bare seed prefix ServUO logs "Encrypted Client Unsupported"
-  // and disconnects (Marcin's symptom). Browser clients can't send
-  // arbitrary leading bytes via the WS handshake, so the bridge
-  // synthesizes the seed once before forwarding the first client
-  // payload. Value: any non-zero u32; pick the WS peer's IP so logs
-  // line up with Encryption.cs's expected "client IP" semantic.
+  // ServUO MessagePump.HandleSeed accepts either the modern 0xEF packet
+  // or a four-byte seed. For a fresh 0x91 GameLogin the seed must equal
+  // the auth key. Only an unseeded legacy 0x80 needs a synthetic IP.
   let seedSent = false;
+  let pendingPrefix = null;
   function makeBareSeed(ipString) {
     // Parse "127.0.0.1" → big-endian u32. Fallback to a stable non-zero
     // constant when the address can't be parsed (IPv6, ::ffff:1.2.3.4).
@@ -402,17 +398,8 @@ function bridge(ws, host, port, fromAddr) {
   tcp.on('data', (chunk) => {
     if (ws.readyState !== ws.OPEN || closed) return;
     if (!serverHuffman) {
-      // 0x8C is fixed at 11 bytes. TCP may split it across reads; collect
-      // only a packet beginning at a read boundary during the login phase.
-      // This grant never changes the classic bytes sent to the browser.
-      if (relayPacket || chunk[0] === 0x8C) {
-        relayPacket = relayPacket ? Buffer.concat([relayPacket, chunk.subarray(0, 11 - relayPacket.length)])
-          : Buffer.from(chunk.subarray(0, 11));
-        if (relayPacket.length === 11) {
-          grantRelay(fromAddr, host, relayPacket);
-          relayPacket = null;
-        }
-      }
+      const relayPacket = relayReader?.push(chunk);
+      if (relayPacket) grantRelay(fromAddr, host, relayPacket);
       sendWs(chunk);
       return;
     }
@@ -428,7 +415,9 @@ function bridge(ws, host, port, fromAddr) {
     }
     bridgeStats.decodedBytes += plain.length;
     if (DEBUG) {
-      const n = Math.min(plain.length, DEBUG_BYTES);
+      // Compressed TCP reads do not necessarily begin on a packet boundary.
+      // Keep game-login responses out of the byte dump until world entry.
+      const n = gameEntered ? Math.min(plain.length, DEBUG_BYTES) : 0;
       const hex = Array.from(plain.subarray(0, n)).map((b) => b.toString(16).padStart(2, '0')).join(' ');
       // Find positions of 0x1B in the chunk to spot LoginConfirm and measure
       // the gap to the next plausible opcode boundary.
@@ -454,12 +443,24 @@ function bridge(ws, host, port, fromAddr) {
     // binary-only, so anything text-y is a bug — drop it rather than forward
     // garbage that desyncs the framer.
     if (!isBinary) return;
-    const buf = Buffer.isBuffer(data)
+    let buf = Buffer.isBuffer(data)
       ? data
       : Array.isArray(data)
         ? Buffer.concat(data.map((d) => (Buffer.isBuffer(d) ? d : Buffer.from(d))))
         : Buffer.from(data);
     if (closed || buf.length === 0) return;
+    if (!seedSent) {
+      if (pendingPrefix) {
+        buf = Buffer.concat([pendingPrefix, buf]);
+        pendingPrefix = null;
+      }
+      // Some browser clients send the bare seed in a separate WS message.
+      // Wait for the opcode and, in an ambiguous relay, its repeated key.
+      if (buf.length < 5 || (buf.length < 9 && LOGIN_PACKET_LENGTHS[buf[0]] && buf[4] === 0x91)) {
+        pendingPrefix = buf;
+        return;
+      }
+    }
     const prefixedLogin = !seedSent && initialClientPacketHasSeed(buf);
     const opcode = prefixedLogin ? buf[4] : buf[0];
     // Sniff for the first 0x91 (GameServerLogin). After the *next* TCP read,
@@ -472,27 +473,18 @@ function bridge(ws, host, port, fromAddr) {
       console.log(`${tag} client sent 0x91 — enabling huffman decompression`);
     }
     if (DEBUG) {
-      const sensitive = opcode === 0x80 || opcode === 0x91;
+      const sensitive = !gameEntered || isPrivateClassicOpcode(opcode);
       const hex = sensitive ? '[login payload redacted]'
         : Array.from(buf.subarray(0, Math.min(buf.length, 32))).map((b) => b.toString(16).padStart(2, '0')).join(' ');
       console.log(`${tag} ws→tcp ${buf.length}B op=0x${opcode.toString(16).padStart(2, '0')} | ${hex}`);
+      if (sawGameLogin && [0x5D, 0x00, 0xF8, 0x8D].includes(opcode)) gameEntered = true;
     }
-    // Prepend the bare 4-byte seed before the very first byte we forward
-    // to ServUO. Required by `Server/Network/Encryption.cs::DetermineClientType` —
-    // see the comment near `bareSeed` above. Skip when the client is
-    // already sending bytes that LOOK like a 4-byte seed (e.g. it ran
-    // an older flow that prepends them itself); detect by checking
-    // whether the byte AT offset 4 of the first chunk is a valid
-    // login opcode (0xEF / 0x80 / 0x91). This stays out of the way
-    // for clients that don't need the prefix.
     let toSend = buf;
     if (!seedSent) {
       seedSent = true;
-      if (!prefixedLogin) {
-        toSend = Buffer.concat([bareSeed, buf]);
-        if (DEBUG) {
-          console.log(`${tag} prepended bare seed ${Array.from(bareSeed).map((b) => b.toString(16).padStart(2, '0')).join(' ')} for ServUO Encryption.DetermineClientType`);
-        }
+      if (!prefixedLogin && opcode !== 0xEF) {
+        const seed = opcode === 0x91 ? buf.subarray(1, 5) : bareSeed;
+        toSend = Buffer.concat([seed, buf]);
       }
     }
     queueTcp(toSend);

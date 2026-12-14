@@ -1,9 +1,10 @@
 import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { containerContents, containerContentUpdate, displayContainer,
-  huffmanDecompress, mobileIncoming, worldItemSA } from '@uo/protocol';
+  huffmanDecompress, mobileIncoming, multiPlacementRequest, questArrow, worldItemSA } from '@uo/protocol';
 import { NetState, Stage } from '../src/net/net-state.js';
 import { classicPacketForClient } from '../src/net/classic-packet-compatibility.js';
+import { quest } from '../src/net/handlers/presentation.js';
 
 const oldClient = { clientVersion: { major: 5, minor: 0, revision: 9, patch: 1 } };
 const saClient = { clientVersion: { major: 7, minor: 0, revision: 8, patch: 0 } };
@@ -13,6 +14,27 @@ const entry = { serial: 0x40001234, itemId: 0x13B9, amount: 3,
 const container = 0x4000ABCD;
 
 describe('classic UO gameplay wire layouts', () => {
+  it('switches arrow and multi placement lengths together at High Seas', () => {
+    const hs = { clientVersion: { major: 7, minor: 0, revision: 9, patch: 0 } };
+    const placement = multiPlacementRequest({ id: 33, multiId: 42, offsetZ: -5 });
+    expect(classicPacketForClient(hs, placement)).toBe(placement);
+    expect(classicPacketForClient(saClient, placement)).toEqual(placement.slice(0, 26));
+    const legacy = questArrow({ active: true, x: 12, y: 34 });
+    expect([...classicPacketForClient(hs, legacy)]).toEqual([...legacy, 255, 255, 255, 255]);
+    const packets = [];
+    const state = { send: (packet) => packets.push(packet) };
+    quest.show(state, 12, 34);
+    quest.show(state, 56, 78, 1234);
+    quest.hide(state);
+    expect(packets.map((packet) => packet.length)).toEqual([10, 10, 10, 10]);
+    expect(packets.map((packet) => packet[1])).toEqual([1, 0, 1, 0]);
+    expect(packets[0].slice(2)).toEqual(packets[1].slice(2));
+    expect(packets[2].slice(2)).toEqual(packets[3].slice(2));
+    expect(Buffer.from(packets[3]).readUInt32BE(6)).toBe(1234);
+    expect(classicPacketForClient(saClient, packets[0])).toEqual(legacy);
+    expect([...classicPacketForClient(saClient, packets[1])]).toEqual([0xBA, 0, 255, 255, 255, 255]);
+  });
+
   it('encodes the original 0x1A flags, amount, multi, light and hue fields for pre-SA peers', () => {
     const packet = worldItemSA({ serial: 0x40001234, itemId: 0x1234, amount: 3,
       x: 100, y: 200, z: -5, direction: 7, hue: 0x456, flags: 0x20, dataType: 2 });

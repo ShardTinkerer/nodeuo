@@ -1,6 +1,5 @@
 import { stableJsonFingerprint } from '@uo/nodeuo-protocol';
-
-const SENSITIVE_INPUTS = new Set([0x80, 0x91, 0xcf]);
+import { isPrivateClassicOpcode } from '@uo/protocol';
 
 function safeData(value, depth = 0) {
   if (depth > 5) return '[depth-limit]';
@@ -66,7 +65,7 @@ export class SimulationReplayRecorder {
     const opcode = bytes[0] & 0xff;
     const row = { type: 'input', domain: 'network', tick: this.ticks.get('world') ?? 0,
       sessionId: state?.id == null ? null : String(state.id), opcode, bytes: bytes.length };
-    if (this.captureInputs && !SENSITIVE_INPUTS.has(opcode)) row.payload = Buffer.from(bytes).toString('base64');
+    if (this.captureInputs && !isPrivateClassicOpcode(opcode)) row.payload = Buffer.from(bytes).toString('base64');
     else row.redacted = true;
     this.stats.inputs++;
     return this._push(row);

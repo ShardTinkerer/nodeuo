@@ -25,12 +25,11 @@
  * @property {{ gold:number, items?:{ template:string, amount?:number }[] }} reward
  */
 
-/** @type {Map<string, QuestDefinition>} */
-const QUESTS = new Map();
+import {questDefinitions as QUESTS,registerDefinition} from './dialog-registry.js';
 
 export function registerQuest(def) {
   if (!def?.id) throw new Error('quest needs id');
-  QUESTS.set(def.id, def);
+  registerDefinition(def);
 }
 export function getQuest(id) { return QUESTS.get(id); }
 export function allQuests() { return [...QUESTS.values()]; }
@@ -91,11 +90,11 @@ export function notifyEvent(player, event) {
   return reports;
 }
 
-/** Drop the quest from the active list and surface its reward. Caller
- *  should hand the gold/items to the player's pack. */
-export function completeQuest(player, id) {
+/** Only retire the active entry once its objectives and payout succeeded. */
+export function completeQuest(player, id, deliver) {
   const def = QUESTS.get(id);
-  if (!def) return null;
+  if (!def || !isComplete(player, id)) return null;
+  if (deliver && !deliver(def.reward)) return null;
   abandonQuest(player, id);
   return def.reward;
 }
@@ -147,14 +146,14 @@ function isComplete(player, questId) {
   if (!def) return false;
   const q = player.activeQuests?.find((x) => x.id === questId);
   if (!q) return false;
-  return def.objectives.every((obj, i) => (q.progress[i] ?? 0) >= obj.count);
+  return def.objectives.every((obj, i) => (q.progress[i] ?? 0) >= (obj.count ?? 1));
 }
 
 /**
  * Apply a dialog choice. Returns:
  *   { next: nodeId, action?: 'accept'|'complete'|'exit', reward? }
  */
-export function chooseDialogOption(player, questId, nodeId, optionIndex) {
+export function chooseDialogOption(player, questId, nodeId, optionIndex, deliver) {
   const def = QUESTS.get(questId);
   if (!def?.dialog) return null;
   const node = def.dialog[nodeId];
@@ -168,7 +167,8 @@ export function chooseDialogOption(player, questId, nodeId, optionIndex) {
   }
   if (opt.complete) {
     if (!isComplete(player, questId)) return { action: 'incomplete', next: 'in_progress' };
-    const reward = completeQuest(player, questId);
+    const reward = completeQuest(player, questId, deliver);
+    if (!reward) return { action: 'delivery-failed' };
     return { action: 'complete', next: opt.goto ?? 'done', reward };
   }
   return { next: opt.goto ?? nodeId };

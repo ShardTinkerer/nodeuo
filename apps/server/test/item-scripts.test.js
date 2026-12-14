@@ -10,6 +10,9 @@
 import { describe, it, expect, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { World } from '../src/world/world.js';
+import { restoreWorld, snapshotWorld } from '../src/world/persistence.js';
+import { buildHandlers } from '../src/net/handlers.js';
+import { Stage } from '../src/net/net-state.js';
 import { createItem, destroyItem, setItemParent } from '../src/world/items.js';
 import { registerItem as registerContentItem } from '../src/content/items/index.js';
 import {
@@ -28,7 +31,7 @@ import {
   buildPoisonPotion, buildEodonPotion, buildEndlessDecanter,
 } from '../../scripts/src/items/scripts/consumables/special-potions.js';
 import buildAquarium, {
-  buildFishBowl, buildAquariumFishingNet,
+  buildFishBowl, buildAquariumFishingNet, tickAquariums,
 } from '../../scripts/src/items/scripts/functional/aquarium.js';
 import * as statusEffects from '../src/status-effects.js';
 import { effectiveAttributes, effectiveResistance } from '../src/world/attributes.js';
@@ -296,6 +299,24 @@ describe('item-scripts (PHASE BN)', () => {
     expect([...world.items.values()].some((it) => it.itemId === 0x2222)).toBe(true);
     expect([...world.items.values()].some((it) => it.itemId === 0x1111)).toBe(false);
     addons.setAddons({});
+  });
+
+  it.each([
+    [{ east: 'table-east', south: 'table-south' }, 120, [46, 70, 96]],
+    [{ east: 'couch-east', north: 'couch-north', south: 'couch-south', west: 'couch-west' }, 168, [46, 70, 94, 118, 144]],
+  ])('addon-deed fits the facing buttons and Cancel inside its frame', (addonNames, height, rows) => {
+    const mob = world.createMobile({ x: 4, y: 5, map: 1 });
+    mob.client = {};
+    const deed = createItem(world, { itemId: 0x14F0, parent: mob.serial, addonNames });
+    let menu;
+    const script = buildAddonDeed({ gumps: { send(_client, spec) { menu = spec; } } });
+
+    expect(script.onUse(world, deed, mob)).toBe(true);
+    expect(menu.gumpId).toBe(0xAD0DED);
+    expect(menu.layout).toContain(`{ resizepic 0 0 5054 220 ${height} }`);
+    const buttons = [...menu.layout.matchAll(/\{ button 24 (\d+) \d+ \d+ 1 0 (\d+) \}/g)];
+    expect(buttons.map(([, y]) => Number(y))).toEqual(rows);
+    expect(buttons.map(([, , id]) => Number(id))).toEqual([...rows.slice(1).map((_, i) => i + 1), 0]);
   });
 
   it('addon placement stamps ServUO component aliases for localized containers', () => {
@@ -1498,6 +1519,70 @@ describe('item-scripts (PHASE BN)', () => {
     expect(messages).toContain('You receive a reward: A Shell.');
   });
 
+  it('both halves of a canonical aquarium use the saved host and its daily timer', () => {
+    const defs = JSON.parse(readFileSync(new URL('../../scripts/src/data/world/addons.json', import.meta.url), 'utf8'));
+    const previous = Object.fromEntries(addons.listAddons().map(name => [name, addons.getAddonDef(name)]));
+    addons.setAddons(defs);
+    const opened = [];
+    const api = {
+      world, items: { createItem, destroyItem, setItemParent },
+      gumps: { send(_state, info, reply) { opened.push({ info, reply }); } },
+    };
+    registerItemScript(buildAquarium(api));
+    const actor = world.createMobile({ x: 1440, y: 1690, z: 0, map: 0, accessLevel: 1 });
+    const client = { stage: Stage.InWorld, mobile: actor, ctx: { world }, send() {}, sendSystemMessage() {} };
+    actor.client = client;
+    const use = item => {
+      const packet = Uint8Array.of(0x06, 0, 0, 0, 0);
+      new DataView(packet.buffer).setUint32(1, item.serial);
+      buildHandlers()[0x06](client, packet);
+    };
+    const useBoth = (host, wing) => {
+      const count = opened.length;
+      use(host);
+      use(wing);
+      expect(opened).toHaveLength(count + 2);
+      expect(opened[count].info).toEqual(opened[count + 1].info);
+    };
+    const origin = { x: actor.x + 1, y: actor.y + 1, z: actor.z, map: actor.map };
+    try {
+      for (const [name, native] of [['aquarium', 0x3060], ['aquarium-east', 0x3062]]) {
+        const [host, wing] = addons.placeAddon(world, name, origin);
+        const [neighbor] = addons.placeAddon(world, name, origin);
+        expect([host.itemId, wing.itemId]).toEqual([native, native + 1]);
+        expect(wing.pairSerial).toBe(host.serial);
+        expect(host.aquarium).toBeDefined();
+        expect(wing.aquarium).toBeUndefined();
+        useBoth(host, wing);
+        host.aquarium.rewardAvailable = true;
+        host.aquarium.lastTickedAt = 0;
+        const restored = new World();
+        restoreWorld(restored, snapshotWorld(world));
+        const savedHost = restored.items.get(host.serial), savedWing = restored.items.get(wing.serial);
+        const savedNeighbor = restored.items.get(neighbor.serial);
+        expect(savedWing.pairSerial).toBe(savedHost.serial);
+        client.ctx.world = restored;
+        useBoth(savedHost, savedWing);
+        expect(tickAquariums(restored).ticked).toBe(1);
+        expect(savedHost.aquarium.lastTickedAt).toBeGreaterThan(0);
+        expect(savedNeighbor.aquarium.rewardAvailable).toBe(false);
+        expect(savedWing.aquarium).toBeUndefined();
+        client.ctx.world = world;
+        for (const entry of [...world.items.values()]) destroyItem(world, entry.serial);
+      }
+
+      const historical = [0x3061, 0x3063].map(itemId => createItem(world, {
+        itemId, ...origin, script: 'aquarium', container: true, _addon: 'aquarium', _addonAnchor: origin,
+      }));
+      for (const item of historical) use(item);
+      expect(historical.every(item => Boolean(item.aquarium))).toBe(true);
+      expect(historical[0].aquarium).not.toBe(historical[1].aquarium);
+    } finally {
+      unregisterItemScript('aquarium');
+      addons.setAddons(previous);
+    }
+  });
+
   it('fish bowl stamps ServUO container metadata on create', () => {
     const bowl = createItem(world, { itemId: 0x241C, x: 0, y: 0, z: 0, map: 1 });
     const script = buildFishBowl({});
@@ -1662,6 +1747,57 @@ describe('item-scripts (PHASE BN)', () => {
     expect(script.onTick(world, wheel)).toBe(true);
     expect(wheel.itemId).toBe(0x1015);
     expect(wheel._spinningWheelSpinningUntil).toBe(0);
+  });
+
+  it.each([
+    ['East', 0x2E3D, 0x2E3C],
+    ['South', 0x2E3F, 0x2E3E],
+  ])('restores the Elven %s spinning wheel after its saved spin expires', (_direction, idle, spinning) => {
+    const user = world.createMobile({ x: 4, y: 4, map: 1 });
+    user.client = { sendSystemMessage: () => {}, send: () => {} };
+    const wheel = createItem(world, { itemId: idle, x: 4, y: 4, z: 0, map: 1, script: 'spinning-wheel' });
+    const commands = [];
+    const script = buildSpinningWheel({ commands: { dispatch: command => commands.push(command) } });
+    script.onCreate(world, wheel);
+    expect(script.onUse(world, wheel, user)).toBe(true);
+    expect(wheel.itemId).toBe(spinning);
+    expect(commands).toEqual(['craft gump tailoring']);
+    const deadline = wheel._spinningWheelSpinningUntil;
+    expect(deadline).toBeGreaterThan(Date.now());
+    expect(script.onTick(world, wheel)).toBe(false);
+    expect(script.onUse(world, wheel, user)).toBe(true);
+    expect(wheel._spinningWheelSpinningUntil).toBe(deadline);
+
+    const restored = new World();
+    restoreWorld(restored, snapshotWorld(world));
+    const saved = restored.items.get(wheel.serial);
+    expect(saved.itemId).toBe(spinning);
+    expect(saved._spinningWheelSpinningUntil).toBe(deadline);
+    saved._spinningWheelSpinningUntil = Date.now() - 1;
+    expect(script.onTick(restored, saved)).toBe(true);
+    expect(saved.itemId).toBe(idle);
+    expect(saved._spinningWheelSpinningUntil).toBe(0);
+  });
+
+  it('places just one four-piece curtain direction and keeps old bare deeds usable', () => {
+    const definitions = JSON.parse(readFileSync(
+      new URL('../../scripts/src/data/world/addons.json', import.meta.url), 'utf8',
+    ));
+    const origin = { x: 8, y: 9, z: 5, map: 0 };
+    const east = [[0x3D9E, 0, -1], [0x3DAC, 0, 0], [0x3DA0, 0, 2], [0x3D9F, 0, 1]];
+    const south = [[0x3D9C, 0, 0], [0x3D9D, -1, 0], [0x3DA1, 2, 0], [0x3DAB, 1, 0]];
+    expect(definitions.curtains.noDeed).toBe(true);
+    addons.setAddons(definitions);
+    try {
+      for (const [name, slots] of [['curtains', east], ['curtains-east', east], ['curtains-south', south]]) {
+        const pieces = addons.placeAddon(world, name, origin);
+        expect(pieces.map(piece => [piece.itemId, piece.x - origin.x, piece.y - origin.y])).toEqual(slots);
+        expect(pieces.filter(piece => piece.x === origin.x && piece.y === origin.y)).toHaveLength(1);
+        expect(pieces.every(piece => piece.z === origin.z && piece.map === origin.map)).toBe(true);
+      }
+    } finally {
+      addons.setAddons({});
+    }
   });
 
   it('banner stamps ServUO facing and demolition helpers', () => {

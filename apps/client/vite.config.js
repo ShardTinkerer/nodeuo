@@ -1,4 +1,4 @@
-import { defineConfig } from 'vite';
+import { defineConfig, normalizePath } from 'vite';
 import path from 'node:path';
 import fs from 'node:fs';
 import zlib from 'node:zlib';
@@ -11,11 +11,22 @@ const gzip = promisify(zlib.gzip);
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_ROOT = path.join(HERE, 'public');
 const DIST_ROOT = path.join(HERE, 'dist');
+const UNWATCHED_DIRECTORIES = [PUBLIC_ROOT, DIST_ROOT].map(normalizePath);
 const PUBLIC_MANIFEST = path.join(DIST_ROOT, '.nodeuo-public-assets.json');
 const BUNDLE_MANIFEST = path.join(DIST_ROOT, '.nodeuo-bundle-files.json');
 const APP_VERSION = JSON.parse(fs.readFileSync(path.join(HERE, 'package.json'), 'utf8')).version;
-const GFXV2_ROOT = path.join(PUBLIC_ROOT, 'assets/gfxv2');
-const LINK_GFXV2 = process.env.GFXV2_DIST_COPY !== '1';
+const ORIGINALS_SUPPORT_PATH = 'assets/nodeuo-originals-support';
+const ORIGINALS_SUPPORT_ROOT = path.join(PUBLIC_ROOT, ORIGINALS_SUPPORT_PATH);
+const ORIGINALS_ART_PATH = 'custom/nodeuo-originals/art';
+const ORIGINALS_SOURCES = path.join(PUBLIC_ROOT, 'custom/nodeuo-originals/.sources');
+const DIALOG_DIRECTORY = path.join(PUBLIC_ROOT, 'custom/npc-dialog');
+const OPTIONAL_INDEXES = new Set(['/custom/nodeuo-originals/index.json', `/${ORIGINALS_SUPPORT_PATH}/index.json`]);
+const ORIGINALS_ASSET_PATHS = [ORIGINALS_SUPPORT_PATH, ORIGINALS_ART_PATH];
+const ORIGINALS_PUBLIC_ROOTS = new Set(ORIGINALS_ASSET_PATHS.map(relative => path.join(PUBLIC_ROOT, relative)));
+const ORIGINALS_OUTPUT_ROOTS = ORIGINALS_ASSET_PATHS.map(relative => path.join(DIST_ROOT, relative));
+const LEGACY_GFX_PATH = 'assets/gfxv2';
+const LEGACY_GFX_ROOT = path.join(PUBLIC_ROOT, LEGACY_GFX_PATH);
+const LINK_ORIGINALS_ASSETS = process.env.GFXV2_DIST_COPY !== '1';
 
 // Mime/text-ish assets where compression is worth it. Pre-compressed binary
 // (PNG, mp3, br/gz already), source maps, and giant UO binary blobs are
@@ -55,7 +66,7 @@ function precompressPlugin() {
         const entries = fs.readdirSync(dir, { withFileTypes: true });
         for (const e of entries) {
           const full = path.join(dir, e.name);
-          if (LINK_GFXV2 && path.resolve(full) === path.join(DIST_ROOT, 'assets/gfxv2')) continue;
+          if (LINK_ORIGINALS_ASSETS && ORIGINALS_OUTPUT_ROOTS.includes(full)) continue;
           if (e.isDirectory()) { queue.push(full); continue; }
           if (!e.isFile()) continue;
           if (e.name.startsWith('.nodeuo-')) continue;
@@ -148,14 +159,36 @@ function readManifest(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 
-// Vite otherwise inventories every public file during startup. GFX v2 has
-// almost two million working/output PNGs; resolve files on demand instead.
+// Vite otherwise inventories every public file during startup. Resolve the
+// Originals support pack's large collection of PNGs on demand.
 function lazyPublicPlugin() {
   return {
     name: 'uo-lazy-public',
     apply: 'serve',
     configureServer(server) {
-      server.middlewares.use(sirv(PUBLIC_ROOT, { dev: true, etag: true }));
+      const serve = sirv(PUBLIC_ROOT, { dev: true, etag: true });
+      server.middlewares.use((request, response, next) => {
+        let url;
+        try { url = path.posix.normalize(decodeURIComponent(request.url.split('?')[0]).replaceAll('\\', '/')); }
+        catch { response.writeHead(400).end(); return; }
+        // Keep authoring material out of both the public URL and Vite's /@fs/ routes.
+        if (/(?:^|\/)\.sources(?:\/|$)/i.test(url)
+          || (/\/custom\/npc-dialog\//i.test(url) && !url.endsWith('.webp'))) {
+          response.writeHead(404).end();
+          return;
+        }
+        if (OPTIONAL_INDEXES.has(url) && (request.method === 'HEAD' || request.method === 'GET')) {
+          const entry = fs.statSync(path.join(PUBLIC_ROOT, url), { throwIfNoEntry: false });
+          response.setHeader('Cache-Control', 'no-store');
+          if (!entry?.isFile() || !entry.size) { response.writeHead(204).end(); return; }
+          if (request.method === 'HEAD') {
+            response.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': entry.size,
+              'Last-Modified': entry.mtime.toUTCString() }).end();
+            return;
+          }
+        }
+        serve(request, response, next);
+      });
     },
   };
 }
@@ -168,6 +201,13 @@ function outputPath(relative) {
   return resolved;
 }
 
+function isOriginalsAssetOutput(file) {
+  return ORIGINALS_OUTPUT_ROOTS.some(root => {
+    const relative = path.relative(root, file);
+    return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`);
+  });
+}
+
 function publicFiles() {
   const files = [];
   const queue = [PUBLIC_ROOT];
@@ -175,9 +215,10 @@ function publicFiles() {
     const directory = queue.pop();
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
       const full = path.join(directory, entry.name);
-      if (LINK_GFXV2 && full === GFXV2_ROOT) continue;
-      if (!LINK_GFXV2 && (full === path.join(GFXV2_ROOT, 'original')
-        || (full.startsWith(`${GFXV2_ROOT}${path.sep}`) && entry.name === 'checkpoints'))) continue;
+      if (full === ORIGINALS_SOURCES || (directory === DIALOG_DIRECTORY && !entry.name.endsWith('.webp'))) continue;
+      if (full === LEGACY_GFX_ROOT || (LINK_ORIGINALS_ASSETS && ORIGINALS_PUBLIC_ROOTS.has(full))) continue;
+      // Portable builds include the native mobile frames used on an Originals miss.
+      if (directory === path.join(ORIGINALS_SUPPORT_ROOT, 'original') && entry.name !== 'mobiles') continue;
       if (entry.isDirectory()) queue.push(full);
       else if (entry.isFile()) files.push(full);
     }
@@ -185,23 +226,54 @@ function publicFiles() {
   return files;
 }
 
-function prepareGfxV2Output() {
-  if (!fs.existsSync(GFXV2_ROOT)) return;
-  const destination = outputPath('assets/gfxv2');
-  fs.mkdirSync(path.dirname(destination), { recursive: true });
-  let existing;
-  try { existing = fs.lstatSync(destination); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  if (existing?.isSymbolicLink()) {
-    if (fs.realpathSync(destination) !== fs.realpathSync(GFXV2_ROOT)) throw new Error('GFX v2 output link points outside the asset pack');
-    if (LINK_GFXV2) return;
-    // Removing a verified junction itself leaves its source directory intact.
-    if (process.platform === 'win32') fs.rmdirSync(destination); else fs.unlinkSync(destination);
-  } else if (existing && LINK_GFXV2) {
-    throw new Error('A physical GFX v2 build exists. Use GFXV2_DIST_COPY=1 to update it.');
+function existingOutput(file) {
+  try { return fs.lstatSync(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+}
+
+function unlinkDirectoryLink(link) {
+  // Removing the junction itself leaves its source directory intact.
+  if (process.platform === 'win32') fs.rmdirSync(link); else fs.unlinkSync(link);
+}
+
+function prepareOriginalsOutputs() {
+  const legacy = outputPath(LEGACY_GFX_PATH);
+  const legacyLinked = existingOutput(legacy)?.isSymbolicLink();
+  if (legacyLinked) {
+    // Compare the stored link target because the old source may have moved.
+    const target = path.resolve(path.dirname(legacy), fs.readlinkSync(legacy));
+    if (target !== LEGACY_GFX_ROOT) throw new Error('Legacy GFX v2 output link points outside the former asset pack');
   }
-  if (LINK_GFXV2) {
-    fs.symlinkSync(GFXV2_ROOT, destination, process.platform === 'win32' ? 'junction' : 'dir');
-    console.log('[gfxv2] linked local asset pack; GFXV2_DIST_COPY=1 creates a portable physical copy');
+  const packs = ORIGINALS_ASSET_PATHS.map(relative => {
+    const source = path.join(PUBLIC_ROOT, relative);
+    const destination = outputPath(relative);
+    const sourceEntry = existingOutput(source);
+    if (sourceEntry && !sourceEntry.isDirectory()) throw new Error(`Originals source must be a physical directory: ${relative}`);
+    const parent = path.dirname(destination);
+    for (let folder = parent; folder !== DIST_ROOT; folder = path.dirname(folder)) {
+      const entry = existingOutput(folder);
+      if (entry && !entry.isDirectory()) throw new Error(`Originals output parent must be a physical directory: ${folder}`);
+    }
+    const existing = existingOutput(destination);
+    const linked = existing?.isSymbolicLink();
+    if (linked) {
+      const target = path.resolve(parent, fs.readlinkSync(destination));
+      if (path.relative(source, target) !== '') throw new Error(`Originals output link points outside its source: ${relative}`);
+    } else if (existing) {
+      if (!existing.isDirectory()) throw new Error(`Originals output must be a directory: ${relative}`);
+      if (sourceEntry && LINK_ORIGINALS_ASSETS) {
+        throw new Error(`A physical Originals build exists at ${relative}. Use GFXV2_DIST_COPY=1 to update it.`);
+      }
+    }
+    return { relative, source, destination, parent, linked, hasSource: !!sourceEntry };
+  });
+  if (legacyLinked) unlinkDirectoryLink(legacy);
+  for (const { relative, source, destination, parent, linked, hasSource } of packs) {
+    if (linked && (!LINK_ORIGINALS_ASSETS || !hasSource)) unlinkDirectoryLink(destination);
+    if (!linked && hasSource && LINK_ORIGINALS_ASSETS) {
+      fs.mkdirSync(parent, { recursive: true });
+      fs.symlinkSync(source, destination, process.platform === 'win32' ? 'junction' : 'dir');
+      console.log(`[originals] linked ${relative}; GFXV2_DIST_COPY=1 creates a portable physical copy`);
+    }
   }
 }
 
@@ -218,39 +290,65 @@ function incrementalPublicPlugin() {
       fs.mkdirSync(DIST_ROOT, { recursive: true });
       for (const relative of readManifest(BUNDLE_MANIFEST, { files: [] }).files ?? []) {
         const file = outputPath(relative);
+        if (isOriginalsAssetOutput(file)) continue;
         for (const candidate of [file, `${file}.br`, `${file}.gz`]) {
           try { fs.unlinkSync(candidate); } catch (error) { if (error.code !== 'ENOENT') throw error; }
         }
       }
     },
     writeBundle(_options, bundle) { for (const name of Object.keys(bundle)) emitted.add(name); },
-    closeBundle() {
-      prepareGfxV2Output();
+    async closeBundle() {
+      prepareOriginalsOutputs();
       const previous = readManifest(PUBLIC_MANIFEST, { files: {} }).files ?? {};
-      const current = {};
       let copied = 0, skipped = 0, removed = 0;
       const sources = publicFiles();
+      const records = new Array(sources.length);
+      const createdDirectories = new Map();
+      let cursor = 0;
+      let failed;
       console.log(`[public-assets] synchronizing ${sources.length} files`);
-      for (const source of sources) {
-        const relative = path.relative(PUBLIC_ROOT, source).replaceAll(path.sep, '/');
-        const stat = fs.statSync(source);
-        const signature = `${stat.size}:${Math.trunc(stat.mtimeMs)}`;
-        const target = outputPath(relative);
-        current[relative] = signature;
-        if (fs.existsSync(target)) {
-          const targetStat = fs.statSync(target);
-          const targetSignature = `${targetStat.size}:${Math.trunc(targetStat.mtimeMs)}`;
-          if (targetStat.size === stat.size && (previous[relative] === signature
-              || targetSignature === signature)) { skipped++; continue; }
+      const syncNext = async () => {
+        try {
+          while (!failed && cursor < sources.length) {
+            const index = cursor++;
+            const source = sources[index];
+            const relative = path.relative(PUBLIC_ROOT, source).replaceAll(path.sep, '/');
+            const target = outputPath(relative);
+            const [stat, targetStat] = await Promise.all([
+              fs.promises.stat(source),
+              fs.promises.stat(target).catch(error => {
+                if (error.code !== 'ENOENT') throw error;
+                return undefined;
+              }),
+            ]);
+            const signature = `${stat.size}:${Math.trunc(stat.mtimeMs)}`;
+            records[index] = [relative, signature];
+            if (targetStat?.size === stat.size && (previous[relative] === signature
+                || `${targetStat.size}:${Math.trunc(targetStat.mtimeMs)}` === signature)) {
+              skipped++;
+              continue;
+            }
+            const directory = path.dirname(target);
+            if (!createdDirectories.has(directory)) {
+              createdDirectories.set(directory, fs.promises.mkdir(directory, { recursive: true }));
+            }
+            await createdDirectories.get(directory);
+            await fs.promises.copyFile(source, target);
+            copied++;
+          }
+        } catch (error) {
+          failed ??= error;
         }
-        fs.mkdirSync(path.dirname(target), { recursive: true });
-        fs.copyFileSync(source, target);
-        copied++;
-      }
+      };
+      // Keep the filesystem queue bounded as the Original Graphics catalogue
+      // contains hundreds of thousands of independent content files.
+      await Promise.all(Array.from({ length: Math.min(24, sources.length) }, syncNext));
+      if (failed) throw failed;
+      const current = Object.fromEntries(records);
       for (const relative of Object.keys(previous)) {
-        if (LINK_GFXV2 && relative.startsWith('assets/gfxv2/')) continue;
         if (current[relative]) continue;
         const file = outputPath(relative);
+        if (LINK_ORIGINALS_ASSETS && isOriginalsAssetOutput(file)) continue;
         for (const candidate of [file, `${file}.br`, `${file}.gz`]) {
           try { fs.unlinkSync(candidate); removed++; } catch (error) { if (error.code !== 'ENOENT') throw error; }
         }
@@ -281,6 +379,9 @@ function incrementalPublicPlugin() {
 export default defineConfig(({ mode }) => ({
   root: '.',
   publicDir: false,
+  // Generated atlases and the distribution junction can contain millions of
+  // files. Keep Vitest discovery inside the client test suite.
+  test: { dir: './test' },
   define: {
     __APP_VERSION__: JSON.stringify(APP_VERSION),
   },
@@ -288,7 +389,13 @@ export default defineConfig(({ mode }) => ({
     port: 5173,
     strictPort: true,
     host: '127.0.0.1',
-    watch: { ignored: ['**/assets/gfxv2/**', '**/dist/**'] },
+    watch: {
+      // Sirv serves generated assets on demand. Skip these trees before Chokidar enumerates them.
+      ignored: [file => {
+        const candidate = normalizePath(file);
+        return UNWATCHED_DIRECTORIES.some(dir => candidate === dir || candidate.startsWith(`${dir}/`));
+      }],
+    },
   },
   build: {
     outDir: 'dist',
@@ -320,7 +427,11 @@ export default defineConfig(({ mode }) => ({
           ],
         },
         minify: {
+          // Local gump and control selectors use constructor.name. Preserve
+          // class names in production without disabling function mangling.
+          mangle: { keepNames: { class: true, function: false } },
           compress: {
+            keepNames: { class: true, function: false },
             dropDebugger: true,
             treeshake: {
               manualPureFunctions: ['console.debug', 'console.trace'],

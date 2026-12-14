@@ -94,6 +94,11 @@ function parseDirect(descriptor) {
     const variants = text.match(/(?:this\.)?Body\s*=\s*(?:Female|IsFemale|female)\s*\?\s*(0x[0-9A-Fa-f]+|\d+)\s*:\s*(0x[0-9A-Fa-f]+|\d+)/);
     if (variants) body = number(variants[2]);
   }
+  // VvVSteedStatuette passes the horse (0xE2) or ostard (0xDA) body
+  // into VvVMount's constructor. Use the horse for the single fallback row.
+  if (body == null && descriptor.className === 'VvVMount' && descriptor.baseName === 'BaseMount') {
+    body = 0xE2;
+  }
   if (body == null && /(?:BaseMount|BaseWarHorse)/.test(descriptor.baseName ?? '')) {
     const call = text.match(/:\s*base\s*\(([^\r\n{}]*)\)/)?.[1] ?? '';
     const literal = call.match(/(?:^|,)\s*(?:"[^"]*"\s*,\s*)?(0x[0-9A-Fa-f]+|\d+)/)?.[1];

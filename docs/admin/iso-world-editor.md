@@ -20,6 +20,26 @@ Unsaved work is debounced into browser storage and recovered after an accidental
 
 Rectangles and server mutations are capped at 4,096 entries. This keeps validation, rollback, broadcasts, persistence, and the browser responsive.
 
+## Landscape layers
+
+Open **Landscape layers**, choose **Woodland**, **Wildflower meadow**, **Rocky hillside** or **Static favorites**, then use **Select area** and drag a rectangle entirely inside the loaded area. Choose density, spacing and a seed, and press **Scatter in selection**. The same selection, seed, settings and ground produce the same pattern. The brush checks the local terrain, skips occupied cells and steep slopes, and pairs foliage with the corresponding trunk for woodland placements.
+
+Each pass creates one removable draft layer. Use **Undo** or the matching **Remove** button to clear it. **Save all** includes every pending layer in the ordinary static review. Layer names belong to the draft. Published rows become regular world objects. Finish or discard the current draft before switching facets. A recovered draft takes precedence over a camera link from Director.
+
+## Play from here
+
+Choose **Play from here** and click a tile. The editor runs a private walk test in this browser using the shared server movement resolver. Use the arrow keys or **WASD** and **Q**, **E**, **Z**, **C** for the remaining directions. Click reachable ground to follow a route. **Back to start** clears the path. **Escape** exits.
+
+| Geometry | What the preview tests |
+| --- | --- |
+| Server + draft | Published terrain and runtime geometry with local land changes and planned removals |
+| Published server | The loaded geometry without pending changes |
+| Draft + decoration flags | A separate estimate that treats decorations as if their client tile flags established collision |
+
+New decorations can be purely visual on the server. Use the decoration estimate to spot places that need a real blocker. The snapshot includes available door and multi geometry. The scan covers at most 5,000 distinct XYZ positions in a loaded area up to 64 × 64 tiles. The reachable count includes only sampled mobiles at an exact XYZ match. Paths outside the slice, scripted teleports, AI and moving actors require checks in the game.
+
+Choose an hour and weather to preview lighting, fog or rain. **Export route report** saves the facet, test mode, bounds, starting point, route and aggregate counts. No test character is spawned on the shard. The walk, weather and time stay local. Reload the map and reopen the preview after another operator changes the area.
+
 ## Prefabs
 
 Shift-drag/select a rectangle and choose **Save selection**. The modal can include baked statics as portable editable copies. Version 2 prefabs store Z relative to the selection origin, so buildings remain aligned when placed on a different elevation.

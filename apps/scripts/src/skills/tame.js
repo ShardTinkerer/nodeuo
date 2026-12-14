@@ -149,6 +149,8 @@ export default function register(api) {
           liveCreature._followerCost = slots;
           // Success — bind the pet.
           liveCreature.controlMaster = ctx.sender.serial >>> 0;
+          liveCreature.controlled = true;
+          liveCreature.aiBehavior = 'pet';
           liveCreature.notoriety = 1;
           liveCreature.team = ctx.sender.serial >>> 0;
           // ServUO BaseCreature.BondingBegin — stamp the start of the
@@ -168,6 +170,9 @@ export default function register(api) {
           // Add to the world's pet index so the hunger ticker + bond
           // sweep find this creature without a full mob walk.
           if (api.world._pets) api.world._pets.add(liveCreature.serial);
+          const species = String(liveCreature.kind ?? '').toLowerCase().replace(/[_ ]/g, '-');
+          const goal = /^(?:grey-|gray-|timber-|white-)?wolf$/.test(species) ? 'wolf' : species;
+          api.systems?.questChains?.recordAction?.(ctx.sender, 'special', 'tame-' + goal);
           // Server parity #10 #3 — achievements progress on successful
           // tame. Lazy via systems.achievements so the engine stays
           // unit-testable without the catalog.

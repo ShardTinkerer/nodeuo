@@ -241,38 +241,34 @@ function renderGoGump(api, ctx, entries) {
 
   function page(pageIdx) {
     const slice = entries.slice(pageIdx * PAGE_SIZE, (pageIdx + 1) * PAGE_SIZE);
-    const W = 480, H = 60 + slice.length * 28 + 40;
-    const parts = [];
+    // Keep native controls and hue indices so the same menu works in UO
+    // clients. Allow room for the longest landmark names and signed Z.
+    const W = 540, H = 100 + slice.length * 28;
+    const nameX = 56, coordsX = 386;
+    const parts = ['{ page 0 }', `{ resizepic 0 0 2620 ${W} ${H} }`];
     const texts = [];
-    parts.push('{ page 0 }');
-    parts.push(`{ resizepic 0 0 5054 ${W} ${H} }`);
-    texts.push(`Travel destinations (page ${pageIdx + 1}/${totalPages})`);
-    parts.push(`{ text 18 12 1153 ${texts.length - 1} }`);
+    function label(x, y, hue, value) {
+      parts.push(`{ text ${x} ${y} ${hue} ${texts.length} }`);
+      texts.push(value);
+    }
+    label(nameX, 20, 2313, 'Travel destinations');
+    label(coordsX, 20, 2313, 'Coordinates');
+    parts.push(`{ button ${W - 48} 17 4017 4018 1 0 0 }`);
     slice.forEach(([, def], i) => {
-      const y = 40 + i * 28;
-      // Use the small "go" radio-button gump (0x0FB7/0x0FB8 = ~24×24
-      // checkbox-style button) and place it tight to the left edge.
-      // 4005/4006 was a vertical-scroll arrow that rendered ~36 px
-      // wide and offset visually right of its declared x=18 — gump
-      // looked like the nav buttons were floating in the middle of
-      // each row instead of acting as a clear "click here to go".
-      parts.push(`{ button 8 ${y} 0x0FA5 0x0FA7 1 0 ${100 + i} }`);
-      texts.push(def.label);
-      parts.push(`{ text 36 ${y + 2} 1153 ${texts.length - 1} }`);
-      texts.push(`(${def.x},${def.y},${def.z})`);
-      parts.push(`{ text 280 ${y + 2} 32 ${texts.length - 1} }`);
+      const y = 50 + i * 28;
+      parts.push(`{ button 18 ${y} 4005 4006 1 0 ${100 + i} }`);
+      label(nameX, y + 2, 1153, def.label);
+      label(coordsX, y + 2, 485, `(${def.x}, ${def.y}, ${def.z})`);
     });
+    if (totalPages > 1) label(W / 2 - 38, H - 39, 2419, `Page ${pageIdx + 1} of ${totalPages}`);
     if (pageIdx > 0) {
-      parts.push(`{ button 18 ${H - 28} 4014 4015 1 0 2000 }`);
-      texts.push('< Prev');
-      parts.push(`{ text 46 ${H - 26} 1153 ${texts.length - 1} }`);
+      parts.push(`{ button 18 ${H - 42} 4014 4015 1 0 2000 }`);
+      label(nameX, H - 39, 2313, 'Previous');
     }
     if (pageIdx < totalPages - 1) {
-      parts.push(`{ button ${W - 80} ${H - 28} 4005 4006 1 0 2001 }`);
-      texts.push('Next >');
-      parts.push(`{ text ${W - 52} ${H - 26} 1153 ${texts.length - 1} }`);
+      label(W - 94, H - 39, 2313, 'Next');
+      parts.push(`{ button ${W - 48} ${H - 42} 4005 4006 1 0 2001 }`);
     }
-    parts.push(`{ button ${W - 30} 8 4017 4018 1 0 0 }`);
 
     api.gumps.send(ctx.state, {
       definitionId: 'server:commands-go:page',
@@ -282,8 +278,8 @@ function renderGoGump(api, ctx, entries) {
     }, (resp) => {
       const b = resp.buttonId;
       if (b === 0) return;
-      if (b === 2000) { page(pageIdx - 1); return; }
-      if (b === 2001) { page(pageIdx + 1); return; }
+      if (b === 2000 && pageIdx > 0) { page(pageIdx - 1); return; }
+      if (b === 2001 && pageIdx + 1 < totalPages) { page(pageIdx + 1); return; }
       if (b >= 100 && b < 100 + PAGE_SIZE) {
         const [key] = slice[b - 100] ?? [];
         if (!key) return;

@@ -1,241 +1,254 @@
-// TopBarGump — pinned compact toolbar of common gump shortcuts.
-// Keeps ClassicUO's pinned shortcut strip, with vector icons and wrapping
-// rows when the viewport or accessibility scale leaves less horizontal room.
-//
-// Each button toggles the corresponding gump via the macro:gump bus
-// event the GameScene already listens to. Hover modulates the panel
-// art alpha + label hue + shows a one-line hotkey tooltip.
-
-import { Gump } from '../gump.js';
+// A collapsible strip of gump shortcuts. Commands go through the same
+// macro bus as their keyboard equivalents, including on third-party shards.
+import { Graphics } from 'pixi.js';
+import { Gump, readGumpPosition } from '../gump.js';
 import { Control } from '../control.js';
 import { Label } from '../controls/label.js';
-import { Graphics } from 'pixi.js';
+import { UI_FONT_FAMILY } from '../text-quality.js';
 import { bus } from '../../core/event-bus.js';
-import { tooltips } from '../../managers/tooltip-manager.js';
+import { camera } from '../../renderer/camera.js';
 import { profile } from '../../managers/profile-manager.js';
+import { clientGumpDefinitions } from '../../managers/client-gump-definitions.js';
+import { tooltips } from '../../managers/tooltip-manager.js';
 import { drawMenuIcon } from '../menu-icons.js';
+import { BRASS, IVORY, JADE, paintHudFrame, fitHud, fitHudLabel, hudViewport, watchHudLayout } from './hud-frame.js';
 
-// `tip` exposes the full action name and its established keyboard shortcut.
 const BUTTONS = [
-  ['paperdoll', 'Paperdoll', 'Paperdoll  (P)'],
-  ['journal',   'Journal',   'Journal    (J)'],
-  ['skills',    'Skills',    'Skills     (K)'],
-  ['status',    'Status',    'Status     (T)'],
-  ['minimap',   'Map',       'Mini map   (M)'],
-  ['party',     'Party',     'Party      (R)'],
-  ['options',   'Options',   'Options    (O)'],
-  ['worldmap',  'WMap',      'World map  (Ctrl+M)'],
-  ['chat',      'Chat',      'Channel manager (Ctrl+C)'],
-  ['macros',    'Macros',    'Macros     (Ctrl+Y)'],
-  ['resources', 'Diag',      'Resource diagnostics (Ctrl+Shift+D)'],
+  ['paperdoll', 'Paperdoll', 'Paperdoll (P)'],
+  ['journal',   'Journal',   'Journal (J)'],
+  ['skills',    'Skills',    'Skills (K)'],
+  ['status',    'Status',    'Status (T)'],
+  ['minimap',   'Map',       'Minimap (M)'],
+  ['party',     'Party',     'Party (R)'],
+  ['options',   'Options',   'Options (O)'],
+  ['worldmap',  'Atlas',     'World map (Alt+M)'],
+  ['folio',     'Folio',     'Traveler’s folio · gear, memories, reader and themes (Alt+Shift+F)'],
+  ['chat',      'Chat',      'Channel manager (Ctrl+Shift+C)'],
+  ['macros',    'Macros',    'Macro manager'],
+  ['resources', 'System',    'Resource diagnostics (Ctrl+Shift+D)'],
   ['logout',    'Logout',    'Logout'],
 ];
 
-// Each action keeps a readable caption beside a twelve-pixel pictogram.
-const BTN_W = 66;
-const BTN_H = 24;
-const PAD   = 4;
-const COLLAPSED_W = 22;
-const TITLE_H = 0;          // no title strip — bar is a thin top stripe
+const BTN_W = 74;
+const FIRST_COL_EXTRA = 8; // Keep Paperdoll at the same text size as its neighbours.
+const BTN_H = 25;
+const PAD = 5;
+const GRIP = 24;
+// The viewport frame and zoom controls are in screen pixels. Gump positions
+// and button widths are in scaled UI units.
+export const TOP_INSET = 8;
+export const ZOOM_STRIP = TOP_INSET + 26 * 2 + 6;
 
-/** A single bar button — Graphics-drawn so adjacent buttons read as
- *  one continuous strip without the 0x098D ribbon's end-cap curls
- *  showing up between every label. CUO's TopBarGump uses Graphics
- *  rects for the same reason. */
 class TopBtn extends Control {
   constructor(kind, label, tip) {
     super();
     this.kind = kind;
+    this.setLayoutId('action-' + kind);
     this.tip = tip;
-    this.width = BTN_W;
-    this.height = BTN_H;
-    this.acceptMouseInput = true;
     this.keyboardFocusable = true;
+    this.activateOnLeftClick = true;
     this._gfx = new Graphics();
     this.node.addChild(this._gfx);
-    this._icon = drawMenuIcon(new Graphics(), kind);
-    this._icon.position.set(5, 6);
-    this._icon.alpha = 0.85;
+    this._icon = kind === 'resources'
+      ? new Graphics().moveTo(0, 7).lineTo(3, 7).lineTo(5, 1).lineTo(8, 11)
+        .lineTo(10, 7).lineTo(12, 7).stroke({ width: 1.3, color: 0xd1ad68, join: 'round' })
+      : drawMenuIcon(new Graphics(), kind);
+    this._icon.scale.set(1.13);
     this.node.addChild(this._icon);
-    this._lbl = new Label(label, { fontSize: 11, hue: 0xfff0c0, stroke: true });
-    this._lbl.acceptMouseInput = false;
-    this.add(this._lbl);
-    const textScale = Math.min(1, (BTN_W - 23) / Math.max(1, this._lbl.width),
-      (BTN_H - 6) / Math.max(1, this._lbl.height));
-    this._lbl.node.scale.set(textScale);
-    this._lbl.setPosition(20, Math.round((BTN_H - this._lbl.height * textScale) / 2));
-    this._draw(false);
+    this._lbl = this.add(new Label(label, {
+      font: UI_FONT_FAMILY, fontSize: 13, fontWeight: 600, hue: IVORY,
+    }));
+    this._lbl.setLayoutId('label-' + kind);
+    this._hover = this._active = false;
   }
-  _draw(hover) {
-    this._gfx.clear();
-    // Hover = warm brass fill + brighter border; idle = transparent so
-    // the bar's 0x0BB9 ribbon shows through.
-    if (hover) {
-      this._gfx.roundRect(1, 1, BTN_W - 2, BTN_H - 2, 3)
-        .fill({ color: 0x6a4a18, alpha: 0.85 })
-        .stroke({ width: 1, color: 0xc59533, alpha: 1 });
-    } else {
-      this._gfx.roundRect(1, 1, BTN_W - 2, BTN_H - 2, 3)
-        .fill({ color: 0x000000, alpha: 0 });
+  layout(width) {
+    if (this.width === width) return;
+    this.setSize(width, BTN_H);
+    fitHudLabel(this._lbl, 22, 3, width - 26, BTN_H - 6, 'left');
+    const groupWidth = 18 + Math.min(this._lbl.width, width - 26);
+    const left = Math.round((width - groupWidth) / 2);
+    this._icon.position.set(left, 6);
+    this._lbl.setPosition(left + 18, this._lbl.y);
+    this._draw();
+  }
+  setActive(value) {
+    if (this._active === value) return;
+    this._active = value;
+    this._draw();
+  }
+  _draw() {
+    const g = this._gfx.clear();
+    if (this._active || this._hover) {
+      g.roundRect(2, 0, this.width - 4, BTN_H, 3)
+        .fill(this._hover ? 0x254942 : 0x193631)
+        .stroke({ width: 1, color: this._hover ? BRASS : 0x39685c });
     }
+    if (this._active) g.rect(12, BTN_H - 1, this.width - 24, 1.5).fill(JADE);
+    this._lbl.setHue(this._hover ? 0xfff1cf : this._active ? 0xa2e9cf : IVORY);
   }
   onMouseEnter(e) {
-    this._draw(true);
-    this._lbl?.setHue?.(0xfff070);
-    this._icon.alpha = 1;
-    if (this.tip) tooltips.showText(e.global.x, e.global.y, this.tip);
+    this._hover = true;
+    this._draw();
+    tooltips.showText(e.global.x, e.global.y, this.tip);
   }
   onMouseLeave() {
-    this._draw(false);
-    this._lbl?.setHue?.(0xfff0c0);
-    this._icon.alpha = 0.85;
+    this._hover = false;
+    this._draw();
     tooltips.hide();
   }
-  onClick() { bus.emit('macro:gump', { kind: this.kind }); }
+  onClick(btn = 0) { if (btn === 0) bus.emit('macro:gump', { kind: this.kind }); }
 }
 
-/** Minimise / maximise chevron — same Graphics styling as TopBtn so
- *  the leftmost cell blends with the button strip instead of looking
- *  like a separate ribbon. */
 class CollapseBtn extends Control {
   constructor(onToggle) {
     super();
-    this.width = COLLAPSED_W;
-    this.height = BTN_H;
-    this.acceptMouseInput = true;
+    this.setSize(GRIP, BTN_H);
     this.keyboardFocusable = true;
+    this.activateOnLeftClick = true;
     this._onToggle = onToggle;
     this._gfx = new Graphics();
     this.node.addChild(this._gfx);
-    this._lbl = new Label('«', { fontSize: 13, hue: 0xfff0c0, stroke: true });
-    this._lbl.acceptMouseInput = false;
-    this.add(this._lbl);
-    this._centerLabel();
     this._draw(false);
   }
-  setCollapsed(yes) {
-    this._lbl.setText(yes ? '»' : '«');
-    this._centerLabel();
-  }
-  _centerLabel() {
-    this._lbl.setPosition(Math.round((this.width - this._lbl.width) / 2),
-      Math.round((BTN_H - this._lbl.height) / 2));
-  }
+  setCollapsed(yes) { this._collapsed = yes; this._draw(false); }
   _draw(hover) {
-    this._gfx.clear();
-    if (hover) {
-      this._gfx.roundRect(1, 1, this.width - 2, BTN_H - 2, 3)
-        .fill({ color: 0x6a4a18, alpha: 0.85 })
-        .stroke({ width: 1, color: 0xc59533 });
-    }
+    const g = this._gfx.clear();
+    const dir = this._collapsed ? 1 : -1;
+    g.poly([12, 1, 23, 12.5, 12, 24, 1, 12.5])
+      .fill(hover ? 0x295449 : 0x1b3733).stroke({ width: 1, color: hover ? IVORY : BRASS })
+      .moveTo(12 - 2 * dir, 8).lineTo(12 + 2 * dir, 12.5).lineTo(12 - 2 * dir, 17)
+      .stroke({ width: 1.8, color: JADE, join: 'round', cap: 'round' });
   }
-  onMouseEnter() { this._draw(true); this._lbl?.setHue?.(0xfff070); }
-  onMouseLeave() { this._draw(false); this._lbl?.setHue?.(0xfff0c0); }
-  onClick() { this._onToggle?.(); }
+  onMouseEnter() { this._draw(true); }
+  onMouseLeave() { this._draw(false); }
+  onClick(btn = 0) { if (btn === 0) this._onToggle(); }
 }
 
 export class TopBarGump extends Gump {
-  constructor(x = 8, y = 4) {
+  constructor(x = null, y = null) {
     super();
-    // The top bar is pinned-by-default — RMB on it should NOT close
-    // it (that would be a footgun every time the user wanted to RMB
-    // an entity behind it). Use the chevron to minimise instead.
     this.canCloseWithRMB = false;
     this._collapsed = false;
-    this._fullW  = COLLAPSED_W + PAD + BUTTONS.length * (BTN_W + PAD) + PAD;
-    this._fullH  = BTN_H + PAD * 2 + TITLE_H;
-    this._narrowW = COLLAPSED_W + PAD * 2;
-    this.setPosition(x, y);
-    this.setSize(this._fullW, this._fullH);
-
-    // Continuous bar background — Graphics rounded rect. We used to
-    // stretch the 0x0BB9 UO ribbon over the full bar AND mount per-
-    // button 0x098D ribbons on top, which produced ribbon end-cap
-    // curls between every button label. Replacing them with a single dark-brass strip + per-
-    // button hover-only highlight removes the visual fragmentation.
+    this._docked = x == null && y == null;
+    this.setPosition(x ?? 0, y ?? 0);
     this._chrome = new Graphics();
     this.node.addChild(this._chrome);
-    this._paintChrome();
-    // Drag handle: a transparent Control sitting on top of the strip
-    // so the WHOLE bar is grabbable, not just a ribbon edge.
-    const drag = new Control();
-    drag.width = this._fullW;
-    drag.height = this._fullH;
-    drag.acceptMouseInput = true;
-    drag.isDragHandle = true;
-    this.add(drag);
-    this._dragHandle = drag;
-
-    // Collapse / expand chevron at the very left.
-    this._collapse = new CollapseBtn(() => this._toggle());
+    this._dragHandle = this.add(new Control());
+    this._dragHandle.setLayoutId('drag-handle');
+    this._dragHandle.isDragHandle = true;
+    this._collapse = this.add(new CollapseBtn(() => this._toggle()));
+    this._collapse.setLayoutId('collapse-toggle');
     this._collapse.setPosition(PAD, PAD);
-    this.add(this._collapse);
-
-    // Icon button row.
-    /** @type {TopBtn[]} */
-    this._btns = [];
-    let cx = COLLAPSED_W + PAD * 2;
-    for (const [kind, label, tip] of BUTTONS) {
-      const b = new TopBtn(kind, label, tip);
-      b.setPosition(cx, PAD);
-      this.add(b);
-      this._btns.push(b);
-      cx += BTN_W + PAD;
-    }
+    this._btns = BUTTONS.map(args => this.add(new TopBtn(...args)));
     this._layoutButtons();
-    this._layoutUnsubs = [
-      bus.on('ui:viewport-resized', () => this._layoutButtons()),
-      bus.on('profile:changed', ({ path } = {}) => { if (path === 'ui.scale') this._layoutButtons(); }),
-      bus.on('profile:bound', () => this._layoutButtons()),
-      bus.on('profile:reset', () => this._layoutButtons()),
+    const updateActive = () => {
+      const open = this._uiManager?.gumps ?? [];
+      for (const button of this._btns) {
+        const key = button.kind === 'resources' ? 'resource-diagnostics' : button.kind;
+        button.setActive(open.some(g => (g._toggleKey || g.type) === key));
+      }
+    };
+    this._unsubs = [
+      watchHudLayout(this, () => this._layoutButtons()),
+      bus.on('gump:opened', updateActive),
+      bus.on('gump:disposed', updateActive),
+      bus.on('gump:dropped', ({ gump }) => {
+        if (gump !== this) return;
+        const wasDocked = this._docked;
+        this._docked = false;
+        this._layoutButtons();
+        if (wasDocked) {
+          this.persistPosition();
+          profile.saveGumpState(this.positionKey, { manuallyPlaced: true });
+        }
+      }),
     ];
   }
 
   get type() { return 'topbar'; }
 
+  restorePosition() {
+    const saved = profile.loadGumpState(this.positionKey) ?? readGumpPosition(this.positionKey);
+    if (!saved) return;
+    const { scale } = hudViewport(this);
+    // Older versions saved the initial +4 px inset as an absolute position
+    // on every resize, sometimes before the camera had centered the frame.
+    const oldCorner = (saved.x <= 16 && saved.y <= 16) ||
+      (Math.abs(saved.x * scale - camera.viewX - 4) <= 8 &&
+       Math.abs(saved.y * scale - camera.viewY - 4) <= 12);
+    if (this._docked && oldCorner && !saved.manuallyPlaced) return;
+    this._docked = false;
+    super.restorePosition();
+  }
+
+  persistPosition() {
+    // UIManager also saves on viewport recovery. Only a dragged toolbar
+    // should restore absolute coordinates on the next login.
+    if (!this._docked) super.persistPosition();
+  }
+
+  fitGameFrame() {
+    if (this._docked && (this._frameX !== camera.viewX || this._frameY !== camera.viewY ||
+        this._frameWidth !== camera.viewW)) this._layoutButtons();
+  }
+
   _layoutButtons() {
-    const scale = this._uiManager?.scale || Number(profile.get('ui.scale')) || 1.25;
-    const available = (globalThis.innerWidth || 1024) / scale - Math.max(0, this.x) - PAD * 2;
-    const columns = Math.max(1, Math.min(BUTTONS.length,
-      Math.floor((available - COLLAPSED_W - PAD * 2) / (BTN_W + PAD))));
-    const rows = Math.ceil(BUTTONS.length / columns);
-    this._fullW = COLLAPSED_W + PAD * 2 + columns * (BTN_W + PAD);
-    this._fullH = rows * (BTN_H + PAD) + PAD;
-    this._btns.forEach((button, i) => button.setPosition(
-      COLLAPSED_W + PAD * 2 + (i % columns) * (BTN_W + PAD),
-      PAD + Math.floor(i / columns) * (BTN_H + PAD),
-    ));
-    this._applyBarSize();
-  }
-
-  _applyBarSize() {
-    const w = this._collapsed ? this._narrowW : this._fullW;
-    const h = this._collapsed ? BTN_H + PAD * 2 : this._fullH;
+    const viewport = hudViewport(this);
+    const { width, height, scale } = viewport;
+    this._frameX = camera.viewX;
+    this._frameY = camera.viewY;
+    this._frameWidth = camera.viewW;
+    // Keep rows even, including on a compact window. Don't let a saved x
+    // from a wider display degrade the whole strip to a single column.
+    const fixedWidth = GRIP + PAD * 3 + FIRST_COL_EXTRA;
+    const minWidth = fixedWidth + BTN_W * 3;
+    const x = this._docked ? Math.max(0, Math.round((camera.viewX + TOP_INSET) / scale))
+      : Math.max(0, Math.min(this.x, width - minWidth - 4));
+    const y = this._docked ? Math.round((camera.viewY + TOP_INSET) / scale) : this.y;
+    const available = this._docked
+      ? Math.min(width - x - 4, (camera.viewX + camera.viewW - ZOOM_STRIP - TOP_INSET) / scale - x)
+      : width - x - 4;
+    const minButton = Math.max(68, Math.min(BTN_W, Math.floor((available - fixedWidth) / BUTTONS.length)));
+    const fit = Math.max(3, Math.floor((available - fixedWidth) / minButton));
+    const rows = Math.ceil(BUTTONS.length / fit);
+    const cols = Math.ceil(BUTTONS.length / rows);
+    // Distribute spare space after wrapping. Keep both outer margins and
+    // the gap to the zoom controls equal, even at fractional UI scales.
+    const natural = fixedWidth + cols * minButton;
+    const w = this._collapsed ? GRIP + PAD * 2 : this._docked ? Math.max(natural,Math.floor(available)) : natural;
+    const btnWidth = Math.min(132,(w - fixedWidth) / cols);
+    const h = PAD * 2 + (this._collapsed ? BTN_H : rows * (BTN_H + 2) - 2);
+    this.setPosition(x, Math.max(0, Math.min(y, height - h - 4)));
     this.setSize(w, h);
-    this._dragHandle?.setSize(w, h);
-    this._paintChrome();
-  }
-
-  _paintChrome() {
-    const w = this._collapsed ? this._narrowW : this._fullW;
-    const h = this._collapsed ? BTN_H + PAD * 2 : this._fullH;
-    this._chrome.clear();
-    this._chrome
-      .roundRect(0, 0, w, h, 3)
-      .fill({ color: 0x261810, alpha: 0.92 })
-      .stroke({ width: 1, color: 0x6a4a18, alpha: 0.95 });
+    this._dragHandle.setSize(w, h);
+    const g = paintHudFrame(this._chrome, w, h);
+    this._btns.forEach((button, i) => {
+      button.visible = !this._collapsed;
+      button._applyPageVisibility();
+      if (this._collapsed) return;
+      const col = i % cols;
+      const count = Math.min(cols, BUTTONS.length - (i - col));
+      const offset = Math.floor((w - fixedWidth - count * btnWidth) / 2);
+      const left = Math.round(col * btnWidth);
+      button.layout(Math.round((col+1)*btnWidth) - left + (col === 0 ? FIRST_COL_EXTRA : 0));
+      const bx = offset + GRIP + PAD * 2 + left + (col ? FIRST_COL_EXTRA : 0);
+      const by = PAD + Math.floor(i / cols) * (BTN_H + 2);
+      button.setPosition(bx, by);
+      if (col !== 0) g.moveTo(bx, by + 5).lineTo(bx, by + BTN_H - 5)
+        .stroke({ width: 1, color: BRASS, alpha: .36 });
+    });
+    fitHud(this, viewport, Math.min(1, available / w));
+    if (!this._collapsed && this._clientGumpDefinition) clientGumpDefinitions.applyControls(this);
   }
 
   _toggle() {
     this._collapsed = !this._collapsed;
-    this._applyBarSize();
-    for (const b of this._btns) b.node.visible = !this._collapsed;
     this._collapse.setCollapsed(this._collapsed);
+    this._layoutButtons();
   }
 
   dispose() {
-    for (const unsubscribe of this._layoutUnsubs ?? []) unsubscribe();
-    this._layoutUnsubs = [];
+    for (const unsubscribe of this._unsubs) unsubscribe();
     super.dispose();
   }
 }

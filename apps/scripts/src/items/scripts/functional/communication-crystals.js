@@ -1,5 +1,6 @@
 import { itemBySerial } from '../../../_entities.js';
 import { destroyItemBySerial } from '../../../_items.js';
+import { broadcastItemUpdate } from '../_shared/broadcast.js';
 
 const MAX_CHARGES = 2000;
 export const CrystalRechargeInfo = Object.freeze([
@@ -14,11 +15,12 @@ export const CrystalRechargeInfo = Object.freeze([
 ]);
 const GEM_CHARGES = new Map(CrystalRechargeInfo.map((entry) => [entry.itemId, entry.charges]));
 
-function toggle(item, user) {
+function toggle(api, world, item, user) {
   item.crystalActive = !item.crystalActive;
   item.itemId = item.crystalActive
     ? (item.crystalKind === 'receiver' ? 0x1ED1 : 0x1ECD)
     : 0x1ED0;
+  broadcastItemUpdate(api, world, item, { worldItemFlags: item.movable === false ? 0 : 0x20 });
   user?.client?.sendSystemMessage?.(item.crystalActive
     ? 'You turn the crystal on.'
     : 'You turn the crystal off.');
@@ -59,7 +61,7 @@ export default function buildCommunicationCrystal(api) {
       if (!state) return true;
       const request = api.targeting?.request;
       if (!request) {
-        toggle(item, user);
+        toggle(api, world, item, user);
         return true;
       }
       state.sendSystemMessage?.('Select the crystal target.');
@@ -71,7 +73,7 @@ export default function buildCommunicationCrystal(api) {
             state.sendSystemMessage?.('This crystal is out of charges.');
             return;
           }
-          toggle(item, user);
+          toggle(api, world, item, user);
           return;
         }
         if ((picked.serial >>> 0) === (user.serial >>> 0)) {

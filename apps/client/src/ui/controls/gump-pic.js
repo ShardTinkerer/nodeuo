@@ -9,7 +9,7 @@
 import { Texture, Rectangle, Sprite } from 'pixi.js';
 import { Control } from '../control.js';
 import { assets } from '../../assets/asset-manager.js';
-import { applyHueTo } from '../../renderer/hue-filter.js';
+import { applyHueTo, artworkHueMode, paperdollSkinHue } from '../../renderer/hue-filter.js';
 import { createShimmer } from '../loading-shimmer.js';
 import { retainTexture, releaseTexture } from '../../renderer/sprite-pool.js';
 
@@ -48,10 +48,13 @@ export class GumpPic extends Control {
   constructor(gumpId, opts = {}) {
     const { hue = 0, width = 32, height = 32,
             srcX = 0, srcY = 0, srcW = 0, srcH = 0,
-            showShimmer = true, showFallback = true } = opts;
+            showShimmer = true, showFallback = true, textureOverride = null,
+            highResolutionHue = false, hueRenderer = null, partialHue = false,
+            loadTexture = id => assets.gumpTexture(id) } = opts;
     super();
     this.gumpId = gumpId | 0;
     this.hue = hue | 0;
+    this._partialHue = partialHue;
     this.tint = 0xffffff;
     this.width = width;
     this.height = height;
@@ -70,6 +73,12 @@ export class GumpPic extends Control {
     this._srcH = srcH | 0;
     this._showShimmer = showShimmer !== false;
     this._showFallback = showFallback !== false;
+    this._textureOverride = textureOverride;
+    this._highResolutionHue = highResolutionHue;
+    this._hueRenderer = hueRenderer;
+    this._loadGumpTexture = loadTexture;
+    this._hueTexture = null;
+    this._hueTextureKey = null;
     /** @type {Sprite | null} the textured sprite, when the atlas resolves */
     this._sprite = null;
     this._ownedTexture = null;
@@ -174,9 +183,62 @@ export class GumpPic extends Control {
 
   setHue(h) {
     this.hue = h | 0;
-    if (this._sprite && assets.huesTexture && assets.huesMeta) {
-      applyHueTo(this._sprite, this.hue, this.hue ? 1 : 0, assets.huesTexture, assets.huesMeta.count);
+    this._applyHue();
+  }
+
+  _applyHue() {
+    if (!this._sprite || !assets.huesTexture || !assets.huesMeta) return;
+    const side = Math.max(this._spriteInputTexture.width, this._spriteInputTexture.height);
+    const resolution = this._highResolutionHue && this._tex?._uoGfxV2 && side > 0
+      ? Math.max(1, Math.min(4, this._tex.source.resolution, Math.floor(2048 / side))) : 1;
+    const dyeMix = this._tex?._uoDyeMix;
+    const hue = paperdollSkinHue(this.hue, this._tex, this.gumpId);
+    const partial = this._partialHue || (this._highResolutionHue && (hue & 0x4000) !== 0);
+    const mode = artworkHueMode(hue, this._tex, partial);
+    const premultiplied = Boolean(this._tex?._uoGfxV2);
+    if (mode && resolution > 1 && this._hueRenderer?.textureGenerator && !this._hueRenderer.context?.isLost) {
+      const key = `${hue}:${mode}:${this.tint}:${resolution}:${dyeMix ?? 1}`;
+      if (key === this._hueTextureKey) return;
+      this._hueTextureKey = key;
+      const plate = new Sprite(this._spriteInputTexture);
+      let dyed = null;
+      try {
+        plate.tint = this.tint;
+        applyHueTo(plate, hue, mode, assets.huesTexture, assets.huesMeta.count,
+          { resolution, dyeMix, premultiplied });
+        // Bake one plate at its authored density, then reuse it as the window is moved or redrawn.
+        if (plate.filters?.length) {
+          dyed = this._hueRenderer.textureGenerator.generateTexture({
+            target: plate, resolution, textureSourceOptions: { scaleMode: 'linear' },
+          });
+        }
+      } catch { /* The same hue filter can draw directly if the render target cannot be allocated. */ }
+      finally { plate.destroy(); }
+      this._setHueTexture(dyed);
+      if (dyed) {
+        this._sprite.filters = null;
+        return;
+      }
+    } else {
+      this._hueTextureKey = null;
+      this._setHueTexture(null);
     }
+    applyHueTo(this._sprite, hue, mode, assets.huesTexture, assets.huesMeta.count,
+      { resolution: Math.min(2, resolution), dyeMix, premultiplied });
+  }
+
+  _setHueTexture(texture) {
+    if (texture === this._hueTexture) return;
+    const previous = this._hueTexture;
+    this._hueTexture = texture;
+    this._sprite.texture = texture ?? this._spriteInputTexture;
+    this._sprite.tint = texture ? 0xffffff : this.tint;
+    previous?.destroy(true);
+  }
+
+  refreshHueTexture() {
+    this._hueTextureKey = null;
+    this._applyHue();
   }
 
   /** Swap the backing gump art without replacing the control. Used by the
@@ -186,6 +248,18 @@ export class GumpPic extends Control {
     const next = Number(id) | 0;
     if (next === this.gumpId) return;
     this.gumpId = next;
+    this._textureOverride = null;
+    this._resetTexture();
+  }
+
+  /** Apply a preloaded plate synchronously when changing an entire paperdoll fit. */
+  setTextureOverride(texture) {
+    if (texture === this._textureOverride) return;
+    this._textureOverride = texture;
+    this._resetTexture();
+  }
+
+  _resetTexture() {
     this.beginAsyncGeneration();
     this._disposeSprite();
     this._tex = null;
@@ -205,13 +279,22 @@ export class GumpPic extends Control {
     const rgb = ((typeof t === 'number' ? t : 0xffffff) & 0xffffff) >>> 0;
     if (rgb === this.tint) return;
     this.tint = rgb;
-    if (this._sprite) this._sprite.tint = rgb;
+    if (this._hueTexture) this._applyHue();
+    else if (this._sprite) this._sprite.tint = rgb;
   }
 
   async _mountTexture() {
+    if (this._textureOverride) {
+      this._applyTexture(this._textureOverride);
+      return;
+    }
     const generation = this.captureAsyncGeneration();
-    const loaded = await assets.gumpTexture(this.gumpId);
+    const loaded = await this._loadGumpTexture(this.gumpId);
     if (!this.asyncGenerationValid(generation)) return;
+    this._applyTexture(loaded);
+  }
+
+  _applyTexture(loaded) {
     if (!loaded && !this._showFallback) {
       this._shimmer?.dispose();
       this._shimmer = null;
@@ -252,6 +335,7 @@ export class GumpPic extends Control {
     // screen (0,0), flashing mobiles and occasionally screen-sized buildings.
     // A gump owns its small, dedicated Sprite for its whole lifetime.
     this._sprite = new Sprite(useTex);
+    this._spriteInputTexture = useTex;
     retainTexture(useTex);
     this._ownedTexture = useTex !== tex ? useTex : null;
     this._sprite._uoMissingAsset = !loaded ? { kind: 'gump', id: this.gumpId } : null;
@@ -266,9 +350,7 @@ export class GumpPic extends Control {
       this._sprite.width  = this.width;
       this._sprite.height = this.height;
     }
-    if (this.hue && assets.huesTexture && assets.huesMeta) {
-      applyHueTo(this._sprite, this.hue, 1, assets.huesTexture, assets.huesMeta.count);
-    }
+    if (this.hue || tex?._uoDyeMode === 'skin') this._applyHue();
     this.node.addChild(this._sprite);
     this._shimmer?.dispose();
     this._shimmer = null;
@@ -284,13 +366,16 @@ export class GumpPic extends Control {
 
   _disposeSprite() {
     const sprite = this._sprite;
-    const texture = sprite?.texture;
     if (sprite) {
       try { sprite.parent?.removeChild(sprite); } catch { /* already detached */ }
-      releaseTexture(texture);
+      releaseTexture(this._spriteInputTexture);
       try { sprite.texture = Texture.EMPTY; } catch { /* destroyed */ }
       try { sprite.destroy(); } catch { /* already destroyed */ }
     }
+    this._hueTexture?.destroy(true);
+    this._hueTexture = null;
+    this._hueTextureKey = null;
+    this._spriteInputTexture = null;
     if (this._ownedTexture) {
       try { this._ownedTexture.destroy(false); } catch { /* Pixi variant */ }
     }

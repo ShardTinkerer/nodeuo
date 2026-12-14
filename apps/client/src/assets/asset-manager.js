@@ -4,10 +4,14 @@ import 'pixi.js/ktx2';
 import { Assets, Texture, Rectangle, setKTXTranscoderPath } from 'pixi.js';
 import { bus } from '../core/event-bus.js';
 import { AsyncWorkPool, clientRuntimeProfile, ResourceTelemetry } from '../shared/runtime-governor.js';
+import { raceForBody } from '../shared/bodies.js';
 import { fetchBinary, fetchBinaryRange, fetchJsonVerified } from './asset-fetch.js';
 import { applyAssetOverrideManifest, loadCustomMobileFrame, loadGraphicOverride } from './asset-overrides.js';
 import { graphicsVersion, disposeGfxV2Texture } from './gfxv2.js';
+import { leafRoofPlacement } from './originals-roof-placements.js';
 import { BODY_FALLBACK, GENERIC_ANIMAL, GENERIC_MONSTER, resolvedMobileBody } from './mobile-atlas.js';
+import { equipmentAnimationBody, resolveEquipmentConversion } from './equipment-art.js';
+import { originalCreatureDefinitionKey, originalTribalPaintReferenceBody } from './originals-creature-animations.js';
 import {
   initializeCharacterCreation,
   initializeLogin,
@@ -40,12 +44,32 @@ const ATLAS_PAGE_CACHE_BUDGET_BYTES = 768 * 1024 * 1024;
 const ATLAS_PAGE_CACHE_TRIM_BYTES = 64 * 1024 * 1024;
 const OVERLAY_KEY_FACET = 0x100000000;
 const OVERLAY_KEY_AXIS = 0x10000;
+// Verified native long clocks with start 0 and an exact frame table.
+const snowyFirSequence = [
+  0, 1, 4, 5, ...Array(5).fill(6), 109, ...Array(5).fill(7), 8, 9, 10, ...Array(12).fill(0),
+];
+const ORIGINALS_LONG_STATIC_CLOCKS = new Map([
+  [0x4ba9, { interval: 3, frames: [...snowyFirSequence, ...snowyFirSequence] }],
+  [0xa725, { interval: 2, frames: [ // Gargish totem
+    ...Array(23).fill(0), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+    ...Array(13).fill(0), 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14,
+  ] }],
+  [0xadb2, { interval: 2, frames: [ // Pond frog, left start
+    ...Array(15).fill(0), 1, 2, ...Array(13).fill(-9), -8, -7,
+    ...Array(9).fill(-6), -5, -4, ...Array(18).fill(-3), -2, -1,
+  ] }],
+  [0xa005, { interval: 2, frames: [ // Valentine's table candle, followed by smoke
+    ...Array.from({ length: 18 }, () => [0, 1, 2]).flat(), 3, 4, 5, 6, 7, 8, 9, 10,
+  ] }],
+]);
 
-function mobileFrameCacheKey(body, action, direction, frame) {
+// The same numeric body and group can identify stock, creature and equipment art.
+function mobileFrameCacheKey(body, action, direction, frame, artSource = 0) {
   return ((body & 0xfffff) * 0x1000000)
        + ((action & 0xff) << 16)
        + ((direction & 0xff) << 8)
-       + (frame & 0xff);
+       + (frame & 0xff)
+       + artSource * 0x100000000000;
 }
 
 function equipAnimCacheKey(bodyType, itemId, fallbackHue) {
@@ -101,6 +125,7 @@ class AssetManager {
     /** Lazy, immutable mobile metadata shards keyed by their content-addressed file. */
     this._mobileShardLoads = new Map();
     this._mobileLoadedShards = new Set();
+    this._mobileFailedShards = new Set();
     this.mobileShardStats = { requested: 0, loaded: 0, failed: 0, bytes: 0 };
     /** @type {{pageCount:number,atlasW:number,atlasH:number,tiles:Record<number, any>} | null} */
     this.texmapAtlas = null;
@@ -216,6 +241,7 @@ class AssetManager {
     this.mobilesAtlas = atlas ? { ...atlas, bodies: { ...(atlas.bodies ?? {}) } } : null;
     this._mobileShardLoads.clear();
     this._mobileLoadedShards.clear();
+    this._mobileFailedShards.clear();
     this.mobileShardStats = { requested: 0, loaded: 0, failed: 0, bytes: 0 };
     return this.mobilesAtlas;
   }
@@ -244,10 +270,12 @@ class AssetManager {
         }
         Object.assign(this.mobilesAtlas.bodies, shard.bodies);
         this._mobileLoadedShards.add(row.file);
+        this._mobileFailedShards.delete(row.file);
         this.mobileShardStats.loaded++;
         this.mobileShardStats.bytes += Number(row.bytes) || 0;
         return true;
       }).catch((error) => {
+        this._mobileFailedShards.add(row.file);
         this.mobileShardStats.failed++;
         console.warn('[assets] mobile shard load failed:', row.file, error?.message ?? error);
         return false;
@@ -258,11 +286,12 @@ class AssetManager {
   }
 
   /** Load the requested logical body and every possible resolution target. */
-  async ensureMobileBody(body) {
+  async ensureMobileBody(body, equipment = false) {
     if (!this.mobilesAtlas) return false;
     const requested = body | 0;
-    if (this._customMobileBodies.has(requested)) return true;
-    if (!this.mobilesAtlas.shards) return !!this.mobilesAtlas.bodies?.[requested];
+    const custom = this._specificMobileBody(requested, equipment);
+    if (custom && !custom.nativeFallback) return true;
+    if (!this.mobilesAtlas.shards) return !!custom || !!this.mobilesAtlas.bodies?.[requested];
     const candidates = new Set([requested]);
     const alias = this.mobilesAtlas.aliases?.[requested];
     const aliasBody = alias?.body ?? alias?.trueBody;
@@ -271,7 +300,7 @@ class AssetManager {
     if (Number.isInteger(fallback)) candidates.add(fallback);
     candidates.add(requested < 200 ? GENERIC_MONSTER : GENERIC_ANIMAL);
     await Promise.all([...candidates].map((id) => this._loadMobileShardForBody(id)));
-    return !!this.mobilesAtlas.bodies?.[resolvedMobileBody(this.mobilesAtlas, requested)];
+    return !!custom || !!this.mobilesAtlas.bodies?.[resolvedMobileBody(this.mobilesAtlas, requested)];
   }
 
   /**
@@ -279,10 +308,11 @@ class AssetManager {
    * already landed. A missing body before that point is only a transient miss
    * and must not be cached by the renderer as "this equipment has no art".
    */
-  isMobileBodyMetadataReady(body) {
+  isMobileBodyMetadataReady(body, equipment = false) {
     const atlas = this.mobilesAtlas;
     if (!atlas) return false;
-    if (this._customMobileBodies.has(body | 0)) return true;
+    const custom = this._specificMobileBody(body, equipment);
+    if (custom && !custom.nativeFallback) return true;
     if (!atlas.shards) return true;
 
     const requested = body | 0;
@@ -298,6 +328,14 @@ class AssetManager {
       if (row?.file && !this._mobileLoadedShards.has(row.file)) return false;
     }
     return true;
+  }
+
+  /** Some equipment has item and paperdoll art without a world sprite. */
+  isNonVisualEquipment(body, wearer = true) {
+    // Archive jewelry and talismans may lack a mobtypes entry altogether.
+    // Once their metadata is loaded, the presence of a renderable bank
+    // determines whether they participate in a fitted world composition.
+    return body >= 400 && this.isMobileBodyMetadataReady(body, wearer) && !this._mobileBodyEntry(body, wearer);
   }
 
   async prefetchMobileBodies(bodies) {
@@ -410,27 +448,25 @@ class AssetManager {
    *  id if the tile is not in the animation table.
    *
    *  DEFENSIVE clamps:
-   *    - Real UO animations cycle through ≤8 contiguous art slots —
-   *      anything beyond ±32 is corrupt extractor output (animdata.mul
-   *      pads each entry with 64 frame bytes regardless of the actual
-   *      `count`, so a poorly-cleaned dump leaves junk -127/+109 at
-   *      the tail). User report: water barrel cycling into banners.
-   *    - When `count` looks suspicious (==64 with a long zero prefix),
-   *      trim to the leading non-zero run so the modulo doesn't pull
-   *      from the trailing garbage. */
+   *    - Unverified records suppress offsets outside ±32 and limit
+   *      long tables to 16 steps. Extraction garbage can otherwise show
+   *      unrelated art. A verified native table preserves every slot,
+   *      including the snowy fir's separate frame at 0x4C16. */
   currentAnimatedGraphic(graphicId, nowMs) {
     const e = this.animdata?.entries?.[graphicId];
     if (!e || e.count <= 0) return graphicId;
     let count = e.count | 0;
     const frames = e.frames;
-    if (count >= 60) {
-      // Find the actual animation length by walking from index 0 to
-      // the first run of consecutive zeros that lasts to the end.
+    const known = count >= 60 && this.graphicsVersion === 'originals'
+      ? ORIGINALS_LONG_STATIC_CLOCKS.get(graphicId) : undefined;
+    const verified = known && e.count === known.frames.length && e.interval === known.interval && e.start === 0
+      && Array.isArray(frames) && frames.length === known.frames.length
+      && known.frames.every((offset, i) => frames[i] === offset);
+    if (count >= 60 && !verified) {
       let last = 0;
       for (let i = 0; i < frames.length; i++) {
         if (frames[i] !== 0) last = i + 1;
       }
-      // Cap at 16 — any legitimate UO anim cycle is ≤ 8 frames.
       count = Math.min(16, Math.max(1, last));
     }
     // CUO `Game/Managers/AnimatedStaticsManager.cs:67,91-93`:
@@ -441,8 +477,7 @@ class AssetManager {
     const intervalMs = Math.max(50, e.interval * 100);
     const frame = Math.floor(nowMs / intervalMs) % count;
     const off = frames[frame] | 0;
-    // Clamp wild offsets — anything past ±32 is data corruption.
-    const safeOff = (off > 32 || off < -32) ? 0 : off;
+    const safeOff = !verified && (off > 32 || off < -32) ? 0 : off;
     return graphicId + safeOff;
   }
 
@@ -452,7 +487,12 @@ class AssetManager {
   /** Resolve a cursor entry by name (e.g. `'walk-n'`, `'target-neutral'`,
    *  `'default'`). Returns `{ x, y, w, h, hotspotX, hotspotY }` or null. */
   cursorMeta(name) {
-    return this.cursorsManifest?.cursors?.[name] ?? null;
+    return this.originalCursorMeta(name) ?? this.cursorsManifest?.cursors?.[name] ?? null;
+  }
+
+  originalCursorMeta(name) {
+    if (this.graphicsVersion !== 'originals') return null;
+    return this._originalsCursorAtlas?.atlas.cells[name] ?? null;
   }
 
   /** Paint a named cursor sprite into a cached canvas. Returns
@@ -465,9 +505,25 @@ class AssetManager {
    *  losing UO's pixel-art feel.
    */
   paintCursor(name, scale = 2) {
-    const cacheKey = `${name}|${scale}`;
+    const original = this.originalCursorMeta(name);
+    const cacheKey = `${original ? 'originals' : 'classic'}|${name}|${scale}`;
     const cached = this._cursorCanvasCache.get(cacheKey);
     if (cached) return cached;
+    if (original) {
+      const { atlas, image } = this._originalsCursorAtlas;
+      const { x, y, w, h } = original;
+      const canvas = document.createElement('canvas');
+      canvas.width = w * scale;
+      canvas.height = h * scale;
+      canvas.style.width = `${canvas.width / atlas.scale}px`;
+      canvas.style.height = `${canvas.height / atlas.scale}px`;
+      canvas.style.imageRendering = 'auto';
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return null;
+      ctx.drawImage(image, x, y, w, h, 0, 0, canvas.width, canvas.height);
+      this._cursorCanvasCache.set(cacheKey, canvas);
+      return canvas;
+    }
     const meta = this.cursorMeta(name);
     if (!meta || !this.cursorsImage) return null;
     if (!this.cursorsImage.complete || this.cursorsImage.naturalWidth === 0) {
@@ -1030,6 +1086,18 @@ class AssetManager {
     }
   }
 
+  mapStaticPlacementTexture(facet, id, x, y, z) {
+    const normal = this._assetOverrides.static.get(id);
+    if (!normal?.gfxV2 || this._patches?.statics?.has(id)) return null;
+    const placement = leafRoofPlacement(this, facet, id, x, y, z);
+    if (!placement) return null;
+    return placement.then(art => {
+      if (!art || art.width !== normal.width || art.height !== normal.height || art.scale !== normal.scale
+        || this._assetOverrides.static.get(id) !== normal || this._patches?.statics?.has(id)) return null;
+      return loadGraphicOverride(this, 'static', id, this._staticTextures, this._cacheLimit('static', 4096), art);
+    });
+  }
+
   async staticTexture(id) {
     const sourceId = id | 0;
     const directOverride = await this._loadGraphicOverride(
@@ -1184,11 +1252,11 @@ class AssetManager {
     return { w: meta.w | 0, h: meta.h | 0 };
   }
 
-  async gumpTexture(id) {
+  async gumpTexture(id, { classic = false } = {}) {
     const sourceId = id | 0;
-    const directOverride = await this._loadGraphicOverride(
-      'gump', sourceId, this._gumpTextures, this._cacheLimit('gump', 2048),
-    );
+    const loadOverride = requested => classic && this._assetOverrides?.gump?.get(requested)?.gfxV2
+      ? null : this._loadGraphicOverride('gump', requested, this._gumpTextures, this._cacheLimit('gump', 2048));
+    const directOverride = await loadOverride(sourceId);
     if (directOverride) return directOverride;
     if (!this.gumpAtlas) return null;
     // Verdata-style remap (see applyPatches). Allows a shard to swap
@@ -1197,15 +1265,17 @@ class AssetManager {
     const remapped = this._patches?.gumps?.get(id | 0);
     if (remapped != null) id = remapped;
     id = id | 0;
-    const remappedOverride = await this._loadGraphicOverride(
-      'gump', id, this._gumpTextures, this._cacheLimit('gump', 2048),
-    );
-    if (remappedOverride) return remappedOverride;
-    let tex = this._gumpTextures.get(id);
-    if (tex) return this._touchCache(this._gumpTextures, id, tex);
+    if (sourceId !== id) {
+      const remappedOverride = await loadOverride(id);
+      if (remappedOverride) return remappedOverride;
+    }
+    // Keep an atlas crop separate from an already-cached generated override.
+    const key = classic && this._assetOverrides?.gump?.get(id)?.gfxV2 ? `classic:${id}` : id;
+    let tex = this._gumpTextures.get(key);
+    if (tex) return this._touchCache(this._gumpTextures, key, tex);
     this.resourceTelemetry.note('gump', 'miss');
     if (this._missingGumpTextures.has(id)) return null;
-    const pending = this._gumpTextureLoads.get(id);
+    const pending = this._gumpTextureLoads.get(key);
     if (pending) return pending;
     const meta = this.gumpAtlas.tiles[id];
     if (!meta) {
@@ -1215,8 +1285,8 @@ class AssetManager {
     const load = (async () => {
       const page = await this._loadAtlasPage('gump', meta.page);
       if (!page) return null;
-      const cached = this._gumpTextures.get(id);
-      if (cached) return this._touchCache(this._gumpTextures, id, cached);
+      const cached = this._gumpTextures.get(key);
+      if (cached) return this._touchCache(this._gumpTextures, key, cached);
       tex = new Texture({
         source: page.source,
         frame: new Rectangle(meta.u, meta.v, meta.w, meta.h),
@@ -1225,15 +1295,15 @@ class AssetManager {
       tex._uoAtlasPageKind = page._uoAtlasPageKind;
       tex._uoAtlasPageKey = page._uoAtlasPageKey;
       this._registerSubTexture(tex, page._uoAtlasPageKey);
-      this._gumpTextures.set(id, tex);
+      this._gumpTextures.set(key, tex);
       this._capCache(this._gumpTextures, this._cacheLimit('gump', 2048));
       return tex;
     })();
-    this._gumpTextureLoads.set(id, load);
+    this._gumpTextureLoads.set(key, load);
     try {
       return await load;
     } finally {
-      if (this._gumpTextureLoads.get(id) === load) this._gumpTextureLoads.delete(id);
+      if (this._gumpTextureLoads.get(key) === load) this._gumpTextureLoads.delete(key);
     }
   }
 
@@ -1253,27 +1323,34 @@ class AssetManager {
    *  rat/cat frame is valid art, not a broken UOP stub. The
    *  remap table below is hand-curated — extend it as new broken
    *  bodies surface. */
-  _mobileFrameMeta(body, action, direction, frame) {
+  _mobileFrameMeta(body, action, direction, frame, equipment = false) {
     if (!this.mobilesAtlas) return null;
     if (this.mobilesAtlas.shards && !this.mobilesAtlas.bodies?.[body | 0]) {
       // The renderer remains synchronous; start the deduplicated fetch and let
       // its normal next-frame retry consume the body once the shard lands.
-      void this.ensureMobileBody(body);
+      void this.ensureMobileBody(body, equipment);
     }
-    const meta = this._tryMobileFrame(body, action, direction, frame);
+    const meta = this._tryMobileFrame(body, action, direction, frame, equipment);
     const isPlaceholder = meta && meta.meta.w <= 2 && meta.meta.h <= 2;
+    // Never flash another creature while the requested creature's own art
+    // metadata is in its first load, even if the substitute is already cached.
+    if ((!meta || isPlaceholder || meta.realBody !== (body | 0)) && this.graphicsVersion === 'originals') {
+      const nativeShard = this._mobileShardRow(body);
+      if (nativeShard?.file && this._mobileShardLoads.has(nativeShard.file)
+        && !this._mobileFailedShards.has(nativeShard.file)) return null;
+    }
     if (meta && !isPlaceholder) return meta;
     // Fallback: pick a substitute body from BODY_FALLBACK and retry.
     const sub = BODY_FALLBACK[body | 0];
     if (sub != null) {
-      const alt = this._tryMobileFrame(sub, action, direction, frame);
+      const alt = this._tryMobileFrame(sub, action, direction, frame, equipment);
       if (alt) return alt;
     }
     // Last-ditch: generic "monster" body so the sprite isn't a 1×1 dot.
     if (!meta) {
       const generic = body < 200 ? GENERIC_MONSTER : (body < 400 ? GENERIC_ANIMAL : null);
       if (generic != null) {
-        const alt = this._tryMobileFrame(generic, action, direction, frame);
+        const alt = this._tryMobileFrame(generic, action, direction, frame, equipment);
         if (alt) return alt;
       }
     }
@@ -1287,14 +1364,14 @@ class AssetManager {
    *  Abyss bodies (e.g. 717 / 735 / 738) only have a handful of named
    *  actions and none of them might match the canonical "stand" group
    *  for their CUO body type. Better to render SOME pose than nothing. */
-  _tryMobileFrame(body, action, direction, frame) {
+  _tryMobileFrame(body, action, direction, frame, equipment = false) {
     // Broken/partial Body.def files occasionally point at a body that was
     // not extracted even though the requested body has complete frames
     // (notably Gibberling 307 -> Gorilla 29). Prefer the alias only when its
     // target actually exists, otherwise retain the original before trying a
     // curated same-family fallback. This prevents intermittent daemon/llama
     // substitutions when atlas pages stream in.
-    const custom = this._customMobileBodies.get(body | 0);
+    const custom = this._specificMobileBody(body, equipment, action);
     let realBody = body | 0;
     let b = custom;
     if (!b) {
@@ -1339,6 +1416,7 @@ class AssetManager {
       frame: actualFrame,
       meta,
       frameCount,
+      artSource: this._scopedMobileArtSource(body, b),
     };
   }
 
@@ -1355,10 +1433,39 @@ class AssetManager {
     return resolved;
   }
 
-  _mobileBodyEntry(body) {
+  equipmentArtContext(body, wearer, itemId) {
+    const source = this._originalEquipmentAnimations?.get(body | 0);
+    if (this.graphicsVersion === 'originals' && source?.gargish
+      && raceForBody(wearer) === 'gargoyle' && source.items.includes(itemId | 0)) return source;
+    return wearer;
+  }
+
+  _specificMobileBody(body, equipment = false, action = null) {
+    const id = body | 0;
+    const custom = this._customMobileBodies.get(id);
+    if (custom || this.graphicsVersion !== 'originals') return custom;
+    if (equipment === false) {
+      const original = this._originalCreatureAnimations?.get(id);
+      if (original?.nativeFallback && action !== null && !Object.hasOwn(original.actions, action | 0)) return undefined;
+      return original;
+    }
+    const headwear = this._originalEquipmentAnimations?.get(id);
+    if (headwear?.gargish) return equipment === headwear ? headwear : null;
+    if (!headwear || equipment === true) return headwear;
+    // Draw the shared People placement on human and elf anatomy only.
+    const race = raceForBody(equipment);
+    return race === 'human' || race === 'elf' ? headwear : null;
+  }
+
+  _scopedMobileArtSource(body, entry) {
+    if (entry === this._originalCreatureAnimations?.get(body | 0)) return 1;
+    return entry === this._originalEquipmentAnimations?.get(body | 0) ? 2 : 0;
+  }
+
+  _mobileBodyEntry(body, equipment = false, action = null) {
     if (!this.mobilesAtlas) return null;
-    const custom = this._customMobileBodies.get(body | 0);
-    if (custom) return { realBody: body | 0, body: custom };
+    const custom = this._specificMobileBody(body, equipment, action);
+    if (custom) return { realBody: body | 0, body: custom, artSource: this._scopedMobileArtSource(body, custom) };
     let realBody = resolvedMobileBody(this.mobilesAtlas, body);
     if (!this.mobilesAtlas.bodies?.[realBody] && BODY_FALLBACK[body | 0] != null) {
       realBody = BODY_FALLBACK[body | 0];
@@ -1368,14 +1475,24 @@ class AssetManager {
   }
 
   /** Body animation type/flags from mobtypes.txt, emitted by the extractor. */
-  mobileBodyInfo(body) {
+  mobileBodyInfo(body, equipment = false) {
     if (!this.mobilesAtlas) return null;
-    const custom = this._customMobileBodies.get(body | 0);
-    if (custom) return { type: custom.type, custom: true, name: custom.name };
+    const custom = this._specificMobileBody(body, equipment);
+    if (custom) {
+      const info = { type: custom.type, custom: true, name: custom.name };
+      if (custom.flags !== undefined) info.flags = custom.flags;
+      return info;
+    }
     const resolved = resolvedMobileBody(this.mobilesAtlas, body);
     const realBody = this.mobilesAtlas.bodies?.[resolved]
       ? resolved
       : (BODY_FALLBACK[body | 0] ?? body);
+    // Bullfrog has no installed frames. Its toad replacement uses the high
+    // table, where the bullfrog's low-table idle group is a death animation.
+    if ((body | 0) === 0x51 && !this.mobilesAtlas.bodies?.[resolved]
+        && realBody === 0x50 && this.mobilesAtlas.bodies?.[realBody]) {
+      return this.mobilesAtlas.mobTypes?.[realBody] ?? null;
+    }
     return this.mobilesAtlas.mobTypes?.[body]
       ?? this.mobilesAtlas.mobTypes?.[realBody]
       ?? null;
@@ -1387,23 +1504,30 @@ class AssetManager {
   mobileRenderHue(body, serverHue = 0) {
     if (!this.mobilesAtlas) return serverHue | 0;
     const requested = body | 0;
-    if (this._customMobileBodies.has(requested)) return serverHue | 0;
+    const art = this._specificMobileBody(requested);
+    if (art) return art.authoredHue === (serverHue | 0) ? 0 : serverHue | 0;
     if (resolvedMobileBody(this.mobilesAtlas, requested) === requested) return serverHue | 0;
     const alias = this.mobilesAtlas.aliases?.[requested];
     return Number.isFinite(alias?.hue) ? (alias.hue | 0) : (serverHue | 0);
   }
 
-  mobileRenderBody(body) {
-    if (this._customMobileBodies.has(body | 0)) return body | 0;
+  mobileRenderBody(body, equipment = false) {
+    if (this._specificMobileBody(body, equipment)) return body | 0;
     return resolvedMobileBody(this.mobilesAtlas, body | 0);
+  }
+
+  mobileDefinitionArtBody(body, definitionId) {
+    if (this.graphicsVersion !== 'originals' || this._customMobileBodies.has(body)) return body;
+    const key = originalCreatureDefinitionKey(body, definitionId);
+    return this._originalCreatureDefinitions?.get(key) ?? body;
   }
 
   /** Exact manifest probe for animation group selection. Unlike
    *  `_tryMobileFrame()`, this does not fall back to stand/walk/any-action:
    *  callers use it to pick the best CUO group remap before texture lookup.
    */
-  mobileActionExists(body, action, direction = null) {
-    const entry = this._mobileBodyEntry(body);
+  mobileActionExists(body, action, direction = null, equipment = false) {
+    const entry = this._mobileBodyEntry(body, equipment, action);
     if (!entry) return false;
     const actions = entry.body.actions ?? {};
     const actionKey = String(this._resolveMobileActionAlias(entry.body, action));
@@ -1429,7 +1553,7 @@ class AssetManager {
    *  This is the primary entry point for the per-frame renderer hot path
    *  — the async variant is kept for one-off uses (corpse render, drag
    *  preview) where blocking on the texture load is acceptable. */
-  mobileFrameTextureSync(body, action, direction, frame) {
+  mobileFrameTextureSync(body, action, direction, frame, equipment = false) {
     const stats = this.mobileFrameStats;
     stats.calls = (stats.calls + 1) >>> 0;
     const t0 = ((stats.calls & 63) === 0 && typeof performance !== 'undefined')
@@ -1444,13 +1568,13 @@ class AssetManager {
     // keys against the BODY WE ACTUALLY RENDER. Without this every
     // tick re-ran the substitution path because cache misses on the
     // alias-only key.
-    const info = this._mobileFrameMeta(body, action, direction, frame);
+    const info = this._mobileFrameMeta(body, action, direction, frame, equipment);
     if (!info) {
       stats.misses++;
       this._recordMobileFrameSample(t0);
       return null;
     }
-    const key = mobileFrameCacheKey(info.realBody, info.action, info.direction, info.frame);
+    const key = mobileFrameCacheKey(info.realBody, info.action, info.direction, info.frame, info.artSource);
     const cached = this._mobileTextures.get(key);
     if (cached) {
       stats.hits++;
@@ -1459,7 +1583,7 @@ class AssetManager {
       return cached;
     }
     stats.misses++;
-    if (info.meta.customFile) {
+    if (info.meta.customFile || this._originalsFromClassic) {
       void this._loadCustomMobileFrame(info, key);
       stats.pageMisses++;
       this._recordMobileFrameSample(t0);
@@ -1467,18 +1591,23 @@ class AssetManager {
     }
     // Page must already be in `_atlasPages` — the sync path can't await.
     // Touch the page LRU directly; async `_loadAtlasPage()` covers misses.
-    const pageKey = this._atlasPageKey('mobiles', info.meta.page);
     const page = this._getAtlasPageSync('mobiles', info.meta.page);
     if (!page) {
       stats.pageMisses++;
       this._recordMobileFrameSample(t0);
       return null;
     }
+    const wrapped = this._cacheMobileAtlasFrame(info, key, page);
+    this._recordMobileFrameSample(t0);
+    return wrapped;
+  }
+
+  _cacheMobileAtlasFrame(info, key, page) {
     const tex = new Texture({
       source: page.source,
       frame: new Rectangle(info.meta.u, info.meta.v, info.meta.w, info.meta.h),
     });
-    this._registerSubTexture(tex, pageKey);
+    this._registerSubTexture(tex, this._atlasPageKey('mobiles', info.meta.page));
     const wrapped = {
       texture: tex,
       cx: info.meta.cx, cy: info.meta.cy,
@@ -1486,7 +1615,7 @@ class AssetManager {
       frameCount: info.frameCount,
     };
     this._mobileTextures.set(key, wrapped);
-    stats.created++;
+    this.mobileFrameStats.created++;
     // Hard-cap LRU drain — earlier code only evicted ONE entry per
     // insert, so a city full of unique bodies (PvP, polymorph, mount
     // variety) drove the Map past 8192 indefinitely (single-step
@@ -1503,7 +1632,6 @@ class AssetManager {
         this.resourceTelemetry.note('mobile', 'evict');
       }
     }
-    this._recordMobileFrameSample(t0);
     return wrapped;
   }
 
@@ -1529,10 +1657,10 @@ class AssetManager {
    *  changes so the very next tick has all textures ready. Returns a
    *  promise that resolves when all frames in this cycle are cached.
    */
-  async prefetchMobileCycle(body, action, direction) {
+  async prefetchMobileCycle(body, action, direction, equipment = false) {
     if (!this.mobilesAtlas) return;
-    await this.ensureMobileBody(body);
-    const entry = this._mobileBodyEntry(body);
+    await this.ensureMobileBody(body, equipment);
+    const entry = this._mobileBodyEntry(body, equipment, action);
     const realBody = entry?.realBody;
     const b = entry?.body;
     if (!b) return;
@@ -1545,13 +1673,17 @@ class AssetManager {
     // most one `_loadAtlasPage` call per page (typically all frames of
     // one direction live on the same page).
     const pages = new Set();
-    for (const f of dirFrames) if (f && !f.customFile && typeof f.page === 'number') pages.add(f.page);
     const customLoads = [];
     for (let frame = 0; frame < dirFrames.length; frame++) {
       const meta = dirFrames[frame];
-      if (!meta?.customFile) continue;
+      if (!meta) continue;
+      if (!meta.customFile && !this._originalsFromClassic) {
+        if (typeof meta.page === 'number') pages.add(meta.page);
+        continue;
+      }
       const info = { realBody, action: resolvedAction, direction, frame, meta, frameCount: dirFrames.length };
-      customLoads.push(this._loadCustomMobileFrame(info, mobileFrameCacheKey(realBody, resolvedAction, direction, frame)));
+      const key = mobileFrameCacheKey(realBody, resolvedAction, direction, frame, entry.artSource);
+      customLoads.push(this._loadCustomMobileFrame(info, key));
     }
     if (customLoads.length) await Promise.all(customLoads);
     await this._runAtlasPreloadQueue(
@@ -1565,18 +1697,18 @@ class AssetManager {
   /** Resolve a single anim frame to a Texture. Walks Body.def aliases.
    *  Returns `{ texture, cx, cy, w, h, frameCount }` or null.
    *  Async — for renderer hot path use `mobileFrameTextureSync`. */
-  async mobileFrameTexture(body, action, direction, frame) {
-    await this.ensureMobileBody(body);
-    const info = this._mobileFrameMeta(body, action, direction, frame);
+  async mobileFrameTexture(body, action, direction, frame, equipment = false) {
+    await this.ensureMobileBody(body, equipment);
+    const info = this._mobileFrameMeta(body, action, direction, frame, equipment);
     if (!info) return null;
-    if (info.meta.customFile) {
-      const key = mobileFrameCacheKey(info.realBody, info.action, info.direction, info.frame);
+    if (info.meta.customFile || this._originalsFromClassic) {
+      const key = mobileFrameCacheKey(info.realBody, info.action, info.direction, info.frame, info.artSource);
       return this._loadCustomMobileFrame(info, key);
     }
     // Ensure the page is loaded, then defer to the sync path which
     // handles caching + texture construction.
     await this._loadAtlasPage('mobiles', info.meta.page);
-    return this.mobileFrameTextureSync(body, action, direction, frame);
+    return this.mobileFrameTextureSync(body, action, direction, frame, equipment);
   }
 
   /** Convenience for the old static-frame caller: returns the body's
@@ -1585,33 +1717,22 @@ class AssetManager {
     return this.mobileFrameTexture(body, 2, 0, 0);
   }
 
-  /** Resolve the animation body + hue to use for an equipped item on a
-   *  given mob body type. Mirrors ClassicUO's Equipconv lookup with a
-   *  tiledata.animId fallback (CUO `MobileAnimation.GetGraphicForAnimation`).
-   *
-   *  The previous fallback returned `animBody: itemId` which is wrong:
-   *  the mobile-atlas is keyed by ANIMATION body (e.g. 431 for "long
-   *  pants"), not by item id (0x1539). Without the animId redirect the
-   *  asset manager warned `body missing in atlas {body: '0x1539'}` and
-   *  every clothing layer silently dropped from the paperdoll body. */
+  equipmentConversion(bodyType, itemId) {
+    return resolveEquipmentConversion(this.mobilesAtlas, this.tiledata, this.graphicsVersion, bodyType, itemId);
+  }
+
+  /** Resolve an equipped item to its animation body and applied hue. */
   resolveEquipAnim(bodyType, itemId, fallbackHue = 0) {
     const key = equipAnimCacheKey(bodyType, itemId, fallbackHue);
     const cached = this._equipAnimCache.get(key);
     if (cached) return this._touchCache(this._equipAnimCache, key, cached);
-    const renderBody = resolvedMobileBody(this.mobilesAtlas, bodyType | 0);
-    const m = this.mobilesAtlas?.equipConv?.[renderBody]
-      ?? this.mobilesAtlas?.equipConv?.[bodyType];
-    const e = m?.[itemId];
-    let resolved;
+    const conversion = this.equipmentConversion(bodyType, itemId);
     // CUO only takes Equipconv's file hue when the equipped item itself is
     // unhued. The previous reversed precedence repainted dyed clothing.
-    if (e) resolved = { animBody: e.animBody, hue: fallbackHue || e.hue || 0 };
-    else {
-      const animId = this.tiledata?.statics?.[itemId]?.animId | 0;
-      resolved = animId > 0
-        ? { animBody: animId, hue: fallbackHue }
-        : { animBody: itemId, hue: fallbackHue };
-    }
+    const resolved = {
+      animBody: equipmentAnimationBody(this.tiledata, itemId, conversion),
+      hue: conversion ? fallbackHue || conversion.hue || 0 : fallbackHue,
+    };
     this._equipAnimCache.set(key, resolved);
     if (this._equipAnimCache.size > EQUIP_ANIM_CACHE_MAX) {
       const target = EQUIP_ANIM_CACHE_MAX - EQUIP_ANIM_CACHE_TRIM;
@@ -1624,7 +1745,16 @@ class AssetManager {
 
   /** Map a living body → its corpse rendering body via Corpse.def. */
   resolveCorpseBody(body) {
-    return this.mobilesAtlas?.corpseConv?.[body] ?? null;
+    const corpse = this.mobilesAtlas?.corpseConv?.[body];
+    if (!corpse || this.graphicsVersion !== 'originals' || this._customMobileBodies.has(body)) return corpse ?? null;
+    const aliasBody = this.mobilesAtlas.aliases?.[body]?.trueBody;
+    const original = this._originalCreatureAnimations?.get(body);
+    const groups = original?.type === 'MONSTER' ? [2, 3] : original?.type === 'ANIMAL' ? [8, 12]
+      : original && originalTribalPaintReferenceBody(body) ? [21, 22] : [];
+    if (corpse.corpseBody === aliasBody && groups.length && groups.every(group => original.actions[group])) {
+      return { ...corpse, corpseBody: body, authored: true };
+    }
+    return corpse;
   }
 
   async _loadAtlasPage(kind, pageIndex, priority = 1) {

@@ -3,6 +3,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { validateGameSystemCatalog } from '../systems/game-systems.js';
+import { validateClientGumps } from './client-gump-catalog.js';
+import { gumpOverrideCandidate } from './gump-override.js';
 
 // ---- snapshot helpers ----------------------------------------------------
 
@@ -84,10 +86,59 @@ function studioDraftRecords(data) {
   return records;
 }
 
+// Both Studio and the JSON editors can publish these two catalogues.
+// Resolve relative aliases before picking the server-specific rules.
+export function validateServerGumpFile(file, data) {
+  if (typeof file !== 'string') return null;
+  const source = path.posix.normalize(file.replaceAll('\\', '/')).toLowerCase();
+  if (source !== 'config/gumps.json' && source !== 'config/server-gump-catalog.json') return null;
+  return validateStudioDraft('gumps', data, { serverGumpFile: source });
+}
+
+function validateServerLayout(record, id, errors, warnings) {
+  const isNumeric = value => Number.isFinite(Number(value));
+  const width = Number(record.width), height = Number(record.height);
+  if (!isNumeric(width) || width < 40 || width > 1600) errors.push(`${id}: width must be between 40 and 1600.`);
+  if (!isNumeric(height) || height < 40 || height > 1200) errors.push(`${id}: height must be between 40 and 1200.`);
+  if (!Array.isArray(record.controls)) errors.push(`${id}: controls must be an array.`);
+  else {
+    if (record.controls.length > 512) errors.push(`${id}: at most 512 controls are allowed.`);
+    const buttonIds = new Set();
+    const entryIds = new Set();
+    record.controls.forEach((control, controlIndex) => {
+      const label = `${id} control ${controlIndex + 1}`;
+      if (!control || typeof control !== 'object') { errors.push(`${label}: expected an object.`); return; }
+      if (!STUDIO_GUMP_CONTROL_TYPES.has(control.type)) errors.push(`${label}: unsupported type '${control.type}'.`);
+      for (const key of ['x', 'y']) if (!isNumeric(control[key] ?? 0)) errors.push(`${label}: ${key} must be numeric.`);
+      const x = Number(control.x ?? 0), y = Number(control.y ?? 0);
+      const w = Number(control.width ?? control.w ?? (control.type === 'label' ? 120 : 24));
+      const h = Number(control.height ?? control.h ?? (control.type === 'label' ? 20 : 24));
+      if (x < 0 || y < 0) warnings.push(`${label}: lies partly above/left of the gump.`);
+      if (isNumeric(w) && isNumeric(h) && (x + w > width || y + h > height)) warnings.push(`${label}: overflows the ${width}×${height} canvas.`);
+      if (control.type === 'button') {
+        if (!isNumeric(control.buttonId)) errors.push(`${label}: buttonId is required.`);
+        else if (buttonIds.has(Number(control.buttonId))) warnings.push(`${label}: duplicate buttonId ${control.buttonId}.`);
+        else buttonIds.add(Number(control.buttonId));
+      }
+      if (control.type === 'textentry') {
+        if (!isNumeric(control.entryId)) errors.push(`${label}: entryId is required.`);
+        else if (entryIds.has(Number(control.entryId))) errors.push(`${label}: duplicate entryId ${control.entryId}.`);
+        else entryIds.add(Number(control.entryId));
+      }
+    });
+  }
+}
+
 export function validateStudioDraft(domain, data, catalogs = {}) {
   const errors = [];
   const warnings = [];
+  if (catalogs.serverGumpFile && !Array.isArray(data)) {
+    return { ok: false, errors: ['Server gump definitions must be an array.'], warnings, records: 0, domain };
+  }
   const records = studioDraftRecords(data);
+  if (domain === 'gumps' && !catalogs.serverGumpFile && records.length && records.every(record => record?.scope === 'client')) {
+    return validateClientGumps(records);
+  }
   if (domain === 'game-systems') {
     const validation = validateGameSystemCatalog(records);
     const compatibilityWarnings = validation.definitions
@@ -110,61 +161,25 @@ export function validateStudioDraft(domain, data, catalogs = {}) {
       errors.push(`Record ${index + 1}: expected an object.`);
       return;
     }
-    if (record._comment || record._schema) return;
+    if ((record._comment || record._schema) && !(domain === 'gumps' && Object.hasOwn(record, 'override'))) return;
     if (domain === 'gumps') {
       const id = record.definitionId ?? record.id;
       duplicate(id, index);
       if (!String(id ?? '').trim()) errors.push(`Gump ${index + 1}: definitionId is required.`);
       if (record.scope === 'client') {
-        if (!String(record.className ?? '').trim() && !String(record.type ?? '').trim()) errors.push(`${id ?? `Gump ${index + 1}`}: className or type is required.`);
-        if (!record.frame || typeof record.frame !== 'object' || Array.isArray(record.frame)) errors.push(`${id}: frame must be an object.`);
-        else if (record.frame.enabled) {
-          const width = Number(record.frame.width), height = Number(record.frame.height);
-          if (!finite(width) || width < 1 || width > 8192) errors.push(`${id}: frame.width must be between 1 and 8192.`);
-          if (!finite(height) || height < 1 || height > 8192) errors.push(`${id}: frame.height must be between 1 and 8192.`);
-          const opacity = Number(record.frame.opacity ?? 1);
-          if (!finite(opacity) || opacity < 0 || opacity > 1) errors.push(`${id}: frame.opacity must be between 0 and 1.`);
-        }
-        if (!Array.isArray(record.controlOverrides)) errors.push(`${id}: controlOverrides must be an array.`);
-        else {
-          if (record.controlOverrides.length > 512) errors.push(`${id}: at most 512 control overrides are allowed.`);
-          record.controlOverrides.forEach((override, overrideIndex) => {
-            const label = `${id} override ${overrideIndex + 1}`;
-            if (!override || typeof override !== 'object' || Array.isArray(override)) errors.push(`${label}: expected an object.`);
-            else if (!String(override.controlId ?? '').trim() && !String(override.path ?? '').trim() && !String(override.className ?? '').trim()) errors.push(`${label}: controlId, path or className is required.`);
-          });
-        }
+        if (catalogs.serverGumpFile) errors.push(`Gump ${index + 1}: client scope is not allowed in a server catalogue.`);
+        else errors.push(...validateClientGumps([record]).errors);
         return;
       }
-      const width = Number(record.width), height = Number(record.height);
-      if (!finite(width) || width < 40 || width > 1600) errors.push(`${id ?? `Gump ${index + 1}`}: width must be between 40 and 1600.`);
-      if (!finite(height) || height < 40 || height > 1200) errors.push(`${id ?? `Gump ${index + 1}`}: height must be between 40 and 1200.`);
-      if (!Array.isArray(record.controls)) errors.push(`${id ?? `Gump ${index + 1}`}: controls must be an array.`);
-      else {
-        if (record.controls.length > 512) errors.push(`${id}: at most 512 controls are allowed.`);
-        const buttonIds = new Set();
-        const entryIds = new Set();
-        record.controls.forEach((control, controlIndex) => {
-          const label = `${id ?? `Gump ${index + 1}`} control ${controlIndex + 1}`;
-          if (!control || typeof control !== 'object') { errors.push(`${label}: expected an object.`); return; }
-          if (!STUDIO_GUMP_CONTROL_TYPES.has(control.type)) errors.push(`${label}: unsupported type '${control.type}'.`);
-          for (const key of ['x', 'y']) if (!finite(control[key] ?? 0)) errors.push(`${label}: ${key} must be numeric.`);
-          const x = Number(control.x ?? 0), y = Number(control.y ?? 0);
-          const w = Number(control.width ?? control.w ?? (control.type === 'label' ? 120 : 24));
-          const h = Number(control.height ?? control.h ?? (control.type === 'label' ? 20 : 24));
-          if (x < 0 || y < 0) warnings.push(`${label}: lies partly above/left of the gump.`);
-          if (finite(w) && finite(h) && (x + w > width || y + h > height)) warnings.push(`${label}: overflows the ${width}×${height} canvas.`);
-          if (control.type === 'button') {
-            if (!finite(control.buttonId)) errors.push(`${label}: buttonId is required.`);
-            else if (buttonIds.has(Number(control.buttonId))) warnings.push(`${label}: duplicate buttonId ${control.buttonId}.`);
-            else buttonIds.add(Number(control.buttonId));
-          }
-          if (control.type === 'textentry') {
-            if (!finite(control.entryId)) errors.push(`${label}: entryId is required.`);
-            else if (entryIds.has(Number(control.entryId))) errors.push(`${label}: duplicate entryId ${control.entryId}.`);
-            else entryIds.add(Number(control.entryId));
-          }
-        });
+      const label = id ?? `Gump ${index + 1}`;
+      validateServerLayout(record, label, errors, warnings);
+      const candidate = gumpOverrideCandidate(record, 'server', label, errors);
+      if (candidate) {
+        validateServerLayout(candidate, label + '.override.changes', errors, warnings);
+        const linked = record.mode === 'source-linked' || catalogs.serverGumpFile === 'config/server-gump-catalog.json';
+        if (linked && record.override.enabled === true && !candidate.controls?.length) {
+          errors.push(label + '.override requires at least one control when enabled for a source-linked gump.');
+        }
       }
     } else if (domain === 'items') {
       const id = record.definitionId;

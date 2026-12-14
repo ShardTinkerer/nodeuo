@@ -51,6 +51,15 @@ recipe(36003, 'Springs',          'Parts',   100,   ITEM.Springs,      [[ITEM.Ir
 recipe(36004, 'Hinges',           'Parts',   100,   ITEM.Hinges,       [[ITEM.IronIngot, 2]]);
 recipe(36005, 'Clock Parts',      'Parts',   200,   ITEM.ClockParts,   [[ITEM.IronIngot, 2]]);
 recipe(36006, 'Clock Frame',      'Parts',   300,   ITEM.ClockFrame,   [[ITEM.IronIngot, 6], [ITEM.Logs, 2]]);
+// A tradable component. Only the matching craft receipt is accepted at
+// the lighthouse, regardless of item art, name, or current owner.
+recipe(36007, 'Vesper beacon prism', 'Mechanisms', 0, 0x1F19, [[ITEM.IronIngot, 2], [0x0F7A, 1]], {
+  onCraft(item) {
+    item.name = 'Vesper beacon prism';
+    item.stackable = false;
+    item.hue = 0x0481;
+  },
+});
 
 // ---- Tools (mid skill) ----------------------------------------------------
 recipe(36010, 'Scissors',         'Tools',     0,   ITEM.Scissors,     [[ITEM.IronIngot, 2]]);

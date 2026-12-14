@@ -94,19 +94,8 @@ const PEOPLE_GROUP = {
   getHit: 20, die1: 21, die2: 22,
   rideSlow: 23, rideFast: 24, rideStand: 25,
   rideAttack: 26, rideAttackBow: 27,
-  // CUO `MobileAnimation.cs:132-166` maps the SA flying state to dedicated
-  // animation groups for gargoyles (body 0x029A/B + 0x29A..0x2A0 wings):
-  //   group 19 = AG_FLY              (in-air idle / hover loop)
-  //   group 62 = ACTION_FLY_FORWARD  (slow forward flight)
-  //   group 64 = ACTION_FLY_ATTACK   (in-air swing)
-  //   group 71 = ACTION_FLY_GETHIT
-  //   group 72 = ACTION_FLY_LAND
-  //   group 75 = ACTION_FLY_TAKEOFF
-  //   group 76 = ACTION_FLY_BLOCK
-  //   group 77 = ACTION_FLY_FIRE     (cast / spell-from-air)
-  // Audit #46 P2 — previously mapped fly/flyIdle/flyAttack to the base
-  // PEOPLE walk/idle/attack frame indices so gargoyles flapped as if
-  // walking. Now: hover = 19, forward = 62, attack = 64, getHit = 71.
+  // Legacy People fallback groups. Scoped Originals Gargoyle flights follow
+  // their separately registered UOP action bank in the mobile renderer.
   fly: 62, flyIdle: 19, flyAttack: 64,
   flyGetHit: 71, flyLand: 72, flyTakeoff: 75, flyBlock: 76, flyFire: 77,
 };
@@ -119,14 +108,22 @@ const LOW_GROUP = {   // animals
   die1: 8, die2: 12,
 };
 const USE_UOP_ANIMATION = 0x10000;
+const CAN_FLY = 0x00008;
 // Modern UOP monsters/animals use dedicated peaceful movement groups.
 // ClassicUO selects 22/24/25 for walk/run/idle and keeps 0/1 for the
 // corresponding war-mode poses.
 const UOP_HIGH_GROUP = {
   walk: 22, walkWar: 0, run: 24,
   idle: 25, idleWar: 1,
-  fidget: 17, attack: 4, cast: 12, getHit: 13,
+  flight: 19, fidget: 17, attack: 4, cast: 12, getHit: 13,
   die1: 2, die2: 3,
+};
+const EXACT_UOP_FALLBACK = {
+  0: 22, // Use the peaceful walk if there is no separate combat walk.
+  1: 25, // Use peaceful idle if there is no separate combat idle.
+  2: 3, 3: 2,
+  13: 10, // Recoil.
+  17: 15, // Alternate fidget.
 };
 const GROUP_NAME = new Map([
   [PEOPLE_GROUP, 'people'],
@@ -183,14 +180,18 @@ const SEMANTIC_FALLBACK_KEYS = Object.freeze({
   rideAttackBow: ['attackBow', 'attack', 'idle'],
   fly: ['flyIdle', 'walk', 'run', 'idle'],
   flyIdle: ['fly', 'idle', 'walk'],
+  flight: ['run', 'walk', 'idle'],
   flyAttack: ['attack', 'flyIdle', 'idle'],
   flyGetHit: ['getHit', 'flyIdle', 'idle'],
 });
 
-function tableForBody(body) {
-  const info = typeof assets.mobileBodyInfo === 'function'
-    ? assets.mobileBodyInfo(body)
+function bodyAnimationInfo(body, equipment = false) {
+  return typeof assets.mobileBodyInfo === 'function'
+    ? assets.mobileBodyInfo(body, equipment)
     : null;
+}
+
+function tableForBody(body, info = bodyAnimationInfo(body)) {
   switch (String(info?.type ?? '').toUpperCase()) {
     case 'HUMAN':
     case 'EQUIPMENT':
@@ -213,9 +214,11 @@ function tableForBody(body) {
   return HIGH_GROUP;
 }
 
-function resolveActionKey(body, label, ctx = null) {
+function resolveActionKey(body, label, ctx = null, equipment = false) {
   if (typeof label === 'number') return null;
-  const table = tableForBody(body);
+  const info = bodyAnimationInfo(body, equipment);
+  const table = tableForBody(body, info);
+  const exactUop = table === UOP_HIGH_GROUP && info?.custom === true;
   let key = label === 'die' ? 'die1' : label;
   if (table === PEOPLE_GROUP && ctx) {
     if (ctx.isFlying) {
@@ -237,11 +240,14 @@ function resolveActionKey(body, label, ctx = null) {
       if (key === 'walk')                    key = 'walkArmed';
       else if (key === 'run')                key = 'runArmed';
     }
+  } else if (exactUop && info.type === 'MONSTER' && (info.flags & CAN_FLY) !== 0
+    && (key === 'run' || (ctx?.isFlying && (key === 'walk' || key === 'idle')))) {
+    key = 'flight';
   } else if (table === UOP_HIGH_GROUP && ctx?.inWarMode) {
     if (key === 'walk') key = 'walkWar';
     else if (key === 'idle') key = 'idleWar';
   }
-  return { table, key };
+  return { table, key, exactUop };
 }
 
 function pushUnique(out, value) {
@@ -250,9 +256,18 @@ function pushUnique(out, value) {
   if (!out.includes(n)) out.push(n);
 }
 
-function labelGroupCandidates(body, label, ctx = null) {
-  const resolved = resolveActionKey(body, label, ctx);
+function labelGroupCandidates(body, label, ctx, equipment) {
+  const resolved = resolveActionKey(body, label, ctx, equipment);
   if (!resolved) return [];
+  const out = [];
+  const group = resolved.table[resolved.key];
+  const keys = SEMANTIC_FALLBACK_KEYS[resolved.key] ?? [];
+  pushUnique(out, group);
+  if (resolved.exactUop) {
+    pushUnique(out, EXACT_UOP_FALLBACK[group]);
+    for (const key of keys) pushUnique(out, UOP_HIGH_GROUP[key]);
+    return out;
+  }
   const tables = resolved.table === UOP_HIGH_GROUP
     ? [UOP_HIGH_GROUP, HIGH_GROUP, LOW_GROUP, PEOPLE_GROUP]
     : resolved.table === HIGH_GROUP
@@ -260,22 +275,26 @@ function labelGroupCandidates(body, label, ctx = null) {
     : resolved.table === LOW_GROUP
       ? [LOW_GROUP, HIGH_GROUP, UOP_HIGH_GROUP, PEOPLE_GROUP]
       : [PEOPLE_GROUP, HIGH_GROUP, LOW_GROUP, UOP_HIGH_GROUP];
-  const out = [];
-  pushUnique(out, resolved.table[resolved.key]);
   for (const table of tables) {
     if (table !== resolved.table) pushUnique(out, table[resolved.key]);
   }
-  const keys = SEMANTIC_FALLBACK_KEYS[resolved.key] ?? [];
   for (const table of tables) {
     for (const key of keys) pushUnique(out, table[key]);
   }
   return out;
 }
 
-function numericGroupCandidates(body, group) {
+function numericGroupCandidates(body, group, equipment) {
   const g = group | 0;
   const out = [g];
-  const table = tableForBody(body);
+  const info = bodyAnimationInfo(body, equipment);
+  const table = tableForBody(body, info);
+  if (table === UOP_HIGH_GROUP && info?.custom === true) {
+    pushUnique(out, EXACT_UOP_FALLBACK[g]);
+    pushUnique(out, UOP_HIGH_GROUP.idle);
+    pushUnique(out, UOP_HIGH_GROUP.walk);
+    return out;
+  }
   if (table === PEOPLE_GROUP) {
     pushUnique(out, HUMAN_REMAP[g] ?? 4);
     pushUnique(out, g % 35);
@@ -296,23 +315,23 @@ function numericGroupCandidates(body, group) {
   return out;
 }
 
-function groupCandidates(body, label, ctx = null) {
+function groupCandidates(body, label, ctx, equipment) {
   return typeof label === 'number'
-    ? numericGroupCandidates(body, label)
-    : labelGroupCandidates(body, label, ctx);
+    ? numericGroupCandidates(body, label, equipment)
+    : labelGroupCandidates(body, label, ctx, equipment);
 }
 
-function hasExactAction(body, groupId, direction = null) {
+function hasExactAction(body, groupId, direction = null, equipment = false) {
   return typeof assets.mobileActionExists === 'function'
-    && assets.mobileActionExists(body, groupId, direction);
+    && assets.mobileActionExists(body, groupId, direction, equipment);
 }
 
-export function resolveRenderableGroup(body, label, ctx = null, direction = null) {
-  const candidates = groupCandidates(body, label, ctx);
-  if (candidates.length === 0) return resolveGroup(body, label, ctx);
+export function resolveRenderableGroup(body, label, ctx = null, direction = null, equipment = false) {
+  const candidates = groupCandidates(body, label, ctx, equipment);
+  if (candidates.length === 0) return resolveGroup(body, label, ctx, equipment);
   if (typeof assets.mobileActionExists !== 'function') return candidates[0];
   for (const groupId of candidates) {
-    if (hasExactAction(body, groupId, direction)) return groupId;
+    if (hasExactAction(body, groupId, direction, equipment)) return groupId;
   }
   return candidates[0];
 }
@@ -325,7 +344,7 @@ export function resolveRenderableGroup(body, label, ctx = null, direction = null
  *  `ctx.isMounted` / `ctx.inWarMode` / `ctx.armed` only affect People
  *  bodies — they map walk→walkWar, idle→idleWar, walk→rideSlow, etc.
  *  Mirrors CUO `MobileAnimation.cs::CorrectAnimationGroup`. */
-export function resolveGroup(body, label, ctx = null) {
+export function resolveGroup(body, label, ctx = null, equipment = false) {
   if (typeof label === 'number') return label;
   // Mirror CUO `CalculateTypeByGraphic` body-range inference (anim.mul
   // default file): body < 200 = Monster (High), 200..399 = Animal (Low),
@@ -334,7 +353,7 @@ export function resolveGroup(body, label, ctx = null) {
   // routed them to HIGH_GROUP where idle = 1 (= WalkArmed for People).
   // Result: clothes played frame 0 of "walk" while the body played
   // frame 0 of "stand" — visible desync between body and overlays.
-  const resolved = resolveActionKey(body, label, ctx);
+  const resolved = resolveActionKey(body, label, ctx, equipment);
   const { table, key } = resolved;
   let g = table[key];
   if (g == null) g = table.idle ?? table.walk ?? 0;
@@ -389,6 +408,7 @@ export class MobileAnimation {
     this._currentTex = null;
     /** cached cx/cy for the current frame (foot-on-tile anchor in src px) */
     this._currentMeta = null;
+    this._currentGroupId = null;
     /** caller-set context flags for People-body group selection */
     this.isMounted = false;
     this.inWarMode = false;
@@ -697,8 +717,8 @@ export class MobileAnimation {
 
   /** Numeric anim group id for the current (body, action). Equipment
    *  overlays use the same id so layers stay in lock-step with the body. */
-  currentGroupId(body = this.body) {
-    return resolveRenderableGroup(body, this.action, this._context(), this.direction);
+  currentGroupId(body = this.body, equipment = false) {
+    return resolveRenderableGroup(body, this.action, this._context(), this.direction, equipment);
   }
 
   _context() {
@@ -723,6 +743,17 @@ export class MobileAnimation {
     );
   }
 
+  _readCurrentTexture() {
+    // The native frame can be evicted while an Originals fit is drawing a
+    // different texture. A later return to native art must load it again.
+    if (this._currentTex?.destroyed) {
+      this._currentTex = null;
+      this._currentMeta = null;
+    }
+    return this._currentTex
+      ? { texture: this._currentTex, meta: this._currentMeta, mirror: this.mirror } : null;
+  }
+
   /** Synchronous texture resolve. Returns null when the underlying
    *  atlas page hasn't streamed in yet — caller should KEEP the
    *  previously-rendered frame and rely on `prefetch()` (kicked off
@@ -734,17 +765,16 @@ export class MobileAnimation {
    *  while the remaining layers continue to animate.
    */
   resolveTextureSync() {
-    if (this._currentTex) {
-      return { texture: this._currentTex, meta: this._currentMeta, mirror: this.mirror };
-    }
+    const current = this._readCurrentTexture();
+    if (current) return current;
     const ctx = this._context();
     const primaryGroupId = resolveGroup(this.body, this.action, ctx);
     const groupId = resolveRenderableGroup(this.body, this.action, ctx, this.direction);
     if (groupId !== primaryGroupId && !hasExactAction(this.body, primaryGroupId, this.direction)) {
       this._warnFallback(this.body, primaryGroupId, groupId);
     }
-    let tex = assets.mobileFrameTextureSync(this.body, groupId, this.direction, this.frame);
-    if (!tex) {
+    const tex = assets.mobileFrameTextureSync(this.body, groupId, this.direction, this.frame);
+    if (!tex?.texture || tex.texture.destroyed) {
       // Page miss — kick off async preload so the NEXT tick has it.
       // We don't await; the call returns immediately, the load runs
       // in the background, and we keep `_currentTex` null so the
@@ -754,6 +784,7 @@ export class MobileAnimation {
     }
     this._currentTex = tex.texture;
     this._currentMeta = { cx: tex.cx, cy: tex.cy, w: tex.w, h: tex.h };
+    this._currentGroupId = groupId;
     this._frameCount = tex.frameCount;
     return { texture: this._currentTex, meta: this._currentMeta, mirror: this.mirror };
   }
@@ -762,12 +793,14 @@ export class MobileAnimation {
    *  texture (corpse render, drag preview). Renderer hot path uses
    *  `resolveTextureSync` instead. */
   async resolveTexture() {
-    if (this._currentTex) return { texture: this._currentTex, meta: this._currentMeta, mirror: this.mirror };
+    const current = this._readCurrentTexture();
+    if (current) return current;
     const groupId = resolveRenderableGroup(this.body, this.action, this._context(), this.direction);
     const tex = await assets.mobileFrameTexture(this.body, groupId, this.direction, this.frame);
-    if (tex) {
+    if (tex?.texture && !tex.texture.destroyed) {
       this._currentTex = tex.texture;
       this._currentMeta = { cx: tex.cx, cy: tex.cy, w: tex.w, h: tex.h };
+      this._currentGroupId = groupId;
       this._frameCount = tex.frameCount;
       return { texture: this._currentTex, meta: this._currentMeta, mirror: this.mirror };
     }

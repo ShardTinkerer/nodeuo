@@ -676,15 +676,15 @@ async function performStartService(id, envOverride, options = {}) {
     detached: process.platform !== 'win32',
   });
   running.set(id, { proc, env, ports: servicePorts });
-  emitLog(id, `[launcher] starting ${s.cmd} ${args.join(' ')} (cwd=${REPO_ROOT})`);
-  emitLog(id, `[launcher] env override: ${Object.keys(envOverride).join(', ') || '(none)'}`);
+  emitLog(id, `[launcher] starting ${s.cmd} ${args.join(' ')} (cwd=${REPO_ROOT})\n`);
+  emitLog(id, `[launcher] env override: ${Object.keys(envOverride).join(', ') || '(none)'}\n`);
 
   proc.stdout.setEncoding('utf8');
   proc.stderr.setEncoding('utf8');
   proc.stdout.on('data', (chunk) => emitLog(id, chunk));
   proc.stderr.on('data', (chunk) => emitLog(id, chunk, true));
   proc.on('exit', (code, signal) => {
-    emitLog(id, `[launcher] exited code=${code} signal=${signal ?? ''}`);
+    emitLog(id, `[launcher] exited code=${code} signal=${signal ?? ''}\n`, code !== 0);
     running.delete(id);
     if (mainWin && !mainWin.isDestroyed()) {
       mainWin.webContents.send('service:state', { id, running: false });

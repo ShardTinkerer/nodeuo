@@ -12,7 +12,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
-import { allItems, allMobiles, nearbyClients } from '../_spatial.js';
+import { allItems, allMobiles, nearbyClients, nearbyItems } from '../_spatial.js';
 import { canCreateItem, createItem, destroyItemBySerial } from '../_items.js';
 import { registerWorldContentSeed } from '../_world-content.js';
 import { itemBySerial } from '../_entities.js';
@@ -83,7 +83,7 @@ export default function register(api) {
     let added = 0; let failed = 0;
     for (const def of CONFIG.pillars) {
       if (facets && !facets.has(def.map)) continue;
-      let item = [...allItems(api)].find((candidate) =>
+      let item = [...nearbyItems(api, def, 0)].find((candidate) =>
         (candidate[def.tag] || candidate.name === def.name) &&
         candidate.map === def.map && candidate.x === def.x &&
         candidate.y === def.y && candidate.z === def.z);

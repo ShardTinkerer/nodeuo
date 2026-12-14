@@ -41,7 +41,13 @@ class HouseManager {
     });
     bus.on('house:custom-end', ({ serial }) => {
       const house = this._houses.get(serial >>> 0);
-      if (house) house.editing = false;
+      if (!house?.editing) return;
+      house.editing = false;
+      // The design shown to the editor can contain frozen fixtures and
+      // work that was discarded. Exit does not always advance the revision.
+      if (!net.supportsNodeUO?.('housing.tools') && house.requestedRevision == null) {
+        try { net.send(buildCustomHouseDataRequest(house.serial)); } catch { /* socket */ }
+      }
     });
     bus.on('house:revision', ({ payload }) => {
       // payload after `op + len + sub` is u32 serial + u32 revision.

@@ -105,7 +105,7 @@ export default function register(api) {
     {
       id: 'destard-drakes',
       map: 1,
-      rect: { x1: 5200, y1: 720, x2: 5350, y2: 920 },
+      rect: { x1: 5200, y1: 780, x2: 5350, y2: 920 },
       maxCount: 4,
       respawnMs: [240_000, 600_000],
       kinds: ['drake', 'wyvern', 'dragon', 'ancient-wyrm'],
@@ -123,7 +123,7 @@ export default function register(api) {
     {
       id: 'hythloth-daemons',
       map: 1,
-      rect: { x1: 5650, y1: 1320, x2: 5950, y2: 1480 },
+      rect: { x1: 5905, y1: 22, x2: 6100, y2: 225 },
       maxCount: 5,
       respawnMs: [180_000, 480_000],
       kinds: ['imp', 'daemon', 'arch-daemon', 'balron', 'gargoyle'],
@@ -132,7 +132,7 @@ export default function register(api) {
     {
       id: 'shame-elementals',
       map: 1,
-      rect: { x1: 5400, y1: 1820, x2: 5600, y2: 2020 },
+      rect: { x1: 5395, y1: 32, x2: 5600, y2: 240 },
       maxCount: 5,
       respawnMs: [120_000, 300_000],
       kinds: ['water-elemental', 'air-elemental', 'earth-elemental', 'fire-elemental'],
@@ -141,7 +141,7 @@ export default function register(api) {
     {
       id: 'wrong-orcs',
       map: 1,
-      rect: { x1: 5650, y1: 80, x2: 6000, y2: 480 },
+      rect: { x1: 5650, y1: 530, x2: 5870, y2: 990 },
       maxCount: 8,
       respawnMs: [60_000, 180_000],
       kinds: ['orc', 'orc', 'orc-mage', 'orc-lord', 'ratman', 'ratman-mage'],
@@ -159,7 +159,7 @@ export default function register(api) {
     {
       id: 'ice-frost',
       map: 1,
-      rect: { x1: 5980, y1: 80, x2: 6140, y2: 480 },
+      rect: { x1: 5680, y1: 140, x2: 5870, y2: 260 },
       maxCount: 6,
       respawnMs: [120_000, 300_000],
       kinds: ['frost-troll', 'frost-spider', 'snow-elemental', 'ice-fiend', 'ice-serpent'],
@@ -168,7 +168,7 @@ export default function register(api) {
     {
       id: 'fire-burning',
       map: 1,
-      rect: { x1: 5650, y1: 1320, x2: 5950, y2: 1480 },
+      rect: { x1: 5650, y1: 1320, x2: 5870, y2: 1480 },
       maxCount: 5,
       respawnMs: [120_000, 300_000],
       kinds: ['fire-elemental', 'lava-lizard', 'hell-hound', 'phoenix'],
@@ -190,7 +190,7 @@ export default function register(api) {
       rect: { x1: 2380, y1: 220, x2: 2640, y2: 440 },
       maxCount: 6,
       respawnMs: [90_000, 240_000],
-      kinds: ['boar', 'cougar', 'cave-bear'],
+      kinds: ['boar', 'cougar', 'brown-bear'],
     },
     // Trinsic swamps — alligators/snakes
     {
@@ -214,12 +214,14 @@ export default function register(api) {
     // Doom Gauntlet — single mega-boss + minions.
     {
       id: 'doom-gauntlet',
-      map: 1,
-      rect: { x1: 2450, y1: 800, x2: 2620, y2: 1000 },
+      map: 3,
+      rect: { x1: 392, y1: 392, x2: 463, y2: 487 },
       maxCount: 8,
       respawnMs: [180_000, 480_000],
       proximityRange: 60,
-      kinds: [['daemon', 4], ['arch-daemon', 2], ['balron', 1], ['daemon-knight', 1]],
+      kinds: [['daemon', 4], ['arch-daemon', 2], ['balron', 1], ['daemon-knight', 1],
+        ['devourer', 1], ['efreet', 1], ['fan-dancer', 1], ['mummy', 1],
+        ['silver-serpent', 1], ['skeletal-dragon', 1], ['succubus', 1]],
     },
     // Khaldun — undead + lich royalty.
     {
@@ -235,7 +237,7 @@ export default function register(api) {
     {
       id: 'painted-caves',
       map: 1,
-      rect: { x1: 5070, y1: 1380, x2: 5180, y2: 1500 },
+      rect: { x1: 6240, y1: 860, x2: 6309, y2: 919 },
       maxCount: 6,
       respawnMs: [60_000, 180_000],
       kinds: ['orc', 'orc-mage', 'orc-lord', 'ratman'],
@@ -243,8 +245,8 @@ export default function register(api) {
     // Stygian Abyss (TerMur).
     {
       id: 'stygian-abyss',
-      map: 4,
-      rect: { x1: 935, y1: 3550, x2: 1090, y2: 3700 },
+      map: 5,
+      rect: { x1: 935, y1: 328, x2: 1030, y2: 453 },
       maxCount: 5,
       respawnMs: [180_000, 480_000],
       proximityRange: 60,
@@ -253,25 +255,25 @@ export default function register(api) {
     // Underworld — gargoyle dwellings.
     {
       id: 'underworld',
-      map: 4,
-      rect: { x1: 935, y1: 3700, x2: 1090, y2: 3850 },
+      map: 5,
+      rect: { x1: 935, y1: 900, x2: 1180, y2: 1210 },
       maxCount: 6,
       respawnMs: [120_000, 360_000],
-      kinds: ['gargoyle', 'fire-gargoyle', 'stone-gargoyle', 'gargoyle-mage'],
+      kinds: ['gargoyle', 'fire-gargoyle', 'stone-gargoyle', 'gargoyle-enforcer'],
     },
     // Tokuno wild — youroshi + lesser hiryu.
     {
       id: 'tokuno-isamu',
-      map: 5,
-      rect: { x1: 100, y1: 1300, x2: 1448, y2: 1448 },
+      map: 4,
+      rect: { x1: 1010, y1: 512, x2: 1170, y2: 920 },
       maxCount: 6,
       respawnMs: [120_000, 360_000],
       kinds: ['lesser-hiryu', 'oni', 'fan-dancer', 'tsuki-wolf', 'kappa'],
     },
     {
       id: 'tokuno-makoto',
-      map: 5,
-      rect: { x1: 100, y1: 700, x2: 1448, y2: 1300 },
+      map: 4,
+      rect: { x1: 630, y1: 910, x2: 805, y2: 1100 },
       maxCount: 5,
       respawnMs: [120_000, 360_000],
       kinds: ['rune-beetle', 'kepetch', 'kirin', 'gaman'],

@@ -75,6 +75,7 @@ export function readOPLRequest(pkt) {
   if (pkt[0] !== 0xD6) throw new Error('not 0xD6');
   const dv = new DataView(pkt.buffer, pkt.byteOffset, pkt.byteLength);
   const len = dv.getUint16(1);
+  if (len !== pkt.length || (len - 3) % 4 !== 0) throw new Error('malformed 0xD6 serial list');
   const serials = [];
   for (let o = 3; o + 4 <= len; o += 4) {
     serials.push(dv.getUint32(o));

@@ -84,7 +84,7 @@ Następnie wdrożyć gęstość pikseli w loaderze, przepakować próbkę i por�
 
 ## Wdrożony klimat rozmowy
 
-W tej zmianie wygenerowano dwa autorskie tła narzędziem `image_gen.imagegen`: bank przy świecach i kamienne miasto o zmierzchu. Źródła PNG oraz pełne prompty: `apps/client/art/custom/npc-dialog/`; pliki dostarczane klientowi: `apps/client/public/custom/npc-dialog/`. Rozdzielczości to 1672 × 940 i 1672 × 941, nie 4K. WebP quality 90 bez zmiany wymiarów: 358 570 i 428 912 bajtów, razem 769,0 KiB. WebP ogranicza transfer; jeden zdekodowany obraz ma około 6 MiB pikseli RGBA.
+W tej zmianie wygenerowano dwa autorskie tła narzędziem `image_gen.imagegen`: bank przy świecach i kamienne miasto o zmierzchu. Źródła PNG, pełne prompty i pliki WebP znajdują się razem w `apps/client/public/custom/npc-dialog/`. Rozdzielczości to 1672 × 940 i 1672 × 941, nie 4K. WebP quality 90 bez zmiany wymiarów: 358 570 i 428 912 bajtów, razem 769,0 KiB. WebP ogranicza transfer; jeden zdekodowany obraz ma około 6 MiB pikseli RGBA.
 
 Bank wybierany jest po tytule NPC / usłudze bankowej, pozostałe rozmowy mają ogólne tło miejskie. To ilustracje kontekstowe, nie wierne zrzuty konkretnego budynku. Kod obsługuje też lokalne identyfikatory scen `bank` / `town`; bieżący serwer nie wysyła tego pola. Dowolne URL z danych dialogu nie są ładowane. Po błędzie obrazu pozostaje działający fallback ze świata. Nowe tło jest ujawniane po dekodowaniu; standardowa ścieżka nie kopiuje obrazu świata. Paperdoll nadal odzwierciedla wyposażenie i nadal ma oryginalną rozdzielczość. Dodano cieplejsze obramowanie, typografię i panel rozmowy; postać gracza jest przyciemniana bez efektu przezroczystego „ducha”.
 

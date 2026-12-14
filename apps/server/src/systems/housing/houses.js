@@ -2,6 +2,8 @@
 
 import { createItem, destroyItem } from '../../world/items.js';
 import { nearbyClients } from '../../world/visibility.js';
+import { restoreWards } from './wards.js';
+import { restoreSeals } from './ward-trials.js';
 //
 // ServUO `HouseFoundationData` enumerates per-style item caps. The
 // table below mirrors the canonical values: a Small Stone Workshop
@@ -172,6 +174,7 @@ export class HouseRegistry {
   }
 
   setCustomPieceCatalog(catalog) {
+    this._customStairs = new Map();
     if (!catalog || typeof catalog !== 'object') { this._customPieces = null; return 0; }
     const pieces = new Map();
     const walk = (value, kind) => {
@@ -193,6 +196,30 @@ export class HouseRegistry {
       }
     };
     walk(catalog, null);
+    // Stair styles list the individual steps first, then the matching
+    // multi IDs and finally their support block. Some styles have only two
+    // directions. These multi IDs are not graphics for a single world item.
+    const directions = [[0, -1], [1, 0], [0, 1], [-1, 0]];
+    for (const category of Array.isArray(catalog.stairs) ? catalog.stairs : []) {
+      for (const style of Array.isArray(category?.styles) ? category.styles : []) {
+        if (!Array.isArray(style?.pieces)) continue;
+        const parts = style.pieces;
+        const multis = parts.filter(id => id >= 7600 && id <= 7675);
+        const block = parts.at(-1);
+        multis.forEach((id, index) => {
+          const step = parts[index];
+          if (!step || !block || multis.includes(step) || multis.includes(block)) return;
+          const [dx, dy] = directions[(id - 7600) % 4];
+          const components = [];
+          for (let distance = 0; distance < 4; distance++) {
+            for (let level = 0; level <= distance; level++) {
+              components.push({ g: distance === level ? step : block, x: dx * distance, y: dy * distance, z: 5 * level });
+            }
+          }
+          this._customStairs.set(id, components);
+        });
+      }
+    }
     this._customPieces = pieces;
     return pieces.size;
   }
@@ -222,6 +249,7 @@ export class HouseRegistry {
 
   _validCustomPiece(kind, graphic, x, y, z, house) {
     if (!Number.isInteger(graphic) || graphic <= 0 || graphic > 0xffff) return false;
+    if (this._customStairs?.has(graphic)) return false;
     if (x < house.x1 - 1 || x > house.x2 + 1 || y < house.y1 - 1 || y > house.y2 + 1) return false;
     if (z < (house.z | 0) - 20 || z > (house.z | 0) + 100) return false;
     if (!this._customPieces?.size) return true;
@@ -454,6 +482,8 @@ export class HouseRegistry {
       source: h.source ?? 'registry', isPublic: h.isPublic === true,
       tiles: this._cloneCustomTiles(h.tiles), revision: h.revision | 0,
       customTemplates: h.customTemplates ?? {},
+      wards: structuredClone(h.wards ?? []), wardRevision: h.wardRevision ?? 0,
+      wardSeals: [...(h.wardSeals ?? [])],
       lockdownCap: h.lockdownCap ?? null, secureCap: h.secureCap ?? null,
       spawnedItems: [...(h.spawnedItems ?? [])], customItemSerials: [...(h.customItemSerials ?? [])],
       footprint: Array.isArray(h.footprint) ? h.footprint.map((cell) => [cell[0] | 0, cell[1] | 0]) : null,
@@ -476,6 +506,8 @@ export class HouseRegistry {
       const h = {
         ...row,
         id: row.id | 0, ownerSerial: row.ownerSerial >>> 0,
+        wards: restoreWards(row.wards), wardRevision: Number.isSafeInteger(row.wardRevision) ? row.wardRevision : 0,
+        wardSeals: restoreSeals(row.wardSeals),
         map: row.map | 0, x1: row.x1 | 0, y1: row.y1 | 0, x2: row.x2 | 0, y2: row.y2 | 0, z: row.z | 0,
         coowners, friends, bans,
         lockdowns: new Set(row.lockdowns ?? []), secures: new Set(row.secures ?? []), vendors: new Set(row.vendors ?? []),
@@ -490,6 +522,7 @@ export class HouseRegistry {
         footprint: Array.isArray(row.footprint) ? row.footprint.map((cell) => [cell[0] | 0, cell[1] | 0]) : null,
         editing: null,
       };
+      if (h.wards.length !== row.wards?.length) h.wardSeals.clear();
       this.houses.set(h.id, h);
       maxId = Math.max(maxId, h.id);
     }
@@ -632,6 +665,9 @@ export class HouseRegistry {
     // An in-progress design belongs to the previous owner and must not cross
     // the ownership boundary. The committed design remains authoritative.
     house.editing = null;
+    house.wards = [];
+    house.wardSeals = new Map();
+    house.wardRevision = (house.wardRevision ?? 0) + 1;
     house.coowners.delete(oldSerial);
     house.friends.delete(oldSerial);
     house.bans.delete(oldSerial);
@@ -823,6 +859,7 @@ export class HouseRegistry {
       canRedo: !!editing && (editing.historyIndex ?? 0) < (editing.history?.length ?? 1) - 1,
       historyLength: editing?.history?.length ?? 0,
       floor: editing?.floor ?? 1,
+      maxFloors: this.maxCustomFloors(house),
     };
   }
 
@@ -834,38 +871,92 @@ export class HouseRegistry {
     return true;
   }
 
+  addCustomStairs(house, multiId, x, y, z) {
+    const parts = this._customStairs?.get(multiId);
+    if (!parts) return false;
+    const stairs = parts.map(part => ({
+      kind: 'stair', g: part.g, x: x + part.x, y: y + part.y, z: z + part.z,
+    }));
+    if (!this._allowCustomMutation(house, stairs.length)
+        || stairs.some(tile => !this._validCustomPiece(tile.kind, tile.g, tile.x, tile.y, tile.z, house))) return false;
+    house.editing.tiles.push(...stairs);
+    this._recordCustom(house);
+    return true;
+  }
+
+  // Recognize a full staircase from its components, including after reload.
+  // An isolated step or incomplete flight can still be removed individually.
+  _stairFlight(tiles, selected, baseZ) {
+    if (!this._customStairs?.size || selected.kind !== 'stair') return null;
+    const offsetZ = (selected.z - baseZ - 7) % 20;
+    for (const parts of this._customStairs.values()) {
+      for (const anchor of parts) {
+        if (anchor.g !== selected.g || anchor.z !== offsetZ) continue;
+        const flight = [];
+        for (const part of parts) {
+          const tile = tiles.find(t => t.kind === 'stair' && t.g === part.g
+            && t.x === selected.x - anchor.x + part.x && t.y === selected.y - anchor.y + part.y
+            && t.z === selected.z - anchor.z + part.z);
+          if (!tile) break;
+          flight.push(tile);
+        }
+        if (flight.length === parts.length) return new Set(flight);
+      }
+    }
+    return null;
+  }
+
+  addCustomRoof(house, graphic, x, y, offset) {
+    const floorZ = (house.z | 0) + 7 + ((house.editing?.floor ?? 1) - 1) * 20;
+    const z = floorZ + (offset >= -3 && offset <= 12 && offset % 3 === 0 ? offset : -3);
+    if (!house.editing || !this._validCustomPiece('roof', graphic, x, y, z, house)) return false;
+    const tiles = house.editing.tiles;
+    const retained = tiles.filter(tile => !(tile.kind === 'roof' && tile.x === x && tile.y === y
+      && tile.z >= floorZ - 3 && tile.z <= floorZ + 12));
+    if (!this._allowCustomMutation(house, retained.length === tiles.length ? 1 : 0)) return false;
+    retained.push({ kind: 'roof', g: graphic, x, y, z });
+    house.editing.tiles = retained;
+    this._recordCustom(house);
+    return true;
+  }
+
   removeCustomItem(house, g, x, y, z = 0) {
     if (!this._allowCustomMutation(house, 0)) return 0;
     // The web editor uses graphic 0 as "erase the topmost authored piece at
     // this tile" because a terrain pick does not necessarily carry the
     // dynamic item's graphic. Resolve that wildcard server-side.
-    if ((g >>> 0) === 0) {
-      const candidates = house.editing.tiles
-        .map((tile, index) => ({ tile, index }))
-        .filter(({ tile }) => tile.x === (x | 0) && tile.y === (y | 0));
-      if (!candidates.length) return 0;
-      candidates.sort((a, b) => {
-        const da = Math.abs(a.tile.z - (z | 0));
-        const db = Math.abs(b.tile.z - (z | 0));
-        return da - db || b.tile.z - a.tile.z;
-      });
-      house.editing.tiles.splice(candidates[0].index, 1);
-      this._recordCustom(house);
-      return 1;
+    const wildcard = (g >>> 0) === 0;
+    let selected;
+    if (wildcard) {
+      let nearest = Infinity;
+      for (const tile of house.editing.tiles) {
+        if (tile.x !== (x | 0) || tile.y !== (y | 0)) continue;
+        const distance = Math.abs(tile.z - (z | 0));
+        if (distance < nearest || (distance === nearest && tile.z > selected.z)) {
+          selected = tile;
+          nearest = distance;
+        }
+      }
+    } else {
+      selected = house.editing.tiles.find(t =>
+        t.g === (g >>> 0) && t.x === (x | 0) && t.y === (y | 0) && t.z === (z | 0));
     }
+    if (!selected) return 0;
+    const flight = this._stairFlight(house.editing.tiles, selected, house.z | 0);
     const before = house.editing.tiles.length;
-    house.editing.tiles = house.editing.tiles.filter((t) =>
-      !(t.g === (g >>> 0) && t.x === (x | 0) && t.y === (y | 0) && t.z === (z | 0)));
+    house.editing.tiles = house.editing.tiles.filter(t => flight ? !flight.has(t)
+      : wildcard ? t !== selected : !(t.g === selected.g && t.x === selected.x && t.y === selected.y && t.z === selected.z));
     const removed = before - house.editing.tiles.length;
     if (removed) this._recordCustom(house);
     return removed;
   }
 
   clearCustomTiles(house) {
-    if (!this._allowCustomMutation(house, 0)) return;
-    if (!house.editing.tiles.length) return;
+    if (!this._allowCustomMutation(house, 0)) return false;
+    if (!house.editing.tiles.length) return true;
     house.editing.tiles.length = 0;
     this._recordCustom(house);
+    return true;
   }
 
   backupCustom(house) {
@@ -888,7 +979,9 @@ export class HouseRegistry {
     const nextTiles = this._cloneCustomTiles(house.editing.tiles);
     if (this._materializeCustomTiles(house, nextTiles) === false) return false;
     house.tiles = nextTiles;
-    house.revision = (house.revision ?? 0) + 1;
+    // The editor may have cached a draft with fixtures embedded. The
+    // committed revision must be distinct even after a no-op commit.
+    house.revision = Math.max(house.revision ?? 0, house.editing.revision ?? 0) + 1;
     house.editing = null;
     this.markChanged();
     return true;
@@ -995,9 +1088,20 @@ export class HouseRegistry {
     return true;
   }
 
+  resetCustomDraft(house) {
+    if (!this._allowCustomMutation(house, 0)) return false;
+    house.editing.tiles = this._cloneCustomTiles(house.tiles);
+    this._recordCustom(house);
+    return true;
+  }
+
+  maxCustomFloors(house) {
+    return house.x2 - house.x1 + 1 >= 14 || house.y2 - house.y1 + 1 >= 14 ? 4 : 3;
+  }
+
   setEditingFloor(house, floor) {
     if (!house.editing) return false;
-    house.editing.floor = Math.max(1, Math.min(4, floor | 0));
+    house.editing.floor = floor >= 1 && floor <= this.maxCustomFloors(house) ? floor | 0 : 1;
     return true;
   }
 

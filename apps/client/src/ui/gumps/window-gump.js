@@ -13,10 +13,15 @@
 //
 // Mirrors ClassicUO's pattern of subclassing `Gump` with a fixed layout.
 
+import { Graphics } from 'pixi.js';
+import { assets } from '../../assets/asset-manager.js';
 import { Gump } from '../gump.js';
 import { ResizePic } from '../controls/resize-pic.js';
 import { GumpPic } from '../controls/gump-pic.js';
 import { Label } from '../controls/label.js';
+import { profile } from '../../managers/profile-manager.js';
+import { themeFor } from '../voyage.js';
+import { ORIGINALS_BRASS, ORIGINALS_INK, ORIGINALS_SERIF } from '../originals-chrome.js';
 
 const TITLE_H = 22;
 
@@ -34,8 +39,10 @@ export class WindowGump extends Gump {
    *        backpack 0x003C). When false (default) it's a 9-patch
    *        ResizePic that stretches to the requested width × height
    *        (parchment 0x0A28, paperdoll backplate, etc).
+   * @param {boolean} [opts.originalsChrome] — use the Originals heading treatment.
    */
-  constructor({ title, width = 200, height = 200, x = 60, y = 60, backgroundId = 0x0A28, singleSprite = false } = {}) {
+  constructor({ title, width = 200, height = 200, x = 60, y = 60, backgroundId = 0x0A28,
+    singleSprite = false, originalsChrome = false } = {}) {
     super();
     this._titleText = title || '';
     this._w = width;
@@ -52,15 +59,37 @@ export class WindowGump extends Gump {
     } else {
       this._bg = new ResizePic(backgroundId, width, height);
     }
+    this._bg.setLayoutId('window-background');
     this._bg.acceptMouseInput = true; // grab drags
     this._bg.isDragHandle = true;
     this.add(this._bg);
 
-    this._title = new Label(this._titleText, { fontSize: 12, hue: 0xfff0c0 });
+    const customTitle = title && !singleSprite && profile.get('ui.theme') && profile.get('ui.theme') !== 'Classic';
+    const useOriginalsChrome = customTitle || (originalsChrome && assets.graphicsVersion === 'originals');
+    if (useOriginalsChrome) {
+      this._originalsHeading = new Graphics();
+      this._originalsHeading.eventMode = 'none';
+      this._drawOriginalsHeading();
+      this.node.addChild(this._originalsHeading);
+    }
+
+    this._title = new Label(this._titleText, useOriginalsChrome
+      ? { fontSize: 12, font: ORIGINALS_SERIF, fontWeight: 600, hue: ORIGINALS_INK }
+      : { fontSize: 12, hue: 0xfff0c0 });
+    this._title.setLayoutId('window-title');
     this._title.setPosition(10, 4);
     this._title.acceptMouseInput = true;
     this._title.isDragHandle = true;
     this.add(this._title);
+  }
+
+  _drawOriginalsHeading() {
+    const [ink, edge] = themeFor(profile.get('ui.theme'));
+    this._originalsHeading?.clear()
+      .roundRect(6, 3, this._w - 12, TITLE_H - 3, 3)
+      .fill({ color: ink, alpha: .92 })
+      .moveTo(9, TITLE_H - .5).lineTo(this._w - 9, TITLE_H - .5)
+      .stroke({ color: edge || ORIGINALS_BRASS, width: 1 });
   }
 
   /** Convenience: place a child control inside the window's content
@@ -92,6 +121,7 @@ export class WindowGump extends Gump {
     this._w = w; this._h = h;
     this.setSize(w, h);
     this._bg?.setSize?.(w, h);
+    this._drawOriginalsHeading();
     return true;
   }
 

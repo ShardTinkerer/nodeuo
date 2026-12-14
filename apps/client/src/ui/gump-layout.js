@@ -146,6 +146,8 @@ export function parseGumpLayout({ layout, textLines, serverSerial, gumpSerial, x
     ? textLines.slice(0, 4096).map((line) => String(line ?? '').slice(0, 16384))
     : [];
   const g = new Gump();
+  // Anonymous shard gumps may carry a zero server serial too.
+  g.isServerLayout = true;
   g.serverSerial = serverSerial >>> 0;
   g.gumpSerial = gumpSerial >>> 0;
   g.setPosition(x, y);
@@ -325,7 +327,7 @@ export function parseGumpLayout({ layout, textLines, serverSerial, gumpSerial, x
         }
         case 'text': {
           const x = num(t, 1), y = num(t, 2), hue = num(t, 3), textIdx = num(t, 4);
-          const c = new Label(textLines[textIdx] ?? '', { hue: paletteHueToRgb(hue) });
+          const c = new Label(textLines[textIdx] ?? '', { hue: paletteHueToRgb(hue), fontSize: 14, serverText: true });
           c.setPosition(x, y); c.page = currentPage;
           g.add(c); break;
         }
@@ -339,6 +341,8 @@ export function parseGumpLayout({ layout, textLines, serverSerial, gumpSerial, x
             width: w,
             height: h,
             hue: paletteHueToRgb(hue),
+            serverText: true,
+            fontSize: Math.min(14, Math.max(10, h - 3)),
           });
           c.setPosition(x, y); c.page = currentPage;
           g.add(c); break;
@@ -357,7 +361,7 @@ export function parseGumpLayout({ layout, textLines, serverSerial, gumpSerial, x
           const x = +t[1], y = +t[2], w = +t[3], h = +t[4];
           const text = assets.cl(+t[5]);
           const c = new HtmlControl({
-            text, maxWidth: w, maxHeight: h, fontSize: 11,
+            text, maxWidth: w, maxHeight: h,
             background: +t[6] === 1, scrollable: +t[7] === 1,
           });
           c.setPosition(x, y); c.page = currentPage;
@@ -373,7 +377,7 @@ export function parseGumpLayout({ layout, textLines, serverSerial, gumpSerial, x
           // through `paletteHueToRgb` → random palette colour.
           const rgb = hue === 0x7FFF ? 0xFFFFFF : paletteHueToRgb(hue);
           const c = new HtmlControl({
-            text, maxWidth: w, maxHeight: h, fontSize: 11, color: rgb,
+            text, maxWidth: w, maxHeight: h, color: rgb,
             background: +t[6] === 1, scrollable: +t[7] === 1,
           });
           c.setPosition(x, y); c.page = currentPage;
@@ -393,7 +397,7 @@ export function parseGumpLayout({ layout, textLines, serverSerial, gumpSerial, x
           const args = argsRaw.replace(/^@|@$/g, '').replace(/@/g, '\t');
           const text = assets.cl(cliloc, args);
           const c = new HtmlControl({
-            text, maxWidth: w, maxHeight: h, fontSize: 11,
+            text, maxWidth: w, maxHeight: h,
             color: paletteHueToRgb(hue),
             background: +t[5] === 1, scrollable: +t[6] === 1,
           });
@@ -407,6 +411,8 @@ export function parseGumpLayout({ layout, textLines, serverSerial, gumpSerial, x
           const c = new TextInput({
             width: w, height: h,
             hue: paletteHueToRgb(hue),
+            serverText: true,
+            fontSize: Math.min(14, Math.max(10, h - 6)),
             entryId,
             text: textLines[textIdx] ?? '',
             maxLength: op === 'textentrylimited' ? (maxLen | 0) : 256,
@@ -562,6 +568,8 @@ export function parseGumpLayout({ layout, textLines, serverSerial, gumpSerial, x
     };
   }
   recalculateBounds();
-  g.setActivePage(0);
+  // ClassicUO Gump.Initialize starts at page one. Controls on page zero
+  // are common to every page, including single-page legacy layouts.
+  g.setActivePage(1);
   return g;
 }

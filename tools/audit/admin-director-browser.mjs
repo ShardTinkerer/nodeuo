@@ -1,0 +1,169 @@
+// Disposable shard for Director. Never loads production saves, auth or game scripts.
+import assert from 'node:assert/strict';
+import {mkdtempSync,mkdirSync,copyFileSync,readFileSync,existsSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join,resolve} from 'node:path';
+import {chromium} from '../../apps/client/node_modules/playwright/index.mjs';
+import {startAdminServer} from '../../apps/server/src/admin/admin-server.js';
+import {NodeUOSettingsStore} from '../../apps/server/src/systems/nodeuo-settings.js';
+import {World} from '../../apps/server/src/world/world.js';
+import {spawnSync} from 'node:child_process';
+import * as quests from '../../apps/server/src/systems/quests/quests.js';
+import {createDialogStore} from '../../apps/server/src/systems/quests/dialog-store.js';
+import {unavailableObjectives} from '../../apps/scripts/src/quests/chain-loader.js';
+
+const dir=mkdtempSync(join(tmpdir(),'nodeuo-director-'));
+const out=resolve('artifacts/director');
+mkdirSync(out,{recursive:true});
+const scriptsDir=join(dir,'src'),saveDir=join(dir,'saves');
+for(const group of ['config','world'])mkdirSync(join(scriptsDir,'data',group),{recursive:true});
+mkdirSync(saveDir);
+for(const file of ['config/npcs.json','world/quest-chains.json']) {
+  copyFileSync(join('apps/scripts/src/data',file),join(scriptsDir,'data',file));
+}
+const account={username:'director',accessLevel:'Admin',characters:[]};
+const accounts={accounts:new Map([['director',account]]),authenticate:(u,p)=>
+  u==='director'&&p==='disposable'?{ok:true,account}:{ok:false}};
+const landProvider={landAt:()=>({tileId:3,z:0}),staticsAt:()=>[],editCount:()=>0};
+const nodeUOSettings=new NodeUOSettingsStore(join(saveDir,'settings.json'));
+quests.registerQuest({id:'cave',giver:'Innkeeper',name:'The old mine',objectives:[{kind:'visit',target:'mine',count:1}],
+  reward:{gold:500},dialog:{
+    intro:{text:'Will you visit the cave?',options:[{reply:'Yes',accept:true}]},
+    accepted:{text:'Find the mine.',options:[{reply:'Bye',exit:true}]},
+    completed:{text:'Found the cave?',options:[{reply:'Yes!',complete:true}]},
+    done:{text:'Thank you.',options:[]},
+  }});
+const world=new World();
+const actor={serial:12,name:'Mira',isPlayer:true,x:1495,y:1625,z:0,map:0,activeQuests:[{id:'cave',progress:{0:0}}]};
+world.mobiles.set(12,actor);
+actor.client={};
+const sharedCtx={world,nodeUOSettings,landProvider,quests,questDialogs:createDialogStore(saveDir),connections:[],systems:{
+  questChains:{unavailableObjectives},
+  gameSystems:{telemetrySnapshot:()=>({rows:[{systemId:'test',started:3,completed:2}]})},
+}};
+const server=startAdminServer({host:'127.0.0.1',port:0,saveDir,scriptsDir,sharedCtx,accounts});
+let browser;
+try{
+  if(!server.listening)await new Promise(r=>server.once('listening',r));
+  const base='http://127.0.0.1:'+server.address().port;
+  browser=await chromium.launch();
+  const page=await browser.newPage({viewport:{width:1480,height:940}});
+  page.setDefaultTimeout(30000);
+  const errors=[];
+  page.on('pageerror',e=>{errors.push(e.message);console.error(e.message);});
+  page.on('dialog',d=>d.accept());
+  page.on('response',r=>{if(r.status()>=400)console.log(r.status(),r.url());});
+  const capture=name=>page.screenshot({path:join(out,name+'.png')});
+  const click=s=>page.locator(s).first().click();
+  assert.equal((await page.request.get(base+'/admin-assets/director.js')).status(),401);
+  const login=await page.request.post(base+'/api/auth/login',{data:{username:'director',password:'disposable'},headers:{Origin:base}});
+  assert.equal(login.status(),200);
+  await page.goto(base+'/#director');
+  await page.waitForSelector('[data-id]');
+  await click('[data-play]');
+  await page.waitForFunction(()=>document.querySelector('[data-caption]').textContent.includes('lantern'));
+  await click('[data-play]');
+  await capture('scenes');
+  await click('[data-publish]');
+  await page.waitForFunction(()=>document.querySelector('[data-status]').textContent.includes('revision 2'));
+  assert.equal(nodeUOSettings.snapshot().cinematics['vesper-night'][0].asset,'vesper-night');
+  await click('[data-tool=cast]');
+  await click('[data-choice]');
+  await click('[data-goal]');
+  await click('[data-choice]');
+  assert.match(await page.innerText('[data-room]'),/Thank you/);
+  await page.fill('[data-text]','A new line in the script');
+  assert.match(await page.innerText('[data-room]'),/new line/);
+  await click('[data-apply]');
+  await page.waitForFunction(()=>document.querySelector('[data-status]').textContent.includes('Live dialogue updated'));
+  assert.equal(quests.getQuest('cave').dialog.intro.text,'A new line in the script');
+  assert.match(await page.innerText('[data-version]'),/Saved override · revision 1/);
+  await click('[data-default]');
+  await page.waitForFunction(()=>document.querySelector('[data-version]').innerText.includes('Script default · revision 2'));
+  assert.equal(quests.getQuest('cave').dialog.intro.text,'Will you visit the cave?');
+  await click('[data-restore]');
+  await page.waitForFunction(()=>document.querySelector('[data-version]').innerText.includes('Saved override · revision 3'));
+  assert.equal(quests.getQuest('cave').dialog.intro.text,'A new line in the script');
+  await page.fill('[data-npc=title]','the lighthouse keeper');
+  await click('[data-save]');
+  await page.waitForFunction(()=>document.querySelector('[data-status]').textContent.includes('Template saved'));
+  assert.equal(JSON.parse(readFileSync(join(scriptsDir,'data/config/npcs.json'),'utf8')).find(row=>row.definitionId==='innkeeper').title,'the lighthouse keeper');
+  await capture('cast');
+  await click('[data-tool=checks]');
+  await page.waitForSelector('[data-traces] summary').catch(async error=>{
+    console.error((await page.locator('.director').innerText()).slice(0,1200));throw error;
+  });
+  assert.match(await page.innerText('[data-traces]'),/The old mine/);
+  const hotspot=await page.getAttribute('.dir-hotspots a','href');
+  assert.equal(hotspot,'/editor?facet=0&x=1504&y=1632');
+  const receipt=page.waitForEvent('download');
+  await click('[data-suite]');
+  const target=join(dir,'chains.test.mjs');
+  await (await receipt).saveAs(target);
+  const suite=spawnSync(process.execPath,['--test',target],{encoding:'utf8',timeout:30000,windowsHide:true});
+  assert.equal(suite.status,0,suite.stderr+suite.stdout);
+  await click('[data-traces] summary');
+  await capture('checks');
+  await page.locator('.dir-hotspots').scrollIntoViewIfNeeded();
+  await capture('density');
+  await click('[data-tool=player]');
+  await page.waitForSelector('[data-player] option',{state:'attached'});
+  await click('[data-watch]');
+  await page.waitForSelector('[data-test="0"]');
+  world.events.emit('mobile:killed',{killer:actor,victim:{kind:'orc',summoned:true}});
+  await page.waitForFunction(()=>document.querySelector('[data-events]')?.innerText.includes('Summoned creature'));
+  await click('[data-earlier]');
+  assert.doesNotMatch(await page.innerText('[data-events]'),/Summoned creature/);
+  await click('[data-get]');
+  await page.waitForFunction(()=>/Sample 1 \/ ([3-9]|\d{2})/.test(document.querySelector('[data-ticker]')?.innerText));
+  await click('[data-latest]');
+  assert.match(await page.innerText('[data-events]'),/Summoned creature/);
+  await click('[data-watch]');
+  await capture('player');
+  if(existsSync('apps/client/public/assets/tiledata.json')){
+    await page.goto(base+hotspot);
+    await page.waitForFunction(()=>window.ed?.tiles?.length && !document.getElementById('loading'));
+    assert.deepEqual(await page.evaluate(()=>[window.ed.facet,window.ed.cx,window.ed.cy]),[0,1504,1632]);
+    await click('#landscape summary');
+    await click('#landscape [data-pick]');
+    const box=await page.locator('#cv').boundingBox();
+    await page.mouse.move(box.x+box.width*.31,box.y+box.height*.52);
+    await page.mouse.down();
+    await page.mouse.move(box.x+box.width*.69,box.y+box.height*.52,{steps:10});
+    await page.mouse.up();
+    await click('#landscape [data-queue]');
+    await page.waitForSelector('[data-layers] button');
+    assert.ok(await page.evaluate(()=>window.ed.pendingAdds.length>0));
+    await page.selectOption('#facet','1');
+    assert.equal(await page.inputValue('#facet'),'0');
+    await capture('landscape');
+    await click('#undo-btn');
+    assert.equal(await page.evaluate(()=>window.ed.pendingAdds.length),0);
+    await click('[data-tool=play]');
+    await click('#cv');
+    await page.waitForSelector('[data-save]:enabled');
+    await page.selectOption('.walk-preview [data-mode]','published');
+    await page.selectOption('.walk-preview [data-mode]','art');
+    await page.selectOption('.walk-preview [data-mode]','draft');
+    await page.selectOption('.walk-preview [data-weather]','fog');
+    await page.selectOption('.walk-preview [data-weather]','clear');
+    await page.focus('.walk-preview canvas');
+    assert.match(await page.innerText('[data-result]'),/0 steps/);
+    await page.keyboard.press('ArrowDown');
+    assert.match(await page.innerText('[data-result]'),/1 step/);
+    await capture('walk');
+    await page.keyboard.press('Escape');
+    await page.waitForSelector('.walk-preview',{state:'detached'});
+    assert.equal(await page.evaluate(()=>window.ed.pendingLand.length),0);
+    assert.equal(world.mobiles.size,1);
+    assert.equal(actor.x,1495);
+    assert.equal(actor.y,1625);
+  }
+  assert.deepEqual(errors,[]);
+  console.log('Director and walk test checks passed');
+}finally{
+  await browser?.close();
+  server.closeAllConnections();
+  await new Promise(resolve=>server.close(resolve));
+  rmSync(dir,{recursive:true,force:true});
+}

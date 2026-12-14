@@ -9,7 +9,7 @@
 import { Application, Container, UPDATE_PRIORITY } from 'pixi.js';
 import { Time, tickClock } from './time.js';
 import { bus } from './event-bus.js';
-import { AdaptiveRenderScale, clientPerformanceGovernor, clientRuntimeProfile } from '../shared/runtime-governor.js';
+import { AdaptiveRenderScale, clientPerformanceGovernor, clientRenderResolution, clientRuntimeProfile } from '../shared/runtime-governor.js';
 import { profile as profileManager } from '../managers/profile-manager.js';
 import { advanceRenderPoolFrame } from '../renderer/sprite-pool.js';
 
@@ -93,6 +93,8 @@ export class GameController {
     this._domUi = document.getElementById('dom-ui');
     this._lastTickAt = 0;
     this._renderScale = new AdaptiveRenderScale({ minScale: clientRuntimeProfile.tier === 'low' ? .7 : .8 });
+    this._originalsRendering = false;
+    this._renderDpr = 1;
     this._memorySampleBusy = false;
   }
 
@@ -105,12 +107,12 @@ export class GameController {
       }
     } catch { /* hardened storage */ }
     const rendererOptions = {
-      resizeTo: this.mountPoint,
+      width: this.mountPoint.clientWidth || innerWidth,
+      height: this.mountPoint.clientHeight || innerHeight,
       antialias: false,
       autoDensity: true,
-      // Resolution=1 forces integer-pixel rendering. ClassicUO's
-      // UltimaBatcher2D paints at native resolution; >1 caused our
-      // 44×22 diamond sprites to bleed at chunk seams.
+      // Start at native logical pixels. The selected world graphics mode
+      // can match the display density after the asset pack is loaded.
       resolution: 1,
       // The full browser surface is UI chrome; the actual ocean/world
       // backdrop is painted only inside Camera's masked viewport.
@@ -197,6 +199,7 @@ export class GameController {
     };
     this._onContextRestored = () => {
       this._contextLost = false;
+      this._resizeRenderer();
       this.scene?.resize(window.innerWidth, window.innerHeight);
       this.setStatus('idle');
       this.app.ticker.start();
@@ -284,6 +287,7 @@ export class GameController {
     // would have leaked when (rare) GameController instances were
     // recreated (e.g. tests). Keep the reference so destroy() can detach.
     this._onResize = () => {
+      this._resizeRenderer();
       bus.emit('ui:viewport-resized', { width: window.innerWidth, height: window.innerHeight });
       this.scene?.resize(window.innerWidth, window.innerHeight);
     };
@@ -295,11 +299,30 @@ export class GameController {
         const h = Math.round(rect?.height ?? 0);
         if (w <= 0 || h <= 0 || (w === this._observedW && h === this._observedH)) return;
         this._observedW = w; this._observedH = h;
+        this._resizeRenderer(w, h);
         bus.emit('ui:viewport-resized', { width: w, height: h });
         this.scene?.resize(window.innerWidth, window.innerHeight);
       });
       this._resizeObserver.observe(this.mountPoint);
     }
+  }
+
+  setOriginalsRendering(enabled) {
+    if (this._originalsRendering === enabled) return;
+    this._originalsRendering = enabled;
+    this.app.canvas.style.imageRendering = enabled ? 'auto' : '';
+    this._resizeRenderer();
+  }
+
+  _resizeRenderer(width = this.mountPoint.clientWidth || innerWidth, height = this.mountPoint.clientHeight || innerHeight) {
+    const renderer = this.app?.renderer;
+    if (!renderer || this._contextLost || width <= 0 || height <= 0) return;
+    this._renderDpr = Number(globalThis.devicePixelRatio) || 1;
+    const resolution = clientRenderResolution({ originals: this._originalsRendering,
+      scale: this._renderScale.scale, dpr: this._renderDpr, width, height, tier: clientRuntimeProfile.tier });
+    if (renderer.resolution === resolution && this.app.canvas.width === Math.round(width * resolution)
+        && this.app.canvas.height === Math.round(height * resolution)) return;
+    renderer.resize(width, height, resolution);
   }
 
   destroy() {
@@ -401,12 +424,14 @@ export class GameController {
           const renderScale = profileManager.get('graphics.dynamicResolution') === false
             ? this._renderScale.observe('nominal', now)
             : this._renderScale.observe(quality.level, now);
-          if (renderScale && this.app?.renderer) {
+          const dprChanged = this._originalsRendering && this._renderDpr !== (Number(globalThis.devicePixelRatio) || 1);
+          if ((renderScale || dprChanged) && this.app?.renderer) {
             try {
-              this.app.renderer.resolution = renderScale.scale;
-              this.app.renderer.resize(this.mountPoint.clientWidth || innerWidth, this.mountPoint.clientHeight || innerHeight);
-              clientPerfStats.renderScale = renderScale.scale;
-              bus.emit('performance:render-scale-changed', renderScale);
+              this._resizeRenderer();
+              if (renderScale) {
+                clientPerfStats.renderScale = renderScale.scale;
+                bus.emit('performance:render-scale-changed', renderScale);
+              }
             } catch { /* backend may not allow live resolution changes */ }
           }
         }

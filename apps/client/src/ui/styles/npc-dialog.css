@@ -19,6 +19,8 @@ body.uo-vn-open #dom-ui > :not(.uo-vn) { visibility: hidden; }
 .uo-vn-actor--npc { left: 5%; }
 .uo-vn-actor--player { right: 5%; filter: brightness(.72) saturate(.7); }
 .uo-vn-actor canvas { max-width: 100%; height: min(86vh, 850px); image-rendering: auto; object-fit: contain; object-position: bottom; filter: drop-shadow(0 12px 22px #0009); }
+.uo-vn-actor--creature { bottom: max(28%, 160px); }
+.uo-vn-actor canvas.uo-vn-portrait--creature { height: min(var(--uo-vn-creature-height), 58vh); }
 .uo-vn-choices { position: absolute; width: min(460px, 38%); left: 50%; top: 41%; transform: translate(-50%, -50%); }
 .uo-vn-choices > p { text-align: center; color: #ddc69c; font-size: 10px; letter-spacing: .2em; text-transform: uppercase; margin-bottom: 16px; text-shadow: 0 2px 4px #000; }
 .uo-vn-choices [data-vn-actions] { max-height: min(36vh, 340px); overflow-y: auto; padding: 5px; scrollbar-width: thin; scrollbar-color: #9d7d47 #10141b; }

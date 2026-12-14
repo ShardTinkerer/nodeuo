@@ -51,7 +51,10 @@ function openList(api, state, page = 0, category = '') {
     addText(lines, texts, 485, 367, 1152, 'Next');
   }
   lines.push('{ button 265 365 4017 4019 1 0 0 }');
-  api.gumps.send(state, { gumpId: GUMP_ID, layout: lines.join(' '), texts }, (response) => {
+  api.gumps.send(state, {
+    definitionId: 'server:commands-system-activities:open-list-1',
+    gumpId: GUMP_ID, layout: lines.join(' '), texts,
+  }, (response) => {
     if (response.buttonId === 10) return openList(api, state, selectedPage - 1, category);
     if (response.buttonId === 11) return openList(api, state, selectedPage + 1, category);
     const system = rows[response.buttonId - 100];
@@ -72,7 +75,10 @@ function openLeaderboard(api, state, systemId, returnPage = 0, category = '') {
     `${index + 1}. ${row.name} — ${row.score} points (${row.contributions} actions)`));
   lines.push('{ button 24 310 4014 4016 1 0 9 }');
   addText(lines, texts, 58, 312, 1152, 'Back');
-  api.gumps.send(state, { gumpId: GUMP_ID, layout: lines.join(' '), texts }, () =>
+  api.gumps.send(state, {
+    definitionId: 'server:commands-system-activities:open-leaderboard-2',
+    gumpId: GUMP_ID, layout: lines.join(' '), texts,
+  }, () =>
     openDetail(api, state, systemId, returnPage, category));
 }
 
@@ -131,7 +137,10 @@ function openDetail(api, state, systemId, returnPage = 0, category = '') {
   addText(lines, texts, 424, 422, 1152, 'Leaderboard');
   lines.push('{ button 24 455 4014 4016 1 0 9 }');
   addText(lines, texts, 58, 457, 1152, 'Back to catalog');
-  api.gumps.send(state, { gumpId: GUMP_ID, layout: lines.join(' '), texts }, (response) => {
+  api.gumps.send(state, {
+    definitionId: 'server:commands-system-activities:open-detail-3',
+    gumpId: GUMP_ID, layout: lines.join(' '), texts,
+  }, (response) => {
     if (response.buttonId === 9 || response.buttonId === 0) return openList(api, state, returnPage, category);
     if (response.buttonId === 4) return openLeaderboard(api, state, system.id, returnPage, category);
     let result = null;

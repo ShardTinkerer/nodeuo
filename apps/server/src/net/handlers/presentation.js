@@ -10,6 +10,7 @@ import {
 } from '@uo/protocol';
 import { NodeUOChannel, NodeUOChannelFlag, NodeUOChannelMessage } from '@uo/nodeuo-protocol';
 import { sendNodeUOChannel } from './nodeuo-modern.js';
+import { canQueryMobile, queryTarget } from './query-visibility.js';
 
 function structuredEffect(params) {
   return {
@@ -39,13 +40,23 @@ export function handleOPLRequest(state, pkt) {
   let req;
   try { req = readOPLRequest(pkt); }
   catch { return; }
-  for (const serial of req.serials) {
-    const result = state.ctx.propertyProvider(serial, state);
-    if (!result) continue;
-    state.ctx.world?.observeProperties?.(state, serial);
-    const hash = result.hash ?? computeOPLHash(result.entries);
-    state.send(objectProperties({ serial, hash, entries: result.entries }));
+  for (const serial of new Set(req.serials)) sendQueryProperties(state, serial);
+}
+
+/** BF/10 and D6 query the same object list. Shop stock can be virtual. */
+export function sendQueryProperties(state, serial) {
+  if (!state.mobile || !state.ctx.propertyProvider) return;
+  if (!queryTarget(state, serial)) {
+    const { world } = state.ctx;
+    const shop = state._vendorSession;
+    if (world?.items?.has(serial) || world?.mobiles?.has(serial)
+        || !shop?.entries?.has(serial) || !canQueryMobile(state, world?.mobiles?.get(shop.vendorSerial))) return;
   }
+  const result = state.ctx.propertyProvider(serial, state);
+  if (!result) return;
+  state.ctx.world?.observeProperties?.(state, serial);
+  const hash = result.hash ?? computeOPLHash(result.entries);
+  state.send(objectProperties({ serial, hash, entries: result.entries }));
 }
 
 export const properties = {
@@ -121,7 +132,16 @@ export const effects = {
 // ---------------------------------------------------------------------------
 
 export const quest = {
-  /** Show / move the quest arrow for one client. */
-  show(state, x, y, serial) { state.send(questArrow({ active: true, x, y, serial })); },
-  hide(state) { state.send(questArrow({ active: false, x: 0, y: 0 })); },
+  // ClassicUO keys each arrow by serial. High Seas uses Serial.MinusOne
+  // for a location, and the same coordinates and serial to cancel it.
+  show(state, x, y, serial = 0xffffffff) {
+    if (state._questArrow && state._questArrow.serial !== serial) quest.hide(state);
+    state._questArrow = { x, y, serial };
+    state.send(questArrow({ active: true, ...state._questArrow }));
+  },
+  hide(state) {
+    const target = state._questArrow ?? { x: -1, y: -1, serial: 0xffffffff };
+    state._questArrow = null;
+    state.send(questArrow({ active: false, ...target }));
+  },
 };

@@ -2,33 +2,28 @@
 
 import { scheduleRefreshSurroundings } from '../net/handlers.js';
 import { resolveStandingZ } from '../world/movement.js';
-import { destroyItem } from '../world/items.js';
+import { containerChildren, destroyItem } from '../world/items.js';
 import { AI_GRAPH_NODE_TYPES } from '../world/ai-graphs.js';
 import * as operational from '../systems/operational-diagnostics.js';
 import { parseSerial, snapshotItem, snapshotMobile } from './route-helpers.js';
 import { isCharacterMutationPending } from '../net/character-deletion.js';
 
-function directItemChildren(world, parentSerial) {
-  const indexed = world?._childrenByParent?.get?.(parentSerial);
-  if (indexed) return Array.from(indexed, (serial) => world.items.get(serial)).filter(Boolean);
-  return [...(world?.items?.values?.() ?? [])].filter((item) => item.parent === parentSerial);
-}
-
 function itemTree(world, parentSerial, { maxDepth = 8, maxItems = 750 } = {}) {
-  const state = { remaining: maxItems, truncated: false, seen: new Set() };
-  const walk = (parent, depth) => directItemChildren(world, parent).map((item) => {
-    const serial = item.serial >>> 0;
-    if (state.remaining-- <= 0 || state.seen.has(serial)) {
-      state.truncated = true;
-      return null;
+  const seen = new Set();
+  let truncated = false;
+  const walk = (parent, depth) => {
+    const items = [];
+    for (const item of containerChildren(world, parent)) {
+      if (seen.size >= maxItems || depth > maxDepth) { truncated = true; break; }
+      const serial = item.serial >>> 0;
+      if (serial === parentSerial || seen.has(serial)) { truncated = true; continue; }
+      seen.add(serial);
+      items.push({ ...snapshotItem(item), children: walk(serial, depth + 1) });
     }
-    state.seen.add(serial);
-    const children = depth < maxDepth ? walk(serial, depth + 1) : [];
-    if (depth >= maxDepth && directItemChildren(world, serial).length) state.truncated = true;
-    return { ...snapshotItem(item), children };
-  }).filter(Boolean);
+    return items;
+  };
   const items = walk(parentSerial, 0);
-  return { items, count: state.seen.size, truncated: state.truncated };
+  return { items, count: seen.size, truncated };
 }
 
 /** Resolve an item through nested containers to the owning mobile. Artwork is
@@ -207,11 +202,7 @@ export function registerEntityRoutes(routes, {
       const equipped = [];
       let backpack = null;
       let bank = null;
-      const idx = world?._childrenByParent;
-      const wornIter = idx?.get?.(mob.serial)
-        ? Array.from(idx.get(mob.serial), (s) => world.items.get(s)).filter(Boolean)
-        : [...(world?.items?.values?.() ?? [])].filter((it) => it.parent === mob.serial);
-      for (const it of wornIter) {
+      for (const it of containerChildren(world, mob.serial)) {
         if (it.layer === 21) backpack = it;
         if (it.layer === 0x1D) bank = it;
         if ((it.layer ?? 0) > 0 && it.layer !== 21 && it.layer !== 0x1D) equipped.push({

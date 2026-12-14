@@ -5,12 +5,16 @@ import { Control } from '../control.js';
 import { assets } from '../../assets/asset-manager.js';
 import { createShimmer } from '../loading-shimmer.js';
 import { acquireUiSprite, releaseUiSprite } from '../../renderer/sprite-pool.js';
-import { UI_FONT_FAMILY, UI_TEXT_RESOLUTION } from '../text-quality.js';
+import { UI_FONT_FAMILY, GUMP_TEXT_RESOLUTION } from '../text-quality.js';
+import { drawOriginalsAction, ORIGINALS_INK } from '../originals-chrome.js';
 
 export const ButtonAction = Object.freeze({ SwitchPage: 0, Activate: 1 });
 const BUTTON_LABEL_STYLE = new TextStyle({
   fill: 0xfff0c0, fontSize: 12, fontFamily: UI_FONT_FAMILY, fontWeight: 600,
   stroke: { color: 0x080a0c, width: 1, join: 'round' },
+});
+const ORIGINALS_LABEL_STYLE = new TextStyle({
+  fill: ORIGINALS_INK, fontSize: 13, fontFamily: UI_FONT_FAMILY, fontWeight: 600,
 });
 
 export class Button extends Control {
@@ -19,7 +23,7 @@ export class Button extends Control {
     const { normalGumpId = 0, pressedGumpId = 0, overGumpId = 0,
       width = 50, height = 22, buttonId = 0, pageNo = 0,
       action = ButtonAction.Activate, label = '', flat = false,
-      artMode = 'auto', backgroundColor = null, selected = false } = options;
+      artMode = 'auto', backgroundColor = null, selected = false, appearance = 'default' } = options;
     this.keyboardFocusable = true;
     this.activateOnLeftClick = true;
     this.normalGumpId = normalGumpId | 0;
@@ -31,6 +35,7 @@ export class Button extends Control {
     this.flat = !!flat;
     this.artMode = artMode;
     this.backgroundColor = backgroundColor;
+    this.appearance = appearance;
     this._captionText = String(label ?? '');
     this._explicitSize = this.flat || Object.hasOwn(options, 'width') || Object.hasOwn(options, 'height');
     const size = !this._explicitSize ? assets.gumpSize?.(this.normalGumpId) : null;
@@ -49,8 +54,9 @@ export class Button extends Control {
     this._captionFace = this._wantsCaptionFace() ? new Graphics() : null;
     if (this._flatFace) this._wrap.addChild(this._flatFace);
     if (this._captionFace) this._wrap.addChild(this._captionFace);
-    this._label = new Text({ text: this._captionText, style: BUTTON_LABEL_STYLE,
-      resolution: UI_TEXT_RESOLUTION, roundPixels: true });
+    this._label = new Text({ text: this._captionText,
+      style: appearance === 'originals' ? ORIGINALS_LABEL_STYLE : BUTTON_LABEL_STYLE,
+      resolution: GUMP_TEXT_RESOLUTION, roundPixels: true });
     this._label.anchor.set(0.5);
     this._wrap.addChild(this._label);
     this.node.addChild(this._wrap);
@@ -133,7 +139,9 @@ export class Button extends Control {
     const pressed = enabled && this._pressed;
     const highlighted = enabled && (this._hovered || this.selected);
     const gfx = this._captionFace ?? this._flatFace;
-    if (gfx) {
+    if (gfx && this.appearance === 'originals') {
+      drawOriginalsAction(gfx, this.width, this.height, { enabled, pressed, highlighted, selected: this.selected });
+    } else if (gfx) {
       const face = !enabled ? 0x24272a : pressed ? 0x171b20 : highlighted ? 0x3c3426 : 0x252b30;
       const edge = !enabled ? 0x68665e : highlighted ? 0xe2c17b : 0xa68a51;
       gfx.clear().roundRect(.5, .5, Math.max(0, this.width - 1), Math.max(0, this.height - 1), 3)
@@ -190,7 +198,11 @@ export class Button extends Control {
   _layout() {
     const text = this._label;
     text.scale.set(1);
-    text.text = this._captionText;
+    // Originals reuses a blank action plate for the native 4005 arrow.
+    // Label just this plate, leaving the classic sprite and captions intact.
+    const forward = this.normalGumpId === 4005 && this._sprite?.texture?._uoGfxV2File
+      && !this._captionText && this.width >= 18 && this.height >= 14;
+    text.text = forward ? '▶' : this._captionText;
     const maxW = Math.max(1, this.width - (this.width <= 32 ? 4 : 12));
     if (text.width > maxW) {
       const characters = Array.from(this._captionText);

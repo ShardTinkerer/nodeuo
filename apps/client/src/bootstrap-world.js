@@ -29,6 +29,7 @@ import { hotkeys } from './managers/hotkeys-manager.js';
 import { afkManager } from './managers/afk-manager.js';
 import { autoloot } from './managers/autoloot-manager.js';
 import { installMenuGumpListener } from './ui/gumps/menu-gump.js';
+import { installTipNoticeListener } from './ui/gumps/tip-notice-gump.js';
 
 let installed = false;
 
@@ -73,5 +74,6 @@ export function installWorldServices(bus) {
   afkManager.start();
   autoloot.install();
   installMenuGumpListener();
+  installTipNoticeListener();
   return { camera, diagnosticsManager };
 }

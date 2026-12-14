@@ -37,7 +37,7 @@ const MURDER_THRESHOLD = 5;
  *  one kill from any player whose oldest kill is older than this. */
 const MURDER_KILL_DECAY_MS = 8 * 60 * 60 * 1000;
 
-/** Karma / Fame title brackets — mirrors ServUO `Titles.cs`. The first
+/** NodeUO karma / fame title brackets. The first
  *  bracket whose threshold matches in priority order wins. Players
  *  cross a threshold when their karma/fame moves above/below the
  *  bracket boundary, and `adjustKarma()` / `adjustFame()` fire a
@@ -46,9 +46,9 @@ const KARMA_TITLES = [
   { min:  10000, title: 'the Glorious Lord' },
   { min:   5000, title: 'the Honorable' },
   { min:   1250, title: 'the Trustworthy' },
-  { max:  -1250, title: 'the Disgraced' },
-  { max:  -5000, title: 'the Wicked' },
   { max: -10000, title: 'the Dread Lord' },
+  { max:  -5000, title: 'the Wicked' },
+  { max:  -1250, title: 'the Disgraced' },
 ];
 const FAME_TITLES = [
   { min: 10000, title: 'Renowned' },
@@ -58,7 +58,7 @@ const FAME_TITLES = [
 ];
 
 function karmaTitleFor(value) {
-  // High-karma brackets first (ascending), then low-karma.
+  // The most extreme bracket of either sign must match first.
   for (const b of KARMA_TITLES) {
     if (b.min != null && value >= b.min) return b.title;
     if (b.max != null && value <= b.max) return b.title;
@@ -72,7 +72,7 @@ function fameTitleFor(value) {
 
 /**
  * Adjust karma by `delta` and announce title changes when the player
- * crosses a bracket. Caps at ±10000 per ServUO. Returns the new
+ * crosses a bracket. NodeUO caps at ±10000. Returns the new
  * karma value. Caller does NOT need to call recomputeNotoriety —
  * we do it here when -10000 crosses the murderer threshold.
  */
@@ -97,7 +97,7 @@ export function adjustKarma(mob, delta) {
 }
 
 /**
- * Adjust fame by `delta`. Caps at 10000 (ServUO upper bound; fame
+ * Adjust fame by `delta`. Caps at 10000 (NodeUO upper bound; fame
  * doesn't go negative). Same title-cross announcement as karma.
  */
 export function adjustFame(mob, delta) {

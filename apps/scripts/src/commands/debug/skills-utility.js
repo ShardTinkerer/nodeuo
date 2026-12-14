@@ -81,6 +81,7 @@ export default function register(api) {
       const mob = ctx.sender;
       api.statusEffects?.apply?.(mob, { name: 'meditation', durationMs: 30_000 });
       ctx.state.sendSystemMessage('You enter a meditative trance.');
+      api.events?.emit?.('skill:meditation', { player: mob });
       api.skillGain?.tryGain?.(mob, SKILLS.MEDITATION, 50);
     },
   });

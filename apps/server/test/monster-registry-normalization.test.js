@@ -4,6 +4,18 @@ import { NpcRegistry } from '../src/world/npcs.js';
 import { World } from '../src/world/world.js';
 
 describe('MonsterRegistry ServUO taming normalization', () => {
+  it('never exposes a derived class under its base class name', () => {
+    const monsters = new MonsterRegistry();
+    monsters.register({
+      definitionId: 'casino-cashier', bodyId: 400, servuoClass: 'CasinoCashier',
+      servuoClasses: ['CasinoCashier', 'Banker'], servuoBaseClass: 'Banker',
+    });
+    expect(monsters.get('CasinoCashier')?.kind).toBe('casino-cashier');
+    expect(monsters.get('Banker')).toBeUndefined();
+    monsters.register({ definitionId: 'orc', bodyId: 17 });
+    expect(monsters.get('Orc')?.kind).toBe('orc');
+  });
+
   it('keys independent definitions by definitionId while allowing a shared bodyId', () => {
     const monsters = new MonsterRegistry();
     monsters.register({ definitionId: 'green-dragon', name: 'green dragon', bodyId: 0x003b, hue: 70 });

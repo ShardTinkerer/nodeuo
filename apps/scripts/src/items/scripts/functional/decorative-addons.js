@@ -1042,9 +1042,18 @@ export function buildArcaneCircle(api) {
     name: 'arcane-circle',
     onUse(world, item, user) {
       if (!user) return false;
+      if (item.parent || item.map !== user.map || Math.max(Math.abs(user.x-item.x), Math.abs(user.y-item.y)) > 2) {
+        user.client?.sendSystemMessage?.('Stand beside the arcane circle.');
+        return true;
+      }
       user.client?.sendSystemMessage?.('You step into the arcane circle and feel its power.');
-      // Mage rite: small mana boost plus reagent-cost reduction tag.
-      api.statusEffects?.apply?.(world, user, 'arcane-focus', { ticks: 60, intensity: 1 });
+      // A brief focus at the circle must not overwrite a stronger group ritual.
+      if (!(user._arcaneFocusUntil > Date.now())) {
+        user._arcaneFocusLevel = 1;
+        user._arcaneFocusUntil = Date.now() + 60_000;
+        api.statusEffects?.apply?.(user, {name:'arcane-focus', durationMs:60_000, icon:api.statusEffects?.BUFF_ICONS?.Spellweaving});
+      }
+      api.systems?.questChains?.recordAction?.(user, 'use', 'arcane-circle');
       return true;
     },
   };
@@ -2110,7 +2119,7 @@ export function buildFlourMill(api) {
         setFlourMillStage(api, world, anchor, 0);
         const targetPack = backpackOf(world, user);
         createItem(api, world, {
-          itemId: 0x1EF0,
+          itemId: 0x1039,
           name: 'Sack of Flour',
           parent: targetPack?.serial,
           x: targetPack ? 0 : user.x,

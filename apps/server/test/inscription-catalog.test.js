@@ -16,8 +16,12 @@ function inscriptionRecipes() {
 describe('complete Inscription catalog', () => {
   it('registers all canonical scroll recipes with stable unique ids and art', () => {
     const rows = inscriptionRecipes();
-    expect(rows).toHaveLength(97);
-    expect(new Set(rows.map((row) => row.id)).size).toBe(97);
+    expect(rows).toHaveLength(98);
+    expect(new Set(rows.map((row) => row.id)).size).toBe(98);
+    expect(rows.find(row => row.id === 22_250)).toMatchObject({
+      outputDefinitionId: 'tokuno-calligraphy-scroll', toolKind: 'inscribe',
+      inputs: [{ itemId: 0x0E34, count: 1 }],
+    });
     expect(rows.filter((row) => row.category.startsWith('Circle '))).toHaveLength(64);
     expect(rows.filter((row) => row.category === 'Necromancy')).toHaveLength(17);
     expect(rows.filter((row) => row.category === 'Mysticism')).toHaveLength(16);

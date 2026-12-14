@@ -5,3 +5,4 @@
 
 # Never run binary assets through line-ending normalization.
 *.png binary
+*.webp binary

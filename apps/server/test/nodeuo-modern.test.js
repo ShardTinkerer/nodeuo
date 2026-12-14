@@ -144,6 +144,23 @@ describe('NodeUO modern negotiated channels', () => {
     });
   });
 
+  it('retains the creature definition when an observer receives its corpse', () => {
+    const { state, sent, item } = fixture();
+    Object.assign(item, { definitionId: 'corpse', artId: 0x2006, itemId: 0x2006, amount: 149,
+      sourceDefinitionId: 'octopus' });
+    expect(initializeNodeUOModern(state)).toBe(true);
+    const messages = sent.filter(message => message.feature === 'world.progressive-snapshot');
+    const corpse = messages.flatMap(message => message.payload.entities).find(row => row.serial === item.serial);
+    expect(corpse.components.appearance).toMatchObject({
+      definitionId: 'corpse', sourceDefinitionId: 'octopus', artId: 0x2006, amount: 149,
+    });
+    const clientNet = { nodeUOJsonTransport: true, supportsNodeUO: () => true, sendNodeUOMessage: () => true };
+    for (const message of messages) expect(handleNodeUOJsonMessage(clientNet, message)).toBe(true);
+    expect(clientWorld.items.get(item.serial)).toMatchObject({
+      definitionId: 'corpse', sourceDefinitionId: 'octopus', itemId: 0x2006, amount: 149, isCorpse: true,
+    });
+  });
+
   it('applies bounded component subscriptions and publishes a filtered baseline', () => {
     const { state } = fixture();
     const messages = [];

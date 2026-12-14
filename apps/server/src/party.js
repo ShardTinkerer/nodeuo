@@ -4,7 +4,7 @@
 //   {
 //     leader:  number,
 //     members: number[],        // includes the leader
-//     pending: Map<number, number>,   // invited mobileSerial → inviter serial
+//     pending: Map<number, number | {leader: number, invitedAt: number}>,
 //     canLoot: Map<number, boolean>,  // per-member loot permission
 //   }
 //
@@ -15,12 +15,17 @@
  * @property {number} id
  * @property {number} leader
  * @property {number[]} members
- * @property {Map<number, number>} pending
+ * @property {Map<number, number | {leader: number, invitedAt: number}>} pending
  * @property {Map<number, boolean>} canLoot
  */
 
 import { partyList, partyRemove, partyMessage, partyInvitation } from '@uo/protocol';
 import { sendNodeUOPartySnapshot } from './net/handlers/nodeuo-modern.js';
+
+function expiredInvitation(info, now) {
+  // Legacy invitations only carry the inviter serial and have no timestamp.
+  return Number.isFinite(info?.invitedAt) && now - info.invitedAt >= 60_000;
+}
 
 export class PartyRegistry {
   /**
@@ -81,8 +86,7 @@ export class PartyRegistry {
     // Bug-hunt #2 D: party.pending unbounded.
     const now = Date.now();
     for (const [k, info] of party.pending) {
-      const stamp = typeof info === 'object' ? info?.invitedAt : null;
-      if (stamp && now - stamp > 60_000) party.pending.delete(k);
+      if (expiredInvitation(info, now)) party.pending.delete(k);
     }
     // Duplicate-invite guard — popup spam protection.
     if (party.pending.has(targetSerial)) return;
@@ -99,6 +103,12 @@ export class PartyRegistry {
     const inviteLeader = typeof info === 'object' ? info?.leader : info;
     if (inviteLeader !== leaderSerial) return;
     party.pending.delete(targetSerial);
+    // Validate the age at acceptance even if nobody sent another invite.
+    // In particular, never leave a current party for a stale invitation.
+    if (expiredInvitation(info, Date.now())) {
+      if (!party.pending.size && party.members.length === 1) this.disband(party);
+      return;
+    }
     if (party.members.includes(targetSerial)) return;       // already a member
     // BUGFIX #50 (PHASE CH): leave whatever party the joiner was already
     // in. The previous code blindly pushed targetSerial onto members

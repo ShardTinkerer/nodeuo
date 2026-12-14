@@ -14,6 +14,14 @@ import { spawnNPC } from './_spawn.js';
 import { allMobiles } from '../../_spatial.js';
 
 const NAMED = {
+  // These NPCs use persistent definition IDs, independent of display names.
+  'well-keeper': {name:'Keeper of the Well', body:0x190, role:'peasant', city:'Britain'},
+  'honest-beggar': {name:'An Honest Beggar', body:0x190, role:'beggar', city:'Britain'},
+  'sensei-haru': {name:'Sensei Haru', body:0x190, role:'trainer', city:'Zento'},
+  'imbuer-aurvidlem': {name:'Aurvidlem', body:0x190, role:'imbuer', city:'Royal City'},
+  'morwyn-the-lich': {name:'Morwyn the Lich', body:0x18, role:'necromancer', city:'Umbra'},
+  'elder-arielle': {name:'Elder Arielle', body:0x191, role:'weaver', city:'Heartwood'},
+  'trinity-keeper': {name:'Keeper of the Trinity', body:0x190, role:'keeper', city:'Ter Mur'},
   // ============ Britain — royal court ============
   'lord-british': {
     name: 'Lord British',
@@ -223,7 +231,7 @@ const NAMED = {
   // shared "fortune" speech keyword the ambient-tick handler picks up.
   'sphynx-of-malas': {
     name: 'The Sphynx',
-    body: 0x32D, hue: 0x0,                  // sphynx body
+    body: 0x314, hue: 0x0,                  // sphynx body
     role: 'oracle', outfit: 'naked', notoriety: 7,
     city: 'Malas',
     behavior: 'oracle',
@@ -614,6 +622,8 @@ export default function register(api) {
         return;
       }
       const mob = spawnNPC(api, ctx.sender, {
+        definitionId: ['well-keeper','honest-beggar','sensei-haru','imbuer-aurvidlem',
+          'morwyn-the-lich','elder-arielle','trinity-keeper'].includes(id) ? id : cfg.role,
         name: cfg.name,
         body: cfg.body,
         hue: cfg.hue ?? 0,

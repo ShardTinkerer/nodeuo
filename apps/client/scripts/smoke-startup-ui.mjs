@@ -194,7 +194,23 @@ globalThis.localStorage ??= (() => {
   };
 })();
 
+const artIndex = '/custom/nodeuo-originals/index.json';
+const supportIndex = '/assets/nodeuo-originals-support/index.json';
+const fetches = [];
+let installed = false;
+globalThis.fetch = async (url, opts = {}) => {
+  fetches.push([url, opts.method ?? 'GET']);
+  if (installed && url === artIndex && opts.method === 'HEAD') {
+    return new Response(null, { headers: { 'content-type': 'application/json' } });
+  }
+  if (installed && url === supportIndex) {
+    return Response.json({ schemaVersion: 1, format: 'nodeuo.gfxv2', complete: true, scale: 4 });
+  }
+  return new Response(null, { status: 204 });
+};
+globalThis.localStorage.setItem('uo.graphicsVersion', 'originals');
 const { LoginScene, LoginSteps } = await import('../src/scenes/login-scene.js');
+const { assets } = await import('../src/assets/asset-manager.js');
 
 const mounted = [];
 const gc = {
@@ -208,6 +224,12 @@ const gc = {
 const scene = new LoginScene(gc);
 scene._setStep(LoginSteps.Main);
 
+assert.equal(scene._panel.querySelector('#m-graphics'), null, 'the selector must not flash before detection');
+await scene._graphicsProbe;
+assert.equal(scene._panel.querySelector('#m-graphics'), null, 'Classic-only clients need no graphics selector');
+assert.equal(assets.graphicsVersion, 'classic');
+assert.equal(globalThis.localStorage.getItem('uo.graphicsVersion'), 'classic');
+assert.deepEqual(fetches.filter(([path]) => path === artIndex || path === supportIndex), [[artIndex, 'HEAD']]);
 assert.equal(gc.status, 'main');
 assert.ok(scene._panel, 'LoginScene should mount a DOM panel');
 assert.ok(scene._panel.querySelector('#m-mode'), 'login screen should expose transport mode');
@@ -255,7 +277,19 @@ const ticker = {
   start() { this.started = true; },
 };
 const lifecycleScene = new LoginScene({ ...gc, app: { ticker } });
+installed = true;
 await lifecycleScene.load();
+await lifecycleScene._graphicsProbe;
+const graphics = lifecycleScene._panel.querySelector('#m-graphics');
+assert.equal(graphics.value, 'classic');
+assert.equal(lifecycleScene._panel.querySelector('#m-graphics-choice').hidden, false);
+graphics.value = 'originals';
+graphics.dispatchEvent({ type: 'change' });
+assert.equal(assets.graphicsVersion, 'originals');
+assert.equal(globalThis.localStorage.getItem('uo.graphicsVersion'), 'originals');
+graphics.focus();
+assert.ok(fetches.every(([url, method]) => url !== artIndex || method === 'HEAD'),
+  'detecting and selecting a pack should not download its large index');
 assert.equal(ticker.started, false, 'DOM login should not keep the WebGL ticker running');
 lifecycleScene.unload();
 assert.equal(ticker.started, true, 'world entry should resume the WebGL ticker');

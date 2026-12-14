@@ -3,6 +3,7 @@ import { readBookHeader } from '@uo/protocol';
 import {
   buildBookHeader,
   buildBookHeaderOld,
+  buildCastSpellModern,
   buildCreateCharacter,
   buildClickQuestArrow,
   buildDropReq,
@@ -51,8 +52,12 @@ assert.equal(spellbookTypeFromKind('spellbook'), 0);
 assert.equal(spellbookTypeFromKind('necromancy-spellbook'), 1);
 assert.equal(spellbookTypeFromKind('bard-mastery-spellbook'), 7);
 
-assert.equal(hex(buildUseSkill(22)), '1200082432322030');
-assert.equal(hex(buildUseSkill(9)), '12000724392030');
+assert.equal(hex(buildUseSkill(1)), '12000724302030');
+assert.equal(hex(buildUseSkill(22)), '1200082432312030');
+assert.equal(hex(buildUseSkill(9)), '12000724382030');
+assert.equal(hex(buildUseSkill(58)), '1200082435372030');
+assert.equal(hex(buildCastSpellModern(4)), 'bf0009001c00020004');
+assert.equal(hex(buildCastSpellModern(678)), 'bf0009001c000202a6');
 assert.equal(hex(buildOpenSpellBook(0)), '1200054300');
 assert.equal(hex(buildOpenSpellBook(6)), '1200054306');
 assert.equal(hex(buildClickQuestArrow(false)), 'bf0006000700');

@@ -33,6 +33,8 @@
 //     Animated (immune to physical). Players cycle damage type.
 //   - Drops Exodus Sash, Cog of the Machine
 
+import { effectiveSkill } from '../../combat-formulas.js';
+
 const _bosses = new Map();             // peerlessKey → BossDef
 
 /**
@@ -52,6 +54,36 @@ function rollArtifact(def, rng = Math.random) {
   if (!def.artifacts?.length) return null;
   return def.artifacts[Math.floor(rng() * def.artifacts.length)];
 }
+
+// Twisted Weald. The combat formulas read these timed stat penalties
+// directly. Do not edit base stats or refill HP when restoring a saved boss.
+registerBoss({
+  name: 'Dread Horn', kind: 'dread-horn',
+  onSpawn(boss) { boss._stompIn = 8_000; },
+  onTick(boss, dt, deps) {
+    boss._stompIn = (boss._stompIn ?? 8_000) - dt;
+    if (boss._stompIn > 0) return;
+    const now = Date.now();
+    const targets = deps.findTargetsInRange?.(boss, 12) ?? [];
+    let active = false;
+    for (const target of targets) {
+      if (target === boss || target.map !== boss.map || target.ghost || target.hp <= 0
+        || (target.nodeUOWorldLayer || 'base') !== (boss.nodeUOWorldLayer || 'base')) continue;
+      active = true;
+      // ServUO DreadHorn.HoofStomp, with a floor of half the base stat.
+      const penalty = Math.trunc(20 - Math.min(120, effectiveSkill(target, 26)) * 0.052);
+      for (const stat of ['str', 'dex', 'int']) {
+        const until = stat + 'DebuffUntil';
+        const amount = Math.min(penalty, Math.floor((target[stat] || 0) / 2));
+        if (amount <= 0 || target[until] > now) continue;
+        target[stat + 'Debuff'] = amount;
+        target[until] = now + 60_000;
+      }
+      target.client?.sendSystemMessage?.('Dread Horn stamps a hoof. Your strength, dexterity and intelligence falter!');
+    }
+    boss._stompIn = active ? 60_000 + Math.floor(Math.random() * 20_001) : 1_000;
+  },
+});
 
 // ---------------------------------------------------------------- Stygian Dragon
 registerBoss({
@@ -183,9 +215,10 @@ registerBoss({
   artifacts: ['exodus-sash', 'cog-of-the-machine', 'gargish-master-staff'],
   onSpawn(boss) {
     boss.hpMax = boss.hpMax ?? 50_000;
-    boss.hp = boss.hpMax;
+    boss.hp ??= boss.hpMax; // Restoring an existing encounter must not heal it.
     boss._formIdx = 0;
     boss._immunities = [['necromancy'], ['magery'], ['physical']];
+    boss.immunities = boss._immunities[boss._formIdx];
     boss._lastShift = 0;
   },
   onTick(boss, dt, deps) {

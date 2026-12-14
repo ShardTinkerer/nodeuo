@@ -382,18 +382,18 @@ export default function register(api) {
   const placeCanonicalNpcs = () => {
     let added = 0;
     let skipped = 0;
-    for (const [, cfg] of Object.entries(namedQuestNPCs)) {
+    for (const [id, cfg] of Object.entries(namedQuestNPCs)) {
       const hint = cfg.mapHint;
       if (!hint) continue;
       const existing = [...allMobiles(api)].find((m) =>
-        m.name === cfg.name && m.x === hint.x && m.y === hint.y && m.map === hint.map);
+        !m.isPlayer && !m.client && m.name === cfg.name && m.x === hint.x && m.y === hint.y && m.map === hint.map);
       if (existing) {
         spawned.add(existing.serial);
         skipped++;
         continue;
       }
       const mob = createMobile(api, api.world, {
-        name: cfg.name, body: cfg.body, hue: cfg.hue ?? 0,
+        definitionId: id, kind: id, name: cfg.name, body: cfg.body, hue: cfg.hue ?? 0,
         notoriety: cfg.notoriety ?? 7,
         invulnerable: (cfg.notoriety ?? 7) === 7,
         x: hint.x, y: hint.y, z: 0, map: hint.map,
@@ -436,7 +436,7 @@ export default function register(api) {
           return;
         }
         const mob = createMobile(api, api.world, {
-          name: cfg.name, body: cfg.body, hue: cfg.hue ?? 0,
+          definitionId: id, kind: id, name: cfg.name, body: cfg.body, hue: cfg.hue ?? 0,
           notoriety: cfg.notoriety ?? 7,
           invulnerable: (cfg.notoriety ?? 7) === 7,
           x: ctx.sender.x, y: ctx.sender.y, z: ctx.sender.z, map: ctx.sender.map,

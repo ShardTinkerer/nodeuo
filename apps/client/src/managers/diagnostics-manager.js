@@ -3,8 +3,6 @@ import { assets } from '../assets/asset-manager.js';
 import { clientPerfStats } from '../core/game-controller.js';
 import { buildClientQualityReport, clientRuntimeProfile } from '../shared/runtime-governor.js';
 
-const PRIVATE_OPCODES = new Set([0x80, 0x91, 0xCF, 0xF8]);
-
 class DiagnosticsManager {
   constructor() {
     this.frameHistory = new Float32Array(600);
@@ -52,11 +50,10 @@ class DiagnosticsManager {
   }
   stopPacketRecording() { this.packetRecording = false; return this.packetSnapshot(); }
 
-  _packet({ direction, bytes } = {}) {
+  _packet({ direction, bytes, redacted = false } = {}) {
     if (!this.packetRecording || !(bytes instanceof Uint8Array) || bytes.length === 0) return;
-    const privatePayload = PRIVATE_OPCODES.has(bytes[0]);
-    const body = privatePayload ? new Uint8Array([bytes[0], bytes.length >>> 8, bytes.length & 0xff]) : bytes.slice();
-    const row = { at: performance.now(), direction: direction === 'tx' ? 'tx' : 'rx', redacted: privatePayload, bytes: body };
+    const body = bytes.slice();
+    const row = { at: performance.now(), direction: direction === 'tx' ? 'tx' : 'rx', redacted, bytes: body };
     this.packets.push(row);
     this.packetBytes += body.byteLength;
     while (this.packetBytes > this.packetLimitBytes && this.packets.length > 1) {

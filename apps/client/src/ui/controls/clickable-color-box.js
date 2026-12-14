@@ -20,7 +20,11 @@ export class ClickableColorBox extends Control {
   }
 
   get hue() { return this._hue; }
-  setHue(h) { this._hue = h | 0; this._draw(); this.onChange?.(this._hue); }
+  setHue(h, { silent = false } = {}) {
+    this._hue = h | 0;
+    this._draw();
+    if (!silent) this.onChange?.(this._hue);
+  }
 
   onMouseDown() { this._openPicker(); }
 

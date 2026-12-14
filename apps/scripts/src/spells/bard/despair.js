@@ -12,6 +12,7 @@ export default {
   name: 'despair',
   cast(api, ctx) {
     const caster = ctx.sender;
+    let combo = false;
     radius(api, caster, 8, (m) => {
           if (m === caster || m.notoriety === 1) return;
           m.statDebuffUntil = Date.now() + 20_000;
@@ -19,6 +20,8 @@ export default {
           m._despairUntil = Date.now() + 20_000;
           m._despairDmg = 10;
           m._despairNextTickAt = Date.now() + 2_000;
+          if (m._tribulationUntil > Date.now() && m.hp > 0) combo = true;
         });
+    if (combo) api.systems?.questChains?.recordAction?.(caster, 'special', 'despair-on-tribulating');
   },
 };

@@ -1111,6 +1111,15 @@
     "clothing": true,
     "equipLayer": 1,
     "slot": "weapon",
+    "weapon": {
+      "range": 8,
+      "ammoId": 3903,
+      "swingMs": 2400,
+      "speed": 25,
+      "minDamage": 9,
+      "maxDamage": 41,
+      "skill": 32
+    },
     "paperdollGumpId": 50649,
     "paperdollMaleGumpId": 50649,
     "paperdollFemaleGumpId": 50649
@@ -1124,6 +1133,15 @@
     "clothing": true,
     "equipLayer": 1,
     "slot": "weapon",
+    "weapon": {
+      "range": 8,
+      "ammoId": 7163,
+      "swingMs": 2500,
+      "speed": 24,
+      "minDamage": 8,
+      "maxDamage": 43,
+      "skill": 32
+    },
     "paperdollGumpId": 50651,
     "paperdollMaleGumpId": 50651,
     "paperdollFemaleGumpId": 50651
@@ -1137,6 +1155,15 @@
     "clothing": true,
     "equipLayer": 1,
     "slot": "weapon",
+    "weapon": {
+      "range": 8,
+      "ammoId": 7163,
+      "swingMs": 2727,
+      "speed": 22,
+      "minDamage": 11,
+      "maxDamage": 56,
+      "skill": 32
+    },
     "paperdollGumpId": 50616,
     "paperdollMaleGumpId": 50616,
     "paperdollFemaleGumpId": 50616
@@ -1827,6 +1854,15 @@
     "dmgMax": 17,
     "speed": 25,
     "strReq": 45,
+    "weapon": {
+      "range": 8,
+      "ammoId": 3903,
+      "swingMs": 2400,
+      "speed": 25,
+      "minDamage": 15,
+      "maxDamage": 17,
+      "skill": 32
+    },
     "primaryAbility": "ArmorIgnore",
     "secondaryAbility": "MovingShot",
     "paperdollGumpId": 50938,
@@ -2057,6 +2093,15 @@
     "dmgMax": 16,
     "speed": 27,
     "strReq": 45,
+    "weapon": {
+      "range": 8,
+      "ammoId": 3903,
+      "swingMs": 2222,
+      "speed": 27,
+      "minDamage": 12,
+      "maxDamage": 16,
+      "skill": 32
+    },
     "primaryAbility": "ForceArrow",
     "secondaryAbility": "SerpentArrow",
     "paperdollGumpId": 50950,
@@ -2708,6 +2753,15 @@
     "dmgMax": 13,
     "speed": 38,
     "strReq": 45,
+    "weapon": {
+      "range": 8,
+      "ammoId": 3903,
+      "swingMs": 1579,
+      "speed": 38,
+      "minDamage": 9,
+      "maxDamage": 13,
+      "skill": 32
+    },
     "primaryAbility": "LightningArrow",
     "secondaryAbility": "PsychicAttack",
     "paperdollGumpId": 50951,
@@ -2934,6 +2988,15 @@
     "dmgMax": 12,
     "speed": 41,
     "strReq": 30,
+    "weapon": {
+      "range": 8,
+      "ammoId": 7163,
+      "swingMs": 1463,
+      "speed": 41,
+      "minDamage": 10,
+      "maxDamage": 12,
+      "skill": 32
+    },
     "primaryAbility": "DoubleStrike",
     "secondaryAbility": "MovingShot",
     "paperdollGumpId": 50939,
@@ -3435,6 +3498,15 @@
     "dmgMax": 20,
     "speed": 25,
     "strReq": 35,
+    "weapon": {
+      "range": 8,
+      "ammoId": 3903,
+      "swingMs": 2400,
+      "speed": 25,
+      "minDamage": 18,
+      "maxDamage": 20,
+      "skill": 32
+    },
     "primaryAbility": "ArmorPierce",
     "secondaryAbility": "DoubleShot",
     "paperdollGumpId": 50575,

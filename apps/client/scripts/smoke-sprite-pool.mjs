@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { Texture } from 'pixi.js';
+import { Texture, TextureSource } from 'pixi.js';
 import {
   acquireSprite, acquireUiSprite, LandMeshPool, releaseSprite,
   releaseUiSprite, SpritePool, spriteLeaseValid,
@@ -56,6 +56,27 @@ assert.equal(
 pool.release(reused);
 pool.destroyAll();
 
+const sizePool = new SpritePool(1, 0);
+const icon = new Texture({ source: new TextureSource({ width: 44, height: 33 }) });
+const alternate = new Texture({ source: new TextureSource({ width: 28, height: 47 }) });
+const oldPanel = sizePool.acquire(Texture.WHITE);
+oldPanel.width = 462;
+oldPanel.height = 352;
+sizePool.release(oldPanel);
+const newIcon = sizePool.acquire(icon);
+assert.equal(newIcon, oldPanel);
+assert.deepEqual([newIcon.width, newIcon.height], [44, 33], 'a new lease uses the icon’s natural dimensions');
+newIcon.texture = alternate;
+assert.deepEqual([newIcon.width, newIcon.height], [28, 47], 'a later texture swap cannot restore a previous lease’s size');
+newIcon.width = 55;
+newIcon.height = 75;
+newIcon.texture = icon;
+assert.deepEqual([newIcon.width, newIcon.height], [55, 75], 'intentional dimensions persist within the current lease');
+sizePool.release(newIcon);
+sizePool.destroyAll();
+icon.destroy(true);
+alternate.destroy(true);
+
 let spriteNow = 500;
 let spriteFrame = 10;
 const delayedSprites = new SpritePool(3, 80, () => spriteNow, () => spriteFrame);
@@ -74,13 +95,13 @@ assert.equal(reusableSprite, immediateSprite, 'sprite becomes reusable after the
 delayedSprites.release(reusableSprite);
 delayedSprites.destroyAll();
 
-// Land meshes may switch their diagonal/topology when the same pooled object
-// is reused for another slope.  All three buffers must follow the new tile.
+// Land meshes of the same vertex count may use a different triangulation.
+// Their pooled index buffer must follow the new tile.
 const meshPool = new LandMeshPool(1, 0);
 const firstMesh = meshPool.acquire(
   Texture.EMPTY,
-  new Float32Array([0, 0, 1, 0, 0, 1]),
-  new Float32Array([0, 0, 1, 0, 0, 1]),
+  new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]),
+  new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]),
   new Uint32Array([0, 1, 2]),
 );
 meshPool.release(firstMesh);
@@ -99,6 +120,22 @@ assert.deepEqual(
 );
 meshPool.release(reusedMesh);
 meshPool.destroyAll();
+
+// A clipped shoreline can exceed Pixi's automatic batching vertex limit.
+// Its released instance must stay ineligible for a smaller, batched slope.
+const topologyPool = new LandMeshPool(2, 0);
+const shoreVertices = new Float32Array(202);
+const slopeVertices = new Float32Array(50);
+const shore = topologyPool.acquire(Texture.EMPTY, shoreVertices, shoreVertices.slice(), nextIndices);
+assert.equal(shore.batched, false);
+topologyPool.release(shore);
+const slope = topologyPool.acquire(Texture.EMPTY, slopeVertices, slopeVertices.slice(), nextIndices);
+assert.notEqual(slope, shore, 'a slope must not reuse an unbatched shoreline mesh');
+assert.equal(slope.batched, true);
+topologyPool.release(slope);
+assert.equal(topologyPool.acquire(Texture.EMPTY, shoreVertices, shoreVertices.slice(), nextIndices), shore);
+topologyPool.release(shore);
+topologyPool.destroyAll();
 
 // Production meshes are deliberately not recycled while Pixi may still have
 // a render instruction for their old owner queued in the current frame.

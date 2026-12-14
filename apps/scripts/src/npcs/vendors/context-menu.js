@@ -1,4 +1,5 @@
 import { itemBySerial, mobileBySerial } from '../../_entities.js';
+import { releasePet } from '../../_mobiles.js';
 import { nearbyClients, onlineMobiles } from '../../_spatial.js';
 // Default context menu provider — supplies generic entries for mobiles and items.
 //
@@ -174,9 +175,7 @@ export default function (api) {
             ].join('|')}`);
           } },
           { responseId: 105, cliloc: clilocs.PetRelease, onPick: () => {
-            mob.controlMaster = 0; mob.notoriety = 3;
-            delete mob.petCommand; delete mob.bonded;
-            api.ai?.attach?.(mob, 'wander');
+            if (!releasePet(api, mob, state.mobile)) return;
             state.sendSystemMessage?.(`${mob.name ?? 'The pet'} has been released.`);
           } },
         );

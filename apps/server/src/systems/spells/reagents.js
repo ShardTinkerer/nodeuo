@@ -14,7 +14,8 @@
 //     if any required reagent is missing, otherwise consumes 1 of each.
 //   reagentsFor(spellId) — read-back used by tooltip / gump rendering.
 
-import { consumeUpTo, containerChildrenRecursive } from '../../world/items.js';
+import { containerContentUpdate, removeEntity } from '@uo/protocol';
+import { containerChildren, containerChildrenRecursive, destroyItem } from '../../world/items.js';
 
 /** @type {Record<number, number[]>} spellId → reagent itemIds */
 let SPELL_REAGENTS = {};
@@ -30,7 +31,7 @@ export function reagentsFor(spellId) {
 /**
  * Attempt to consume all reagents required by `spellId` from the
  * caster's backpack. Atomic: scans first, only consumes if every
- * reagent is present in sufficient quantity (always 1 of each).
+ * reagent is present in sufficient quantity, including duplicate costs.
  *
  * Returns true if the cast may proceed (reagents consumed or none
  * required). Returns false if any reagent is missing — engine should
@@ -39,27 +40,42 @@ export function reagentsFor(spellId) {
 export function tryConsumeReagents(world, caster, spellId) {
   const reagents = SPELL_REAGENTS[spellId];
   if (!reagents || reagents.length === 0) return true;
-  // Build required counts first: tables may legitimately contain the same
-  // reagent more than once. Then scan the complete carried container tree.
-  // The previous direct `parent === caster.serial` check only saw worn items
-  // and the backpack object, never reagents inside that backpack.
+  // ServUO Spell.ConsumeReagents starts at Backpack. The mobile itself
+  // also contains equipped items, the drag cursor and the bank box.
+  let backpack;
+  for (const item of containerChildren(world, caster.serial)) {
+    if (item.layer === 21) { backpack = item; break; }
+  }
+  if (!backpack) return false;
   const required = new Map();
   for (const reagentId of reagents) {
     const id = reagentId | 0;
     required.set(id, (required.get(id) ?? 0) + 1);
   }
-  const available = new Map();
-  for (const it of containerChildrenRecursive(world, caster.serial)) {
+  const takes = [];
+  for (const it of containerChildrenRecursive(world, backpack.serial)) {
     const id = it.itemId | 0;
-    if (!required.has(id)) continue;
-    available.set(id, (available.get(id) ?? 0) + Math.max(1, it.amount | 0));
+    const needed = required.get(id);
+    if (!needed) continue;
+    const amount = Math.min(needed, (it.amount ?? 1) | 0);
+    if (amount <= 0) continue;
+    takes.push({ it, amount });
+    if (needed === amount) required.delete(id);
+    else required.set(id, needed - amount);
+    if (!required.size) break;
   }
-  for (const [id, count] of required) {
-    if ((available.get(id) ?? 0) < count) return false;
-  }
-  // Second pass runs only after the entire cost is known to be available.
-  for (const [id, count] of required) {
-    consumeUpTo(world, caster.serial, (it) => (it.itemId | 0) === id, count);
+  if (required.size) return false;
+  // Commit precisely the stacks verified above, with no second traversal.
+  for (const { it, amount } of takes) {
+    const removed = (it.amount ?? 1) === amount;
+    if (removed) destroyItem(world, it.serial);
+    else {
+      it.amount -= amount;
+      world.markEntityProperties?.(it, 'item');
+    }
+    try {
+      caster.client?.send?.(removed ? removeEntity(it.serial) : containerContentUpdate(it, it.parent));
+    } catch { /* the next container snapshot will reflect the cost */ }
   }
   return true;
 }

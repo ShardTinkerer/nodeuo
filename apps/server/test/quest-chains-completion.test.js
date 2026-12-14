@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
   advanceStage, loadChains, recordAction, recordKill, startChain,
-  collectionCount,
+  collectionCount, unavailableObjectives,
 } from '../../scripts/src/quests/chain-loader.js';
 
 describe('quest chain objective settlement', () => {
@@ -32,11 +32,13 @@ describe('quest chain objective settlement', () => {
     expect(advanceStage(player, 'uzeraan-turmoil', items)).toMatchObject({ ok: true, stage: 3 });
   });
 
-  it('refuses to start content that cannot yet be completed', () => {
+  it('allows the specific Haochi objectives without accepting unknown meditation or escort routes', () => {
     loadChains();
     const player = {};
-    expect(startChain(player, 'dark-tides')).toMatchObject({ ok: false,
-      reason: 'content-unavailable', unavailable: ['cast'] });
-    expect(player._chainQuests).toBeUndefined();
+    expect(startChain(player, 'haochis-trials').ok).toBe(true);
+    expect(unavailableObjectives({stages:[{objectives:[
+      { kind:'special', target:'meditate-3h' },
+      { kind:'escort', fromRegion:'britain', toRegion:'isamu-jima' },
+    ]}]})).toEqual(['special', 'escort']);
   });
 });

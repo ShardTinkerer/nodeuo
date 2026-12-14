@@ -27,25 +27,26 @@ import { itemBySerial } from '../../../_entities.js';
 //   { [mobSerial]: { attempts: number, lastAt: number } }
 
 const COOLDOWN_MS = 4_000;
+function inReach(item, user) {
+  return user && !user.ghost && !item.parent && item.map === user.map
+    && (item.nodeUOWorldLayer || 'base') === (user.nodeUOWorldLayer || 'base')
+    && Math.max(Math.abs(user.x-item.x), Math.abs(user.y-item.y)) <= 2;
+}
+function preparePuzzle(_world, item) {
+  item.movable = false;
+  item.guesses ??= {};
+  if (!Array.isArray(item.combination) || item.combination.length !== 5) {
+    item.combination = Array.from({length:5},()=>1+Math.floor(Math.random()*5));
+  }
+}
 
 export function buildPuzzleChest(api) {
   return {
     name: 'puzzle-chest',
-    onCreate(_world, item) {
-      item.movable = false;
-      item.guesses = item.guesses ?? {};
-      if (!Array.isArray(item.combination)) {
-        item.combination = [
-          1 + ((Math.random() * 5) | 0),
-          1 + ((Math.random() * 5) | 0),
-          1 + ((Math.random() * 5) | 0),
-          1 + ((Math.random() * 5) | 0),
-          1 + ((Math.random() * 5) | 0),
-        ];
-      }
-    },
+    onCreate:preparePuzzle,
     onUse(world, item, user) {
-      if (!user) return true;
+      if (!user?.client || !inReach(item,user)) return true;
+      preparePuzzle(world,item);
       if (item.locked === false) {
         // Already cracked — re-open the contents.
         user.client?.sendSystemMessage?.('The chest is unlocked.');
@@ -61,12 +62,12 @@ export function buildPuzzleChest(api) {
         user.client?.sendSystemMessage?.('You must wait before trying again.');
         return true;
       }
-      const promptFn = api.handlers?.prompts?.request ?? api.prompts?.request;
-      if (typeof promptFn !== 'function') {
-        user.client?.sendSystemMessage?.('You see five cylinders. Use [puzzle <a> <b> <c> <d> <e>.');
-        return true;
-      }
-      promptFn(user.client, 'Enter 5 digits 1..5, e.g. "13524":', (text) => {
+      const state = user.client;
+      const prompt = 'Enter 5 digits 1..5, e.g. "13524":';
+      const reply = (text) => {
+        if (user.client !== state || state.mobile !== user || item.locked === false
+            || itemBySerial({world},item.serial) !== item || !inReach(item,user)
+            || Date.now() - (item.guesses[ser]?.lastAt ?? 0) < COOLDOWN_MS) return;
         const digits = String(text ?? '').trim().split('').map((c) => c.charCodeAt(0) - 48);
         if (digits.length !== 5 || digits.some((d) => d < 1 || d > 5)) {
           user.client?.sendSystemMessage?.('Invalid combination — five digits 1..5 expected.');
@@ -76,6 +77,7 @@ export function buildPuzzleChest(api) {
         item.guesses[ser] = { attempts: (item.guesses[ser]?.attempts ?? 0) + 1, lastAt: Date.now() };
         if (match) {
           item.locked = false;
+          api.systems?.questChains?.recordAction?.(user,'use','puzzle-chest');
           user.client?.sendSystemMessage?.('You hear the cylinders click into place. The chest opens.');
           _broadcast(api, world, item);
         } else {
@@ -85,7 +87,9 @@ export function buildPuzzleChest(api) {
           user.hp = Math.max(0, (user.hp ?? 0) - dmg);
           user.client?.sendSystemMessage?.('The cylinders shock you, painfully!');
         }
-      });
+      };
+      if (api.prompts?.ask) api.prompts.ask(state,{text:prompt},r=>{if (!r.cancelled) reply(r.text);});
+      else (api.handlers?.prompts?.request ?? api.prompts?.request)?.(state,prompt,reply);
       return true;
     },
   };
@@ -151,23 +155,20 @@ export function buildRaiseSwitch(api) {
     name: 'raise-switch',
     onCreate(_world, item) { item.movable = false; },
     onUse(world, item, user) {
+      if (!inReach(item,user)) return true;
       const flip = SWITCH_FLIP_RAISE.get(item.itemId);
       if (flip != null) item.itemId = flip;
       _broadcast(api, world, item);
       const targetSerial = item._raisableTargetSerial >>> 0;
       const target = targetSerial ? itemBySerial({ world }, targetSerial) : null;
-      if (target?.raise) {
-        try { target.raise(world, target); }
-        catch (e) {
-          user?.client?.sendSystemMessage?.(`The switch jams: ${e.message}`);
-        }
-      } else if (target) {
-        // Plain raisable-item — invoke the registered script's `raise`.
-        const sys = api.systems?.itemScripts;
-        const sc = sys?.get?.('raisable-item');
-        if (sc?.raise) {
-          try { sc.raise(world, target); } catch { /* defensive */ }
-        }
+      const mechanism = target?.raise ? target : (api.itemScripts ?? api.systems?.itemScripts)?.get?.('raisable-item');
+      if (!target || !mechanism?.raise) return true;
+      try {
+        if (mechanism.raise(world,target) === false) return true;
+        api.systems?.questChains?.recordAction?.(user,'use','puzzle-lever',1,item.serial);
+      } catch (e) {
+        user.client?.sendSystemMessage?.(`The switch jams: ${e.message}`);
+        return true;
       }
       try { user?.client?.send?.(api.protocol?.playSound?.({ soundId: 0x004A, x: item.x, y: item.y, z: item.z })); }
       catch { /* sound advisory */ }

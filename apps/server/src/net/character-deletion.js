@@ -13,6 +13,9 @@ function cleanupNotification(label, callback) {
 
 function dependencyReason(world, mobile) {
   const serial = mobile.serial >>> 0;
+  if (mobile.commissionBook?.credit > 0 || world._commissions?.orders?.some(order => order.author === serial)) {
+    return 'Settle your posted orders and withdraw your [commission credit before deleting this character.';
+  }
   const activities = world._gameSystemRuntime?.instances?.values?.()
     ?? world._persistedGameSystems?.instances ?? [];
   for (const activity of activities) {
@@ -32,7 +35,9 @@ function dependencyReason(world, mobile) {
       return 'Dismiss your player vendors before deleting this character.';
     }
   }
-  if (mobile._stable?.some?.(Boolean)) return 'Claim and release your stabled pets before deleting this character.';
+  if (mobile.stabled?.some?.(Boolean) || mobile._stable?.some?.(Boolean)) {
+    return 'Claim and release your stabled pets before deleting this character.';
+  }
   for (const item of world.items.values()) {
     if ((item.boat?.ownerSerial >>> 0) === serial || ((item._multiAcl?.owner?.serial ?? item._multiAcl?.owner) >>> 0) === serial
         || (item._multiAcl?.ownerSerial >>> 0) === serial

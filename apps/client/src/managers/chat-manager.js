@@ -6,7 +6,9 @@
 
 import { bus } from '../core/event-bus.js';
 import { net } from '../net/net-client.js';
-import { buildUnicodeSpeech } from '../net/outgoing.js';
+import {
+  buildChatCreateConf, buildChatJoinConf, buildChatLeaveConf, buildChatMessage, buildChatOpen, buildUnicodeSpeech,
+} from '../net/outgoing.js';
 import { profile } from './profile-manager.js';
 import { assets } from '../assets/asset-manager.js';
 
@@ -97,14 +99,72 @@ class ChatManager {
     this.joined = new Set(['general']);
     /** Active default channel for plain `/say` (when no slash). */
     this.activeChannel = 'general';
+    this.conferences = new Map();
+    this.native = false;
     /** Recent message history (per-channel ring of last 50). */
     this._history = new Map();
     bus.on?.('chat:incoming', (e) => this._record(e));
+    const changed = () => bus.emit('chat:channels-changed');
+    const reset = () => {
+      this.native = false;
+      this.conferences.clear();
+      this.joined.clear();
+      this.joined.add('general');
+      this.activeChannel = 'general';
+      changed();
+    };
+    bus.on('net:close', reset);
+    bus.on('chat:close', reset);
+    bus.on('chat:already-named', () => {
+      this.native = true;
+      this.joined.clear();
+      this.activeChannel = '';
+      changed();
+    });
+    bus.on('chat:conf-create', info => {
+      this.conferences.set(info.name.toLowerCase(), info);
+      changed();
+    });
+    bus.on('chat:conf-destroy', ({ name }) => {
+      this.conferences.delete(name.toLowerCase());
+      changed();
+    });
+    bus.on('chat:joined-conf', ({ conf }) => {
+      this.native = true;
+      this.joined.clear();
+      this.activeChannel = conf.toLowerCase();
+      this.joined.add(this.activeChannel);
+      changed();
+    });
+    bus.on('chat:conf-leave', ({ conf }) => {
+      this.joined.delete(conf.toLowerCase());
+      if (this.activeChannel === conf.toLowerCase()) this.activeChannel = '';
+      changed();
+    });
   }
 
-  join(channel) {
+  open() {
+    if (!this.native) net.send(buildChatOpen());
+  }
+
+  sendToCurrent(text) {
+    if (!this.native || !this.activeChannel) {
+      bus.emit('chat:system', { text: 'Open /chat and join a channel first.' });
+      return;
+    }
+    this.send(this.activeChannel, text);
+  }
+
+  join(channel, password = '') {
     const c = String(channel || '').toLowerCase();
     if (!c) return;
+    if (this.native) {
+      const known = this.conferences.get(c);
+      net.send(known ? buildChatJoinConf(known.name, password) : buildChatCreateConf(channel, password));
+      return true;
+    }
+    // Never fall back to ordinary speech when a password was supplied.
+    if (password) return false;
     this.joined.add(c);
     this.activeChannel = c;
     this._send(`/join ${c}`);
@@ -113,6 +173,10 @@ class ChatManager {
 
   leave(channel) {
     const c = String(channel || '').toLowerCase();
+    if (this.native) {
+      if (this.activeChannel === c) net.send(buildChatLeaveConf());
+      return;
+    }
     this.joined.delete(c);
     if (this.activeChannel === c) this.activeChannel = 'general';
     this._send(`/leave ${c}`);
@@ -123,6 +187,10 @@ class ChatManager {
     const c = String(channel || this.activeChannel).toLowerCase();
     const text = String(body || '').trim();
     if (!text) return;
+    if (this.native) {
+      if (c === this.activeChannel) net.send(buildChatMessage(text));
+      return;
+    }
     this._send(`/${c} ${text}`);
   }
 

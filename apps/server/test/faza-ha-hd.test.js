@@ -112,6 +112,46 @@ describe('[go landmark library (PHASE HB)', () => {
     expect(locs.haven).toBeTruthy();
   });
 
+  it('keeps the travel columns aligned and dispatches the same destination on each page', async () => {
+    const { default: register, LOCATIONS_REGISTRY } = await import('../../scripts/src/commands/go.js');
+    const commands = { register: vi.fn(), dispatch: vi.fn() };
+    const gumps = { send: vi.fn() };
+    const ctx = { state: {} };
+    register({ commands, gumps });
+    const [go] = commands.register.mock.calls[0];
+    go.run(ctx, []);
+    const entries = Object.entries(LOCATIONS_REGISTRY);
+    const pages = Math.ceil(entries.length / 14);
+    for (let page = 0; page < pages; page++) {
+      const [, { layout, texts }, reply] = gumps.send.mock.calls.at(-1);
+      expect(texts).toContain(`Page ${page + 1} of ${pages}`);
+      expect(layout.includes('1 0 2000 }')).toBe(page > 0);
+      expect(layout.includes('1 0 2001 }')).toBe(page + 1 < pages);
+      const slice = entries.slice(page * 14, (page + 1) * 14);
+      const cells = [...layout.matchAll(/\{ text (\d+) (\d+) (\d+) (\d+) \}/g)]
+        .map(([, x, y, hue, index]) => ({ x: +x, y: +y, hue: +hue, text: texts[+index] }));
+      for (const [, place] of slice) {
+        const name = cells.find(cell => cell.text === place.label);
+        const coords = cells.find(cell => cell.y === name.y && cell.x > name.x);
+        expect(coords.text).toBe(`(${place.x}, ${place.y}, ${place.z})`);
+        expect(coords.x - name.x).toBeGreaterThanOrEqual(320);
+        expect(coords.hue).not.toBe(name.hue);
+      }
+      reply({ buttonId: 100 });
+      expect(commands.dispatch).toHaveBeenLastCalledWith(`go ${slice[0][0]}`, ctx);
+      reply({ buttonId: 2001 });
+    }
+    expect(gumps.send).toHaveBeenCalledTimes(pages);
+    gumps.send.mock.calls.at(-1)[2]({ buttonId: 2000 });
+    expect(gumps.send.mock.calls.at(-1)[1].texts).toContain(`Page ${pages - 1} of ${pages}`);
+    go.run(ctx, ['find', 'britain-bank']);
+    const [, single, choose] = gumps.send.mock.calls.at(-1);
+    expect(single.texts).toContain('Britain Bank');
+    expect(single.texts).not.toContain('Next');
+    choose({ buttonId: 100 });
+    expect(commands.dispatch).toHaveBeenLastCalledWith('go britain-bank', ctx);
+  });
+
   it('every entry has x/y/z/map/label fields', async () => {
     const mod = await import('../../scripts/src/commands/go.js');
     for (const [k, v] of Object.entries(mod._LOCATIONS_FOR_TEST)) {

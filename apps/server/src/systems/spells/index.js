@@ -259,7 +259,7 @@ function castSpellCore(ctx) {
     // BUGFIX #115 (PHASE HA): refund only when costs were actually
     // charged. GM+ bypass-cost path skipped the c.mana -= def.mana
     // line, so applying the +half refund put their mana ABOVE manaMax.
-    if (!isStaff && !(def.school === 'chivalry' && def.tithing)) {
+    if (!isStaff && !isScroll && !(def.school === 'chivalry' && def.tithing)) {
       c.mana += Math.floor(manaCost / 2);
       pushMana(c);
     }

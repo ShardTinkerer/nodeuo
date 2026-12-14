@@ -13,19 +13,24 @@ import { TILE_W, TILE_H, TILE_HALF_W, TILE_HALF_H, worldToScreenX, worldToScreen
 import { assets } from '../assets/asset-manager.js';
 import { world } from '../world/world.js';
 import { bus } from '../core/event-bus.js';
-import { applyHueTo } from './hue-filter.js';
+import { applyHueTo, artworkHueMode } from './hue-filter.js';
 import {
   acquireSprite, landMeshPool, releaseSprite, spriteLeaseValid,
 } from './sprite-pool.js';
 import { profile as profileManager } from '../managers/profile-manager.js';
 import { lightPoints, staticLightSpec } from './light-points.js';
+import { isDormantOriginalCommunicationCrystal } from './originals-communication-crystal.js';
+import { originalsCandleWorkshopLight, originalsFreshGreenLadybugLight, originalsSwitchableFixtureLight } from './originals-static-fixture-light.js';
 import { houseCustomization, HouseCustomState } from '../managers/house-customization-manager.js';
 import { houseManager } from '../managers/house-manager.js';
 import { isNoDrawStatic, staticEntry } from '../shared/tiledata.js';
+import { FLAG_INTERNAL, FLAG_PARTIAL_HUE } from '../shared/tiledata-flags.js';
 import { displayItemIdForAmount } from '../shared/stack-graphics.js';
 import { clientPerformanceGovernor, clientRuntimeProfile, FrameTaskScheduler } from '../shared/runtime-governor.js';
 import { MobileAnimation, Action } from './mobile-animation.js';
+import { pickLayerOrder } from './mobile-layer-order.js';
 import { corpseManager } from '../managers/corpse-manager.js';
+import { loadOriginalMobileFitCycles, originalsFitDescriptor } from '../assets/originals-wearable-fit.js';
 import {
   boundsContains as _boundsContains, createTallStructureScratch,
   shouldHideTallEntry, tallTileKey as _tallTileKey,
@@ -181,7 +186,7 @@ export class TileRenderer {
       // 8×8 chunk. Tear down the chunk visual so the next update()
       // re-mounts it via assets.landAt() (which now returns the new
       // tileId from the overlay).
-      bus.on('chunk:invalidate', ({ cx, cy }) => this._invalidateChunk(cx, cy)),
+      bus.on('chunk:invalidate', ({ cx, cy }) => this._invalidateTerrainChunk(cx, cy)),
       bus.on('profile:changed', ({ path } = {}) => {
         if (!path) return;
         if (path === 'ui.treeToStumps'
@@ -287,6 +292,19 @@ export class TileRenderer {
       overlay.moveTo(x - 9, y).lineTo(x + 9, y).moveTo(x, y - 9).lineTo(x, y + 9)
         .stroke({ width: 2, color: 0x70d7ff, alpha: 0.95 });
       overlay.circle(x, y, 5).stroke({ width: 1, color: 0xffffff, alpha: 0.9 });
+    }
+  }
+
+  _invalidateTerrainChunk(cx, cy) {
+    this._invalidateChunk(cx, cy);
+    if (assets.graphicsVersion !== 'originals') return;
+    const changed = (cy << 16) | (cx & 0xffff);
+    // An adjoining wet tile can clip against this block even when its own
+    // land surface didn't change. Only invalidate loaded dependents.
+    for (const [x, y] of [[cx + 1, cy], [cx, cy + 1], [cx + 1, cy - 1], [cx - 1, cy + 1]]) {
+      if (x < 0 || y < 0) continue;
+      const dependent = this.visuals.get((y << 16) | (x & 0xffff));
+      if (dependent?.shorelineBackBlocks?.has(changed) || dependent?.lavaBackBlocks?.has(changed)) this._invalidateChunk(x, y);
     }
   }
 
@@ -740,6 +758,13 @@ export class TileRenderer {
       vis = new WorldItemSprite(it.serial);
       this.items.set(it.serial, vis);
     } else {
+      if ((vis._originalsCandleWorkshopLight || vis._originalsFreshGreenLadybugLight || vis._originalsSwitchableFixtureLight) && vis._lightId) {
+        lightPoints.remove(vis._lightId);
+        vis._lightId = null;
+        vis._originalsCandleWorkshopLight = false;
+        vis._originalsFreshGreenLadybugLight = false;
+        vis._originalsSwitchableFixtureLight = false;
+      }
       vis.destroy();
     }
     const mountGeneration = (vis.mountGeneration = ((vis.mountGeneration | 0) + 1) >>> 0);
@@ -773,10 +798,18 @@ export class TileRenderer {
       const tiles = assets.multiTiles(it.multiId);
       if (tiles) {
         const prepared = [];
+        const hideTokunoMarkers = assets.graphicsVersion === 'originals' && it.multiId === 0x39;
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
         for (const t of tiles) {
           if (!t.visible) continue;
           if (isNoDrawStatic(assets.tiledata, t.id)) continue;
+          if (hideTokunoMarkers && (t.id === 0x95f6 || t.id === 0x95f7)) {
+            // These native internal slots have no source image. The legacy
+            // atlas lookup would draw the unrelated water entries 0x4000 lower.
+            const marker = staticEntry(assets.tiledata, t.id);
+            if (marker?.flags === (FLAG_INTERNAL | FLAG_PARTIAL_HUE) && marker.flagsHi === 2
+              && marker.height === 0 && marker.name === 'NoName') continue;
+          }
           const wx = it.x + t.x, wy = it.y + t.y, wz = it.z + t.z;
           prepared.push({ t, wx, wy, wz });
           if (wx < x0) x0 = wx;
@@ -807,32 +840,43 @@ export class TileRenderer {
       // server sends the corpse's "amount" field as the live body id
       // (ServUO convention); fall back to looking up via Corpse.def.
       const liveBody = it.amount || it.itemId;
-      const corpseInfo = assets.resolveCorpseBody(liveBody);
-      const animBody = corpseInfo?.corpseBody ?? liveBody;
+      const appearance = corpseManager.getCorpseAppearance(it.serial);
+      const artBody = assets.mobileDefinitionArtBody(liveBody, appearance?.definitionId ?? it.sourceDefinitionId);
+      const corpseInfo = artBody === liveBody ? assets.resolveCorpseBody(liveBody) : null;
+      const animBody = corpseInfo?.corpseBody ?? artBody;
       const facing = corpseManager.getCorpseFacing(it.serial);
-      const sp = await this._mountCorpseSprite(
-        animBody,
-        it.x,
-        it.y,
-        it.z,
-        it.hue || corpseInfo?.corpseHue || 0,
-        facing,
-      );
-      if (sp) {
-        if (stale()) { releaseSprite(sp); return; }
-        vis.sprite = sp;
-        if (it._deathRevealAt > performance.now()) {
-          this._revealCorpseSprite(sp, it._deathRevealAt);
-        } else if (isFirstSeen) this._playItemSpawnShimmer(sp);
-      } else {
-        // Unsupported/custom bodies still leave a visible loot target.
-        const fallback = await this._mountStaticAt(0x2006, it.x, it.y, it.z, it.hue || 0);
-        if (fallback) {
-          if (stale()) { releaseSprite(fallback); return; }
-          fallback._worldX = it.x | 0;
-          fallback._worldY = it.y | 0;
-          vis.sprite = fallback;
+      const baseHue = it.hue || corpseInfo?.corpseHue || 0;
+      const hue = artBody !== liveBody || corpseInfo?.authored ? assets.mobileRenderHue(animBody, baseHue) : baseHue;
+      const loading = appearance?.equipment && this._loadOriginalCorpseFit(animBody, facing, appearance).catch(() => null);
+      let timer;
+      const original = loading && await Promise.race([loading, new Promise(done => {
+        timer = setTimeout(() => done(null), Math.max(0, (it._deathRevealAt ?? 0) - performance.now()));
+      })]).finally(() => clearTimeout(timer));
+      if (stale()) return;
+      if (!original || !this._mountOriginalCorpseFit(it, vis, hue, appearance, original)) {
+        const sp = await this._mountCorpseSprite(animBody, it.x, it.y, it.z, hue, facing);
+        if (sp) {
+          if (stale()) { releaseSprite(sp); return; }
+          vis.sprite = sp;
+          if (it._deathRevealAt > performance.now()) {
+            this._revealCorpseSprite(sp, it._deathRevealAt);
+          } else if (isFirstSeen) this._playItemSpawnShimmer(sp);
+        } else {
+          // Unsupported/custom bodies still leave a visible loot target.
+          const fallback = await this._mountStaticAt(0x2006, it.x, it.y, it.z, it.hue || 0);
+          if (fallback) {
+            if (stale()) { releaseSprite(fallback); return; }
+            fallback._worldX = it.x | 0;
+            fallback._worldY = it.y | 0;
+            vis.sprite = fallback;
+          }
         }
+        if (loading) void loading.then(fit => {
+          if (!fit || stale()) return;
+          if (this._mountOriginalCorpseFit(it, vis, hue, appearance, fit, false)) {
+            this._itemRangeColorRevision = ((this._itemRangeColorRevision | 0) + 1) >>> 0;
+          }
+        });
       }
     } else if (it.itemId) {
       const displayItemId = displayItemIdForAmount(it.itemId, it.amount);
@@ -850,7 +894,9 @@ export class TileRenderer {
            displayItemId === 0x0F6C            // Trammel public moongate
         || displayItemId === 0x0DDA            // Felucca public moongate
         || displayItemId === 0x1FD4;           // Tokuno public moongate
-      const sp = await this._mountStaticAt(displayItemId, it.x, it.y, it.z, it.hue, { tallSprite: isTall });
+      const sp = await this._mountStaticAt(displayItemId, it.x, it.y, it.z, it.hue, {
+        tallSprite: isTall, worldItemFlags: it.flags,
+      });
       if (sp) {
         if (stale()) { releaseSprite(sp); return; }
         sp._worldX = it.x | 0;
@@ -864,7 +910,16 @@ export class TileRenderer {
         // Previously only baked-into-the-map STATICS got light (the
         // tile-renderer chunk path at line ~493 calls staticLightSpec);
         // items missed entirely, leaving forges and street lamps dark at night.
-        const litSpec = staticLightSpec(it.itemId | 0);
+        const lightId = it.itemId | 0;
+        const lightFlags = staticEntry(assets.tiledata, lightId)?.flags;
+        const candleSpec = originalsCandleWorkshopLight(lightId, assets.graphicsVersion, sp.texture, lightFlags);
+        const ladybugSpec = originalsFreshGreenLadybugLight(lightId, assets.graphicsVersion, sp.texture, lightFlags, true);
+        const switchableSpec = originalsSwitchableFixtureLight(lightId, assets.graphicsVersion, sp.texture, lightFlags);
+        const litSpec = switchableSpec === undefined ? candleSpec ?? ladybugSpec ?? staticLightSpec(lightId) : switchableSpec;
+        if (switchableSpec === null && vis._lightId) {
+          lightPoints.remove(vis._lightId);
+          vis._lightId = null;
+        }
         if (litSpec) {
           // Release any prior light id when re-mounting (item update,
           // hue change). _dynamicTalls clear above handles tall sprites
@@ -876,10 +931,14 @@ export class TileRenderer {
             x: it.x, y: it.y, z: it.z | 0,
             radius: litSpec.radius, color: litSpec.color,
             lightIndex: litSpec.lightIndex,
+            screenOffsetY: litSpec.screenOffsetY,
             flicker: litSpec.flicker,
             pulse: litSpec.pulse,
             pulseSpeed: litSpec.pulseSpeed,
           });
+          vis._originalsCandleWorkshopLight = Boolean(candleSpec);
+          vis._originalsFreshGreenLadybugLight = Boolean(ladybugSpec);
+          vis._originalsSwitchableFixtureLight = Boolean(switchableSpec);
         }
         // Wave 16: showcase glass effect. itemId 0x10A6 is the
         // server-side display case sprite. Render it semi-transparent
@@ -914,6 +973,84 @@ export class TileRenderer {
       }
     }
     if (!stale()) this._itemRangeColorRevision = ((this._itemRangeColorRevision | 0) + 1) >>> 0;
+  }
+
+  async _loadOriginalCorpseFit(animBody, facing, appearance) {
+    const wearer = assets.mobileRenderBody(appearance.body);
+    if (assets.mobileRenderBody(animBody) !== wearer || !originalsFitDescriptor(assets, wearer)
+      || appearance.equipment.has(25)) return null;
+    const anim = new MobileAnimation();
+    anim.setBody(appearance.body);
+    anim.setDirection(facing.dir);
+    anim.setAction(facing.run ? Action.DieBack : Action.DieFwd, { oneShot: true, holdLastFrame: true });
+    const hues = new Map();
+    const layers = [];
+    for (const layer of pickLayerOrder(anim.direction)) {
+      const item = appearance.equipment.get(layer);
+      if (!item) continue;
+      const { animBody: id, hue } = assets.resolveEquipAnim(appearance.body, item.itemId, item.hue);
+      layers.push({ layer, id, hue, itemId: item.itemId });
+    }
+    await Promise.all(layers.filter(({ id }) => !assets.isMobileBodyMetadataReady(id, appearance.body))
+      .map(({ id }) => assets.ensureMobileBody(id, appearance.body)));
+    const equipment = [];
+    for (const { layer, id, hue, itemId } of layers) {
+      equipment.push({ layer, itemId, animBody: id, body: assets.mobileRenderBody(id, appearance.body),
+        nonVisual: assets.isNonVisualEquipment(id, appearance.body),
+        action: anim.currentGroupId(id, appearance.body) });
+      hues.set(layer, hue);
+    }
+    const tracks = await loadOriginalMobileFitCycles(assets, wearer, anim.currentGroupId(), anim.direction, equipment);
+    return tracks ? { anim, tracks, hues } : null;
+  }
+
+  _mountOriginalCorpseFit(it, vis, hue, appearance, { anim, tracks, hues }, playOnArrival = true) {
+    if ([...tracks.values()].some(rows => rows.some(({ texture }) => texture.destroyed))) return false;
+    const previousSprite = vis.sprite;
+    const last = tracks.get(null).length - 1;
+    const fresh = playOnArrival && !appearance.played;
+    appearance.played = true;
+    const first = fresh ? 0 : last;
+    const sprites = [];
+    const fitSprite = (sprite, { texture, w, h, cx, cy }) => {
+      sprite.texture = texture;
+      sprite.anchor.set(cx / w, (h + cy) / h);
+    };
+    for (const [layer, rows] of tracks) {
+      const sp = acquireSprite(rows[first].texture);
+      fitSprite(sp, rows[first]);
+      sp.scale.x = anim.mirror ? -1 : 1;
+      sp.position.set(worldToScreenX(it.x, it.y), worldToScreenY(it.x, it.y, it.z) + TILE_HALF_H);
+      sp.zIndex = depthKey(it.x, it.y, it.z, LAYER_ITEM);
+      sp._worldX = it.x | 0;
+      sp._worldY = it.y | 0;
+      const tint = layer === null ? (assets.mobileRenderHue?.(appearance.body, hue) ?? hue) : hues.get(layer);
+      if (tint && assets.huesTexture && assets.huesMeta) applyHueTo(sp, tint, 1, assets.huesTexture, assets.huesMeta.count);
+      this.parent.addChild(sp);
+      if (layer === null) vis.sprite = sp;
+      else vis.children.push(sp);
+      sprites.push({ sp, rows });
+    }
+    if (previousSprite) releaseSprite(previousSprite);
+    if (it._deathRevealAt > performance.now()) this._revealCorpseSprite(vis.sprite, it._deathRevealAt, vis.children);
+    if (!fresh || last === 0) return true;
+    anim._frameCount = last + 1;
+    const generation = vis.sprite._uoPoolGeneration;
+    const body = vis.sprite;
+    let previous = performance.now();
+    let frame = first;
+    const tick = (now) => {
+      if (!spriteLeaseValid(body, generation)) return;
+      anim.tick((now - previous) / 1000);
+      previous = now;
+      if (anim.frame !== frame) {
+        frame = anim.frame;
+        for (const { sp, rows } of sprites) fitSprite(sp, rows[frame]);
+      }
+      if (frame < last) requestAnimationFrame(tick);
+    };
+    requestAnimationFrame(tick);
+    return true;
   }
 
   async _mountCorpseSprite(animBody, wx, wy, wz, hue, facing = { dir: 0, run: false }) {
@@ -1000,7 +1137,9 @@ export class TileRenderer {
     if ((isWall || isRoof) && height === 0) priorityZ = wz + 1;
     sp.zIndex = depthKey(xb, yb, priorityZ, LAYER_ITEM);
     if (hue && assets.huesTexture && assets.huesMeta) {
-      applyHueTo(sp, hue, 1, assets.huesTexture, assets.huesMeta.count);
+      const mode = artworkHueMode(hue, tex, tex._uoGfxV2 && Boolean(flags & FLAG_PARTIAL_HUE));
+      applyHueTo(sp, hue, mode, assets.huesTexture, assets.huesMeta.count,
+        { premultiplied: Boolean(tex._uoGfxV2) });
     }
     this.parent.addChild(sp);
     // Track world-items whose graphic sits in animdata.entries (moongates,
@@ -1010,7 +1149,10 @@ export class TileRenderer {
     // Same Animation-flag gate as chunk path (see _mountStaticSprite):
     // animdata ships entries for items that AREN'T tagged as animated
     // in tiledata, and cycling them produces the barrel/banner morph.
-    if (_shouldAnimateStaticGraphic(itemId)) {
+    // Movable communication crystals share this art with fixed decorative
+    // fixtures. Only the player's inactive item uses the dark frame alone.
+    const dormantCrystal = isDormantOriginalCommunicationCrystal(itemId, assets.graphicsVersion, tex, opts.worldItemFlags);
+    if (!dormantCrystal && _shouldAnimateStaticGraphic(itemId)) {
       if (!this._animatedItems) this._animatedItems = [];
       this._animatedItems.push({
         sprite: sp,
@@ -1023,17 +1165,21 @@ export class TileRenderer {
     return sp;
   }
 
-  _revealCorpseSprite(sp, revealAt) {
+  _revealCorpseSprite(sp, revealAt, children = []) {
     if (!sp) return;
     // Interactive corpses must never be fully invisible. Keep a ghosted
     // silhouette under the last death frame, then settle to full opacity.
-    sp.alpha = 0.24;
+    const fade = alpha => {
+      sp.alpha = alpha;
+      for (const child of children) child.alpha = alpha;
+    };
+    fade(0.24);
     const generation = sp._uoPoolGeneration;
     const step = (now) => {
       if (sp.destroyed || sp._uoPoolGeneration !== generation) return;
       if (now < revealAt) { requestAnimationFrame(step); return; }
       const t = Math.min(1, (now - revealAt) / 160);
-      sp.alpha = 0.24 + t * 0.76;
+      fade(0.24 + t * 0.76);
       if (t < 1) requestAnimationFrame(step);
     };
     requestAnimationFrame(step);

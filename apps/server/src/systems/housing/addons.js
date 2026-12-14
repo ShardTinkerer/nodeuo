@@ -1,4 +1,5 @@
 import { createItem, destroyItem } from '../../world/items.js';
+import { dispatchItemEvent } from '../../world/item-scripts.js';
 
 // Addons — ENGINE ONLY.
 //
@@ -57,12 +58,17 @@ export function placeAddon(world, name, opts = {}) {
     if (!itemId) continue;
     const dz = c.dz ?? c.z ?? 0;
     const craft = inferCraftAddon(name, itemId);
+    const aquariumHost = c.kind === 'aquarium-companion'
+      ? out.find(piece => piece.itemId + 1 === itemId && piece.script === 'aquarium' && piece.container
+        && piece.x === ax && piece.y === ay && piece.z === az)
+      : null;
     const it = createItem(world, {
       itemId,
       x: ax + (c.dx | 0), y: ay + (c.dy | 0), z: az + (dz | 0),
       map: m,
       _addon: name,
       _addonAnchor: { x: ax, y: ay, z: az },
+      pairSerial: aquariumHost?.serial,
       name: c.name ?? def.name ?? name.replace(/-/g, ' '),
       hue: c.hue ?? def.hue,
       script: c.script ?? def.script ?? craft?.script,
@@ -127,7 +133,10 @@ export function placeAddon(world, name, opts = {}) {
       harpsichordDirection: c.harpsichordDirection ?? def.harpsichordDirection,
       harpsichordRollMusic: c.harpsichordRollMusic ?? def.harpsichordRollMusic,
     });
-    if (it) out.push(it);
+    if (it) {
+      out.push(it);
+      if (aquariumHost) dispatchItemEvent(world, aquariumHost, 'onCreate');
+    }
   }
   if (def.linkTeleporters) {
     const teles = out.filter((it) => it.script === 'teleporter');

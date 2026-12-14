@@ -92,7 +92,8 @@ const samples = [
   ]) },
   { name: 'legacy-messenger-control', pkt: new Uint8Array([0xBB, 0, 0, 0, 1, 0, 0, 0, 2]) },
   { name: 'servuo-drop-approved', pkt: new Uint8Array([0x29]) },
-  { name: 'servuo-close-vendor', pkt: variable(0x3B, [0x40, 0x00, 0x12, 0x34]) },
+  { name: 'servuo-close-vendor', pkt: variable(0x3B, [0x40, 0x00, 0x12, 0x34, 0]) },
+  { name: 'cuo-mobile-status', pkt: variable(0xDE, [0, 0, 0x12, 0x34, 1, 0, 0, 0x56, 0x78]) },
   { name: 'servuo-open-url', pkt: variable(0xA5, asciiBytes('https://shard.example/status', true)) },
   { name: 'servuo-tip-window', pkt: variable(0xA6, [0x00, 0x00, 0x00, 0x10, 0x01, 0x00, 0x03, ...asciiBytes('Tip')]) },
   { name: 'servuo-quest-arrow-modern', pkt: new Uint8Array([0xBA, 0x01, 0x12, 0x34, 0x23, 0x45, 0x40, 0x00, 0x00, 0x01]) },
@@ -183,6 +184,14 @@ const closeVendor = once('shop:close');
 net.handlers.get(0x3B)(samples.find((s) => s.name === 'servuo-close-vendor').pkt);
 closeVendor.off();
 assert.deepEqual(closeVendor.value, { serial: 0x40001234 });
+
+const mobileStatus = once('mobile:status-flag');
+const status = samples.find((s) => s.name === 'cuo-mobile-status').pkt;
+net.handlers.get(0xDE)(status.subarray(0, -1));
+assert.equal(mobileStatus.value, null);
+net.handlers.get(0xDE)(status);
+mobileStatus.off();
+assert.deepEqual(mobileStatus.value, { serial: 0x1234, flag: 1, attackerSerial: 0x5678 });
 
 const url = once('chat:system');
 net.handlers.get(0xA5)(samples.find((s) => s.name === 'servuo-open-url').pkt);

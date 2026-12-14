@@ -64,4 +64,12 @@ assert.equal(worldmapSrc.includes('worldmapSettings'), false, 'WorldmapGump shou
 assert.ok(worldmapSrc.includes('_addOverlayCluster'), 'WorldmapGump should cluster overlay pins at low zoom');
 assert.ok(worldmapSrc.includes('worldMapStats'), 'WorldmapGump should expose overlay clustering stats');
 
+globalThis.localStorage.setItem('uo.profile:default:Sailor',JSON.stringify({ui:{theme:'Royal'}}));
+profile.bindCharacter('one/1/1','Sailor');
+assert.equal(profile.get('ui.theme'),'Royal');
+profile.set('ui.theme','Ranger');
+profile.bindCharacter('two/1/1','Sailor');
+assert.equal(profile.get('ui.theme'),'Royal');
+profile.bindCharacter('one/1/1','Sailor');
+assert.equal(profile.get('ui.theme'),'Ranger');
 console.log('[smoke:profile-options] ok');

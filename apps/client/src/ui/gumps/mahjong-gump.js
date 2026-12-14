@@ -1,116 +1,110 @@
-// MahjongGump — the game-of-Mahjong table UI. Mirrors CUO
-// `Game/UI/Gumps/MahjongGame/MahjongGameGump.cs` at MVP scope:
-// renders the 4 rows of tile slots, lets a player drag tiles around,
-// and submits state changes to the server via 0xDA MahjongPacket
-// sub-commands. Server-side dispatch lives in
-// `apps/server/src/systems/mahjong.js` (skeleton).
-//
-// We don't try to implement the full ruleset — Mahjong in UO is a
-// multi-player social diversion; the server merely keeps the canonical
-// table state and rebroadcasts moves to seated players.
-
+// Compact view of the standard 0xDA table. The server owns every tile.
+import { mahjongHandAt, mahjongPacket, moveMahjongTile } from '@uo/protocol';
 import { WindowGump } from './window-gump.js';
 import { Label } from '../controls/label.js';
 import { Button, ButtonAction } from '../controls/button.js';
-import { Graphics } from 'pixi.js';
-import { Control } from '../control.js';
-import { bus } from '../../core/event-bus.js';
 import { net } from '../../net/net-client.js';
-import { PacketWriter } from '@uo/protocol';
+import { world } from '../../world/world.js';
 
-const TABLE_W = 480, TABLE_H = 360;
-const TILE_W = 24,  TILE_H = 32;
-
-function build0xDA(sub, gameSerial, payload = []) {
-  const total = 1 + 2 + 1 + 4 + payload.length;
-  const w = new PacketWriter(total);
-  w.writeU8(0xDA); w.writeU16(total);
-  w.writeU8(sub & 0xff);
-  w.writeU32(gameSerial >>> 0);
-  for (const b of payload) w.writeU8(b & 0xff);
-  return w.bytes();
-}
-
-class TileControl extends Control {
-  constructor(value) {
-    super();
-    this.value = value | 0;
-    this.acceptMouseInput = true;
-    this.width = TILE_W; this.height = TILE_H;
-    this._g = new Graphics();
-    this.node.addChild(this._g);
-    this._draw(false);
-  }
-  _draw(highlight) {
-    this._g.clear();
-    this._g.rect(0, 0, TILE_W, TILE_H)
-      .fill({ color: highlight ? 0x6e5520 : 0xeae4cf, alpha: 1 })
-      .stroke({ width: 1, color: 0x3a2a10, alpha: 1 });
-    // Faint label for the tile id (visual debug — replaces art).
-    if (!this._lbl) {
-      this._lbl = new Label(String(this.value), { fontSize: 10, hue: 0x3a2a10 });
-      this._lbl.setPosition(2, 2);
-      this.add(this._lbl);
-    }
-  }
-  setValue(v) { this.value = v | 0; this._lbl?.setText(String(this.value)); }
-  onMouseEnter() { this._draw(true); }
-  onMouseLeave() { this._draw(false); }
+function face(value) {
+  if (!value) return '?';
+  if (value <= 27) return ['B', 'C', 'N'][Math.floor((value - 1) / 9)] + ((value - 1) % 9 + 1);
+  return ['N', 'E', 'S', 'W', 'Gr', 'Rd', 'Wh'][value - 28] ?? '?';
 }
 
 export class MahjongGump extends WindowGump {
   constructor(gameSerial) {
-    super({ title: 'Mahjong', width: TABLE_W + 24, height: TABLE_H + 60, x: 200, y: 100 });
+    super({ title: 'Mahjong', width: 510, height: 390, x: 200, y: 100, originalsChrome: true });
     this.gameSerial = gameSerial >>> 0;
-
-    this._board = new Graphics();
-    this._board.rect(0, 0, TABLE_W, TABLE_H)
-      .fill({ color: 0x163818, alpha: 1 })
-      .stroke({ width: 2, color: 0x88663a, alpha: 1 });
-    this.addContent(this._board, 12, 30);
-
-    /** @type {TileControl[]} */
-    this._tiles = [];
-
-    // Buttons.
-    const draw = new Button({
-      normalGumpId: 0x0481, pressedGumpId: 0x0482,
-      width: 60, height: 22, label: 'Draw', action: ButtonAction.Activate,
+    this._skipCloseHistory = true;
+    this.players = [];
+    this.tiles = [];
+    this.dice = [];
+    const label = (text, y, hue = 0xffebbd) => this.addContent(new Label(text, {
+      fontSize: 13, hue, serverText: true,
+    }), 16, y);
+    this._stats = label('', 34);
+    this._roster = Array.from({ length: 4 }, (_, i) => label('', 62 + i * 22));
+    label('Discards by seat', 158, 0xefd389);
+    this._discards = label('', 182);
+    label('Your hand   ·   Click a tile to discard it', 215, 0xefd389);
+    this._hand = [];
+    label('B   Bamboo       C   Circles       N + number   Characters', 293);
+    label('N E S W   Winds       Gr Rd Wh   Dragons', 313);
+    this._draw = this._button('Draw', 16, () => {
+      const tile = this.tiles.filter(t => !t.flipped).at(-1);
+      if (!tile || !this.self) return;
+      const seat = this.self.seat;
+      const along = 165 + this._hand.length * 20;
+      const edge = seat === 0 || seat === 3 ? 5 : 635;
+      net.send(moveMahjongTile(this.gameSerial, tile, seat % 2 ? edge : along, seat % 2 ? along : edge, seat));
     });
-    draw.setPosition(12, TABLE_H + 36);
-    draw.onClick = () => net.send(build0xDA(0x01, this.gameSerial));
-    this.add(draw);
-
-    const reset = new Button({
-      normalGumpId: 0x0481, pressedGumpId: 0x0482,
-      width: 60, height: 22, label: 'Reset', action: ButtonAction.Activate,
+    this._roll = this._button('Roll dice', 117, () => net.send(mahjongPacket(this.gameSerial, 0x0B)));
+    this._reveal = this._button('Show hand', 219, () => {
+      if (this.self) net.send(mahjongPacket(this.gameSerial, 0x16, w => w.writeU32(this.self.publicHand ? 0 : 1)));
     });
-    reset.setPosition(80, TABLE_H + 36);
-    reset.onClick = () => net.send(build0xDA(0x06, this.gameSerial));
-    this.add(reset);
-
-    this._unsubs = [
-      bus.on('mahjong:state', (info) => { if (info.gameSerial === this.gameSerial) this._renderTiles(info.tiles); }),
-    ];
+    this._button('Leave', 395, () => this.close());
+    this._refresh();
   }
 
   get type() { return `mahjong:${this.gameSerial}`; }
   get positionKey() { return 'mahjong'; }
 
-  dispose() { for (const u of this._unsubs) u(); super.dispose(); }
+  _button(label, x, action) {
+    const button = new Button({ width: 94, height: 26, label, action: ButtonAction.Activate });
+    button.onClick = action;
+    return this.addContent(button, x, 339);
+  }
 
-  _renderTiles(tiles = []) {
-    for (const t of this._tiles) t.dispose?.();
-    this._tiles = [];
-    let i = 0;
-    for (const t of tiles) {
-      const ctrl = new TileControl(t.value ?? i);
-      const x = 16 + (t.x ?? (i * (TILE_W + 2)) % TABLE_W);
-      const y = 30 + (t.y ?? Math.floor(i * (TILE_W + 2) / TABLE_W) * (TILE_H + 2));
-      ctrl.setPosition(x, y);
-      this.add(ctrl);
-      this._tiles.push(ctrl);
-      i++;
+  close() {
+    if (this._leaving) return;
+    this._leaving = true;
+    super.close();
+    net.send(mahjongPacket(this.gameSerial, 6));
+  }
+
+  updateTable(info) {
+    if (info.players) this.players = info.players;
+    if (info.dice) this.dice = info.dice;
+    if (info.sub === 4) this.tiles = info.tiles;
+    if (info.sub === 3) {
+      const tile = info.tiles[0];
+      const i = this.tiles.findIndex(t => t.number === tile.number);
+      if (i >= 0) this.tiles[i] = tile;
     }
+    this._refresh();
+  }
+
+  _refresh() {
+    this.self = this.players.find(p => p.serial && p.serial === world.player?.serial && !p.absent);
+    const wall = this.tiles.filter(t => !t.flipped).length;
+    const visible = this.tiles.filter(t => t.flipped);
+    this._stats.setText('Wall   ' + wall + '          Dice   ' + this.dice.join('   +   '));
+    for (let i = 0; i < 4; i++) {
+      const p = this.players.find(player => player.seat === i);
+      const shown = p?.publicHand
+        ? visible.filter(t => mahjongHandAt(t.x, t.y) === i).map(t => face(t.value)).join(' ') : '';
+      this._roster[i].setText((i + 1) + '    ' + (p?.serial
+        ? p.name.slice(0, shown ? 8 : 20) + (p.dealer ? '   Dealer' : '') + '     ' + p.score
+          + (p.absent ? '    Away' : '') + (shown ? '    ' + shown : '') : 'Open'));
+      if (this._roster[i].width > 476) this._roster[i].node.scale.set(476 / this._roster[i].width);
+      else this._roster[i].node.scale.set(1);
+    }
+    const pile = visible.filter(t => mahjongHandAt(t.x, t.y) < 0);
+    this._discards.setText(pile.slice(-12).map(t => face(t.value)).join('    ') || '—');
+    const hand = visible.filter(t => mahjongHandAt(t.x, t.y) === this.self?.seat).slice(0, 17);
+    this._draw.enabled = !!this.self && !!wall && hand.length < 17;
+    this._roll.enabled = this._reveal.enabled = !!this.self;
+    this._reveal.setLabel(this.self?.publicHand ? 'Hide hand' : 'Show hand');
+    while (this._hand.length > hand.length) this._hand.pop().dispose();
+    hand.forEach((tile, i) => {
+      let button = this._hand[i];
+      if (!button) {
+        button = new Button({ width: 26, height: 36, action: ButtonAction.Activate, label: face(tile.value) });
+        this._hand.push(this.addContent(button, 16 + i * 28, 244));
+      }
+      button.setLabel(face(tile.value));
+      button.onClick = () => net.send(moveMahjongTile(this.gameSerial, tile, 260, 260, this.self.seat));
+    });
   }
 }

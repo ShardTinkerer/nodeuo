@@ -1,40 +1,44 @@
-// PaperdollGump — native UO paperdoll. Mirrors ClassicUO's
-// Game/UI/Gumps/PaperDollGump.cs at MVP scope.
+// PaperdollGump — equipment and classic views share one set of native
+// UO layers, fitted originals and server interactions.
 //
 // Render stack (bottom -> top):
-//   1. Background body image (gump 0x000C male / 0x000D female / etc.)
+//   1. Frame, then body image (gump 0x000C male / 0x000D female / etc.)
 //   2. One paperdoll-equipment gump per equipped layer (gumpId from
 //      Equipconv.def -> `eq.gump`, fallback to `itemId + 50000`)
 //   3. Title (mob name)
-//   4. Close button
+//   4. Action buttons and equipment controls
 //
-// Drag-drop: clicking a slot lifts the equipped item (or drops the held
-// item into that layer if the player is currently holding something).
+// Drag to lift. A held item always chooses its own layer on release.
 
+import { Graphics } from 'pixi.js';
 import { Gump } from '../gump.js';
 import { GumpPic } from '../controls/gump-pic.js';
 import { PaperDollInteractable } from '../controls/paper-doll-interactable.js';
+import { PaperdollGear } from '../controls/paperdoll-gear.js';
+import { PaperdollAction } from '../controls/paperdoll-action.js';
 import { Label } from '../controls/label.js';
 import { Button, ButtonAction } from '../controls/button.js';
+import { drawOriginalsPlaque, ORIGINALS_INK, ORIGINALS_SERIF, OriginalsPaperdollFrame,
+  paperdollChromeLayout } from '../originals-chrome.js';
 import { bus } from '../../core/event-bus.js';
 import { world } from '../../world/world.js';
 import { dragDrop } from '../../managers/drag-drop.js';
 import { targetManager } from '../../managers/target-manager.js';
+import { clientGumpDefinitions } from '../../managers/client-gump-definitions.js';
 import { assets } from '../../assets/asset-manager.js';
+import { equipmentPaperdollGump } from '../../assets/equipment-art.js';
+import { isCanonicalPaperdollRegistration } from '../../assets/original-art-index.js';
+import { canonicalPaperdollFitDescriptor, fittedPaperdollTexture, originalPaperdollFit,
+  originalPaperdollFitKey, originalPaperdollWearer, originalsPaperdollFitDescriptor } from '../../assets/originals-wearable-fit.js';
 import { net } from '../../net/net-client.js';
 import { buildProfileRequest } from '../../net/outgoing.js';
-// Canonical paperdoll draw order lives in /shared/layers.js so the
-// admin editor (mobile inspector → paperdoll preview) renders the same
-// stacking order without re-authoring the list. PAPERDOLL_DRAW_ORDER
-// covers 22 layers; Talisman (9) used to sit at the end of our local
-// copy — preserved here by appending it explicitly.
-import { PAPERDOLL_DRAW_ORDER, LAYER_TALISMAN, LAYER_BACKPACK } from '../../shared/layers.js';
-
-// Local: append Talisman at the end so the existing "talisman draws on
-// top of chest" behaviour is preserved exactly. The shared order omits
-// it deliberately (CUO's PaperDollInteractable doesn't include it in
-// the default loop — talisman is a post-AOS slot).
-const PAPERDOLL_LAYERS = [...PAPERDOLL_DRAW_ORDER, LAYER_TALISMAN];
+import { hidesPaperdollMainHand } from './paperdoll-hand-layers.js';
+import { paperdollLayerOrder, LAYER_ARMS, LAYER_BACKPACK, LAYER_BRACELET, LAYER_ONE_HANDED,
+  LAYER_TWO_HANDED, LAYER_HELM, LAYER_HAIR, LAYER_LEGS, LAYER_NECK, LAYER_PANTS, LAYER_ROBE,
+  LAYER_SHOES, LAYER_SKIRT, LAYER_TORSO, LAYER_TUNIC } from '../../shared/layers.js';
+import { paperdollBodyGump } from '../../shared/bodies.js';
+import { staticFlags } from '../../shared/tiledata.js';
+import { FLAG_PARTIAL_HUE } from '../../shared/tiledata-flags.js';
 
 // CUO paperdoll is composed in two passes (PaperDollGump.cs:121 +
 // PaperDollInteractable.cs:125-168):
@@ -48,121 +52,105 @@ const PAPERDOLL_LAYERS = [...PAPERDOLL_DRAW_ORDER, LAYER_TALISMAN];
 function pickFrameGump(mob) {
   return (mob?.serial === world.player?.serial) ? 0x07D0 : 0x07D1;
 }
-function pickBodyGump(mob) {
-  // Female human (0x191/0x193) → 0x000D, otherwise 0x000C.
-  const g = mob?.body | 0;
-  if (g === 0x191 || g === 0x193) return 0x000D;
-  return 0x000C;
-}
 const BODY_OFFSET_X = 8;
 const BODY_OFFSET_Y = 19;
+const BACKPACK_SLOT = { x: 134, y: 225, width: 48, height: 42 };
+const PAPERDOLL_VIEW = 'uo.paperdollView';
 
-// Spellbook art ids — duplicated from the server's SPELLBOOK_OFFSETS
-// table (apps/server/src/net/handlers.js). The server tags
-// `item.spellbook = true` on these but that flag does NOT ride the
-// wire (no equipUpdate field for it), so the paperdoll has to
-// recognise spellbooks by graphic alone. Without this set the
-// "staff (2H) + spellbook (1H) coexist" case fell through to the
-// generic 1H/2H mutex rule and the spellbook vanished from the gump.
-const SPELLBOOK_ITEM_IDS = new Set([
-  0x0EFA, // Magery
-  0x2253, // Necromancy
-  0x2252, // Chivalry / paladin (legacy id)
-  0x238C, // Bushido
-  0x23A0, // Ninjitsu
-  0x2D50, // Spellweaving
-  0x2D9D, // Mysticism
-]);
-
-// ClassicUO Mobile.IsCovered. Coverage is item-art-specific: a normal robe
-// does not blindly delete shirt, pants, skirt and tunic from the paperdoll.
-// The previous broad layer set made valid garments disappear and caused the
-// paperdoll to disagree with the animated world mobile.
-export function isLayerCovered(mob, layer) {
-  const get = (l) => mob?.equipment?.get?.(l);
-  const robe = get(22);
-  const robeId = robe?.itemId | 0;
-  const pants = get(4);
-  const pantsId = pants?.itemId | 0;
-  if (layer === 3) {
-    return !!get(24)
-      || pantsId === 0x1411
-      || pantsId === 0x0513 || pantsId === 0x0514
-      || robeId === 0x0504;
-  }
-  if (layer === 4) {
-    if (get(24) || robeId === 0x0504) return true;
-    if (pantsId === 0x01EB || pantsId === 0x03E5 || pantsId === 0x03EB) {
-      const skirtId = get(23)?.itemId | 0;
-      if (skirtId && skirtId !== 0x01C7 && skirtId !== 0x01E4) return true;
-      if (robeId && robeId !== 0x0229 && (robeId <= 0x04E7 || robeId > 0x04EB)) return true;
-    }
-  }
-  if (layer === 17 && (get(17)?.itemId | 0) === 0x0238) {
-    return !!robeId && robeId !== 0x9985 && robeId !== 0x9986 && robeId !== 0xA412;
-  }
-  if (layer === 13) {
-    if (robeId && ![0x9985, 0x9986, 0xA412, 0xA2CA].includes(robeId)) return true;
-    const tunicId = get(17)?.itemId | 0;
-    const torsoId = get(13)?.itemId | 0;
-    return !!tunicId && tunicId !== 0x1541 && tunicId !== 0x1542
-      && (torsoId === 0x782A || torsoId === 0x782B);
-  }
-  if (layer === 19) {
-    return !!robeId && ![0x9985, 0x9986, 0xA412].includes(robeId);
-  }
-  if ((layer === 6 || layer === 11) && robeId) {
-    if (robeId > 0x3173) return robeId === 0x4B9D || robeId === 0x7816;
-    if (robeId <= 0x2687) return robeId >= 0x204E;
-    return robeId === 0x2FB9 || robeId === 0x3173;
-  }
-  return false;
+function prefersClassicView() {
+  try { return globalThis.localStorage?.getItem(PAPERDOLL_VIEW) === 'classic'; }
+  catch { return false; }
 }
 
-/** Resolve the paperdoll equipment gump id for a given (body, itemId).
- *  Mirrors the inline lookup `_refresh` already does — extracted so the
- *  hover-preview overlay can use the exact same fallback chain. */
-export function resolveEquipGumpId(body, itemOrId) {
-  const equipment = itemOrId && typeof itemOrId === 'object' ? itemOrId : null;
-  const itemId = equipment ? equipment.itemId | 0 : itemOrId | 0;
-  const isFemale = (body === 0x191 || body === 0x193);
-  // Definition-owned paperdoll art is authoritative. It deliberately has no
-  // relationship to ground artId/itemId: an artifact may look like a book in
-  // the world and render as a complete suit of armour when equipped.
-  const explicit = Number(isFemale
-    ? (equipment?.paperdollFemaleGumpId ?? equipment?.paperdollGumpId ?? equipment?.paperdollMaleGumpId)
-    : (equipment?.paperdollMaleGumpId ?? equipment?.paperdollGumpId ?? equipment?.paperdollFemaleGumpId));
-  if (Number.isInteger(explicit) && explicit > 0) return explicit;
-  const renderBody = assets.mobileRenderBody?.(body) ?? body;
-  const gMap = assets.mobilesAtlas?.equipConv?.[renderBody]?.[itemId]
-    ?? assets.mobilesAtlas?.equipConv?.[body]?.[itemId];
-  let animId = gMap?.gump | 0;
-  // Equipconv may store either the base wearable animation id or a complete
-  // male/female paperdoll gump id. CUO normalises the latter back to the base
-  // before probing the requested sex, rather than drawing it as-is.
-  if (animId > 50000) animId -= animId >= 60000 ? 60000 : 50000;
-  if (animId <= 0) animId = assets.tiledata?.statics?.[itemId]?.animId | 0;
-  if (animId > 0) {
-    const femaleId = animId + 60000;
-    const maleId   = animId + 50000;
-    const tiles = assets.gumpAtlas?.tiles;
-    if (isFemale && tiles?.[femaleId]) return femaleId;
-    if (tiles?.[maleId]) return maleId;
-    return 0;
+/** A robe's raw graphic and an equipment animation ID belong to different banks. */
+export function isLayerCovered(mob, layer, statics = assets.tiledata?.statics) {
+  const get = (l) => mob?.equipment?.get?.(l);
+  const graphic = l => get(l)?.itemId | 0;
+  const animation = l => statics?.[graphic(l)]?.animId | 0;
+  const robe = graphic(LAYER_ROBE);
+  const robeAnim = animation(LAYER_ROBE);
+  const openRobe = [0x9985, 0x9986, 0xa2ca, 0xa2cb, 0xa412, 0xb1de].includes(robe);
+  const fittedRobe = (robeAnim >= 0x4e8 && robeAnim <= 0x4eb) || (robeAnim >= 0x5e2 && robeAnim <= 0x5e5);
+  const pantsAnim = animation(LAYER_PANTS);
+  const shortPants = [0x1eb, 0x1fa, 0x200].includes(pantsAnim);
+  const openSkirt = [0x1c7, 0x1e4].includes(animation(LAYER_SKIRT));
+  switch (layer) {
+    case LAYER_SHOES: {
+      const pants = graphic(LAYER_PANTS);
+      if (robeAnim === 0x504 || pantsAnim === 0x513 || pantsAnim === 0x514 || [0x1411, 0xaeb1, 0xaec0].includes(pants)) return true;
+      return ![0xaea2, 0xaecf].includes(pants) && Boolean(get(LAYER_LEGS));
+    }
+    case LAYER_PANTS:
+      return Boolean(get(LAYER_LEGS)) || robeAnim === 0x504
+        || (shortPants && (Boolean(get(LAYER_SKIRT)) && !openSkirt || Boolean(robe) && robeAnim !== 0x229 && !fittedRobe));
+    case LAYER_TUNIC:
+      return animation(LAYER_TUNIC) === 0x238 && Boolean(robe) && !openRobe;
+    case LAYER_TORSO: {
+      const tunic = graphic(LAYER_TUNIC);
+      return (Boolean(robe) && !openRobe)
+        || (Boolean(tunic) && ![0x1541, 0x1542].includes(tunic) && [0x782a, 0x782b].includes(graphic(LAYER_TORSO)));
+    }
+    case LAYER_ARMS:
+      return Boolean(robe) && !openRobe;
+    case LAYER_NECK:
+      return Boolean(robe) && !fittedRobe && ![0x5f2, 0x5f5].includes(robeAnim) && animation(LAYER_NECK) === 0x5ec;
+    case LAYER_BRACELET:
+      return graphic(LAYER_BRACELET) === 0xb1c0 && Boolean(get(LAYER_ARMS));
+    case LAYER_HAIR:
+    case LAYER_HELM: {
+      if (layer === LAYER_HAIR && [0xa42b, 0xa42c].includes(graphic(LAYER_HELM))) return true;
+      if ([0x2042, 0x2043, 0x204e, 0x204f, 0x2050, 0x2fb9, 0x3173].includes(robe)
+        || (robe >= 0x2683 && robe <= 0x2687)) return true;
+      const gargoyle = [0x0299, 0x029a].includes(paperdollBodyGump(mob?.body));
+      return !gargoyle && ([0x4b9d, 0x7816, 0xb2b7].includes(robe) || (robe >= 0xa0ab && robe <= 0xa0af));
+    }
+    case LAYER_SKIRT:
+      return openSkirt && shortPants;
+    default:
+      return false;
   }
-  const legacyId = itemId + 50000;
-  return assets.gumpAtlas?.tiles?.[legacyId] ? legacyId : 0;
+}
+
+/** Resolve the same equipment gump for the paperdoll, preview and dialog. */
+export function resolveEquipGumpId(body, itemOrId) {
+  return equipmentPaperdollGump(assets, body, itemOrId);
+}
+
+export function paperdollEquipment(mob, preview = null) {
+  const desired = [];
+  const statics = assets.tiledata?.statics;
+  const get = layer => mob.equipment.get(layer);
+  const item = layer => preview?.layer === layer ? preview.equipment : get(layer);
+  const bodyGump = paperdollBodyGump(mob.body);
+  const altTorso = bodyGump === 0x000D || bodyGump === 0x000F || bodyGump === 0x0299 || bodyGump === 0x029A;
+  const order = paperdollLayerOrder(layer => statics?.[item(layer)?.itemId]?.animId | 0, altTorso);
+  const hideOneHand = hidesPaperdollMainHand(get(LAYER_ONE_HANDED), get(LAYER_TWO_HANDED), statics);
+  // The backpack is the final pass. Fitted outfits can dock it on the panel.
+  for (const layer of [...order, LAYER_BACKPACK]) {
+    const eq = item(layer);
+    if (!eq || (layer === LAYER_ONE_HANDED && hideOneHand) || (get(layer) && isLayerCovered(mob, layer, statics))) continue;
+    const gumpId = resolveEquipGumpId(mob.body, eq);
+    if (gumpId) desired.push({ layer, eq, gumpId });
+  }
+  return desired;
 }
 
 export class PaperdollGump extends Gump {
   constructor(mobileSerial, opts = {}) {
     super();
     this.mobileSerial = mobileSerial >>> 0;
+    this._hueRenderer = opts.renderer ?? null;
     this.canMove = true;
     this.canClose = true;
+    const player = this.mobileSerial === world.player?.serial;
+    const originals = assets.graphicsVersion === 'originals';
+    const expanded = player && !(opts.classicView ?? prefersClassicView());
+    // Equipment sprites are inserted ahead of the title. Keep all selectors
+    // independent of their count and separate the three distinct layouts.
+    const prefix = this._layoutPrefix = expanded ? '' : player ? 'classic-' : 'npc-';
+    const chrome = this._chrome = expanded || (!player && originals) ? paperdollChromeLayout(player, originals) : null;
     this.setPosition(opts.x ?? 80, opts.y ?? 80);
-    // Native gump 0x07D0 / 0x07D1 ships at 262×324. We don't stretch.
-    this.setSize(262, 324);
+    this.setSize(chrome?.width ?? 262, chrome?.height ?? 324);
     // Restore the user's last-known paperdoll position (per-mobile if
     // a mob serial was supplied, else global).
     this.restorePosition();
@@ -171,15 +159,24 @@ export class PaperdollGump extends Gump {
     this._equipmentSerials = new Set();
 
     const mob = world.mobiles.get(this.mobileSerial);
+    this._canonicalPaperdollFile = canonicalPaperdollFitDescriptor(assets, originalPaperdollWearer(assets, mob?.body));
+    this._loadPaperdollTexture = id => this._canonicalPaperdollFile
+      ? assets.gumpTexture(id, { classic: true }) : assets.gumpTexture(id);
     // Frame (parchment + brass border + empty centre).
-    this._frame = new GumpPic(pickFrameGump(mob), { width: 262, height: 324 });
+    this._frame = chrome ? new OriginalsPaperdollFrame(chrome)
+      : new GumpPic(pickFrameGump(mob), { width: 262, height: 324 });
+    this._frame.setLayoutId(prefix + 'window-background');
     this._frame.setPosition(0, 0);
     this._frame.acceptMouseInput = true;
     this._frame.isDragHandle = true;
     this.add(this._frame);
     // Body silhouette inside the frame.
-    this._body = new GumpPic(pickBodyGump(mob), { hue: mob?.hue ?? 0 });
-    this._body.setPosition(BODY_OFFSET_X, BODY_OFFSET_Y);
+    this._body = new GumpPic(paperdollBodyGump(mob?.body), {
+      hue: mob?.hue ?? 0, partialHue: true, highResolutionHue: true, hueRenderer: this._hueRenderer,
+      loadTexture: this._loadPaperdollTexture,
+    });
+    this._body.setLayoutId(prefix + 'portrait');
+    this._body.setPosition(chrome?.body?.x ?? BODY_OFFSET_X, chrome?.body?.y ?? BODY_OFFSET_Y);
     this._body.acceptMouseInput = true;
     // Equip-on-drop helper. Used by both the body silhouette and the
     // frame so the user can drop the held item ANYWHERE on the
@@ -262,69 +259,50 @@ export class PaperdollGump extends Gump {
     this._frame.onMouseEnter = () => this._showPreview();
     this._frame.onMouseLeave = () => this._hidePreview();
 
-    // Name strip — CUO `PaperDollGump.cs` constants `X_NAME=39, Y_NAME=262`.
-    // Sits at the BOTTOM of the parchment under the body silhouette,
-    // not at the top. The earlier (40, 4) position painted the name
-    // CUO PaperDollGump.cs reserves a parchment strip at the bottom of
-    // the 262×324 frame for the character name. Position matches the
-    // canonical y=308 strip; black ink on parchment so the text reads
-    // against the cream background instead of the title-bar yellow we
-    // were using before (which vanished into the parchment hue).
-    // Cream label with a soft black stroke — readable against both
-    // the cream parchment strip on player paperdolls (0x07D0) AND the
-    // darker NPC frame (0x07D1). Earlier dark-ink-no-stroke version
-    // vanished into the parchment for unhued characters and Marcin
-    // saw "no name". Position centred on the bottom strip.
-    this._title = new Label(mob?.name || '', {
-      fontSize: 12, hue: 0xfff0c0, stroke: true,
-    });
-    // Name strip — the parchment scroll graphic ends about y=295 in
-    // the 262×324 frame, so the text needs to sit inside the strip
-    // itself, not on its bottom rim. y=280 lands the baseline in the
-    // visible parchment area.
+    this._title = new Label(mob?.name || '', chrome
+      ? { fontSize: expanded ? 20 : 14, font: ORIGINALS_SERIF, fontWeight: 600, hue: ORIGINALS_INK, stroke: true }
+      : { fontSize: 12, hue: 0xfff0c0, stroke: true });
+    this._title.setLayoutId(prefix + 'window-title');
     this._title.setPosition(70, 280);
-    this._title.acceptMouseInput = true;
+    this._title.acceptMouseInput = !chrome;
     this._title.isDragHandle = true;
     this.add(this._title);
 
-    // Close-X removed — RMB on the gump closes it (UIManager dispatch,
-    // gump.canCloseWithRMB defaults to true). The 0x0837 sprite was
-    // missing from the atlas on Marcin's install and showed as a
-    // shimmer "blue diamond"; dropping the chrome makes the paperdoll
-    // read cleaner and matches the rest of the gumps now.
-
     // Side button strip — CUO PaperDollGump.cs:121-249. Each gump id
-    // triple is (normal, pressed, hover) but we only use the first two.
+    // triple is (normal, pressed, hover).
     // Local action: dispatch the right `macro:gump` event so the same
     // hotkey + button paths share one toggle implementation.
-    const SIDE_X = 185;
-    const sideY = (slot) => 44 + 27 * slot;
     this._sideButtons = [];
-    if (this.mobileSerial === world.player?.serial) {
-      const make = (slot, normal, pressed, action) => {
-        const btn = new Button({ normalGumpId: normal, pressedGumpId: pressed,
-                                 buttonId: 0, action: ButtonAction.Activate });
-        btn.setPosition(SIDE_X, sideY(slot));
-        btn.onClick = action;
+    if (player) {
+      const make = (slot, label, normal, pressed, action, selected = false) => {
+        const [x, y, symbol] = chrome?.actions[slot] ?? [185, 44 + 27 * slot];
+        const props = { normalGumpId: normal, pressedGumpId: pressed, overGumpId: pressed + 1,
+          buttonId: 0, action: ButtonAction.Activate };
+        const btn = chrome ? new PaperdollAction({ ...props, symbol, label, width: 89, height: 27,
+          quiet: slot < 3, selected }) : new Button(props);
+        btn.setLayoutId(prefix + 'action-' + (slot === 6 ? 'war-mode' : label.toLowerCase()));
+        btn.setPosition(x, y);
+        btn.onClick = chrome ? (button = 0) => { if (button === 0 && btn.enabled) action(); } : action;
         this.add(btn);
         this._sideButtons.push(btn);
+        return btn;
       };
-      make(0, 0x07EF, 0x07F0, () => bus.emit('macro:gump', { kind: 'help' }));
-      make(1, 0x07D6, 0x07D7, () => bus.emit('macro:gump', { kind: 'options' }));
-      make(2, 0x07D9, 0x07DA, () => bus.emit('macro:gump', { kind: 'logout' }));
-      make(3, 0x07DC, 0x07DD, () => bus.emit('macro:gump', { kind: 'journal' }));
-      make(4, 0x07DF, 0x07E0, () => bus.emit('macro:gump', { kind: 'skills' }));
+      make(0, 'Help', 0x07EF, 0x07F0, () => bus.emit('macro:gump', { kind: 'help' }));
+      make(1, 'Options', 0x07D6, 0x07D7, () => bus.emit('macro:gump', { kind: 'options' }));
+      make(2, 'Logout', 0x07D9, 0x07DA, () => bus.emit('macro:gump', { kind: 'logout' }));
+      make(3, 'Journal', 0x07DC, 0x07DD, () => bus.emit('macro:gump', { kind: 'journal' }));
+      make(4, 'Skills', 0x07DF, 0x07E0, () => bus.emit('macro:gump', { kind: 'skills' }));
       // Slot 5: Character Profile — CUO `PaperDollGump.cs:349-354`
       // double-click calls `GameActions.RequestProfile(LocalSerial)`
       // → 0xB8 read request. Server replies with 0xB8 carrying title +
       // body text; existing `profile:open` handler spawns ProfileGump.
       // Audit #32 P2 #5: was a chat-overlay emit which silently
       // dropped the canonical flow. Now actually sends the request.
-      make(5, 0x07E2, 0x07E3, () => {
+      make(5, 'Profile', 0x07E2, 0x07E3, () => {
         try { net.send(buildProfileRequest(this.mobileSerial >>> 0)); }
         catch { /* socket transient */ }
       });
-      make(7, 0x07EB, 0x07EC, () => bus.emit('macro:gump', { kind: 'status' }));
+      make(7, 'Status', 0x07EB, 0x07EC, () => bus.emit('macro:gump', { kind: 'status' }));
       // Slot 6: war/peace toggle (CUO PaperdollGump.cs:199 PeaceWarToggle).
       // Sprite swap reflects the current war-mode state: 0x07E5 idle ←→
       // 0x07E8 active. Uses the same path as the F key macro.
@@ -332,29 +310,40 @@ export class PaperdollGump extends Gump {
       // `inWarMode` — initial port read the wrong field so the button
       // always rendered the peace sprite.
       const inWar = !!world.mobiles?.get?.(this.mobileSerial)?.warMode;
-      // Audit #36 P2 #8 — CUO PaperDollGump.cs:21-22 defines Over
-      // gump ids: peace 0x07E7, war 0x07EA. Wired here as a hint
-      // for the Button class; if it doesn't read overGumpId yet, the
-      // field is benign and harmless. Same hint applies to all side
-      // buttons but the war/peace is the most-clicked one.
-      const warBtn = new Button({
-        normalGumpId: inWar ? 0x07E8 : 0x07E5,
-        pressedGumpId: inWar ? 0x07E9 : 0x07E6,
-        overGumpId: inWar ? 0x07EA : 0x07E7,
-        buttonId: 0, action: ButtonAction.Activate,
-      });
-      warBtn.setPosition(SIDE_X, sideY(6));
-      warBtn.onClick = () => bus.emit('macro:warmode');
-      this.add(warBtn);
-      this._sideButtons.push(warBtn);
-      this._warButton = warBtn;
-      // Virtue badge — CUO `PaperDollGump.cs:258` places gump 0x0071 at
-      // (80, 4) at the TOP of the paperdoll.
-      const virtueBadge = new GumpPic(0x0071);
-      virtueBadge.setPosition(80, 4);
-      virtueBadge.node.eventMode = 'static';
-      virtueBadge.node.on('pointertap', () => bus.emit('macro:gump', { kind: 'virtues' }));
-      this.add(virtueBadge);
+      this._warButton = make(6, inWar ? 'War' : 'Peace', inWar ? 0x07E8 : 0x07E5,
+        inWar ? 0x07E9 : 0x07E6, () => bus.emit('macro:warmode'), inWar);
+
+      const virtueBadge = chrome
+        ? new PaperdollAction({ label: 'Virtues', width: 108, height: 34, symbol: 'virtue' })
+        : new GumpPic(0x0071);
+      virtueBadge.setLayoutId(prefix + 'action-virtues');
+      virtueBadge.setPosition(chrome ? 133 : 80, chrome ? 316 : 4);
+      const openVirtues = () => bus.emit('macro:gump', { kind: 'virtues' });
+      if (chrome) {
+        virtueBadge.keyboardFocusable = true;
+        virtueBadge.activateOnLeftClick = true;
+        virtueBadge.onClick = (button = 0) => { if (button === 0) openVirtues(); };
+      } else {
+        virtueBadge.node.eventMode = 'static';
+        virtueBadge.node.on('pointertap', openVirtues);
+      }
+      this._virtues = this.add(virtueBadge);
+      const view = this._viewToggle = this.add(new PaperdollAction({
+        label: expanded ? 'Classic' : 'Gear', width: expanded ? 68 : 61, height: expanded ? 24 : 18,
+        symbol: expanded ? 'classic' : 'list', quiet: expanded,
+        tooltip: expanded ? 'Use the classic paperdoll' : 'Show equipment slots and vitals',
+      }));
+      view.setLayoutId(prefix + 'action-view');
+      view.setPosition(expanded ? 14 : 184, expanded ? 15 : 256);
+      view.onClick = (button = 0) => { if (!button) this._switchView(expanded); };
+      if (expanded) {
+        const close = this.add(new PaperdollAction({
+          symbol: 'close', width: 26, height: 24, quiet: true, tooltip: 'Close paperdoll',
+        }));
+        close.setLayoutId('action-close');
+        close.setPosition(370, 15);
+        close.onClick = (button = 0) => { if (!button) this.close(); };
+      }
       // The legacy 0x07D2 scroll pair is intentionally omitted. In this
       // asset set it is a fixed 19×51 strip that some compressed-atlas
       // backends reported with the page height, stretching a decorative
@@ -363,7 +352,39 @@ export class PaperdollGump extends Gump {
       // buttons/top bar, so removing duplicate decoration loses no action.
     }
 
+    this._equipmentHooks = {
+      onLayoutChanged: () => this._applyLayoutOverrides(),
+      onTarget: (ctrl) => {
+        if (!targetManager?.active || dragDrop.isHolding()) return false;
+        targetManager.pickEntity({ serial: ctrl.equipment.serial >>> 0, graphic: ctrl.equipment.itemId | 0 });
+        return true;
+      },
+      onDropHeld: (ctrl) => {
+        if (!dragDrop.isHolding()) return;
+        if (ctrl.isBackpackSlot && this.mobileSerial === world.player?.serial) {
+          dragDrop.dropToContainer(ctrl.equipment.serial, 0, 0, 0);
+        } else {
+          // A robe under the cursor says nothing about the held item's
+          // layer. Use the same resolver as the frame and the body.
+          equipFromHeld();
+        }
+      },
+      onLift: (ctrl) => {
+        if (dragDrop.isHolding() || this.mobileSerial !== world.player?.serial) return;
+        const e = ctrl.equipment;
+        dragDrop.tryLift({ serial: e.serial, itemId: e.itemId, hue: e.hue, amount: 1, layer: ctrl.layer });
+      },
+      onUse: (ctrl) => bus.emit('item:use', { serial: ctrl.equipment.serial }),
+      onPreviewEnter: () => this._showPreview(),
+      onPreviewLeave: () => this._hidePreview(),
+    };
+    if (expanded) this._gear = this.add(new PaperdollGear(this._equipmentHooks, chrome));
     this._unsubs = [
+      bus.on('renderer:context-restored', () => {
+        for (const pic of [this._body, ...this._slots.values(), this._preview]) {
+          pic?.refreshHueTexture();
+        }
+      }),
       bus.on('mobile:incoming', (m) => { if (m.serial === this.mobileSerial) this._refresh(); }),
       bus.on('mobile:update',   (m) => { if (m.serial === this.mobileSerial) this._refresh(); }),
       // Refresh war/peace button sprite when the mode flips. Without
@@ -374,6 +395,11 @@ export class PaperdollGump extends Gump {
         this._warButton.normalGumpId  = warMode ? 0x07E8 : 0x07E5;
         this._warButton.pressedGumpId = warMode ? 0x07E9 : 0x07E6;
         this._warButton.overGumpId    = warMode ? 0x07EA : 0x07E7;
+        if (chrome) {
+          this._warButton.setLabel(warMode ? 'War' : 'Peace');
+          this._warButton.selected = warMode;
+          return;
+        }
         // `_draw()` calls `_maybeSwapTexture(id)` which awaits the new
         // gump tex and assigns it to the existing sprite — the button
         // image flips in-place as soon as the texture is cached. Don't
@@ -399,20 +425,77 @@ export class PaperdollGump extends Gump {
       bus.on('drag:equipped', () => this._hidePreview()),
       bus.on('drag:rejected', () => this._hidePreview()),
     ];
+    if (this._gear) {
+      for (const event of ['mobile:hp', 'mobile:mana', 'mobile:stamina', 'mobile:attrs', 'mobile:status']) {
+        this._unsubs.push(bus.on(event, ({ serial }) => {
+          if (serial === this.mobileSerial && world.player?.serial === this.mobileSerial) {
+            this._gear.updateStats(world.player);
+            this._applyLayoutOverrides();
+          }
+        }));
+      }
+      const highlight = held => this._gear.highlight(held?.layer || assets.tiledata?.statics?.[held?.itemId]?.layer);
+      highlight(dragDrop.held);
+      this._unsubs.push(bus.on('drag:lifted', highlight));
+      for (const event of ['drag:dropped', 'drag:equipped', 'drag:rejected']) {
+        this._unsubs.push(bus.on(event, () => this._gear.highlight(null)));
+      }
+      this._unsubs.push(bus.on('ui:viewport-resized', (viewport) => this._fitViewport(viewport)));
+    }
     this._refresh();
   }
 
   get type() { return 'paperdoll'; }
 
+  restorePosition() {
+    super.restorePosition();
+    this._fitViewport();
+  }
+
+  _fitViewport({ width = globalThis.innerWidth, height = globalThis.innerHeight } = {}) {
+    if (!this._chrome?.racks || !width || !height) return;
+    const w = width / (this._uiManager?.scale || 1);
+    const h = height / (this._uiManager?.scale || 1);
+    this.contentScale = Math.min(1, w / this.width, h / this.height);
+    this.node.scale.set(this.contentScale);
+    this.setPosition(Math.max(0, Math.min(this.x, w - this.width * this.contentScale)),
+      Math.max(0, Math.min(this.y, h - this.height * this.contentScale)));
+    this._invalidateUiPickCache();
+  }
+
+  _switchView(classicView) {
+    const ui = this._uiManager;
+    if (!ui || this.mobileSerial !== world.player?.serial || dragDrop.isHolding()) return;
+    try { globalThis.localStorage?.setItem(PAPERDOLL_VIEW, classicView ? 'classic' : 'equipment'); }
+    catch { /* The active session still supports switching layouts. */ }
+    const next = new PaperdollGump(this.mobileSerial, { classicView, renderer: this._hueRenderer });
+    next._toggleKey = this._toggleKey;
+    next._reopenFactory = this._reopenFactory;
+    this._skipCloseHistory = true;
+    ui.removeGump(this);
+    ui.addGump(next);
+    next.setPosition(this.x, this.y);
+    next._fitViewport();
+  }
+
   dispose() {
     if (this._pendingHide) { clearTimeout(this._pendingHide); this._pendingHide = null; }
-    if (this._preview) { try { this._preview.dispose(); } catch { /* ignore */ } this._preview = null; }
+    this._clearPreview();
     for (const u of this._unsubs) u();
     super.dispose();
   }
 
+  _applyLayoutOverrides() {
+    if (this._clientGumpDefinition) clientGumpDefinitions.applyControls(this);
+  }
+
   _refresh() {
     const mob = world.mobiles.get(this.mobileSerial);
+    if (this._gear && world.player?.serial !== this.mobileSerial) {
+      this.close();
+      return;
+    }
+    this._gear?.update(mob);
     // Title: name + optional ", title" suffix (CUO LookReq parser feeds
     // both into mob.name as a single string already). Cap at 26 chars so
     // a long-titled NPC ("Jacob the Provisioner") doesn't overflow into
@@ -420,24 +503,39 @@ export class PaperdollGump extends Gump {
     let titleText = mob?.name || `0x${this.mobileSerial.toString(16)}`;
     if (titleText.length > 26) titleText = titleText.slice(0, 26);
     this._title.setText(titleText);
+    if (this._chrome || this._viewToggle) {
+      const { x, y, w, h } = this._chrome?.name ?? (assets.graphicsVersion === 'originals'
+        ? { x: 39, y: 274, w: 143, h: 13 } : { x: 24, y: 278, w: 206, h: 20 });
+      const scale = Math.min(1, (w - 14) / Math.max(1, this._title.width));
+      this._title.node.scale.set(scale);
+      this._title.setPosition(Math.round(x + (w - this._title.width * scale) / 2),
+        Math.round(y + (h - this._title.height * scale) / 2));
+    } else {
+      this._title.node.scale.set(1);
+      this._title.setPosition(70, 280);
+    }
     // Notoriety hue on the name strip — same table HealthBarGump uses.
     // CUO `PaperDollGump.cs` colours the title with the same noto hue
     // shown on overhead labels, so an enemy NPC's paperdoll reads orange
     // instead of innocent cream.
-    const NOTO_HUE = {
+    const notoHue = this._chrome ? {
+      1: ORIGINALS_INK, 2: 0x9bd5aa, 3: 0xc5c5bf, 4: 0xd7aae9,
+      5: 0xe9a372, 6: 0xf18f7e, 7: 0xf2da83,
+    } : {
       1: 0xfff0c0, 2: 0x00ff80, 3: 0xc0c0c0, 4: 0xc080ff,
       5: 0xff8030, 6: 0xff4040, 7: 0xfff060,
     };
     if (this._title.setHue) {
-      this._title.setHue(NOTO_HUE[mob?.notoriety ?? 1] ?? 0xfff0c0);
+      this._title.setHue(notoHue[mob?.notoriety] ?? notoHue[1]);
     }
     // `gumpId` is asynchronous atlas state, not a passive field. Assigning it
     // directly changed the model without replacing the mounted texture, so a
     // refresh racing an earlier open could leave the old frame/body behind.
     // GumpPic owns the generation guard and releases the previous pooled
     // sprite safely through setGumpId().
-    this._frame.setGumpId(pickFrameGump(mob));
-    this._body.setGumpId(pickBodyGump(mob));
+    this._frame.setGumpId?.(pickFrameGump(mob));
+    this._canonicalPaperdollFile = canonicalPaperdollFitDescriptor(assets, originalPaperdollWearer(assets, mob?.body));
+    this._body.setGumpId(paperdollBodyGump(mob?.body));
     this._body.setHue(mob?.hue ?? 0);
 
     this._equipmentSerials.clear();
@@ -445,51 +543,16 @@ export class PaperdollGump extends Gump {
     if (!mob?.equipment) {
       for (const sp of this._slots.values()) sp.dispose();
       this._slots.clear();
+      this._applyLayoutOverrides();
+      this._refreshOriginalPaperdollFit(null, []);
       return;
     }
     for (const eq of mob.equipment.values()) {
       if (eq?.serial != null) this._equipmentSerials.add(eq.serial >>> 0);
     }
-    // ClassicUO composes normal equipment first and appends Backpack in a
-    // dedicated final pass. The bag therefore sits above cloak/robe at the
-    // avatar's hip; drawing it first put it behind the cape and let the
-    // cape's alpha mask steal backpack clicks.
-    const layers = [...PAPERDOLL_LAYERS, LAYER_BACKPACK];
-    // OneHanded vs TwoHanded — UO retail rule: a 2H weapon dominates
-    // the right hand and the 1H slot stays empty. ServUO enforces
-    // this on equip but legacy players from before our hand-mutex fix
-    // can still have BOTH layers populated. Hide the OneHanded item
-    // when the TwoHanded slot is filled UNLESS the OneHanded item is
-    // a spellbook (mage gameplay: staff in 2H + spellbook in 1H is
-    // legal and CUO renders both). Without this guard the gump stacks
-    // a staff sprite on top of a spellbook in the same fist position,
-    // which is what Marcin's screenshot showed.
-    const twoHand = mob.equipment.get?.(2);
-    const oneHand = mob.equipment.get?.(1);
-    // The server-side `item.spellbook = true` flag never reaches the
-    // client (no field in equipUpdate / mobileIncoming), so checking
-    // `world.items.get(...).spellbook` was always false → every 1H
-    // slot got hidden whenever a 2H weapon equipped, including for
-    // mages whose intended setup is staff-in-2H + spellbook-in-1H.
-    // Recognise spellbooks by graphic id instead — the SPELLBOOK_ITEM_IDS
-    // set lives at the top of this file.
-    const oneHandIsBook = !!oneHand && SPELLBOOK_ITEM_IDS.has(oneHand.itemId | 0);
-    const hideOneHand = !!twoHand && !!oneHand && !oneHandIsBook;
-    const desired = [];
-    for (const layer of layers) {
-      if (layer === 1 && hideOneHand) continue;
-      if (isLayerCovered(mob, layer)) continue;
-      const eq = mob.equipment.get?.(layer);
-      if (!eq) continue;
-      // Prefer Equipconv override → tiledata.animID + MALE/FEMALE
-      // gump offset per CUO PaperDollInteractable.cs:317. Final
-      // fallback is itemId+50000 (lets GumpPic show a placeholder
-      // for missing entries — chest/arms art that's not in the
-      // catalogue surfaces as a tinted rectangle, not invisibly).
-      const gumpId = resolveEquipGumpId(mob.body, eq);
-      if (!gumpId) continue;
-      desired.push({ layer, eq, gumpId });
-    }
+    // The equipment view has a dedicated inventory drop zone with real
+    // backpack art. Keep the native pack layer on all other paperdolls.
+    const desired = paperdollEquipment(mob).filter(({ layer }) => !this._gear || layer !== LAYER_BACKPACK);
 
     const desiredLayers = new Set(desired.map((d) => d.layer));
     for (const [layer, old] of this._slots) {
@@ -498,7 +561,6 @@ export class PaperdollGump extends Gump {
       this._slots.delete(layer);
     }
 
-    const orderedControls = [];
     for (const { layer, eq, gumpId } of desired) {
       const isBackpackSlot = layer === LAYER_BACKPACK;
       let pic = this._slots.get(layer);
@@ -509,36 +571,13 @@ export class PaperdollGump extends Gump {
       if (!same) {
         pic?.dispose();
         pic = new PaperDollInteractable({
-        gumpId,
-        hue: eq.hue,
-        layer,
-        equipment: eq,
-        isBackpackSlot,
-        onTarget: (ctrl) => {
-          if (!targetManager?.active || dragDrop.isHolding()) return false;
-          targetManager.pickEntity({
-            serial: ctrl.equipment.serial >>> 0,
-            graphic: ctrl.equipment.itemId | 0,
-          });
-          return true;
-        },
-        onDropHeld: (ctrl) => {
-          if (!dragDrop.isHolding()) return;
-          if (ctrl.isBackpackSlot) dragDrop.dropToContainer(ctrl.equipment.serial, 0, 0, 0);
-          else                     dragDrop.dropToEquip(this.mobileSerial, ctrl.layer);
-        },
-        onLift: (ctrl) => {
-          if (dragDrop.isHolding()) return;
-          const e = ctrl.equipment;
-          dragDrop.tryLift({ serial: e.serial, itemId: e.itemId, hue: e.hue, amount: 1, layer: ctrl.layer });
-        },
-        onUse: (ctrl) => {
-          bus.emit('item:use', { serial: ctrl.equipment.serial });
-        },
-        onPreviewEnter: () => this._showPreview(),
-        onPreviewLeave: () => this._hidePreview(),
+          gumpId, hue: eq.hue, renderer: this._hueRenderer, layer, equipment: eq,
+          isBackpackSlot, loadTexture: this._loadPaperdollTexture, ...this._equipmentHooks,
         });
-        pic.setPosition(BODY_OFFSET_X, BODY_OFFSET_Y);
+        pic.setLayoutId(this._layoutPrefix + 'worn-layer-' + layer);
+        pic.setPosition(this._body.x, this._body.y);
+        // A new native texture may arrive before the full frontal fit does.
+        pic.visible = isBackpackSlot || this._originalPaperdollFit?.registration !== 'front';
         this.add(pic);
         this._slots.set(layer, pic);
       } else {
@@ -558,19 +597,30 @@ export class PaperdollGump extends Gump {
       // clothes). Mirrors CUO PaperDollInteractable click logic.
       // Click/drag/drop/use/target/preview hooks are owned by
       // PaperDollInteractable so layer sprites behave consistently.
-      orderedControls.push(pic);
     }
+    if (mob.equipment.has(this._previewPart?.layer)) this._clearPreview();
+    this._orderPaperdollControls(mob, desired);
+    this._applyLayoutOverrides();
+    this._refreshOriginalPaperdollFit(mob, desired);
+  }
 
+  _orderPaperdollControls(mob, desired) {
     // Keep the composition deterministic: frame → body → equipped layers in
-    // CUO order → title/buttons. Previously every refresh appended freshly
-    // created equipment after the side buttons, and async texture completion
-    // made the visible order depend on packet timing.
+    // CUO order → title/buttons. A held preview occupies its own layer.
+    const order = this._preview ? paperdollEquipment(mob, this._previewPart) : desired;
+    const orderedControls = order.map(({ layer, eq }) =>
+      eq === this._previewPart?.equipment ? this._preview : this._slots.get(layer));
+    // Keep the original layer in the control tree for disposal and hit tests.
+    if (this._preview && this._slots.has(this._previewPart.layer)) {
+      orderedControls.push(this._slots.get(this._previewPart.layer));
+    }
     const equippedSet = new Set(this._slots.values());
+    if (this._preview) equippedSet.add(this._preview);
     const normal = this.children.filter((c) => !equippedSet.has(c));
     const bodyIndex = Math.max(0, normal.indexOf(this._body));
     this.children = [
       ...normal.slice(0, bodyIndex + 1),
-      ...orderedControls,
+      ...orderedControls.filter(Boolean),
       ...normal.slice(bodyIndex + 1),
     ];
     for (let i = 0; i < this.children.length; i++) {
@@ -579,6 +629,95 @@ export class PaperdollGump extends Gump {
         this.node.setChildIndex(node, i);
       }
     }
+    this._invalidateUiPickCache();
+  }
+
+  _refreshOriginalPaperdollFit(mob, desired) {
+    const body = mob?.body | 0;
+    const wearer = originalPaperdollWearer(assets, body);
+    const descriptor = originalsPaperdollFitDescriptor(assets, wearer, mob?.equipment);
+    const bodyGump = this._body.gumpId;
+    const key = descriptor
+      ? JSON.stringify([descriptor, bodyGump, desired.map(({ layer, eq, gumpId }) => [layer, eq.serial, eq.itemId, gumpId])])
+      : null;
+    if (key === (this._paperdollFitKey ?? null)) return;
+    this._paperdollFitKey = key;
+    const request = this._paperdollFitRequest = (this._paperdollFitRequest ?? 0) + 1;
+    const currentFit = this._originalPaperdollFit;
+    const stable = currentFit ? isCanonicalPaperdollRegistration(currentFit.registration) && currentFit.file === descriptor
+      : this._installedPaperdollFitFile === descriptor;
+    if ((currentFit || this._installedPaperdollFitFile) && !stable) {
+      // Clear all fitted plates in the same JS turn before any fallback image is installed.
+      this._body.setTextureOverride(null);
+      for (const slot of this._slots.values()) {
+        slot.setTextureOverride(null);
+        if (slot.visible === false) {
+          slot.visible = true;
+          slot._applyPageVisibility();
+        }
+      }
+      this._placeFittedBackpack(this._slots.get(LAYER_BACKPACK), null);
+      this._originalPaperdollFit = null;
+      this._installedPaperdollFitFile = null;
+    }
+    this._clearPreview();
+    if (!key) return;
+    const generation = this.captureAsyncGeneration();
+    // Figure plates share one authored pose; the backpack keeps its own inventory action.
+    const worn = desired.filter(({ layer }) => layer !== LAYER_BACKPACK);
+    const backpack = desired.find(({ layer }) => layer === LAYER_BACKPACK);
+    const parts = [bodyGump, ...worn.map(({ gumpId, eq }) => ({ gumpId, itemId: eq.itemId }))];
+    const valid = () => request === this._paperdollFitRequest && this.asyncGenerationValid(generation);
+    void originalPaperdollFit(assets, wearer, parts, descriptor, valid, mob?.equipment).then(async fitted => {
+      if (!fitted || !valid()) return;
+      let icon, backpackPlate;
+      if (backpack) {
+        const override = assets._assetOverrides?.gump?.get(backpack.gumpId);
+        if (!override || override.gfxV2) {
+          const texture = await assets.staticTexture(backpack.eq.itemId).catch(() => null);
+          if (texture?.width > 0 && texture.height > 0 && texture.width <= BACKPACK_SLOT.width - 4
+            && texture.height <= BACKPACK_SLOT.height - 4) icon = texture;
+          else backpackPlate = await fittedPaperdollTexture(assets, fitted.fit, backpack.gumpId, backpack.eq.itemId);
+        }
+      }
+      if (!valid()) return;
+      this._clearPreview();
+      this._body.setTextureOverride(fitted.textures.get(bodyGump) ?? null);
+      for (const { layer, gumpId, eq } of worn) {
+        const slot = this._slots.get(layer);
+        slot.setTextureOverride(fitted.textures.get(originalPaperdollFitKey(gumpId, eq.itemId)) ?? null);
+        if (slot.visible === false) {
+          slot.visible = true;
+          slot._applyPageVisibility();
+        }
+      }
+      if (backpack) {
+        const slot = this._slots.get(LAYER_BACKPACK);
+        slot.setTextureOverride(icon ?? backpackPlate ?? null);
+        this._placeFittedBackpack(slot, icon);
+      }
+      this._originalPaperdollFit = fitted.fit;
+      this._installedPaperdollFitFile = descriptor;
+    });
+  }
+
+  _placeFittedBackpack(slot, icon) {
+    if (!slot) return;
+    slot._backpackDock?.destroy();
+    slot._backpackDock = null;
+    if (!icon) {
+      slot.setPosition(BODY_OFFSET_X, BODY_OFFSET_Y);
+      return;
+    }
+    const { x, y, width, height } = this._chrome?.backpack ?? BACKPACK_SLOT;
+    const left = Math.round((width - icon.width) / 2);
+    const top = Math.round((height - icon.height) / 2);
+    slot.setPosition(x + left, y + top);
+    slot._backpackDock = this._chrome
+      ? drawOriginalsPlaque(new Graphics(), { x: -left, y: -top, w: width, h: height, fill: 0x181a1a })
+      : new Graphics().roundRect(-left, -top, width, height, 2)
+        .fill({ color: 0x121215, alpha: 0.9 }).stroke({ color: 0xa48955, alpha: 0.75, width: 1 });
+    slot.node.addChildAt(slot._backpackDock, 0);
   }
 
   /** Mount the half-transparent ghost overlay showing where the
@@ -652,7 +791,8 @@ export class PaperdollGump extends Gump {
     };
   }
 
-  _showPreview() {
+  async _showPreview() {
+    if (this.mobileSerial !== world.player?.serial || this._gear?.area?.visible) return;
     if (this._pendingHide) { clearTimeout(this._pendingHide); this._pendingHide = null; }
     if (!dragDrop.isHolding()) return;
     const held = dragDrop.held;
@@ -663,34 +803,67 @@ export class PaperdollGump extends Gump {
       layer = (wi?.layer | 0);
     }
     if (!layer || layer === LAYER_BACKPACK) return;
-    if (this._preview && this._previewItemId === held.itemId) return;
-    if (this._preview) { this._preview.dispose(); this._preview = null; }
+    if (this._previewHeld === held) return;
     const mob = world.mobiles.get(this.mobileSerial);
+    if (!mob?.equipment) return;
+    this._clearPreview();
     const item = world.items.get(held.serial >>> 0);
-    const gumpId = resolveEquipGumpId(mob?.body | 0, { ...held, ...item });
+    const part = { layer, equipment: { ...held, ...item } };
+    const gumpId = paperdollEquipment(mob, part).find(({ eq }) => eq === part.equipment)?.gumpId;
     if (!gumpId) return;
-    const pic = new GumpPic(gumpId, { hue: held.hue ?? 0 });
-    pic.setPosition(BODY_OFFSET_X, BODY_OFFSET_Y);
+    const fitted = this._originalPaperdollFit;
+    const request = this._fitPreviewRequest;
+    const generation = this.captureAsyncGeneration();
+    const textureOverride = fitted ? await fittedPaperdollTexture(assets, fitted, gumpId, held.itemId)
+      : await this._loadPaperdollTexture(gumpId).catch(() => null);
+    if (!textureOverride || textureOverride.destroyed || !this.asyncGenerationValid(generation)
+      || fitted !== this._originalPaperdollFit || request !== this._fitPreviewRequest
+      || held !== dragDrop.held) return;
+    const pic = new GumpPic(gumpId, {
+      hue: held.hue ?? 0, textureOverride, highResolutionHue: true, hueRenderer: this._hueRenderer,
+      partialHue: Boolean(staticFlags(assets.tiledata, held.itemId) & FLAG_PARTIAL_HUE),
+    });
+    pic.setLayoutId(this._layoutPrefix + 'preview-layer-' + layer);
+    pic.setPosition(this._body.x, this._body.y);
     pic.acceptMouseInput = false;        // pass clicks through to the body
     // Pixi alpha — half-transparent ghost. CUO uses 0.4–0.5 for the
     // same affordance on `PaperDollInteractable._dragGhost`.
     if (pic.node) pic.node.alpha = 0.45;
     this.add(pic);
     this._preview = pic;
-    this._previewItemId = held.itemId | 0;
+    this._previewHeld = held;
+    this._previewPart = part;
+    const previous = this._slots.get(layer);
+    if (previous?.node) {
+      this._coveredForPreview = { previous, alpha: previous.node.alpha };
+      previous.node.alpha = 0;
+      pic.node.alpha = .84;
+    }
+    this._orderPaperdollControls(mob, paperdollEquipment(mob));
+  }
+
+  _clearPreview() {
+    if (this._coveredForPreview) {
+      const { previous, alpha } = this._coveredForPreview;
+      if (previous.node && !previous.node.destroyed) previous.node.alpha = alpha;
+      this._coveredForPreview = null;
+    }
+    this._fitPreviewRequest = (this._fitPreviewRequest ?? 0) + 1;
+    this._preview?.dispose();
+    this._preview = null;
+    this._previewHeld = null;
+    this._previewPart = null;
   }
 
   /** Hide the ghost. Deferred by 30 ms so a body→frame hover transition
    *  (which fires leave on body BEFORE enter on frame) doesn't flicker
    *  the preview off and back on. */
   _hidePreview() {
+    if (this._fitPreviewRequest) this._fitPreviewRequest++;
     if (this._pendingHide) clearTimeout(this._pendingHide);
     this._pendingHide = setTimeout(() => {
       this._pendingHide = null;
-      if (!this._preview) return;
-      this._preview.dispose();
-      this._preview = null;
-      this._previewItemId = 0;
+      this._clearPreview();
     }, 30);
   }
 }

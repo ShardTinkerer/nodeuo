@@ -1238,7 +1238,7 @@ function handleHouseSignButton(api, world, signItem, user, resp) {
       });
       if (packet) user.client.send?.(packet);
       const revision = api.protocol?.extHouseRevision?.({
-        serial, revision: house.revision | 0,
+        serial, revision: (house.editing?.revision ?? house.revision) >>> 0,
       });
       if (revision) user.client.send?.(revision);
       return;

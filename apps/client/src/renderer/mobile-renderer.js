@@ -22,15 +22,21 @@ const NAME_PLATE_STYLE = new TextStyle({
 import { worldToScreenX, worldToScreenY, depthKey, LAYER_MOBILE } from './iso.js';
 import { world } from '../world/world.js';
 import { assets } from '../assets/asset-manager.js';
-import { applyHueTo } from './hue-filter.js';
+import { applyHueTo, applyMountHueTo } from './hue-filter.js';
 import { MobileAnimation, Action, ANIMATION_PRIORITY } from './mobile-animation.js';
 import { bus } from '../core/event-bus.js';
 import { audio } from '../managers/audio-manager.js';
 import { auraManager } from '../managers/aura-manager.js';
 import { macroManager } from '../managers/macro-manager.js';
 import { profile } from '../managers/profile-manager.js';
-import { acquireSprite, releaseSprite } from './sprite-pool.js';
+import { acquireSprite, releaseSprite, retainTexture, releaseTexture } from './sprite-pool.js';
 import { mountInfoForItem } from '../shared/mount-data.js';
+import { originalTribalPaintReferenceBody } from '../assets/originals-creature-animations.js';
+import { originalMobileFit, originalSupplementalMobileFit, originalsFitDescriptor } from '../assets/originals-wearable-fit.js';
+import { GARGOYLE_FLIGHT_FRAME_COUNT, originalsGargoyleFlightAction } from '../assets/originals-fit-supplemental-actions.js';
+import { pickLayerOrder } from './mobile-layer-order.js';
+import { LAYER_HAIR, LAYER_HELM, LAYER_ROBE, isHeadCoveredByRobe } from '../shared/layers.js';
+import { BODY_ELF_FEMALE, BODY_ELF_MALE } from '../shared/bodies.js';
 
 // Shared shadow indices buffer — every MobileSprite reuses it (Pixi only
 // reads it on geometry construction). Saves an allocation per mob.
@@ -46,6 +52,11 @@ const MOUNT_RUN_SFX = 0x0129;
 // Grace after interpolation before returning to idle. One slow browser frame
 // is enough to bridge adjacent steps without holding a run pose after release.
 const WALK_LATCH_SLACK_MS = 80;
+
+const ORIGINALS_MOBILE_HUE = { resolution: 2, premultiplied: true };
+const ORIGINALS_ELF_HOOD_TRACKS = new Set([898, 987, 65019]);
+const equipmentHueOptions = texture => texture?._uoGfxV2 && texture.source?.resolution > 1
+  ? ORIGINALS_MOBILE_HUE : undefined;
 
 // War-mode equipment fallback. Equipment overlays (cloaks, sleeves,
 // hats, etc.) frequently ship in the atlas with only the peaceful
@@ -70,50 +81,6 @@ const WAR_TO_PEACE_FALLBACK = {
   // Walk-armed / run-armed often ship in atlas, but if not fall to bare.
   1: 0, 3: 2,
 };
-
-// Per-direction equipment draw order — mirrors CUO LayerOrder.UsedLayers
-// (LayerOrder.cs:7-64). Same 23 layer ids per row, but the relative
-// position of Cloak / Helmet / TwoHanded changes with the facing so
-// the cloak hangs correctly behind the body when looking SE/NE/S etc.
-//
-// Layer enum ids (Layers.cs):
-//   OneHanded=1 TwoHanded=2 Shoes=3 Pants=4 Shirt=5 Helmet=6 Gloves=7
-//   Ring=8 Talisman=9 Necklace=10 Hair=11 Waist=12 Torso=13 Bracelet=14
-//   Face=15 Beard=16 Tunic=17 Earrings=18 Arms=19 Cloak=20 Robe=22
-//   Skirt=23 Legs=24
-//
-// Anim direction is the post-mapping value (0..4) computed by
-// `MobileAnimation.setDirection`. We index by anim direction × mirror
-// flag → 8 logical "facings" matching CUO.
-const L = {
-  Shirt: 5, Pants: 4, Shoes: 3, Legs: 24, Torso: 13, Ring: 8, Talisman: 9,
-  Bracelet: 14, Face: 15, Arms: 19, Gloves: 7, Skirt: 23, Tunic: 17,
-  Robe: 22, Necklace: 10, Hair: 11, Waist: 12, Beard: 16, Earrings: 18,
-  OneHanded: 1, Helmet: 6, TwoHanded: 2, Cloak: 20,
-};
-const LAYER_ORDER_SE = Object.freeze([
-  L.Cloak, L.Shirt, L.Pants, L.Shoes, L.Legs, L.Torso, L.Ring, L.Talisman,
-  L.Bracelet, L.Face, L.Arms, L.Gloves, L.Skirt, L.Tunic, L.Robe, L.Waist,
-  L.Necklace, L.Hair, L.Beard, L.Earrings, L.Helmet, L.OneHanded, L.TwoHanded,
-]);
-const LAYER_ORDER_DEFAULT = Object.freeze([
-  L.Shirt, L.Pants, L.Shoes, L.Legs, L.Torso, L.Ring, L.Talisman, L.Bracelet,
-  L.Face, L.Arms, L.Gloves, L.Skirt, L.Tunic, L.Robe, L.Necklace, L.Hair,
-  L.Waist, L.Beard, L.Earrings, L.OneHanded, L.Cloak, L.Helmet, L.TwoHanded,
-]);
-// Indexes 1..4 share the same order in CUO LayerOrder.cs — single shared
-// frozen array, no per-direction copies.
-const LAYER_ORDER_BY_DIR = [
-  LAYER_ORDER_SE,
-  LAYER_ORDER_DEFAULT,
-  LAYER_ORDER_DEFAULT,
-  LAYER_ORDER_DEFAULT,
-  LAYER_ORDER_DEFAULT,
-];
-
-function pickLayerOrder(animDir) {
-  return LAYER_ORDER_BY_DIR[animDir & 7] ?? LAYER_ORDER_BY_DIR[0];
-}
 
 class MobileSprite {
   constructor(serial) {
@@ -201,9 +168,10 @@ class MobileSprite {
       return;
     }
     const { w, h, cx, cy } = meta;
-    const skew = h * 0.5;
-    const topY = -h - cy + skew - 10;
-    const botY = topY + skew;
+    const sun = world.sun;
+    const skew = h * (sun?.skew ?? .5);
+    const botY = -cy - 10;
+    const topY = botY - h * (sun?.height ?? .5);
     const left = -cx;
     const right = -cx + w;
     // Per-instance scratch buffers — re-used across frames so the GC
@@ -223,7 +191,7 @@ class MobileSprite {
     if (mirror) { uvs[0]=1; uvs[1]=0; uvs[2]=0; uvs[3]=0; uvs[4]=1; uvs[5]=1; uvs[6]=0; uvs[7]=1; }
     else        { uvs[0]=0; uvs[1]=0; uvs[2]=1; uvs[3]=0; uvs[4]=0; uvs[5]=1; uvs[6]=1; uvs[7]=1; }
     if (!this._shadow || this._shadow.destroyed || this._shadow.texture !== this._sprite?.texture) {
-      this._shadow?.destroy();
+      this._disposeShadow();
       // Indices are immutable — share one Uint32Array per process.
       const indices = SHADOW_INDICES;
       // Pass copies on first creation since Pixi may store references and
@@ -238,6 +206,7 @@ class MobileSprite {
       this._shadow.onRender = null;
       this._shadow.tint = 0x000000;
       this._shadow.alpha = 0.45;
+      retainTexture(this._shadow.texture);
       this.container.addChild(this._shadow);
       this._stackDirty = true;
     } else {
@@ -256,7 +225,17 @@ class MobileSprite {
         uvBuf.update();
       }
     }
+    this._shadow.alpha = sun?.opacity ?? .45;
     this._shadow.visible = true;
+  }
+
+  _disposeShadow() {
+    const shadow = this._shadow;
+    if (!shadow) return;
+    const texture = shadow.texture;
+    this._shadow = null;
+    if (!shadow.destroyed) shadow.destroy();
+    releaseTexture(texture);
   }
 
   /** Audit #36 P3 #13 — yellow-orange halo under the current combat
@@ -389,7 +368,7 @@ class MobileSprite {
     // ghost float frames.
     const renderBody = (mob.isDead && (mob.body === 0x190 || mob.body === 0x191))
       ? mob.body + 2
-      : mob.body;
+      : assets.mobileDefinitionArtBody(mob.body, mob.definitionId);
     this._anim.setBody(renderBody);
     this._anim.setDirection(mob.direction & 7);
     // People-body group selectors (CUO MobileAnimation::CorrectAnimationGroup):
@@ -498,17 +477,6 @@ class MobileSprite {
       const movementLatchMs = WALK_LATCH_SLACK_MS;
       if (now - this._lastMoveAt > movementLatchMs) {
         this._anim.setAction(Action.Idle);
-        // Force the equipment overlay loop to re-resolve textures this
-        // tick. Without invalidating its `_lastEqAction` cache the
-        // overlay would skip the work (cache says "still on Walk") and
-        // the user would see the cloak/staff stuck on the LAST walk
-        // frame for one paint after the body switched to Idle —
-        // matched Marcin's "ostatnia klatka inny kierunek + war mode"
-        // report (the last walk-armed frame visually overlaps the
-        // war-stance pose).
-        this._lastEqAction = null;
-        this._lastEqFrame  = -1;
-        this._lastEqDir    = -1;
       }
     }
     if (sitting) {
@@ -530,39 +498,61 @@ class MobileSprite {
       if (mob.sitPoseOffsetY) mob.sitPoseOffsetY = 0;
     }
 
-    // Resolve body and equipment synchronously from the current animation
-    // frame. Equipment pages may still be streaming, so individual worn
-    // layers retain their previous texture until ready; they must never hold
-    // the body on a running frame and make the mobile appear to levitate.
-    const resolved = this._anim.resolveTextureSync();
+    // Resolve body and equipment synchronously. An unavailable overlay must
+    // never hold the body on a running frame and make the mobile levitate.
+    const originals = assets.graphicsVersion === 'originals';
+    const paintReference = originals ? originalTribalPaintReferenceBody(renderBody) : undefined;
+    const tribalPaint = paintReference !== undefined && !assets._customMobileBodies.has(renderBody)
+      && assets.mobileRenderBody(renderBody) === renderBody;
+    let resolved = this._anim.resolveTextureSync();
+    const supplemental = originals && !mob.isMounted
+      ? originalsGargoyleFlightAction(renderBody, this._anim.action, this._anim.isFlying, this._anim.inWarMode) : null;
     // Pre-resolve every equipment layer's texture sync into reusable staging
     // arrays. Missing transient layers are retried without stopping the body.
     const animDir   = this._anim.direction;
+    const fitted = (resolved || supplemental !== null) && !sitting
+      ? this._resolveOriginalWearableFit(mob, renderBody, supplemental, tribalPaint ? paintReference : undefined) : null;
+    if (fitted && supplemental !== null) {
+      this._anim._frameCount = GARGOYLE_FLIGHT_FRAME_COUNT;
+      this._anim.frame %= GARGOYLE_FLIGHT_FRAME_COUNT;
+    }
     const animFrame = this._anim.frame;
+    if (!resolved && fitted) resolved = { texture: fitted.body.texture, meta: fitted.body, mirror: this._anim.mirror };
+    const activeFit = fitted?.fit ?? null;
+    const fitChanged = (this._originalWearableFit ?? null) !== activeFit;
     if (resolved) {
       const eqHash = equipHash(mob);
-      if (eqHash !== this._equipHash || this._equipRefreshPending) {
+      if (fitChanged || eqHash !== this._equipHash || this._equipRefreshPending) {
         this._equipHash = eqHash;
-        try { this._equipRefreshPending = !this._refreshEquipment(mob); } catch (e) {
+        try { this._equipRefreshPending = !this._refreshEquipment(mob, fitted?.layers); } catch (e) {
           if (!this._eqWarned) { console.warn('[mobile] equip refresh', e); this._eqWarned = true; }
-          this._equipRefreshPending = false;
+          this._equipRefreshPending = fitChanged;
         }
         this._lastLayerDir = this._anim.direction;
+        if (fitChanged) {
+          // The previous coherent body/layers stay visible until the new set is ready.
+          if (this._equipRefreshPending) resolved = null;
+          else this._originalWearableFit = activeFit;
+        }
       }
+      if (resolved && fitted && !tribalPaint) resolved = { texture: fitted.body.texture, meta: fitted.body, mirror: resolved.mirror };
     }
     const _stagingSprites = this._stagingEqSprites ?? (this._stagingEqSprites = []);
     const _stagingTextures = this._stagingEqTextures ?? (this._stagingEqTextures = []);
     let _stagingCount = 0;
-    let _eqAllReady = !this._equipRefreshPending;
     for (const [layer, sp] of this._equipSprites) {
       const eq = mob.equipment?.get?.(layer);
-      if (!eq) continue;
-      let eqTex = null;
-      try {
+      if (!eq) {
+        if (originals && resolved) sp.visible = false;
+        continue;
+      }
+      let eqTex = fitted?.layers.get(layer) ?? null;
+      if (!fitted) try {
         const map = assets.resolveEquipAnim(mob.body, eq.itemId, eq.hue);
-        const eqGroup = this._anim.currentGroupId(map.animBody);
+        const artContext = assets.equipmentArtContext?.(map.animBody, mob.body, eq.itemId) ?? mob.body;
+        const eqGroup = this._anim.currentGroupId(map.animBody, mob.body);
         eqTex = assets.mobileFrameTextureSync?.(
-          map.animBody, eqGroup, animDir, animFrame,
+          map.animBody, eqGroup, animDir, animFrame, artContext,
         );
         // War-mode fallback: many cloak/clothing equipment animations
         // ship only the peaceful group (4 idle / 0 walk). When the
@@ -576,11 +566,11 @@ class MobileSprite {
           const peaceGroup = WAR_TO_PEACE_FALLBACK[eqGroup];
           if (peaceGroup != null && peaceGroup !== eqGroup) {
             eqTex = assets.mobileFrameTextureSync?.(
-              map.animBody, peaceGroup, animDir, animFrame,
+              map.animBody, peaceGroup, animDir, animFrame, artContext,
             );
             if (eqTex) {
               // Warm the war group too so a future tick can swap up.
-              assets.prefetchMobileCycle?.(map.animBody, eqGroup, animDir);
+              assets.prefetchMobileCycle?.(map.animBody, eqGroup, animDir, artContext);
             }
           }
         }
@@ -593,13 +583,10 @@ class MobileSprite {
           // actions). For permanent misses we must NOT gate the body
           // sprite on the equipment — otherwise the whole character
           // freezes mid-walk waiting on an animation that will never
-          // arrive. Only flag _eqAllReady=false when the manifest has
-          // a matching dirs entry; that's the only case where prefetch
-          // can actually deliver a texture next tick.
-          const hasManifestEntry = hasMobileManifestEntry(map.animBody, eqGroup, animDir);
+          // arrive. Prefetch only when the manifest has a matching entry.
+          const hasManifestEntry = hasEquipmentManifestEntry(map.animBody, eqGroup, animDir, artContext);
           if (hasManifestEntry) {
-            assets.prefetchMobileCycle?.(map.animBody, eqGroup, animDir);
-            _eqAllReady = false;
+            assets.prefetchMobileCycle?.(map.animBody, eqGroup, animDir, artContext);
           }
         }
       } catch { /* tolerate */ }
@@ -610,6 +597,7 @@ class MobileSprite {
     _stagingSprites.length = _stagingCount;
     _stagingTextures.length = _stagingCount;
     if (resolved) {
+      this._originalWearableBodyMeta = fitted ? resolved.meta : null;
       if (!this._sprite) {
         const sp = acquireSprite(resolved.texture);
         this._sprite = sp;
@@ -786,42 +774,53 @@ class MobileSprite {
           this._fxWarned = true;
         }
       }
-      // A pending atlas page must not freeze every other worn layer. A robe
-      // can cover the whole body, making a moving avatar look idle even while
-      // its body frames advance. Apply ready layers and retain only the
-      // unavailable layers' previous textures until their pages arrive.
-      // OPT: skip the per-layer loop when nothing changed since last
-      // frame (animation hasn't ticked). Saves dozens of texture-pointer
-      // writes when ~50 mobiles render in town.
-      const animAction = this._anim.action;
-      const eqStateUnchanged = (
-        this._lastEqDir    === animDir   &&
-        this._lastEqFrame  === animFrame &&
-        this._lastEqAction === animAction &&
-        this._lastEqMirror === resolved.mirror &&
-        this._lastEqBody   === mob.body
-      );
-      if (!_eqAllReady || !eqStateUnchanged) {
-        for (let i = 0; i < _stagingCount; i++) {
-          const sp = _stagingSprites[i];
-          const eqTex = _stagingTextures[i];
-          if (!eqTex) continue;
-          if (eqTex.texture !== sp.texture) {
-            sp.texture = eqTex.texture;
-            if (eqTex.w > 0 && eqTex.h > 0) {
-              sp.anchor.set(eqTex.cx / eqTex.w, (eqTex.h + eqTex.cy) / eqTex.h);
-            }
+      // A worn layer can finish streaming after the actor settles on a
+      // fixed pose. Compare the ready texture and its pivot to the sprite
+      // so that pose can receive it on any subsequent tick.
+      const equipmentScaleX = resolved.mirror ? -1 : 1;
+      const equipmentGroup = (fitted ? supplemental : null) ?? this._anim._currentGroupId;
+      const lastPose = this._renderedEquipmentPose;
+      const poseChanged = originals && (!lastPose || lastPose.body !== renderBody || lastPose.group !== equipmentGroup
+        || lastPose.direction !== animDir || lastPose.mirror !== resolved.mirror || lastPose.fit !== activeFit);
+      if (poseChanged) this._renderedEquipmentPose = {
+        body: renderBody, group: equipmentGroup, direction: animDir, mirror: resolved.mirror, fit: activeFit,
+      };
+      // Apply the authored hood's coverage only after the whole fitted pose is ready.
+      const robeId = mob.equipment?.get?.(LAYER_ROBE)?.itemId;
+      const coversHead = (activeFit?.wearer === BODY_ELF_MALE || activeFit?.wearer === BODY_ELF_FEMALE)
+        && fitted.layers.has(LAYER_ROBE) && isHeadCoveredByRobe(robeId)
+        && ORIGINALS_ELF_HOOD_TRACKS.has(activeFit.itemOverrides?.[robeId]?.body);
+      const coveredHair = coversHead ? this._equipSprites.get(LAYER_HAIR) : null;
+      const coveredHelm = coversHead ? this._equipSprites.get(LAYER_HELM) : null;
+      for (let i = 0; i < _stagingCount; i++) {
+        const sp = _stagingSprites[i];
+        const eqTex = _stagingTextures[i];
+        if (!eqTex) {
+          // Keeping a nearby frame in the same clip avoids flicker. A frame
+          // from a previous facing or action must not cover the new pose.
+          if (poseChanged) sp.visible = false;
+          continue;
+        }
+        if (originals) {
+          const visible = sp !== coveredHair && sp !== coveredHelm;
+          if (sp.visible !== visible) sp.visible = visible;
+        }
+        if (eqTex.texture !== sp.texture) {
+          const previous = sp.texture;
+          const previousHueOptions = equipmentHueOptions(previous);
+          sp.texture = eqTex.texture;
+          const hueOptions = equipmentHueOptions(sp.texture);
+          if (sp._uoMobileEquipmentHue && (hueOptions !== previousHueOptions || previous._uoDyeMix !== sp.texture._uoDyeMix)
+              && assets.huesTexture && assets.huesMeta) {
+            applyHueTo(sp, sp._uoMobileEquipmentHue, 1, assets.huesTexture, assets.huesMeta.count,
+              { ...hueOptions, dyeMix: sp.texture._uoDyeMix });
           }
-          sp.scale.x = resolved.mirror ? -1 : 1;
         }
-        if (_eqAllReady) {
-          this._lastEqDir = animDir; this._lastEqFrame = animFrame;
-          this._lastEqAction = animAction; this._lastEqMirror = resolved.mirror;
-          this._lastEqBody = mob.body;
-        } else {
-          this._lastEqFrame = -1;
-          this._lastEqAction = null;
+        if (eqTex.w > 0 && eqTex.h > 0) {
+          const x = eqTex.cx / eqTex.w, y = (eqTex.h + eqTex.cy) / eqTex.h;
+          if (sp.anchor.x !== x || sp.anchor.y !== y) sp.anchor.set(x,y);
         }
+        if (sp.scale.x !== equipmentScaleX) sp.scale.x = equipmentScaleX;
       }
       // Normalise z-order at the end of every tick so the body sprite
       // never gets stranded behind equipment / shadow / aura. Pixi
@@ -865,7 +864,7 @@ class MobileSprite {
     // body sprite extrudes upward by `meta.h + meta.cy`. Add ~6px of
     // breathing room. Falls back to a sensible static height when the
     // sprite hasn't resolved yet (early tick / atlas miss).
-    const meta = this._anim._currentMeta;
+    const meta = this._originalWearableBodyMeta ?? this._anim._currentMeta;
     const headY = (meta && meta.h > 0 ? -(meta.h + meta.cy + 6) : -78)
       + (this._riderOffsetY | 0);
     if (this._label.y !== headY) this._label.y = headY;
@@ -995,7 +994,7 @@ class MobileSprite {
     this._mountSprite.position.set(0, 0);
     const mountHue = assets.mobileRenderHue?.(mountBody, eq.hue) ?? (eq.hue | 0);
     if (mountHue !== this._mountHueApplied && assets.huesTexture && assets.huesMeta) {
-      applyHueTo(this._mountSprite, mountHue, mountHue === 0 ? 0 : 1, assets.huesTexture, assets.huesMeta.count);
+      applyMountHueTo(this._mountSprite, mountHue, assets.huesTexture, assets.huesMeta.count);
       this._mountHueApplied = mountHue;
     }
   }
@@ -1003,7 +1002,27 @@ class MobileSprite {
   /** Mount one Pixi Sprite per equipped layer (idempotent). Each sprite
    *  rides on top of the base body sprite; the renderer ticks them
    *  every frame so action/dir/frame stay synced. */
-  _refreshEquipment(mob) {
+  _resolveOriginalWearableFit(mob, renderBody, supplemental = null, paintReference) {
+    if (assets.graphicsVersion !== 'originals') return null;
+    const wearer = paintReference ?? assets.mobileRenderBody(renderBody);
+    const file = originalsFitDescriptor(assets, wearer, paintReference ? undefined : mob.equipment);
+    if (!file) return null;
+    const equipment = [];
+    for (const layer of pickLayerOrder(this._anim.direction)) {
+      const item = mob.equipment?.get?.(layer);
+      if (!item) continue;
+      const { animBody } = assets.resolveEquipAnim(mob.body, item.itemId, item.hue);
+      equipment.push({ layer, itemId: item.itemId, animBody, body: assets.mobileRenderBody(animBody, mob.body),
+        nonVisual: assets.isNonVisualEquipment(animBody, mob.body),
+        action: supplemental ?? this._anim.currentGroupId(animBody, mob.body) });
+    }
+    if (supplemental !== null) return originalSupplementalMobileFit(assets, wearer, supplemental,
+      this._anim.direction, this._anim.frame, equipment, file);
+    return originalMobileFit(assets, wearer, this._anim.currentGroupId(renderBody), this._anim.direction,
+      this._anim.frame, this._anim._frameCount, equipment, false, file, mob.isMounted);
+  }
+
+  _refreshEquipment(mob, fittedLayers) {
     if (!mob?.equipment) return true;
     // Build the replacement set off-screen. Clearing the currently visible
     // set first meant a war/peace switch removed every robe/torch while its
@@ -1018,18 +1037,21 @@ class MobileSprite {
       const eq = mob.equipment.get?.(layer);
       if (!eq) continue;
       const map = assets.resolveEquipAnim(mob.body, eq.itemId, eq.hue);
-      const eqGroup = this._anim.currentGroupId(map.animBody);
-      let tex = assets.mobileFrameTextureSync?.(
-        map.animBody, eqGroup, this._anim.direction, this._anim.frame,
+      const artContext = assets.equipmentArtContext?.(map.animBody, mob.body, eq.itemId) ?? mob.body;
+      if (fittedLayers && !fittedLayers.has(layer) && assets.isNonVisualEquipment(map.animBody, mob.body)) continue;
+      const eqGroup = this._anim.currentGroupId(map.animBody, mob.body);
+      let tex = fittedLayers ? fittedLayers.get(layer) : assets.mobileFrameTextureSync?.(
+        map.animBody, eqGroup, this._anim.direction, this._anim.frame, artContext,
       );
+      if (fittedLayers && !tex) { releaseNext(); return false; }
       let requestedGroup = eqGroup;
       if (!tex) {
         const peaceGroup = WAR_TO_PEACE_FALLBACK[eqGroup];
         if (peaceGroup != null && peaceGroup !== eqGroup) {
           tex = assets.mobileFrameTextureSync?.(
-            map.animBody, peaceGroup, this._anim.direction, this._anim.frame,
+            map.animBody, peaceGroup, this._anim.direction, this._anim.frame, artContext,
           );
-          if (!tex && hasMobileManifestEntry(map.animBody, peaceGroup, this._anim.direction)) {
+          if (!tex && hasEquipmentManifestEntry(map.animBody, peaceGroup, this._anim.direction, artContext)) {
             requestedGroup = peaceGroup;
           }
         }
@@ -1039,13 +1061,13 @@ class MobileSprite {
         // exactly like a permanent missing animation. Keep the old equipment
         // set and retry after metadata arrives instead of committing a naked
         // replacement set and caching its hash forever.
-        if (!assets.isMobileBodyMetadataReady?.(map.animBody)) {
-          void assets.ensureMobileBody?.(map.animBody);
+        if (!assets.isMobileBodyMetadataReady?.(map.animBody, artContext)) {
+          void assets.ensureMobileBody?.(map.animBody, artContext);
           releaseNext();
           return false;
         }
-        if (hasMobileManifestEntry(map.animBody, requestedGroup, this._anim.direction)) {
-          assets.prefetchMobileCycle?.(map.animBody, requestedGroup, this._anim.direction);
+        if (hasEquipmentManifestEntry(map.animBody, requestedGroup, this._anim.direction, artContext)) {
+          assets.prefetchMobileCycle?.(map.animBody, requestedGroup, this._anim.direction, artContext);
           releaseNext();
           return false;
         }
@@ -1059,9 +1081,10 @@ class MobileSprite {
       }
       sp.position.set(0, 0);
       nextSprites.set(layer, sp);
-      sp._currentTex = tex.texture;
+      sp._uoMobileEquipmentHue = map.hue;
       if (map.hue && assets.huesTexture && assets.huesMeta) {
-        applyHueTo(sp, map.hue, 1, assets.huesTexture, assets.huesMeta.count);
+        applyHueTo(sp, map.hue, 1, assets.huesTexture, assets.huesMeta.count,
+          { ...equipmentHueOptions(tex.texture), dyeMix: tex.texture._uoDyeMix });
       }
     }
     if (this._equipSprites.size > 0 || nextSprites.size > 0) this._stackDirty = true;
@@ -1090,6 +1113,7 @@ class MobileSprite {
       releaseSprite(this._mountSprite);
       this._mountSprite = null;
     }
+    this._disposeShadow();
     this.container.destroy({ children: true });
   }
 }
@@ -1105,15 +1129,14 @@ const CHAIR_GRAPHICS = new Set([
   0x0B30, 0x0B31, 0x0B32, 0x0B33, 0x0B4E,     // benches / fancy chairs
   0x0B4F, 0x0B50, 0x0B51, 0x0B52, 0x0B53,
   0x0B54, 0x0B55, 0x0B56, 0x0B57,
-  0x0FB4, 0x0FB7, 0x0FB8, 0x0FB9,             // thrones
   0x1218, 0x1219, 0x121A, 0x121B,             // stools
 ]);
 
-function detectChairUnder(mob) {
-  if (!assets.staticsMeta || !assets._staticsData) return false;
+export function detectChairUnder(mob) {
   const cx = Math.floor(mob.x / 8);
   const cy = Math.floor(mob.y / 8);
-  // assets.fetchStatics is async + caches; use the sync cache helper.
+  // Only use blocks already fetched by the renderer. This cache also
+  // serves byte-range maps, which never populate the whole-file buffer.
   const list = assets.staticsAt?.(cx, cy);
   if (!list || !Array.isArray(list)) return false;
   const ix = mob.x % 8, iy = mob.y % 8;
@@ -1147,8 +1170,8 @@ function equipHash(mob) {
   return mob._equipmentHash;
 }
 
-function hasMobileManifestEntry(body, group, direction) {
-  return assets.mobileActionExists?.(body, group, direction) === true;
+function hasEquipmentManifestEntry(body, group, direction, wearer) {
+  return assets.mobileActionExists?.(body, group, direction, wearer) === true;
 }
 
 export class MobileRenderer {

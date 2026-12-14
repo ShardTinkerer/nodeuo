@@ -5,10 +5,12 @@
 
 import { sendToClientsNear } from '../../_spatial.js';
 import { createItem } from '../../_items.js';
+import { registerLetters } from './_letters.js';
 
 export default function (api) {
   const { commands, world, books, protocol } = api;
   if (!books) return;
+  registerLetters(api);
 
   commands.register({
     name: 'addbook',
@@ -21,9 +23,9 @@ export default function (api) {
         itemId: 0x0FF2, // brown bound book graphic
         hue: 0, amount: 1,
         x: state.mobile.x, y: state.mobile.y, z: state.mobile.z,
-        map: state.mobile.map, name: 'a book',
+        map: state.mobile.map, name: 'a book', script:'readable-book',
       });
-      books.register(item.serial, {
+      const record = {
         title: 'A Humble Treatise',
         author: state.mobile.name ?? 'Anonymous',
         writable: true,
@@ -32,7 +34,9 @@ export default function (api) {
           ['Then came the first', 'player, and with them,', 'the first bug report.'],
           ['', '', '', '', '', '', '', 'The End.'],
         ],
-      });
+      };
+      Object.assign(item,record);
+      books.register(item.serial, record);
       // Broadcast to nearby clients so the book appears on the ground.
       sendToClientsNear(api, item, protocol.worldItemSA({
         serial: item.serial, itemId: item.itemId, amount: item.amount,
@@ -42,5 +46,5 @@ export default function (api) {
     },
   });
 
-  return () => commands.unregister('addbook');
+  return () => { commands.unregister('addbook'); commands.unregister('letter'); };
 }

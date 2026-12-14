@@ -12,10 +12,14 @@ export default {
   name: 'inspire',
   cast(api, ctx) {
     const caster = ctx.sender;
+    const party = api.party?.partyOf?.(caster.serial);
+    let inspiredMember = false;
     radius(api, caster, 8, (m) => {
           if (m === caster || m.notoriety > 2) return;
           m._inspireUntil = Date.now() + 60_000;
           m._inspireDmgBonus = 0.20;
+          if (party?.members?.includes(m.serial) && m.client) inspiredMember = true;
         });
+    if (inspiredMember) api.systems?.questChains?.recordAction?.(caster, 'special', 'inspire-in-party');
   },
 };

@@ -1,3 +1,5 @@
+import { ownsDomInput } from './dom-input.js';
+
 // UIManager — top-level UI controller. Mirrors ClassicUO's
 // Game/Managers/UIManager.cs.
 //
@@ -20,6 +22,7 @@ import { uiManagerInstance } from './ui-manager-singleton.js';
 import { Graphics } from 'pixi.js';
 import { auditGumpQuality } from './ui-quality.js';
 import { clientGumpDefinitions } from '../managers/client-gump-definitions.js';
+import { mountGumpStudio } from './gump-studio.js';
 
 // Audit #46 P2 — convenience accessor used by show-modal helpers
 // (showMessageBox, showRaceChange, showChatChooseName). Acts as a
@@ -138,10 +141,12 @@ export class UIManager {
     // Listen with `passive:false` so we can call preventDefault and stop
     // the page from scrolling underneath the gump.
     window.addEventListener('wheel', this._onWheel, { passive: false });
+    this._removeGumpStudio = mountGumpStudio(this, clientGumpDefinitions);
   }
 
   destroy() {
     this._destroying = true;
+    this._removeGumpStudio?.();
     window.removeEventListener('mousedown', this._onMouseDown);
     window.removeEventListener('mousemove', this._onMouseMove);
     window.removeEventListener('mouseup',   this._onMouseUp);
@@ -176,6 +181,7 @@ export class UIManager {
   screenToLogical(sx, sy) { return this._logicalPoint(sx, sy); }
 
   _onWheel = (e) => {
+    if (ownsDomInput(e)) return;
     const hit = this.pickAtScreen(e.clientX, e.clientY);
     if (!hit) return;
     // Walk up from the hit control toward the gump root, looking for
@@ -330,8 +336,9 @@ export class UIManager {
     const width = Number(viewport.width) || (globalThis.innerWidth || 1024) / (this.scale || 1);
     const height = Number(viewport.height) || (globalThis.innerHeight || 768) / (this.scale || 1);
     for (const gump of this.gumps) {
-      const x = Math.max(0, Math.min(Math.max(0, width - Math.min(width, gump.width || 1)), Number(gump.x) || 0));
-      const y = Math.max(0, Math.min(Math.max(0, height - Math.min(height, gump.height || 1)), Number(gump.y) || 0));
+      const factor = gump.contentScale || 1;
+      const x = Math.max(0, Math.min(width - (gump.width || 1) * factor, Number(gump.x) || 0));
+      const y = Math.max(0, Math.min(height - (gump.height || 1) * factor, Number(gump.y) || 0));
       gump.setPosition(x, y); gump.persistPosition?.();
     }
     this._invalidatePickCache();
@@ -375,7 +382,8 @@ export class UIManager {
     const width = (globalThis.innerWidth || 1024) / (this.scale || 1);
     const height = (globalThis.innerHeight || 768) / (this.scale || 1);
     let x = Number(gump.x) || 0; let y = Number(gump.y) || 0;
-    const gw = Number(gump.width) || 1; const gh = Number(gump.height) || 1;
+    const gw = (gump.width || 1) * (gump.contentScale || 1);
+    const gh = (gump.height || 1) * (gump.contentScale || 1);
     if (Math.abs(x) <= threshold) x = 0;
     if (Math.abs(y) <= threshold) y = 0;
     if (Math.abs((x + gw) - width) <= threshold) x = width - gw;
@@ -383,7 +391,8 @@ export class UIManager {
     for (const other of this.gumps) {
       if (other === gump) continue;
       const ox = Number(other.x) || 0; const oy = Number(other.y) || 0;
-      const ow = Number(other.width) || 1; const oh = Number(other.height) || 1;
+      const ow = (other.width || 1) * (other.contentScale || 1);
+      const oh = (other.height || 1) * (other.contentScale || 1);
       if (Math.abs(x - (ox + ow)) <= threshold) x = ox + ow;
       else if (Math.abs((x + gw) - ox) <= threshold) x = ox - gw;
       if (Math.abs(y - (oy + oh)) <= threshold) y = oy + oh;
@@ -497,11 +506,12 @@ export class UIManager {
     if (this._modalGump) {
       const g = this._modalGump;
       if (!g.node.visible) return null;
+      const factor = g.contentScale || 1;
       if (g.width > 0 && g.height > 0) {
         if (ux < g.x || uy < g.y) return null;
-        if (ux >= g.x + g.width || uy >= g.y + g.height) return null;
+        if (ux >= g.x + g.width * factor || uy >= g.y + g.height * factor) return null;
       }
-      const hit = g.pickAt(ux - g.x, uy - g.y, this._pickControlHit);
+      const hit = g.pickAt((ux - g.x) / factor, (uy - g.y) / factor, this._pickControlHit);
       return remember(screenHit(g, hit));
     }
     for (let i = this.gumps.length - 1; i >= 0; i--) {
@@ -511,11 +521,12 @@ export class UIManager {
       // so we can skip the deep hitTest walk for ~95 % of mousemove
       // events that don't hit a gump at all. Cuts the worst-case
       // pickAtScreen from O(gumps × controls) to O(gumps) on idle hovers.
+      const factor = g.contentScale || 1;
       if (g.width > 0 && g.height > 0) {
         if (ux < g.x || uy < g.y) continue;
-        if (ux >= g.x + g.width || uy >= g.y + g.height) continue;
+        if (ux >= g.x + g.width * factor || uy >= g.y + g.height * factor) continue;
       }
-      const hit = g.pickAt(ux - g.x, uy - g.y, this._pickControlHit);
+      const hit = g.pickAt((ux - g.x) / factor, (uy - g.y) / factor, this._pickControlHit);
       if (hit) return remember(screenHit(g, hit));
     }
     return remember(null);
@@ -534,6 +545,7 @@ export class UIManager {
   }
 
   _onMouseMove = (e) => {
+    if (!this._dragging && ownsDomInput(e)) return;
     const pointer = this._logicalPoint(e.clientX, e.clientY);
     this.lastMouseX = pointer.x;
     this.lastMouseY = pointer.y;
@@ -649,6 +661,7 @@ export class UIManager {
   };
 
   _onMouseDown = (e) => {
+    if (ownsDomInput(e)) { this._pressed = null; return; }
     const hit = this.pickAtScreen(e.clientX, e.clientY);
     if (!hit) return; // let the world layer handle it
     // Universal RMB-close (CUO behaviour). Right-click on any gump
@@ -703,6 +716,7 @@ export class UIManager {
     const press = this._pressed;
     this._pressed = null;
     press.ctrl.onMouseUp(press.btn, press.lx, press.ly, e);
+    if (ownsDomInput(e)) return;
     if (press.ctrl.enabled === false || press.ctrl.activateOnLeftClick && press.btn !== 0) return;
     // Physical-drag drop dispatch. When the user pressed on one control
     // and released over a DIFFERENT one (mouse moved past the drag
@@ -808,6 +822,7 @@ export class UIManager {
   };
 
   _onKeyDown = (e) => {
+    if (ownsDomInput(e)) return;
     if ((e.ctrlKey || e.metaKey) && e.shiftKey) {
       const key = String(e.key).toLowerCase();
       if (key === 'w') { e.preventDefault(); this.closeUnpinnedGumps(); return; }

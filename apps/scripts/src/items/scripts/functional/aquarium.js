@@ -1,4 +1,5 @@
 import { createItem, destroyItemBySerial } from '../../../_items.js';
+import { itemBySerial } from '../../../_entities.js';
 import { childrenOf, findBackpack, findInPack, isInPack } from '../../../_inventory.js';
 import { moveItem } from '../../../_movement.js';
 import { allItems } from '../../../_spatial.js';
@@ -26,6 +27,7 @@ import { normalizeSkillValue } from '../../../_rules.js';
 
 const MAX_CHARGES = 6;
 const MAX_FISH = 30;
+const CANONICAL_AQUARIUM_HOSTS = { aquarium: 0x3060, 'aquarium-east': 0x3062 };
 const SKILL_FISHING = 19;
 
 const FISH_BREEDS = [
@@ -500,20 +502,44 @@ function openAquariumGump(api, world, item, user, edit = false) {
   });
 }
 
+function isCanonicalAquarium(item) {
+  if (item?.script !== 'aquarium') return false;
+  const anchor = item._addonAnchor;
+  return Boolean(anchor && item.itemId === CANONICAL_AQUARIUM_HOSTS[item._addon] && item.container && item.parent == null
+    && item.x === anchor.x && item.y === anchor.y && item.z === anchor.z);
+}
+
+function aquariumHost(world, item) {
+  if (item.kind !== 'aquarium-companion') return item;
+  const host = itemBySerial({ world }, item.pairSerial);
+  const anchor = item._addonAnchor;
+  const north = item.itemId === 0x3061;
+  if (!isCanonicalAquarium(host) || host.itemId + 1 !== item.itemId || host._addon !== item._addon
+    || host.map !== item.map || host.x !== anchor?.x || host.y !== anchor?.y || host.z !== anchor?.z
+    || item.x !== host.x - Number(north) || item.y !== host.y - Number(!north) || item.z !== host.z) return null;
+  return host;
+}
+
 export default function buildAquarium(api) {
   return {
     name: 'aquarium',
     onCreate(_world, item) {
-      aquariumState(item);
       item.movable = false;
+      if (item.kind === 'aquarium-companion') return;
+      aquariumState(item);
       item._aquarium = true;
     },
     onUse(world, item, user) {
       if (!user?.client) return true;
-      const aq = aquariumState(item);
+      const tank = aquariumHost(world, item);
+      if (!tank) {
+        user.client.sendSystemMessage?.('The aquarium assembly is incomplete.');
+        return true;
+      }
+      const aq = aquariumState(tank);
       const edit = (user.accessLevel | 0) > 0 || user.isAdmin === true;
       if (api.gumps?.send) {
-        openAquariumGump(api, world, item, user, edit);
+        openAquariumGump(api, world, tank, user, edit);
         return true;
       }
       user.client.sendSystemMessage?.(fmtStatus(aq));
@@ -525,13 +551,15 @@ export default function buildAquarium(api) {
       }
       user.client.sendSystemMessage?.('Drop fish food on the tank to feed; drop a fish to add it.');
       if (aq.rewardAvailable) user.client.sendSystemMessage?.('An aquarium reward is available.');
-      if (aq.events?.length) viewAquariumEvents(item, user);
+      if (aq.events?.length) viewAquariumEvents(tank, user);
       return true;
     },
     // Drop handler — accepts fish-food items (`kind === 'aquarium-food'`)
     // and decorative fish items (`kind === 'decorative-fish'`).
-    onDrop(world, tank, dropped, dropper) {
+    onDrop(world, item, dropped, dropper) {
       if (!dropped) return false;
+      const tank = aquariumHost(world, item);
+      if (!tank) return false;
       const aq = aquariumState(tank);
       if (dropped.script === 'fish-bowl' || dropped.servuoClass === 'FishBowl') {
         const fish = firstFishInBowl(api, dropped);
@@ -710,7 +738,7 @@ export function tickAquariums(world, now = Date.now()) {
   let ticked = 0, died = 0;
   const ONE_DAY_MS = 24 * 60 * 60 * 1000;
   for (const item of allItems({ world })) {
-    if (!item._aquarium) continue;
+    if (!item._aquarium && !isCanonicalAquarium(item)) continue;
     const aq = item.aquarium;
     if (!aq) continue;
     if ((now - (aq.lastTickedAt ?? 0)) < ONE_DAY_MS) continue;

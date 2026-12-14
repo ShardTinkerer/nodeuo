@@ -18,6 +18,8 @@ import { landProvider } from '../world/land-provider.js';
 import { invalidateLosCache } from '../world/los.js';
 import { simulateCombat } from '../systems/combat-simulator.js';
 import { registerQuestDebugRoutes } from './quest-debugger.js';
+import { registerPlayerTrace } from './player-quest-trace.js';
+import { validateDialogue } from '../systems/quests/dialog-store.js';
 import { animationBodySnapshot, animationFramePng, validateMonsterAnimations } from './animation-catalog.js';
 import { staticArtPng, staticArtStatus } from './static-art.js';
 import {
@@ -46,14 +48,15 @@ import { registerPlatformRoutes } from './platform-routes.js';
 import { registerGameSystemRoutes } from './game-system-routes.js';
 import { createStudioAssetCatalog } from './studio-asset-catalog.js';
 import { ContentProfileStore } from './content-profile-store.js';
+import { CLIENT_GUMPS_KEY, publishClientGumps, syncClientGumpBuild, validateClientGumps } from './client-gump-catalog.js';
 import { resolveAdminCharacters } from './admin-characters.js';
 import { notifyNodeUOAssetChanged } from '../net/handlers/nodeuo-modern.js';
 import {
-  flattenScriptTree, getLogTail, parseSerial, safeJoin, validateStudioDraft, walkScriptTree,
+  flattenScriptTree, getLogTail, parseSerial, safeJoin, validateServerGumpFile, validateStudioDraft, walkScriptTree,
 } from './route-helpers.js';
 export { pushLogLine } from './route-helpers.js';
 
-export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, persistence, accounts }) {
+export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, clientAppDir, saveDir, persistence, accounts, signal }) {
   const world = sharedCtx?.world;
   const mapProvider = sharedCtx?.landProvider ?? landProvider;
   const undoableAuditMutations = new Map();
@@ -131,7 +134,9 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
     { id:'gumps', label:'Gumps & layouts', icon:'🪟', files:['config/gumps.json','config/server-gump-catalog.json','@client/client-gumps.json'], preview:'gump', tags:['layout','drag','resize','overflow','dialog','client-preview','server-source','json'] },
     { id:'game-systems', label:'Game systems', icon:'🎲', files:['config/game-systems.json'], preview:'game-system', tags:['activity','stages','events','rewards','client','compatibility'] },
   ];
-  const clientGumpDefinitionsFile = path.join(sourceRepoRoot, 'apps/client/public/client-gumps.json');
+  const clientRoot = clientAppDir ?? path.join(sourceRepoRoot, 'apps/client');
+  const clientGumpDefinitionsFile = path.join(clientRoot, 'public/client-gumps.json');
+  const clientGumpSourceDir = path.join(clientRoot, 'src/ui/gumps');
   const studioProfileSources = [];
   const profileSourceRoot = path.join(scriptsDir, 'data');
   const pendingProfileDirs = [profileSourceRoot];
@@ -147,7 +152,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
       }
     }
   }
-  studioProfileSources.push({ key: '@client/client-gumps.json', file: clientGumpDefinitionsFile });
+  studioProfileSources.push({ key: CLIENT_GUMPS_KEY, file: clientGumpDefinitionsFile });
   const contentProfiles = new ContentProfileStore({
     rootDir: path.join(saveDir, 'content-studio-profiles'),
     sources: studioProfileSources,
@@ -166,6 +171,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
     { id:'compatibility', title:'Client compatibility', icon:'compatibility', kicker:'Classic UO and NodeUO behavior', source:'docs/game-systems/compatibility.md' },
     { id:'runtime', title:'Systems API', icon:'runtime', kicker:'scripts, events, persistence, and admin', source:'docs/game-systems/runtime-api.md' },
     { id:'iso-world-editor', title:'ISO world editor', icon:'world', kicker:'terrain, statics, paths, prefabs, houses, and multis', source:'docs/admin/iso-world-editor.md' },
+    { id:'director', title:'Director', icon:'world', kicker:'cinematics, NPCs, dialogue, quest diagnostics and exported tests', source:'docs/admin/director.md' },
   ];
 
   const countFiles = (root, extension) => {
@@ -201,7 +207,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
         try { const value = JSON.parse(fs.readFileSync(full, 'utf8')); return Array.isArray(value) ? value.length : 0; }
         catch { return 0; }
       };
-      const clientGumps = readArrayLength(path.join(sourceRepoRoot, 'apps/client/public/client-gumps.json'));
+      const clientGumps = readArrayLength(clientGumpDefinitionsFile);
       const serverGumps = readArrayLength(path.join(scriptsDir, 'data/config/gumps.json'))
         + readArrayLength(path.join(scriptsDir, 'data/config/server-gump-catalog.json'));
       return {
@@ -224,7 +230,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
       domains: studioDomains.map((domain) => ({
         ...domain,
         files: domain.files.filter((rel) => rel === '@client/client-gumps.json'
-          ? fs.existsSync(path.join(sourceRepoRoot, 'apps/client/public/client-gumps.json'))
+          ? fs.existsSync(clientGumpDefinitionsFile)
           : fs.existsSync(path.join(scriptsDir, 'data', rel))),
       })),
       capabilities: {
@@ -254,6 +260,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
     run: async ({ session, params }) => {
       const result = contentProfiles.restore(params.id, { actor: session?.account });
       if (!result.ok) return result;
+      result.dist = syncClientGumpBuild(clientGumpDefinitionsFile);
       studioAssets.invalidate();
       if (!scriptRuntime?.load) return { ...result, clientRefreshRequired: true };
       const started = Date.now();
@@ -424,7 +431,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
         spells: [...spells.values()].sort((a, b) => a.school.localeCompare(b.school) || a.name.localeCompare(b.name)),
         files: files.filter((entry) => /\.(?:js|mjs)$/i.test(entry.path)),
         clientGumps: (() => {
-          const dir = path.join(sourceRepoRoot, 'apps/client/src/ui/gumps');
+          const dir = clientGumpSourceDir;
           try {
             return fs.readdirSync(dir, { withFileTypes: true })
               .filter((entry) => entry.isFile() && entry.name.endsWith('.js'))
@@ -446,10 +453,15 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
 
   routes.push({
     method: 'POST', path: '/api/studio/validate',
-    run: ({ body }) => validateStudioDraft(String(body?.domain ?? ''), body?.data, {
-      aiNames: new Set(sharedCtx?.ai?.behaviors?.keys?.() ?? []),
-      itemScripts: new Set((sharedCtx?.systems?.itemScripts?.all?.() ?? []).map((script) => String(script.name))),
-    }),
+    run: ({ body }) => {
+      if (body?.file === CLIENT_GUMPS_KEY) return validateClientGumps(body.data);
+      const serverGumps = validateServerGumpFile(body?.file, body?.data);
+      if (serverGumps) return serverGumps;
+      return validateStudioDraft(String(body?.domain ?? ''), body?.data, {
+        aiNames: new Set(sharedCtx?.ai?.behaviors?.keys?.() ?? []),
+        itemScripts: new Set((sharedCtx?.systems?.itemScripts?.all?.() ?? []).map((script) => String(script.name))),
+      });
+    },
   });
 
   routes.push({
@@ -998,18 +1010,44 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
   });
   routes.push({
     method: 'GET', path: '/api/quests',
-    run: () => ({ quests: sharedCtx?.quests?.allQuests?.() ?? [] }),
+    run: () => {
+      const quests=sharedCtx?.quests?.allQuests?.()??[];
+      const store=sharedCtx?.questDialogs;
+      return {quests,...(store && {overrides:Object.fromEntries(quests.filter(q=>q.dialog?.intro && typeof q.id==='string')
+        .map(q=>[q.id,store.status(q.id)]))})};
+    },
+  });
+  routes.push({
+    method:'POST',path:'/api/quests/dialogs',
+    run:({body})=>sharedCtx?.questDialogs?.update(body)??{error:'Persistent dialogue storage unavailable.'},
   });
   routes.push({
     method: 'POST', path: '/api/quests',
     run: ({ body }) => {
+      if (body?.editor === 'dialog') {
+        if(sharedCtx?.questDialogs)return {error:'Reload Director to use versioned dialogue overrides.'};
+        const source = sharedCtx?.quests?.getQuest?.(body.id);
+        if (!source || !sharedCtx?.quests?.registerQuest) return { error:'Quest no longer available.' };
+        if (JSON.stringify(source.dialog ?? null) !== JSON.stringify(body.expectedDialog)) {
+          return { error:'Dialogue changed. Reopen this quest to merge your draft.', conflict:true };
+        }
+        const tree=body.dialog;
+        const invalid=validateDialogue(tree);
+        if(invalid)return invalid;
+        if (JSON.stringify(tree.stages)!==JSON.stringify(source.dialog?.stages))
+          return {error:'Use the source editor for stage metadata.'};
+        // Never replace objectives, callbacks or rewards from a serialized preview.
+        body={...source,dialog:tree};
+      }
       const checked = validateQuestDraft(body);
       if (!checked.ok) return checked;
       sharedCtx?.quests?.registerQuest?.(checked.value);
       return { ...checked, registered: true };
     },
   });
-  registerQuestDebugRoutes(routes, scriptsDir);
+  registerQuestDebugRoutes(routes, scriptsDir, sharedCtx);
+  const closeTraces=registerPlayerTrace(routes,sharedCtx);
+  signal?.addEventListener('abort',closeTraces,{once:true});
 
   // ---- Dashboard --------------------------------------------------------
   routes.push({
@@ -1061,8 +1099,11 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
   routes.push({
     method: 'GET', path: '/api/world/stats',
     run: () => {
-      const onlineCount = [...(world?.mobiles?.values?.() ?? [])]
-        .filter((m) => !!m.client).length;
+      // Prefer the world's online index. Test and embedded worlds may expose just a Map.
+      let onlineCount = 0;
+      for (const mobile of world?.onlineMobiles?.() ?? world?.mobiles?.values?.() ?? []) {
+        if (mobile.client) onlineCount++;
+      }
       return {
         shard: process.env.UO_SHARD_NAME ?? 'UO-Node',
         uptime: process.uptime() | 0,
@@ -1411,7 +1452,6 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
   // at an external content pack (and in isolated admin-route tests). Deriving
   // these paths from scriptsDir made the client editor silently look outside
   // the repository in those deployments.
-  const clientGumpSourceDir = path.join(sourceRepoRoot, 'apps/client/src/ui/gumps');
   const serverSourceDir = path.join(sourceRepoRoot, 'apps/server/src');
 
   routes.push({
@@ -1472,79 +1512,16 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
         const text = fs.readFileSync(clientGumpDefinitionsFile, 'utf8');
         const data = JSON.parse(text);
         const stat = fs.statSync(clientGumpDefinitionsFile);
-        return { path: '@client/client-gumps.json', size: stat.size, mtime: Math.trunc(stat.mtimeMs), data };
+        return { path: CLIENT_GUMPS_KEY, size: stat.size, mtime: Math.trunc(stat.mtimeMs), data };
       } catch (error) { return { error: `read failed: ${error.message}` }; }
     },
   });
 
   routes.push({
     method: 'PUT', path: '/api/studio/client-gump-definitions',
-    run: ({ session, body }) => {
-      const data = body?.data;
-      if (!Array.isArray(data)) return { error: 'client gump definitions must be an array' };
-      if (data.length > 2048) return { error: 'client gump definition limit is 2048' };
-      const ids = new Set();
-      for (let index = 0; index < data.length; index++) {
-        const definition = data[index];
-        if (!definition || typeof definition !== 'object' || Array.isArray(definition)) return { error: `record ${index + 1} must be an object` };
-        const id = String(definition.definitionId ?? '').trim();
-        if (!id) return { error: `record ${index + 1} requires definitionId` };
-        if (ids.has(id)) return { error: `duplicate definitionId '${id}'` };
-        ids.add(id);
-        if (!String(definition.className ?? '').trim() && !String(definition.type ?? '').trim()) return { error: `${id}: className or type is required` };
-        if (definition.scope !== 'client') return { error: `${id}: scope must be 'client'` };
-        if (definition.controlOverrides != null && !Array.isArray(definition.controlOverrides)) return { error: `${id}: controlOverrides must be an array` };
-        if ((definition.controlOverrides?.length ?? 0) > 512) return { error: `${id}: at most 512 control overrides are allowed` };
-        const controlIds = new Set();
-        for (let overrideIndex = 0; overrideIndex < (definition.controlOverrides?.length ?? 0); overrideIndex++) {
-          const override = definition.controlOverrides[overrideIndex];
-          if (!override || typeof override !== 'object' || Array.isArray(override)) {
-            return { error: `${id}: control override ${overrideIndex + 1} must be an object` };
-          }
-          const controlId = String(override.controlId ?? '').trim();
-          const path = String(override.path ?? '').trim();
-          const className = String(override.className ?? '').trim();
-          if (!controlId && !path && !className) {
-            return { error: `${id}: control override ${overrideIndex + 1} requires controlId, path or className` };
-          }
-          if (controlId && controlIds.has(controlId)) return { error: `${id}: duplicate controlId '${controlId}'` };
-          if (controlId) controlIds.add(controlId);
-        }
-      }
-      try {
-        const before = fs.existsSync(clientGumpDefinitionsFile) ? fs.statSync(clientGumpDefinitionsFile) : null;
-        const expectedMtime = Number(body?.expectedMtime);
-        if (before && Number.isFinite(expectedMtime) && Math.trunc(before.mtimeMs) !== Math.trunc(expectedMtime)) {
-          return { error: 'client gump catalogue changed on disk since it was opened', conflict: true,
-            expectedMtime: Math.trunc(expectedMtime), actualMtime: Math.trunc(before.mtimeMs) };
-        }
-        contentProfiles.ensureWritableProfile({ actor: session?.account });
-        fs.mkdirSync(path.dirname(clientGumpDefinitionsFile), { recursive: true });
-        let backup = null;
-        if (before) {
-          const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-          const backupFile = `${clientGumpDefinitionsFile}.bak.${stamp}`;
-          fs.copyFileSync(clientGumpDefinitionsFile, backupFile);
-          backup = path.basename(backupFile);
-          const prefix = `${path.basename(clientGumpDefinitionsFile)}.bak.`;
-          const backups = fs.readdirSync(path.dirname(clientGumpDefinitionsFile))
-            .filter((name) => name.startsWith(prefix))
-            .map((name) => ({ name, mtime: fs.statSync(path.join(path.dirname(clientGumpDefinitionsFile), name)).mtimeMs }))
-            .sort((a, b) => b.mtime - a.mtime);
-          for (const stale of backups.slice(5)) try { fs.unlinkSync(path.join(path.dirname(clientGumpDefinitionsFile), stale.name)); } catch { /* ignore */ }
-        }
-        const temp = `${clientGumpDefinitionsFile}.tmp-${process.pid}-${Date.now()}`;
-        fs.writeFileSync(temp, `${JSON.stringify(data, null, 2)}\n`, 'utf8');
-        fs.renameSync(temp, clientGumpDefinitionsFile);
-        const stat = fs.statSync(clientGumpDefinitionsFile);
-        const profile = contentProfiles.recordFile('@client/client-gumps.json', {
-          actor: session?.account, message: 'Published client gump definitions',
-        });
-        return { ok: true, path: '@client/client-gumps.json', size: stat.size, mtime: Math.trunc(stat.mtimeMs), backup,
-          profile,
-          reloaded: { ok: true, scope: 'client-json', detail: 'Newly opened client gumps use the updated local catalogue after refresh/reload.' } };
-      } catch (error) { return { error: `write failed: ${error.message}` }; }
-    },
+    run: ({ session, body }) => publishClientGumps({
+      source: clientGumpDefinitionsFile, saveDir, profiles: contentProfiles, actor: session?.account, body,
+    }),
   });
 
   routes.push({
@@ -1913,6 +1890,8 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, saveDir, p
       if (body == null) return { error: 'missing JSON body' };
       const data = body?.data;
       if (data === undefined) return { error: 'body.data required (the JSON value to persist)' };
+      const validation = validateServerGumpFile(path.relative(DATA_ROOT, abs), data);
+      if (validation && !validation.ok) return { error: validation.errors[0], errors: validation.errors, phase: 'validate' };
       try {
         const before = fs.existsSync(abs) ? fs.statSync(abs) : null;
         const expectedMtime = Number(body?.expectedMtime);

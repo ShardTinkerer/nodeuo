@@ -24,6 +24,10 @@ import { bus } from '../core/event-bus.js';
 import { profile } from './profile-manager.js';
 import { net } from '../net/net-client.js';
 import { buildUseReq } from '../net/outgoing.js';
+import { BODY_GARGOYLE_FEMALE, BODY_GARGOYLE_MALE, BODY_HUMAN_FEMALE, BODY_HUMAN_MALE } from '../shared/bodies.js';
+import { assets } from '../assets/asset-manager.js';
+
+const FITTED_CORPSE_BODIES = new Set([BODY_HUMAN_MALE, BODY_HUMAN_FEMALE, BODY_GARGOYLE_MALE, BODY_GARGOYLE_FEMALE]);
 
 class CorpseManager {
   constructor() {
@@ -32,6 +36,8 @@ class CorpseManager {
     /** Facing retained until the corpse item itself arrives. 0xAF, 0x1D
      * and 0x1A may be reordered across network flushes. */
     this._pendingFacing = new Map();
+    /** Live appearance captured before the owner is removed or becomes a ghost. */
+    this._appearances = new Map();
     /** Auto-opened corpses (so we don't re-trigger on every world tick). */
     this._autoOpened = new Set();
     /** Wait until the user is in-game (we get `world:login-complete`).
@@ -39,15 +45,23 @@ class CorpseManager {
      *  a previous session. */
     bus.on('world:login-complete', () => this._installAutoOpen());
     bus.on('net:close', () => this.clear());
+    bus.on('net:session-reset', () => this.clear());
   }
 
   /** @param {number} corpse @param {number} obj @param {number} dir @param {boolean} run */
   add(corpse, obj, dir, run = false) {
     const cs = corpse >>> 0, os = obj >>> 0;
-    if (this._entries.some((c) => c.corpse === cs)) return;
+    if (this.exists(cs)) return;
     const facing = { dir: dir & 0x7, run: !!run };
     this._entries.push({ corpse: cs, obj: os, ...facing });
     this._pendingFacing.set(cs, facing);
+    const mobile = world.mobiles.get(os);
+    if (FITTED_CORPSE_BODIES.has(mobile?.body)) {
+      const equipment = new Map(Array.from(mobile.equipment ?? [], ([layer, { itemId, hue }]) => [layer, { itemId, hue }]));
+      this._appearances.set(cs, { body: mobile.body, equipment, played: false });
+    } else if (mobile && assets.mobileDefinitionArtBody(mobile.body, mobile.definitionId) !== mobile.body) {
+      this._appearances.set(cs, { body: mobile.body, definitionId: mobile.definitionId });
+    }
     const existing = world.items.get(cs);
     if (existing) {
       existing.layer = (facing.dir & 0x7) | (facing.run ? 0x80 : 0);
@@ -100,14 +114,15 @@ class CorpseManager {
    *  so the renderer keeps the right facing after we forget. */
   remove(corpse = 0, obj = 0) {
     const cs = corpse >>> 0, os = obj >>> 0;
+    if (cs) {
+      this._appearances.delete(cs);
+      this._pendingFacing.delete(cs);
+    }
     for (let i = this._entries.length - 1; i >= 0; i--) {
       const c = this._entries[i];
       if ((cs && c.corpse === cs) || (os && c.obj === os)) {
         const it = world.items.get(c.corpse);
         if (it) it.layer = (c.dir & 0x7) | (c.run ? 0x80 : 0);
-        // Removing only the mobile must not discard facing before its
-        // corpse item arrives. Removing the corpse ends the lifecycle.
-        if (cs && c.corpse === cs) this._pendingFacing.delete(c.corpse);
         this._entries.splice(i, 1);
       }
     }
@@ -115,6 +130,7 @@ class CorpseManager {
 
   exists(corpse = 0, obj = 0) {
     const cs = corpse >>> 0, os = obj >>> 0;
+    if (cs && this._appearances.has(cs)) return true;
     return this._entries.some(
       (c) => (cs && c.corpse === cs) || (os && c.obj === os)
     );
@@ -127,6 +143,8 @@ class CorpseManager {
     const e = this._entries.find((c) => c.obj === os);
     return e ? world.items.get(e.corpse) : null;
   }
+
+  getCorpseAppearance(serial) { return this._appearances.get(serial >>> 0) ?? null; }
 
   /** Renderer query. Returns { dir, run } or stamped layer info if the
    *  manager has already cleaned up. */
@@ -143,7 +161,7 @@ class CorpseManager {
     return { dir: 0, run: false };
   }
 
-  clear() { this._entries.length = 0; this._pendingFacing.clear(); this._autoOpened.clear(); }
+  clear() { this._entries.length = 0; this._pendingFacing.clear(); this._appearances.clear(); this._autoOpened.clear(); }
 }
 
 export const corpseManager = new CorpseManager();

@@ -44,6 +44,8 @@ import {
 } from './world/nautical-items.js';
 import { buildVirtueAltar, buildPeerlessChaosAltar, buildHealingAltar, buildResurrectionAltar } from './world/altars.js';
 import { buildFarmablePlant } from './world/farmable.js';
+import { XML_OBJECT_BUILDERS } from './world/xml-objects.js';
+import buildBeggarsRobe from './functional/beggars-robe.js';
 import { buildPotPlantScript } from '../behaviors/pot-plants.js';
 import buildReagentBag    from './tools/reagent-bag.js';
 import buildMagicWand     from './tools/magic-wand.js';
@@ -192,7 +194,7 @@ const SCRIPT_BUILDERS = [
   () => buildSpellFieldScript(),
 
   buildVirtueAltar, buildPeerlessChaosAltar, buildHealingAltar, buildResurrectionAltar,
-  buildFarmablePlant, buildPotPlantScript,
+  buildFarmablePlant, buildPotPlantScript, buildBeggarsRobe, ...XML_OBJECT_BUILDERS,
   buildReagentBag, buildMagicWand, buildRunebook, buildReadableBook, buildRepairDeed,
   buildHouseTransferDeed,
   buildHouseTeleporter,

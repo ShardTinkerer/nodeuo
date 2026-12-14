@@ -80,7 +80,10 @@ describe('books', () => {
     const dv = new DataView(pkt.buffer, pkt.byteOffset, pkt.byteLength);
     expect(dv.getUint16(1)).toBe(pkt.length);
     expect(dv.getUint32(3)).toBe(7);
-    expect(dv.getUint8(7)).toBe(0);
+    // ServUO BaseBook.BookHeader marks the modern header first.
+    // ClassicUO OpenBook reads the second flag as the edit permission.
+    expect(dv.getUint8(7)).toBe(1);
+    expect(dv.getUint8(8)).toBe(0);
     expect(dv.getUint16(9)).toBe(2);
   });
 

@@ -1,5 +1,6 @@
 import { allMobiles } from '../../_spatial.js';
 import { mobileBySerial } from '../../_entities.js';
+import { releasePet } from '../../_mobiles.js';
 // Pet AI behavior — drives a creature whose `controlMaster` points at a
 // player. Mirrors ServUO's `BaseCreature.AIType_Animal` plus the BaseAI
 // command states (Follow / Stay / Attack / Guard) collapsed into one
@@ -104,11 +105,7 @@ export default function (api) {
             // BH #13 B9 — also drop from _pets reverse index so hunger
             // tick stops naming the ex-master in "your pet is starving"
             // messages.
-            mob.controlMaster = 0;
-            if (ctx.world?._pets) ctx.world._pets.delete(mob.serial);
-            mob.notoriety = 3;
-            mob.petCommand = state.command = 'follow';
-            api.ai?.attach?.(mob, 'wander');
+            releasePet(api, mob, entry.speaker);
             ctx.broadcastSpeech?.(mob, '*looks at you and wanders off*', 0x35);
             return;
           } else {

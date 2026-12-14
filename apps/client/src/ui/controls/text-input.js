@@ -3,18 +3,22 @@
 // basic editing, IME-via-DOM-input is deferred (we just listen on
 // keydown for now).
 
-import { Container, Graphics, Text, TextStyle } from 'pixi.js';
+import { CanvasTextMetrics, Container, Graphics, Text, TextStyle } from 'pixi.js';
 import { Control } from '../control.js';
-import { UI_FONT_FAMILY, UI_TEXT_RESOLUTION } from '../text-quality.js';
+import { GUMP_TEXT_RESOLUTION, gumpTextStroke, UI_FONT_FAMILY, UI_TEXT_RESOLUTION } from '../text-quality.js';
 
 const CARET_BLINK_MS = 500;
 
 const _inputStyleCache = new Map();
-function inputTextStyle(fill, fontSize) {
-  const key = `${fill >>> 0}|${fontSize | 0}`;
+function inputTextStyle(fill, fontSize, serverText = false) {
+  const key = `${fill >>> 0}|${fontSize | 0}|${serverText}`;
   let style = _inputStyleCache.get(key);
   if (style) return style;
-  style = new TextStyle({ fill, fontSize, fontFamily: UI_FONT_FAMILY, fontWeight: 500 });
+  style = new TextStyle({
+    fill, fontSize, fontFamily: UI_FONT_FAMILY, fontWeight: serverText ? 600 : 500,
+    ...(serverText ? { stroke: gumpTextStroke(fill) } : {}),
+  });
+  if (_inputStyleCache.size >= 512) _inputStyleCache.delete(_inputStyleCache.keys().next().value);
   _inputStyleCache.set(key, style);
   return style;
 }
@@ -23,7 +27,7 @@ export class TextInput extends Control {
   constructor({
     width = 120, height = 22, multiLine = false, maxLength = 256,
     text = undefined, value = undefined, placeholder = '', hue = 0xfff0c0, fontSize = 12,
-    entryId = 0,
+    entryId = 0, placeholderHue = 0x6f6242, serverText = false, password = false,
   } = {}) {
     super();
     this.acceptKeyboardInput = true;
@@ -31,6 +35,7 @@ export class TextInput extends Control {
     this.width = width;
     this.height = height;
     this.multiLine = !!multiLine;
+    this.password = !!password;
     this.maxLength = maxLength | 0;
     this.entryId = entryId | 0; // server-gump text-entry id
     this.placeholder = placeholder;
@@ -44,14 +49,14 @@ export class TextInput extends Control {
     const initialText = String(text ?? value ?? '');
 
     this._text = new Text({
-      text: initialText,
-      style: inputTextStyle(hue, fontSize),
-      resolution: UI_TEXT_RESOLUTION,
+      text: this.password ? '' : initialText,
+      style: inputTextStyle(hue, fontSize, serverText),
+      resolution: serverText ? GUMP_TEXT_RESOLUTION : UI_TEXT_RESOLUTION,
       roundPixels: true,
     });
     this._placeholderTxt = new Text({
       text: placeholder || '',
-      style: inputTextStyle(0x6f6242, fontSize),
+      style: inputTextStyle(placeholderHue, fontSize),
       resolution: UI_TEXT_RESOLUTION,
       roundPixels: true,
     });
@@ -71,6 +76,11 @@ export class TextInput extends Control {
   }
 
   get value() { return this._value; }
+
+  setSize(w, h) {
+    super.setSize(w, h);
+    this._draw();
+  }
 
   set onChange(fn) { this._onChange = fn; }
   get onChange() { return this._onChange; }
@@ -134,7 +144,7 @@ export class TextInput extends Control {
 
   /** Called by the gump just before sending a response so we can read .value */
   serializeResponse() {
-    return { id: this.entryId, text: this._value };
+    return { id: this.entryId, text: this.password ? '' : this._value };
   }
 
   _draw() {
@@ -148,11 +158,12 @@ export class TextInput extends Control {
     this._clip.rect(3, 2, Math.max(0, this.width - 6), Math.max(0, this.height - 4))
       .fill({ color: 0xffffff });
 
-    if (this._paintedValue !== this._value) {
-      this._paintedValue = this._value;
-      this._text.text = this._value;
+    const display = this.password ? '•'.repeat(this._value.length) : this._value;
+    if (this._paintedValue !== display) {
+      this._paintedValue = display;
+      this._text.text = display;
     }
-    this._text.position.set(4, (this.height - this._text.height) / 2);
+    this._text.y = (this.height - this._text.height) / 2;
 
     const placeholder = this.placeholder ?? '';
     if (this._paintedPlaceholder !== placeholder) {
@@ -167,11 +178,16 @@ export class TextInput extends Control {
 
   _drawCaret() {
     // Caret: position by remeasuring a substring up to caretPos.
-    const before = this._value.slice(0, this._caretPos);
-    const meas = approxTextWidth(before, this._fontSize);
+    const before = this._paintedValue.slice(0, this._caretPos);
+    const meas = before ? Math.ceil(CanvasTextMetrics.measureText(before, this._text.style).width) : 0;
+    // Keep both the caret and the active word visible in narrow shard fields.
+    const available = Math.max(1, this.width - 9);
+    const scroll = Math.min(this._scrollX ?? 0, meas, this._text.width - available);
+    this._scrollX = Math.max(0, scroll, meas - available);
+    this._text.x = 4 - this._scrollX;
     this._caret.clear();
     if (this._caretVisible) {
-      this._caret.rect(4 + meas, this._text.position.y, 1, this._text.height || this.height - 6)
+      this._caret.rect(this._text.x + meas, this._text.position.y, 1, this._text.height || this.height - 6)
                  .fill({ color: 0xfff0c0 });
     }
   }
@@ -185,12 +201,4 @@ export class TextInput extends Control {
       this._drawCaret();
     }
   }
-}
-
-/** Rough monospace text width estimate. Pixi Text gives accurate widths
- * via .width on the live node, but querying that for a fresh substring
- * means re-laying-out a hidden Text — just approximate for the caret. */
-function approxTextWidth(s, fontSize) {
-  // Consolas roughly 0.55em per character.
-  return s.length * fontSize * 0.55;
 }

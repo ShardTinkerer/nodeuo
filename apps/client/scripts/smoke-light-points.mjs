@@ -49,6 +49,14 @@ const heldTorch = mobileEquipmentLightSpec({
 });
 assert.deepEqual(heldTorch, torch);
 
+for (const [unlit, lit] of [[0x0A18, 0x0A15], [0x0A25, 0x0A22]]) {
+  const carried = itemId => mobileEquipmentLightSpec({ equipment: new Map([[2, { itemId }]]) });
+  assert.equal(staticLightSpec(unlit), null);
+  assert.equal(carried(unlit), null);
+  assert.equal(staticLightSpec(lit).radius, 5);
+  assert.deepEqual(carried(lit), staticLightSpec(lit));
+}
+
 const moongate = staticLightSpec(0x0F6C);
 assert.equal(moongate.radius, 7);
 assert.equal(moongate.color, 0x70A4FF);
@@ -98,14 +106,15 @@ assert.equal(lightPoints.size(), 0);
 
 const source = readFileSync(new URL('../src/renderer/light-points.js', import.meta.url), 'utf8');
 for (const needle of [
-  'const _lightTextures = new Map()',
+  'const _originalLightTextures = new Map()',
+  'const _legacyLightTextures = new Map()',
   '_candidateSourceSlots',
   'new Float32Array(0)',
   'new Uint32Array(0)',
   '_collectCandidateSourceSlots',
   'this._sourceX[sourceSlot]',
-  '_lightTextures.get(lightIndex)',
-  'if (_lightTextures.has(idx)) continue',
+  '_originalLightTextures.get(lightIndex)',
+  'if (!_legacyLightTextures.has(lightIndex))',
   '_fallbackRadialTex',
 ]) {
   assert.ok(source.includes(needle), `LightPoints should reuse light textures: ${needle}`);

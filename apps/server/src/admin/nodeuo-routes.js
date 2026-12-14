@@ -222,6 +222,10 @@ export function registerNodeUORoutes(routes, sharedCtx) {
     path: '/api/nodeuo/settings',
     run: ({ body, session }) => {
       try {
+        if (body?.expectedRevision !== undefined &&
+            body.expectedRevision !== sharedCtx.nodeUOSettings?.snapshot?.().revision) {
+          return { ok:false, conflict:true, error:'Protocol settings changed. Reload and merge this scene before publishing.' };
+        }
         const approval = authorizeChange(sharedCtx, body, session, 'protocol.settings.update', 'global');
         if (!approval.ok) return approval;
         const result = sharedCtx.nodeUOSettings.update(body);

@@ -1,6 +1,7 @@
 import { UPDATE_RANGE } from './world/visibility.js';
 import {
   findStandingZ as findWorldStandingZ,
+  resolveStep as resolveWorldStep,
   resolveStandingZ as resolveWorldStandingZ,
 } from './world/movement.js';
 import { createItem as createWorldItem } from './world/items.js';
@@ -19,10 +20,9 @@ function centerOf(center) {
 }
 
 function trySend(client, packet) {
-  if (!client || !packet) return false;
+  if (typeof client?.send !== 'function' || !packet) return false;
   try {
-    client.send?.(packet);
-    return true;
+    return client.send(packet) !== false;
   } catch {
     return false;
   }
@@ -132,7 +132,7 @@ export function createScriptGameApi({
   items,
 } = {}) {
   function spatialOpts(options = {}, defaultRange = UPDATE_RANGE) {
-    const opts = typeof options === 'number' ? { range: options } : options;
+    const opts = typeof options === 'number' ? { range: options } : (options ?? {});
     return {
       range: opts.range ?? defaultRange,
       self: opts.self ?? null,
@@ -400,6 +400,7 @@ export function createScriptGameApi({
   }
 
   function isContainedBy(item, ancestorOrSerial, options = {}) {
+    if (typeof item === 'number' || item instanceof ScriptEntityRef) item = itemBySerial(item);
     const root = serialOf(ancestorOrSerial);
     if (!item || !root) return false;
     const maxDepth = options.maxDepth ?? 64;
@@ -435,6 +436,7 @@ export function createScriptGameApi({
   }
 
   function findChild(parentOrSerial, predicate) {
+    if (typeof predicate !== 'function') return null;
     if (query?.findChild) return query.findChild(parentOrSerial, predicate);
     for (const it of childrenOf(parentOrSerial)) {
       if (predicate(it)) return it;
@@ -443,6 +445,7 @@ export function createScriptGameApi({
   }
 
   function findDescendant(parentOrSerial, predicate) {
+    if (typeof predicate !== 'function') return null;
     if (query?.findDescendant) return query.findDescendant(parentOrSerial, predicate);
     for (const it of descendantsOf(parentOrSerial)) {
       if (predicate(it)) return it;
@@ -451,6 +454,7 @@ export function createScriptGameApi({
   }
 
   function findInPack(mob, predicate) {
+    if (typeof predicate !== 'function') return null;
     const pack = findBackpack(mob);
     if (!pack) return null;
     for (const it of descendantsOf(pack)) {
@@ -470,11 +474,16 @@ export function createScriptGameApi({
     return !!pack && isContainedBy(item, pack);
   }
 
-  function moveMobile(mob, dest) {
-    return ops?.moveMobile?.(mob, dest) ?? directMoveMobile(world, mob, dest);
+  function moveMobile(mobileOrSerial, dest = {}) {
+    const mob = typeof mobileOrSerial === 'number' || mobileOrSerial instanceof ScriptEntityRef
+      ? mobileBySerial(mobileOrSerial) : mobileOrSerial;
+    if (!mob || !dest) return null;
+    return ops?.moveMobile ? ops.moveMobile(mob, dest) : directMoveMobile(world, mob, dest);
   }
 
-  function teleportMobile(mob, dest = {}, options = {}) {
+  function teleportMobile(mobileOrSerial, dest = {}, options = {}) {
+    const mob = typeof mobileOrSerial === 'number' || mobileOrSerial instanceof ScriptEntityRef
+      ? mobileBySerial(mobileOrSerial) : mobileOrSerial;
     if (!mob || !dest) return null;
     const {
       range = UPDATE_RANGE,
@@ -487,13 +496,13 @@ export function createScriptGameApi({
     } = options;
 
     const oldObservers = removeFromOld ? [...clientsNear(mob, { range, self: mob })] : [];
+    const moved = moveMobile(mob, dest);
+    if (!moved) return null;
+
     if (removeFromOld && protocol?.removeEntity) {
       const rm = protocol.removeEntity(mob.serial);
       for (const other of oldObservers) trySend(other.client, rm);
     }
-
-    const moved = moveMobile(mob, dest);
-    if (!moved) return null;
 
     if (selfUpdate && mob.client && mapChange && moved.mapChanged && protocol?.extMapChange) {
       trySend(mob.client, protocol.extMapChange(mob.map));
@@ -545,33 +554,65 @@ export function createScriptGameApi({
     };
   }
 
+  // Resolve object/ref parents before touching either index. Moving a bag
+  // into one of its contents would make recursive inventory walks cyclic.
+  function validParent(item, value) {
+    if (value == null) return null;
+    if (value instanceof ScriptEntityRef && !value.exists) return undefined;
+    const parent = serialOf(value);
+    if (!parent && typeof value !== 'number') return undefined;
+    const visited = new Set([item.serial]);
+    for (let cursor = parent; cursor; cursor = world.items.get(cursor)?.parent) {
+      if (visited.has(cursor)) return undefined;
+      visited.add(cursor);
+    }
+    return parent;
+  }
+
   function moveItem(itemOrSerial, dest = {}) {
     const item = itemBySerial(itemOrSerial);
     if (!item || !dest) return null;
-    return ops?.moveItem?.(item, dest) ?? directMoveItem(world, item, dest);
+    if (hasOwn(dest, 'parent')) {
+      const parent = validParent(item, dest.parent);
+      if (parent === undefined) return null;
+      dest = { ...dest, parent };
+    }
+    return ops?.moveItem ? ops.moveItem(item, dest) : directMoveItem(world, item, dest);
   }
 
   function setItemParent(itemOrSerial, parentOrSerial = null) {
     const item = itemBySerial(itemOrSerial);
     if (!item) return null;
-    const parent = parentOrSerial == null ? null : serialOf(parentOrSerial);
-    return ops?.setItemParent?.(item, parent) ?? directSetItemParent(world, item, parent);
+    const parent = validParent(item, parentOrSerial);
+    if (parent === undefined) return null;
+    if (ops?.setItemParent) return ops.setItemParent(item, parent);
+    directSetItemParent(world, item, parent);
+    world.sectors?.moveItem?.(item);
+    return item;
   }
 
   function destroyItem(itemOrSerial) {
     const serial = serialOf(itemOrSerial);
     if (!serial) return false;
-    return !!(ops?.destroyItem?.(serial) ?? directDestroyItem(world, serial));
+    if (!itemBySerial(serial)) return false;
+    return !!(ops?.destroyItem ? ops.destroyItem(serial) : directDestroyItem(world, serial));
   }
 
   function destroyMobile(mobileOrSerial) {
     const serial = serialOf(mobileOrSerial);
     if (!serial) return false;
-    return !!(ops?.destroyMobile?.(serial) ?? directDestroyMobile(world, serial));
+    if (!mobileBySerial(serial)) return false;
+    return !!(ops?.destroyMobile ? ops.destroyMobile(serial) : directDestroyMobile(world, serial));
   }
 
   function createItem(data = {}) {
     const factory = items?.createItem ?? createWorldItem;
+    if (data?.parent && typeof data.parent === 'object') {
+      if (data.parent instanceof ScriptEntityRef && !data.parent.exists) return null;
+      const parent = serialOf(data.parent);
+      if (!parent) return null;
+      data = { ...data, parent };
+    }
     return factory(world, data);
   }
 
@@ -615,7 +656,7 @@ export function createScriptGameApi({
         ?? mob.client?.account?.username ?? '').trim().toLowerCase();
       if (account) item.boundAccount = account;
     }
-    if (item && notify && pack && protocol?.containerContentUpdate && mob.client) {
+    if (item && notify && pack && item.parent === pack.serial && protocol?.containerContentUpdate && mob.client) {
       trySend(mob.client, protocol.containerContentUpdate(item, pack.serial));
     }
     return item;
@@ -623,7 +664,8 @@ export function createScriptGameApi({
 
   function resolveEntity(value) {
     if (value instanceof ScriptEntityRef) return value.entity;
-    return entityBySerial(value) ?? value ?? null;
+    if (typeof value === 'number' || value?.serial != null) return entityBySerial(value);
+    return value?.x != null && value?.y != null ? value : null;
   }
 
   class ScriptEntityRef {
@@ -707,8 +749,7 @@ export function createScriptGameApi({
       const client = this.client;
       if (!client?.sendSystemMessage) return false;
       try {
-        client.sendSystemMessage(text, hue);
-        return true;
+        return client.sendSystemMessage(text, hue) !== false;
       } catch {
         return false;
       }
@@ -854,6 +895,10 @@ export function createScriptGameApi({
   });
 
   const movement = Object.freeze({
+    /** Return the destination height for a legal terrain step, or null. */
+    resolveStep(facet, x, y, z, nx, ny) {
+      return (query?.resolveStep ?? resolveWorldStep)(facet, x, y, z, nx, ny);
+    },
     resolveStandingZ,
     findStandingZ,
   });

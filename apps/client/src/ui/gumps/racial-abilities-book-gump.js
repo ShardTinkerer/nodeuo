@@ -22,39 +22,41 @@ import { GumpPic } from '../controls/gump-pic.js';
 import { net } from '../../net/net-client.js';
 import { buildToggleGargoyleFlying, buildTextCommand } from '../../net/outgoing.js';
 import { bus } from '../../core/event-bus.js';
+import { assets } from '../../assets/asset-manager.js';
+import { ORIGINALS_FILE } from '../../assets/original-art-index.js';
 
 const HUMAN_ABILITIES = [
-  { id: 'strong-back',   name: 'Strong Back',
+  { id: 'strong-back',   name: 'Strong Back', icon: 0x5DD0,
     desc: 'Carries 60 stones more before becoming over-weight.' },
-  { id: 'tough',         name: 'Tough',
+  { id: 'tough',         name: 'Tough', icon: 0x5DD1,
     desc: '+5 to hit-point regeneration. Survive heavier hits.' },
-  { id: 'workhorse',     name: 'Workhorse',
+  { id: 'workhorse',     name: 'Workhorse', icon: 0x5DD2,
     desc: 'Tireless. Movement does not consume stamina as quickly.' },
-  { id: 'jack-of-all-trades', name: 'Jack of All Trades',
+  { id: 'jack-of-all-trades', name: 'Jack of All Trades', icon: 0x5DD3,
     desc: 'Minimum skill of 20 for every non-locked, non-redhand skill.' },
 ];
 const ELF_ABILITIES = [
-  { id: 'night-sight',     name: 'Night Sight',
+  { id: 'night-sight',     name: 'Night Sight', icon: 0x5DD4,
     desc: 'Permanent low-light vision. Identical to the Night-Sight spell.' },
-  { id: 'infused-wisdom',  name: 'Infused Wisdom',
+  { id: 'infused-wisdom',  name: 'Infused Wisdom', icon: 0x5DD5,
     desc: '+20 cap on the Magic Resistance + Mana-Stat bonus.' },
-  { id: 'difficult-track', name: 'Difficult to Track',
+  { id: 'difficult-track', name: 'Difficult to Track', icon: 0x5DD7,
     desc: 'Stealth-skill bonus against Tracking; harder for trackers to find.' },
-  { id: 'wisdom-elves',    name: 'Wisdom of the Elves',
+  { id: 'wisdom-elves',    name: 'Wisdom of the Elves', icon: 0x5DD9,
     desc: '+20 intelligence cap (210 vs 225 hardcap).' },
-  { id: 'knowledge-nature',name: 'Knowledge of Nature',
+  { id: 'knowledge-nature',name: 'Knowledge of Nature', icon: 0x5DD6,
     desc: 'Spawns +20 % more reagents from Botany resource gathers.' },
 ];
 const GARGOYLE_ABILITIES = [
-  { id: 'flying',          name: 'Flying',
+  { id: 'flying',          name: 'Flying', icon: 0x5DDA,
     desc: 'Toggle hover-flight (pseudo-mount). Bypasses terrain on certain tiles.' },
-  { id: 'berserk',         name: 'Berserk',
+  { id: 'berserk',         name: 'Berserk', icon: 0x5DDB,
     desc: '+3 % damage per 20 missing hit-points (max +30 % at 1 HP).' },
-  { id: 'master-artisan',  name: 'Master Artisan',
+  { id: 'master-artisan',  name: 'Master Artisan', icon: 0x5DDC,
     desc: 'Crafting bonus + 5 % exceptional chance on Imbuing.' },
-  { id: 'mystic-insight',  name: 'Mystic Insight',
+  { id: 'mystic-insight',  name: 'Mystic Insight', icon: 0x5DDE,
     desc: '+5 % Spell Damage Increase cap.' },
-  { id: 'deadly-aim',      name: 'Deadly Aim',
+  { id: 'deadly-aim',      name: 'Deadly Aim', icon: 0x5DDD,
     desc: '+5 % Throwing speed; 10 % crit on Mysticism / Throwing combos.' },
 ];
 
@@ -124,10 +126,8 @@ export class RacialAbilitiesBookGump extends WindowGump {
   }
 
   _renderPage() {
-    // Tear down previous page's labels/buttons.
-    for (const node of this._abilityNodes) {
-      try { this.remove?.(node); } catch { /* ignore */ }
-    }
+    const generation = this.beginAsyncGeneration();
+    for (const node of this._abilityNodes) node.dispose();
     this._abilityNodes = [];
 
     const start = this._page * PAGE_HEIGHT;
@@ -156,10 +156,25 @@ export class RacialAbilitiesBookGump extends WindowGump {
         use.onClick = () => this._activate(a.id);
         this.add(use);
         this._abilityNodes.push(use);
+        if (assets.graphicsVersion === 'originals') {
+          void this._mountAbilityIcon(a.icon, y + 2, generation);
+        }
         y += 56;
       }
     }
     this._pageLbl.setText(`${this._page + 1} / ${this._pageCount}`);
+  }
+
+  async _mountAbilityIcon(id, y, generation) {
+    const texture = await assets.gumpTexture(id).catch(() => null);
+    if (!this.asyncGenerationValid(generation) || !ORIGINALS_FILE.test(texture?._uoGfxV2File ?? '')) return;
+    const icon = new GumpPic(id, {
+      width: 24, height: 24, textureOverride: texture, showShimmer: false, showFallback: false,
+    });
+    icon.acceptMouseInput = false;
+    icon.setPosition(12, y);
+    this.add(icon);
+    this._abilityNodes.push(icon);
   }
 
   _activate(id) {

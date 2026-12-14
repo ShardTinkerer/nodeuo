@@ -9,7 +9,7 @@ change the UO protocol.
 | Source | Purpose | Fallback behavior |
 | --- | --- | --- |
 | `data/config/gumps.json` | fully data-driven server gumps | the JSON record is the layout source |
-| `data/config/server-gump-catalog.json` | catalog of gumps constructed in JS | JS remains active until an override has `enabled: true` |
+| `data/config/server-gump-catalog.json` | catalog of gumps constructed in JS | the script generates the original layout |
 | `apps/client/public/client-gumps.json` | local web-client layouts and overrides | the built-in JS class works without JSON or after an error |
 
 A client connected to ServUO or another emulator still renders the standard UO
@@ -140,9 +140,15 @@ the designer to open its functional JavaScript directly.
 }
 ```
 
-`enabled: false` is the safe default: production layout remains in code. After
-recreating controls in the editor, set `enabled: true`; the resolver replaces
-the layout while preserving the callback and all script logic.
+The original script generates the layout at runtime. Select **Start a custom
+layout** to build a replacement. The editor cannot infer dynamic controls from
+arbitrary JavaScript. Reuse the script's button, switch and input IDs. The UO
+response goes to the same callback. The five send sites that already use JSON
+and the shared sender link to **Layouts**. A shared definition can affect
+several windows, including the achievement and quest lists.
+
+The top-level `enabled` flag is retained for existing installations. New edits
+use the per-window layer described below.
 
 ## Local client gumps
 
@@ -187,14 +193,88 @@ client template; without `NpcDialog` negotiation, standard UO behavior remains.
 
 ## Editing in Content Studio
 
-1. Select **Gumps & layouts**.
-2. Edit data-driven gumps in `config/gumps.json`.
-3. Inspect all discovered send sites in `config/server-gump-catalog.json`.
-4. Edit local client windows in `@client/client-gumps.json`.
-5. Drag and resize controls on the canvas and use the graphic pickers.
-6. Resolve overflow, duplicate-ID, and missing-field warnings.
-7. Publishing creates a backup. Client changes need a rebuild/page reload;
-   server script-data changes need only a hot reload.
+Open **Content Studio → Gumps & layouts** and choose a source.
+
+- **Layouts** edits server layouts in `config/gumps.json`.
+- **Server** browses JS send sites in `config/server-gump-catalog.json`.
+- **Local client** edits `@client/client-gumps.json`. These settings never
+  change incoming UO gumps or the response sent to the shard.
+
+### Switch versions of a single window
+
+The first visual edit to a published definition creates an override in the
+draft. The default is the project's original definition for that window,
+including any settings already in the catalogue. It can be a JS constructor,
+a JS-built server layout or a JSON definition. An older installation's
+previously published settings remain its baseline.
+
+| Action | Result after publishing |
+| --- | --- |
+| View defaults / Preview override | Read-only comparison. The selected version stays the same. |
+| Use default | Uses the original. The custom version remains in the catalogue. |
+| Enable override | Reapplies the saved changes to that window. |
+| Delete override | Removes this window's custom version and keeps the original. |
+
+Use **Undo** before publishing to recover a deleted override. **Diff** shows
+changes by definition ID. **Bulk** can pause or enable the saved overrides in
+the filtered list. **Publish** applies the entire file's draft. Reopen server
+windows after hot reload. Reload the catalogue on the client for local windows.
+
+These controls affect the visual layer. Editing JavaScript directly or
+importing an entire catalogue can change the baseline. A newly created window
+becomes a baseline on its first publication.
+
+The optional record field below keeps a local title change paused.
+
+```json
+{
+  "override": {
+    "enabled": false,
+    "changes": {
+      "controlOverrides": [
+        { "enabled": true, "controlId": "window-title", "fontSize": 18 }
+      ]
+    }
+  }
+}
+```
+
+Local changes can replace `frame`, `behavior` and `controlOverrides`. Server
+changes can replace `controls`, position, size and window flags. Each listed
+section replaces the whole original section, including arrays. Unlisted
+sections follow the base. Identity, source paths and UO IDs remain on the
+original record. The override field is only used locally by the corresponding
+runtime and never travels in UO packets.
+
+### Edit a local window
+
+1. Search for a window such as **Paperdoll**. The canvas is a schematic of
+   control geometry. Its sample text and boxes stand in for live data and art.
+2. Select a control on the canvas or in **Layers**. Drag to move it, pull the
+   corner to resize it, or use arrow keys for one pixel and Shift for ten.
+   The inspector uses coordinates relative to the parent control.
+3. Use **View defaults** to compare, **Reset element** to remove one change,
+   or Undo and Redo to review the draft. Blank frame fields follow the client.
+   Prefer stable IDs when mapping newly added controls.
+4. **Publish** writes `apps/client/public/client-gumps.json` and creates a
+   backup outside the public directory. A managed local client build also
+   receives the updated catalogue and its compressed copies. If the client
+   is hosted separately, deploy the catalogue there and refresh its caches.
+5. Refresh the client, or use **Gump Studio → Reload catalogue** to update
+   open local windows. Check the result in the game with the intended UI scale.
+
+### Inspect a different game state
+
+Append `?gumpStudio=1` to the client URL (or `&gumpStudio=1` when it already
+has a query). Open the desired windows in game, choose **Gump Studio → Export
+JSON**, then **Load snapshot** in the local editor. Snapshots contain layout
+and appearance fields without input values, captions or server windows. Loading
+a snapshot only changes the preview. Only explicitly edited fields are saved.
+
+To refresh the bundled samples after changing window constructors, run
+`node tools/audit/studio-gump-samples.mjs` from the repository root.
+Abstract base classes and the HTML NPC conversation have no static Pixi tree.
+The conversation can still be edited through its mapped controls.
 
 ## Safety and performance rules
 

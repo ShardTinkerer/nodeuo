@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { validateQuestDraft } from './world-authoring.js';
 
-export function registerQuestDebugRoutes(routes, scriptsDir) {
+export function registerQuestDebugRoutes(routes, scriptsDir, sharedCtx) {
   routes.push({ method: 'POST', path: '/api/quests/debug', run: ({ body }) => {
     const quest = body?.quest;
     if (!quest || typeof quest !== 'object' || Array.isArray(quest)) return { ok: false, error: 'quest draft required' };
@@ -15,7 +15,11 @@ export function registerQuestDebugRoutes(routes, scriptsDir) {
   } });
   routes.push({ method: 'GET', path: '/api/quests/chains/diagnostics', run: () => {
     const file = path.join(scriptsDir, 'data', 'world', 'quest-chains.json');
-    try { return { ok: true, ...analyzeQuestChains(JSON.parse(fs.readFileSync(file, 'utf8'))) }; }
+    try {
+      const probe = sharedCtx?.systems?.questChains?.unavailableObjectives;
+      return { ok:true, runtimeChecked:typeof probe==='function',
+        ...analyzeQuestChains(JSON.parse(fs.readFileSync(file, 'utf8')), probe) };
+    }
     catch (error) { return { ok: false, error: error.message }; }
   } });
 }
@@ -92,7 +96,7 @@ export function simulateQuestDialog(quest, choices = []) {
 
 const AUTO_CHAIN_KINDS = new Set(['slay', 'collect', 'talk', 'visit', 'craft', 'tithe']);
 
-export function analyzeQuestChains(definitions) {
+export function analyzeQuestChains(definitions, unavailableObjectives) {
   const chains = [];
   for (const [id, def] of Object.entries(definitions ?? {})) {
     const stages = Array.isArray(def?.stages) ? def.stages : [];
@@ -101,7 +105,9 @@ export function analyzeQuestChains(definitions) {
       objectives: (stage.objectives ?? []).map((objective) => ({
         kind: String(objective.kind ?? ''), target: String(objective.target ?? objective.resource
           ?? objective.npc ?? objective.region ?? objective.spell ?? ''),
-        automatic: AUTO_CHAIN_KINDS.has(objective.kind),
+        automatic: typeof unavailableObjectives==='function'
+          ? unavailableObjectives({stages:[{objectives:[objective]}]}).length === 0
+          : AUTO_CHAIN_KINDS.has(objective.kind),
       })),
     })) });
   }

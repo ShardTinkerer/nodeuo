@@ -69,6 +69,7 @@ export default {
     minion.summonedUntil = Date.now() + 24 * 60 * 60 * 1000;
     api.systems?.summons?.registerSummon?.(api.world, minion);
     api.ai?.attach?.(minion, 'pet', { command: 'follow', targetSerial: 0 });
+    api.systems?.questChains?.recordAction?.(caster, 'cast', 'animate-dead');
     broadcastSound(api, api.world, caster, 0x217);
     ctx.state.sendSystemMessage(`A ${kind.replaceAll('-', ' ')} rises to serve you.`);
   },

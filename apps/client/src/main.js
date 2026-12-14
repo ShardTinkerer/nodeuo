@@ -29,17 +29,18 @@ splash.id = 'uo-splash';
 splash.style.cssText = `
   position:fixed; inset:0; z-index:9999;
   display:flex; flex-direction:column; align-items:center; justify-content:center;
-  background:#0c1018; color:#fff0c0; font-family:'Times New Roman',serif;
+  background:radial-gradient(ellipse at 50% 40%,#203e40 0%,#101f25 44%,#071016 90%);
+  color:#f5dcab; font-family:Georgia,'Times New Roman',serif;
   transition:opacity 0.4s ease;
 `;
 splash.innerHTML = `
-  <div style="font-size:42px; letter-spacing:6px; margin-bottom:12px;">ULTIMA ONLINE</div>
-  <div style="font-size:14px; letter-spacing:2px; color:#a89060;">UO-Node Shard</div>
-  <div style="margin-top:36px; width:380px;">
-    <div style="height:8px; background:#0c0c0c; border:1px solid #6e5520; border-radius:4px; overflow:hidden;">
-      <div id="uo-splash-bar" style="height:100%; width:0%; background:linear-gradient(90deg,#a48830,#fff0c0); transition:width 0.2s ease;"></div>
+  <div style="font-size:clamp(38px,9vw,58px);letter-spacing:2px;text-shadow:0 2px 6px #0009;">N<span style="font-size:.78em">ODE</span>UO</div>
+  <div style="margin-top:5px;font-size:12px;letter-spacing:4.5px;color:#eaca8d;">ULTIMA ONLINE</div>
+  <div style="margin-top:34px;width:min(78vw,340px);">
+    <div style="height:5px; background:#071317; border:1px solid #776744; border-radius:4px; overflow:hidden;">
+      <div id="uo-splash-bar" style="height:100%; width:0%; background:linear-gradient(90deg,#297868,#78c6aa 70%,#f3d9a1); transition:width 0.2s ease;"></div>
     </div>
-    <div id="uo-splash-status" style="margin-top:8px; font:11px Consolas,monospace; color:#7a8090; text-align:center; letter-spacing:1px;">BOOTING</div>
+    <div id="uo-splash-status" style="margin-top:15px; font:11px 'Segoe UI',sans-serif; color:#abc3bd; text-align:center; letter-spacing:1px;">BOOTING</div>
   </div>
 `;
 document.body.appendChild(splash);
@@ -114,7 +115,7 @@ try {
 }
 catch (e) { console.warn('[main] asset init failed', e); }
 gc.setStatus('idle');
-setSplash('CONNECTING TO SHARD', 95);
+setSplash('OPENING LOGIN', 100);
 
 // One-time handler registration. The registerHandlers() table just sets
 // entries on net._handlers (a Map) — calling it again is harmless but the

@@ -1,18 +1,22 @@
 import {
   PacketReader,
   containerContents,
+  extHouseCustomization,
+  extHouseRevision,
   removeEntity,
-  unicodeMessage,
+  mobileName,
+  objectHelpResponse,
 } from '@uo/protocol';
 import { setItemParent } from '../../world/items.js';
 import { nearbyClients } from '../../world/visibility.js';
 import { Stage } from '../net-state.js';
 import { sendNodeUOFeature } from './nodeuo-modern.js';
 import { customHouseDesign } from '../custom-house-packets.js';
+import { canQueryMobile, clientUpdateRange, queryTarget } from './query-visibility.js';
 
 function customHouseOrigin(state, house) {
   return state.ctx.world?.items?.get?.(house?.multiSerial >>> 0)
-    ?? { x: house?.x1 | 0, y: house?.y1 | 0, z: house?.z | 0 };
+    ?? { x: house?.x1 | 0, y: house?.y1 | 0, z: house?.z | 0, map: house?.map };
 }
 
 function customWorldXY(state, house, x, y) {
@@ -24,19 +28,38 @@ function customWorldZ(state, house, z) {
   return (customHouseOrigin(state, house).z | 0) + (z | 0);
 }
 
-const HOUSING_SUBOPS = new Set([
-  0x02, 0x03, 0x04, 0x05, 0x06, 0x0C, 0x0D, 0x0E,
-  0x10, 0x12, 0x13, 0x14, 0x1A,
+// Encoded zero-prefixed Int32 fields followed by one 0x0A terminator.
+const HOUSE_FIELDS = new Map([
+  [0x02, 0], [0x03, 0], [0x04, 0], [0x05, 4], [0x06, 3],
+  [0x0C, 0], [0x0D, 3], [0x0E, 0], [0x10, 0], [0x12, 1],
+  [0x13, 4], [0x14, 4], [0x1A, 0],
 ]);
 
-const HOUSING_BODY_MINIMUM = new Map([
-  [0x02, 1], [0x03, 1], [0x04, 1], [0x05, 21], [0x06, 16],
-  [0x0C, 1], [0x0D, 16], [0x0E, 1], [0x10, 1], [0x12, 6],
-  [0x13, 21], [0x14, 21], [0x1A, 1],
-]);
+/** Classic packets and negotiated tools share the same edit boundary. */
+export function houseEditError(state, house) {
+  const mob = state.mobile;
+  if (!house || !mob || (house.ownerSerial >>> 0) !== (mob.serial >>> 0)) return 'You do not own a house to customize.';
+  if (!house.customizable) return 'This classic house cannot be customized.';
+  const dx = Math.max(0, house.x1 - mob.x, mob.x - house.x2);
+  const dy = Math.max(0, house.y1 - mob.y, mob.y - house.y2);
+  if (mob.map !== house.map || Math.max(dx, dy) > 3) return 'You must remain at the house to customize it.';
+  if (house.editing && house.editing.editorSerial !== (mob.serial >>> 0)) return 'That house is already being edited.';
+  return null;
+}
+
+function sendHouseToolState(state, registry, house, operation, ok, message, extra = {}) {
+  if (!state.supportsNodeUO?.('housing.tools')) return;
+  sendNodeUOFeature(state, {
+    feature: 'housing.tools',
+    payload: { eventKind: 0, requestId: 0, data: {
+      houseSerial: (house.multiSerial ?? house.id) >>> 0,
+      operation, ok: !!ok, message, history: registry.customHistory(house), ...extra,
+    } },
+  });
+}
 
 export function sendHouseDesignDetails(state, house, { response = true } = {}) {
-  if (!state || !house) return false;
+  if (!state?.send || !house || state.ctx?.wards?.concealed?.(house, state.mobile)) return false;
   const ownDraft = house.editing?.editorSerial === (state.mobile?.serial >>> 0);
   const tiles = ownDraft
     ? house.editing.tiles
@@ -61,12 +84,16 @@ export function handleHouseDesignRequest(state, serial) {
   if (state.stage !== Stage.InWorld || !state.mobile) return false;
   const houses = state.ctx.houses ?? state.ctx.systems?.houses;
   const house = houses?.houseByMultiSerial?.(serial) ?? null;
-  if (!house || house.map !== state.mobile.map) return false;
+  if (!house?.customizable || house.map !== state.mobile.map || state.ctx?.wards?.concealed?.(house, state.mobile)) return false;
   const origin = customHouseOrigin(state, house);
-  const range = Math.max(18, state.viewRange | 0);
+  const range = clientUpdateRange(state);
   if (Math.max(Math.abs((state.mobile.x | 0) - (origin.x | 0)),
     Math.abs((state.mobile.y | 0) - (origin.y | 0))) > range) return false;
-  return sendHouseDesignDetails(state, house, { response: true });
+  const sent = sendHouseDesignDetails(state, house, { response: true });
+  if (sent && house.editing?.editorSerial === (state.mobile.serial >>> 0)) {
+    sendHouseToolState(state, houses, house, 'sync', true, '');
+  }
+  return sent;
 }
 
 // ---------------------------------------------------------------------------
@@ -102,23 +129,12 @@ export function handleHuePickerResponse(state, pkt) {
 // ---------------------------------------------------------------------------
 
 export function handleMobileNameRequest(state, pkt) {
-  if (state.stage !== Stage.InWorld || !state.ctx?.world) return;
+  if (state.stage !== Stage.InWorld || !state.ctx?.world || pkt.length < 7) return;
   const r = new PacketReader(pkt);
   r.readU8(); r.readU16();
   const serial = r.readU32();
-  const target = state.ctx.world.mobiles.get(serial) ?? state.ctx.world.items.get(serial);
-  if (!target) return;
-  const name = String(target.name ?? '').slice(0, 29);
-  // Build response: 0x98 + len(2) + serial(4) + name(30, ASCII null-padded)
-  const buf = new Uint8Array(7 + 30);
-  buf[0] = 0x98;
-  buf[1] = 0x00; buf[2] = 0x25;  // length = 37
-  buf[3] = (serial >>> 24) & 0xff;
-  buf[4] = (serial >>> 16) & 0xff;
-  buf[5] = (serial >>>  8) & 0xff;
-  buf[6] =  serial         & 0xff;
-  for (let i = 0; i < name.length; i++) buf[7 + i] = name.charCodeAt(i) & 0x7f;
-  state.send(buf);
+  const target = state.ctx.world.mobiles.get(serial);
+  if (canQueryMobile(state, target)) state.send(mobileName(serial, target.name));
 }
 
 // ---------------------------------------------------------------------------
@@ -161,7 +177,7 @@ export function handleGMSingle(state /* , pkt */) {
 }
 
 // ---------------------------------------------------------------------------
-// 0xB6 ObjectHelpRequest — fixed 9B (op + serial + reqType).
+// 0xB6 ObjectHelpRequest — fixed 9B (op + serial + unknown + language).
 // Older clients ask for "help" text on right-click; modern flow uses 0xD6.
 // We respond with a 0xB7 ObjectHelpResponse pointing to a generic message.
 // ---------------------------------------------------------------------------
@@ -171,28 +187,24 @@ export function handleObjectHelpRequest(state, pkt) {
   const r = new PacketReader(pkt);
   r.readU8();
   const serial = r.readU32();
-  const target = state.ctx.world.mobiles.get(serial) ?? state.ctx.world.items.get(serial);
+  const target = queryTarget(state, serial);
   if (!target) return;
-  // ServUO's "help" text on objects is the same as single-click name —
-  // mirror that and rely on OPL for richer info.
-  state.send(unicodeMessage({
-    serial: serial >>> 0,
-    graphic: 0xFFFF, type: 6, hue: 0x03B2, font: 3,
-    name: '', text: String(target.name ?? '?'),
-  }));
+  state.send(objectHelpResponse(serial, target.name ?? '?'));
 }
 
 // ---------------------------------------------------------------------------
-// 0xC8 SetUpdateRange — 2B (op + range, 5..18). Modern clients tell the
-// server how far they want updates broadcast. We persist the value on the
-// netState so visibility can clamp loops to it (saves bandwidth on small
-// viewports).
+// 0xC8 SetUpdateRange — acknowledge the negotiated range and update the
+// current window even if the player is standing still.
 // ---------------------------------------------------------------------------
 
-export function handleClientViewRange(state, pkt) {
-  if (state.stage !== Stage.InWorld) return;
-  const range = pkt[1] | 0;
-  state.viewRange = Math.max(5, Math.min(18, range || 18));
+export function handleClientViewRange(state, pkt, refresh) {
+  if (state.stage !== Stage.InWorld || !state.mobile) return;
+  const previous = clientUpdateRange(state);
+  const range = clientUpdateRange({ updateRange: pkt[1] });
+  if (state.updateRange === range && range === pkt[1]) return;
+  state.updateRange = range;
+  state.send(Uint8Array.of(0xC8, range));
+  if (range !== previous) refresh?.(state, state.mobile, state.mobile.x, state.mobile.y, 0);
 }
 
 // ---------------------------------------------------------------------------
@@ -293,219 +305,151 @@ export function handleUnequipMacro(state, pkt) {
 //   0x12 GoToFloor    — change current floor
 //   0x13 AddRoof      — add (g, x, y, z) tagged roof
 //   0x14 DeleteRoof   — remove (g, x, y, z) tagged roof
-//   0x1A Revert       — drop the editing buffer
+//   0x1A Revert       — restore the live design without leaving the editor
 //
 // We resolve the active house selected by the sign/gump, then fall back to the
 // standard hinted foundation serial and finally the player's first house.
 // ---------------------------------------------------------------------------
 
-export function handleHouseCustomization(state, pkt) {
-  if (state.stage !== Stage.InWorld || !state.mobile) return;
-  if (pkt.length < 9) return;
-  const r = new PacketReader(pkt);
-  r.readU8();
-  const declaredLength = r.readU16();
-  if (declaredLength !== pkt.length) return;
-  const hintedSerial = r.readU32(); // player serial on CUO; house serial on a few legacy clients
-  const sub = r.readU16();
-
-  // 0xD7 is also ServUO's generic encoded-command envelope. Resolve a house
-  // only for the customization subcommands; weapon abilities, guild and quest
-  // requests must keep working for characters that do not own a house.
-  const houseRegistry = state.ctx.houses ?? state.ctx.systems?.houses;
-  let house = null;
-  if (HOUSING_SUBOPS.has(sub)) {
-    if (r.remaining < (HOUSING_BODY_MINIMUM.get(sub) ?? 1)) return;
-    const separatedFields = (sub === 0x05 || sub === 0x13 || sub === 0x14)
-      ? 4 : (sub === 0x06 || sub === 0x0D) ? 3 : 0;
-    for (let index = 0; index < separatedFields; index++) {
-      if (pkt[9 + index * 5] !== 0) return;
-    }
-    if (!houseRegistry) return;
-    house = houseRegistry.activeHouseFor?.(
-      state.mobile, state._activeHouseId, hintedSerial,
-    ) ?? (houseRegistry.housesOf?.(state.mobile.serial) ?? [])[0] ?? null;
-    if (!house) {
-      state.sendSystemMessage?.('You do not own a house to customize.');
-      return;
-    }
-    if (!house.customizable) {
-      state.sendSystemMessage?.('This classic house cannot be customized.');
-      return;
-    }
-    const mx = state.mobile.x | 0, my = state.mobile.y | 0;
-    const dx = mx < (house.x1 | 0) ? (house.x1 | 0) - mx
-      : mx > (house.x2 | 0) ? mx - (house.x2 | 0) : 0;
-    const dy = my < (house.y1 | 0) ? (house.y1 | 0) - my
-      : my > (house.y2 | 0) ? my - (house.y2 | 0) : 0;
-    if (state.mobile.map !== house.map || Math.max(dx, dy) > 3) {
-      state.sendSystemMessage?.('You must remain at the house to customize it.');
-      return;
-    }
-    if (house.editing && house.editing.editorSerial !== (state.mobile.serial >>> 0)) {
-      state.sendSystemMessage?.('That house is already being edited.');
-      return;
-    }
+function handleDesignCommand(state, sub, hintedSerial, r, pkt) {
+  const count = HOUSE_FIELDS.get(sub);
+  const bytes = count * 5 + 1;
+  // Early NodeUO builds appended a one-byte kind hint to AddItem.
+  const legacyHint = sub === 0x06 && r.remaining === bytes + 1;
+  if ((!legacyHint && r.remaining !== bytes) || pkt.at(-1) !== 0x0A) return;
+  const fields = [];
+  for (let i = 0; i < count; i++) {
+    if (r.readU8() !== 0) return;
+    fields.push(r.readI32());
   }
-
-  const ack = (msg) => state.sendSystemMessage?.(msg);
-  const richResult = (operation, ok, message, extra = {}) => {
-    sendNodeUOFeature(state, {
-      feature: 'housing.tools', delivery: 'reliable',
-      payload: { eventKind: 0, requestId: 0, data: {
-        operation, ok: !!ok, message, ...extra,
-      } },
-    });
+  const registry = state.ctx.houses ?? state.ctx.systems?.houses;
+  if (!registry) return;
+  const house = registry.activeHouseFor?.(state.mobile, state._activeHouseId, hintedSerial);
+  const error = houseEditError(state, house);
+  if (error) { state.sendSystemMessage?.(error); return; }
+  const houseSerial = (house.multiSerial ?? house.id) >>> 0;
+  if (hintedSerial !== (state.mobile.serial >>> 0) && hintedSerial !== houseSerial) return;
+  const result = (operation, ok, message = '', refresh = false, extra = {}) => {
+    if (message) state.sendSystemMessage?.(message);
+    // Classic clients draw single placements optimistically. Correct them
+    // on rejection, and send an authoritative snapshot after bulk changes.
+    if (refresh || !ok) sendHouseDesignDetails(state, house, { response: !!house.editing });
+    sendHouseToolState(state, registry, house, operation, ok, message, extra);
   };
 
-  // Subop body parsers — ServUO/CUO writes u8 0x00 separators before
-  // each u32 to avoid reading into framing slop.
-  const readSepU32 = () => { r.readU8(); return r.readU32() | 0; };
-  const readSepI32 = () => { r.readU8(); return r.readI32(); };
+  if (sub === 0x04 || sub === 0x0C) {
+    const commit = sub === 0x04;
+    if (commit && !registry.commitCustom(house)) {
+      const validation = registry.validateCustom(house);
+      result('commit', false, validation.errors[0] ?? (house.editing
+        ? 'Could not commit the house layout.' : 'Not in edit mode.'), true, { validation });
+      return;
+    }
+    if (!commit) registry.revertCustom(house);
+    state.send?.(extHouseCustomization({ serial: houseSerial, type: 5, x: -1, y: -1, z: -1 }));
+    if (commit) {
+      const revision = house.revision >>> 0;
+      const packet = extHouseRevision({ serial: houseSerial, revision });
+      for (const viewer of nearbyClients(state.ctx.world, customHouseOrigin(state, house))) {
+        if (viewer.client === state || state.ctx.wards?.concealed?.(house, viewer)) continue;
+        viewer.client?.send?.(packet);
+      }
+      result('commit', true, `House layout committed (${house.tiles.length} tiles).`, true,
+        { revision, tileCount: house.tiles.length });
+    } else {
+      result('exit', true, 'Exited customization without saving.', true);
+      registry.setFixturesVisibleTo(house, state, true);
+    }
+    return;
+  }
+
+  if (!house.editing && !registry.beginEditing(house, state.mobile)) {
+    result('begin', false, 'Could not enter house design mode.');
+    return;
+  }
 
   switch (sub) {
-    case 0x02:
-      if (!house.editing && !houseRegistry.beginEditing?.(house, state.mobile)) {
-        ack('Could not enter house design mode.');
-      } else if (houseRegistry.backupCustom?.(house)) {
-        ack('House layout backed up.');
-      } else {
-        ack('Could not back up the house layout.');
-      }
-      break;
-    case 0x03:
-      if (houseRegistry.restoreCustom?.(house)) {
-        ack('House layout restored from backup.');
-        sendHouseDesignDetails(state, house);
-      }
-      else ack('No backup to restore.');
-      break;
-    case 0x04:
-      if (houseRegistry.commitCustom?.(house)) {
-        const message = `House layout committed (${house.tiles?.length ?? 0} tiles).`;
-        ack(message);
-        richResult('commit', true, message, { revision: house.revision | 0, tileCount: house.tiles?.length ?? 0 });
-        const revisionPacket = state.ctx.protocol?.extHouseRevision?.({
-          serial: house.multiSerial ?? house.id, revision: house.revision | 0,
-        });
-        const foundation = customHouseOrigin(state, house);
-        if (revisionPacket) {
-          for (const viewer of nearbyClients(state.ctx.world, foundation)) viewer.client?.send?.(revisionPacket);
-        }
-        const packet = state.ctx.protocol?.extHouseCustomization?.({
-          serial: house.multiSerial ?? house.id, type: 5,
-          x: -1, y: -1, z: -1,
-        });
-        if (packet) state.send(packet);
-      } else {
-        const validation = houseRegistry.validateCustom?.(house);
-        const message = validation?.errors?.[0] ?? 'Not in edit mode.';
-        ack(message);
-        richResult('commit', false, message, { validation });
-      }
-      break;
-    case 0x05: {
-      const g = readSepU32();
-      const rawX = readSepU32();
-      const rawY = readSepU32();
-      const rawZ = readSepI32();
-      const { x, y } = customWorldXY(state, house, rawX, rawY);
-      const z = customWorldZ(state, house, rawZ);
-      if (!house.editing) houseRegistry.beginEditing?.(house, state.mobile);
-      const removed = houseRegistry.removeCustomItem?.(house, g, x, y, z) ?? 0;
-      if (!removed) ack('No matching tile to remove.');
+    case 0x02: {
+      const ok = registry.backupCustom(house);
+      result('backup', ok, ok ? 'House layout backed up.' : 'Could not back up the house layout.');
       break;
     }
-    case 0x06: {
-      const g = readSepU32();
-      const rawX = readSepU32();
-      const rawY = readSepU32();
-      const { x, y } = customWorldXY(state, house, rawX, rawY);
-      // Standard 0xD7 ends here. Accept the one-byte role hint emitted by
-      // short-lived pre-standard NodeUO builds, otherwise derive behavior
-      // from the authoritative housedata catalogue.
-      const kindCode = r.remaining >= 2 ? r.readU8() : -1;
-      const kind = kindCode >= 0
-        ? (['item', 'wall', 'door', 'floor', 'misc', 'teleport'][kindCode] ?? 'item')
-        : houseRegistry.customPieceKind?.(g, 'item') ?? 'item';
-      if (!house.editing) houseRegistry.beginEditing?.(house, state.mobile);
-      const floor = Math.max(1, Math.min(4, house.editing?.floor | 0 || 1));
-      if (!houseRegistry.addCustomItem?.(house, kind, g, x, y, (house.z | 0) + 7 + (floor - 1) * 20)) {
-        ack('That house piece is invalid, outside the foundation, or exceeds the design limit.');
-      }
-      break;
-    }
-    case 0x0C:
-      if (houseRegistry.revertCustom?.(house)) {
-        ack('Exited customization without saving.');
-        sendHouseDesignDetails(state, house);
-        houseRegistry.setFixturesVisibleTo?.(house, state, true);
-      }
-      {
-        const packet = state.ctx.protocol?.extHouseCustomization?.({
-          serial: house.multiSerial ?? house.id, type: 5,
-          x: -1, y: -1, z: -1,
-        });
-        if (packet) state.send(packet);
-      }
-      break;
-    case 0x0D: {
-      const g = readSepU32();
-      const rawX = readSepU32();
-      const rawY = readSepU32();
-      const { x, y } = customWorldXY(state, house, rawX, rawY);
-      if (!house.editing) houseRegistry.beginEditing?.(house, state.mobile);
-      const floor = Math.max(1, Math.min(4, house.editing?.floor | 0 || 1));
-      if (!houseRegistry.addCustomItem?.(house, 'stair', g, x, y, (house.z | 0) + 7 + (floor - 1) * 20)) {
-        ack('That stair cannot be placed there.');
-      }
+    case 0x03: {
+      const ok = registry.restoreCustom(house);
+      result('restore', ok, ok ? 'House layout restored from backup.' : 'No backup to restore.', true);
       break;
     }
     case 0x0E:
-      ack(`Sync — revision ${house.revision ?? 0}, tiles ${house.tiles?.length ?? 0}.`);
-      sendHouseDesignDetails(state, house);
+      result('sync', true, '', true);
       break;
-    case 0x10:
-      if (!house.editing) houseRegistry.beginEditing?.(house, state.mobile);
-      houseRegistry.clearCustomTiles?.(house);
-      ack('Cleared editing buffer.');
-      sendHouseDesignDetails(state, house);
-      break;
-    case 0x12: {
-      const _pad = r.readU32(); void _pad;
-      const floor = r.readU8();
-      if (!house.editing) houseRegistry.beginEditing?.(house, state.mobile);
-      houseRegistry.setEditingFloor?.(house, floor);
+    case 0x10: {
+      const ok = registry.clearCustomTiles(house);
+      result('clear', ok, ok ? 'Cleared editing buffer.' : 'Could not clear the design.', true);
       break;
     }
-    case 0x13: {
-      const g = readSepU32();
-      const rawX = readSepU32();
-      const rawY = readSepU32();
-      const rawZ = readSepI32();
-      const { x, y } = customWorldXY(state, house, rawX, rawY);
-      const z = customWorldZ(state, house, rawZ);
-      if (!house.editing) houseRegistry.beginEditing?.(house, state.mobile);
-      if (!houseRegistry.addCustomItem?.(house, 'roof', g, x, y, z)) ack('That roof piece cannot be placed there.');
+    case 0x12:
+      registry.setEditingFloor(house, fields[0]);
+      result('floor', true, '', true);
+      break;
+    case 0x1A: {
+      const ok = registry.resetCustomDraft(house);
+      result('revert', ok, ok ? 'Reverted edits.' : 'Could not reset the design.', true);
       break;
     }
-    case 0x14: {
-      const g = readSepU32();
-      const rawX = readSepU32();
-      const rawY = readSepU32();
-      const rawZ = readSepI32();
-      const { x, y } = customWorldXY(state, house, rawX, rawY);
-      const z = customWorldZ(state, house, rawZ);
-      if (!house.editing) houseRegistry.beginEditing?.(house, state.mobile);
-      houseRegistry.removeCustomItem?.(house, g, x, y, z);
-      break;
-    }
-    case 0x1A:
-      if (houseRegistry.revertCustom?.(house)) {
-        ack('Reverted edits.');
-        sendHouseDesignDetails(state, house);
+    default: {
+      const [g, relativeX, relativeY, relativeZ] = fields;
+      const { x, y } = customWorldXY(state, house, relativeX, relativeY);
+      const floorZ = customWorldZ(state, house, 7 + (house.editing.floor - 1) * 20);
+      if (sub === 0x05 || sub === 0x14) {
+        // Both deletes use foundation-relative Z, including roof deletes.
+        const z = customWorldZ(state, house, relativeZ);
+        const roof = sub === 0x14;
+        const matching = !roof || house.editing.tiles.some(t =>
+          t.kind === 'roof' && t.x === x && t.y === y && t.z === z && t.g === g);
+        const removed = matching ? registry.removeCustomItem(house, g, x, y, z) : 0;
+        result('delete', removed > 0, removed ? '' : 'No matching tile to remove.', removed > 1 || !g);
+      } else if (sub === 0x13) {
+        const ok = registry.addCustomRoof(house, g, x, y, relativeZ);
+        result('roof', ok, ok ? '' : 'That roof piece cannot be placed there.', true);
+      } else if (sub === 0x0D) {
+        // Older web clients also used 0x0D for a single step.
+        const ok = g >= 7600 && g <= 7675
+          ? registry.addCustomStairs(house, g, x, y, floorZ)
+          : registry.addCustomItem(house, 'stair', g, x, y, floorZ);
+        result('stair', ok, ok ? '' : 'That stair cannot be placed there.', true);
+      } else {
+        const hint = legacyHint ? ['item', 'wall', 'door', 'floor', 'misc', 'teleport'][r.readU8()] : null;
+        const kind = registry.customPieceKind(g, hint ?? 'item');
+        const ok = registry.addCustomItem(house, kind, g, x, y, floorZ);
+        result('add', ok, ok ? '' : 'That house piece is invalid, outside the foundation, or exceeds the design limit.');
       }
-      break;
+    }
+  }
+}
+
+export function handleHouseCustomization(state, pkt) {
+  if (state.stage !== Stage.InWorld || !state.mobile || pkt.length < 9) return;
+  const r = new PacketReader(pkt);
+  if (r.readU8() !== 0xD7 || r.readU16() !== pkt.length) return;
+  const hintedSerial = r.readU32(); // Player on CUO, foundation on a few legacy clients.
+  const sub = r.readU16();
+  if (HOUSE_FIELDS.has(sub)) return handleDesignCommand(state, sub, hintedSerial, r, pkt);
+  // The paperdoll buttons are requests for this session's own journals.
+  // Share the script path with speech so a hot reload updates both and the
+  // negotiated overlay / standard 0xB0 decision stays in a single place.
+  if (sub === 0x28 || sub === 0x32) {
+    if (r.remaining > 1 || (r.remaining && ![0, 0x0A].includes(r.readU8()))) return;
+    const name = sub === 0x28 ? 'guildbook' : 'questbook';
+    const commands = state.ctx?.commands;
+    if (commands?.commands?.has(name) && commands.dispatch(name, {
+      sender: state.mobile, state, world: state.ctx.world,
+    })) return;
+  }
+
+  switch (sub) {
+    case 0x0A: // Standard client design receipt.
+    case 0x0F:
+      return;
     // -----------------------------------------------------------------
     // Encoded (ServUO `RegisterEncoded`) — these subops aren't house
     // related but share the 0xD7 opcode envelope. Each carries the
@@ -513,15 +457,16 @@ export function handleHouseCustomization(state, pkt) {
     // consumed above; only the body parsing differs.
     // -----------------------------------------------------------------
     case 0x19: {
-      // SetAbility — client picks a special weapon ability into the
-      // primary or secondary slot. ServUO `WeaponAbility.SetAbility`.
-      // Layout (post-header): u32 abilityId. We stamp onto the mobile
-      // so onHitProcs / weapon-abilities.js can fire it on next swing.
+      // ServUO EncodedReader.ReadInt32 consumes the zero tag first.
+      // Keep accepting the previous untagged four-byte payload.
+      if (r.remaining === 6) {
+        if (r.readU8() !== 0 || pkt.at(-1) !== 0x0A) return;
+      } else if (r.remaining !== 4) return;
       const abilityId = r.readU32() >>> 0;
+      if (abilityId > 0xff) return;
       const mob = state.mobile;
       if (!mob) break;
-      // ServUO convention: even ids are primary, odd are secondary. We
-      // keep both slots so a player can prime two abilities at once.
+      // Local slot selection is separate from the wire encoding.
       if (abilityId === 0) {
         mob._primaryAbility = null;
         mob._secondaryAbility = null;
@@ -543,9 +488,7 @@ export function handleHouseCustomization(state, pkt) {
         state.sendSystemMessage?.('You are not in a guild.');
         break;
       }
-      // Optional: a guild-gump renderer (server-side) — wire when one
-      // exists. For now surface the basic roster as a system message
-      // so the player has something concrete to act on.
+      // Minimal shards may omit the roster script.
       const roster = Array.from(myGuild.members ?? []).slice(0, 12);
       state.sendSystemMessage?.(
         `[${myGuild.abbreviation ?? 'GLD'}] ${myGuild.name ?? 'Guild'} — ${roster.length} member(s)`,

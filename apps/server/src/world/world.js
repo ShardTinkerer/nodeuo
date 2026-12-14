@@ -223,8 +223,10 @@ export class World {
 
   markMobileOnline(mob) {
     if (!mob?.serial) return;
+    const wasOnline = this._onlineMobiles.has(mob.serial >>> 0);
     this._onlineMobiles.add(mob.serial >>> 0);
     this.sectors?.markMobileOnline?.(mob);
+    if (!wasOnline) this._spawner?.activateNear?.(mob, 64);
     this.subscribeMobile('region', mob);
     this.subscribeMobile('weather', mob);
   }
@@ -422,6 +424,7 @@ export class World {
     this.hotMobiles.upsert(m);
     this.interest.mark(serial, EntityDirty.Created | EntityDirty.All, 'mobile');
     this.sectors.addMobile(m);
+    this.events.emit('mobile:created', { mobile:m });
     return m;
   }
 

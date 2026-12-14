@@ -7,6 +7,9 @@
 
 import { normalizeSkillValue } from '../../_rules.js';
 import { equipped, packItems } from '../../_inventory.js';
+import { harbourGreeting, inVesper, quoteImports } from '../../commands/system/_vesper.js';
+import { civicGreeting, localTown, residentOf, serveTown } from '../../commands/system/_council.js';
+import { portHeadline, portRestockRate } from '../../commands/system/_port-news.js';
 
 const GREET_RANGE   = 4;
 const GREET_COOLDOWN_MS = 45_000;
@@ -247,9 +250,7 @@ function refreshVendorTitle(vendor, deps = null) {
         direction: vendor.direction, hue: vendor.hue,
         flags: vendor.flags, notoriety: 1,
       });
-      for (const m of allMobiles({ world })) {
-        if (!m.client || m.map !== vendor.map) continue;
-        if (Math.abs(m.x - vendor.x) > 18 || Math.abs(m.y - vendor.y) > 18) continue;
+      for (const m of nearbyClients(world, vendor)) {
         m.client.send(pkt);
       }
     }
@@ -263,9 +264,7 @@ function distanceTo(a, b) {
 function findNearbyPlayer(world, npc) {
   let best = null;
   let bestD = Infinity;
-  for (const other of allMobiles({ world })) {
-    if (!other.client) continue;
-    if (other.map !== npc.map) continue;
+  for (const other of nearbyClients(world, npc, null, GREET_RANGE)) {
     if (other.ghost) continue;
     const d = distanceTo(npc, other);
     if (d > GREET_RANGE) continue;
@@ -285,7 +284,7 @@ function findNearbyPlayer(world, npc) {
 import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
-import { allMobiles, allItems } from '../../_spatial.js';
+import { allMobiles, allItems, nearbyClients } from '../../_spatial.js';
 import { itemBySerial } from '../../_entities.js';
 import { createItem, destroyItemBySerial } from '../../_items.js';
 import { resolveStandingZ } from '../../_movement.js';
@@ -349,7 +348,7 @@ export const VENDOR_KINDS = {
       { itemId: 0x1766, hue: 0x21, name: 'red cloth', price: 22 },
       { itemId: 0x097D, name: 'loaf of bread',     price: 3 },
       { itemId: 0x099F, name: 'jug of ale',        price: 8 },
-      { itemId: 0x1822, name: 'bandage',           price: 2 },
+      { itemId: 0x0E21, definitionId: 'bandage', script: 'bandage', stackable: true, name: 'bandage',           price: 2 },
     ],
   },
   blacksmith: {
@@ -377,8 +376,8 @@ export const VENDOR_KINDS = {
       { itemId: 0x0F85, name: 'ginseng',        price: 3 },
       { itemId: 0x0F86, name: 'mandrake root',  price: 6 },
       { itemId: 0x0F88, name: 'nightshade',     price: 5 },
-      { itemId: 0x0F8C, name: 'spider silk',    price: 4 },
-      { itemId: 0x0F8D, name: 'sulfurous ash',  price: 4 },
+      { itemId: 0x0F8D, name: 'spider silk',    price: 4 },
+      { itemId: 0x0F8C, name: 'sulfurous ash',  price: 4 },
       { itemId: 0x0EFA, name: 'spellbook',      price: 175 },
       { itemId: 0x1F4D, name: 'scroll',         price: 45 },
       {
@@ -466,7 +465,7 @@ export const VENDOR_KINDS = {
     body: 0x0191, hue: 0x03DA,
     stock: [
       { itemId: 0x0E20, name: 'shepherd\'s crook',   price: 35 },
-      { itemId: 0x0F66, name: 'bandage',             price: 5, amount: 25 },
+      { itemId: 0x0E21, definitionId: 'bandage', script: 'bandage', stackable: true, name: 'bandage',             price: 5, amount: 25 },
       { itemId: 0x0E81, name: 'leash',               price: 12 },
       { itemId: 0x09EA, name: 'bottle of training oil', price: 30 },
       { itemId: 0x14F0, name: 'pet stable deed',     price: 1500 },
@@ -477,13 +476,13 @@ export const VENDOR_KINDS = {
     name: 'Avery the Healer',
     body: 0x0190, hue: 0x0432,
     stock: [
-      { itemId: 0x0E21, name: 'bandage',             price: 4, amount: 20 },
-      { itemId: 0x0F0B, name: 'lesser cure potion',  price: 18 },
-      { itemId: 0x0F0C, name: 'cure potion',         price: 35 },
-      { itemId: 0x0F0F, name: 'lesser heal potion',  price: 25 },
-      { itemId: 0x0F0E, name: 'heal potion',         price: 50 },
-      { itemId: 0x0F12, name: 'greater heal potion', price: 80 },
-      { itemId: 0x0F08, name: 'refresh potion',      price: 12 },
+      { itemId: 0x0E21, definitionId: 'bandage', script: 'bandage', stackable: true, name: 'bandage',             price: 4, amount: 20 },
+      { itemId: 0x0F07, definitionId: 'potion-lesser-cure', script: 'potion-cure', name: 'lesser cure potion',  price: 18 },
+      { itemId: 0x0F07, definitionId: 'potion-cure', script: 'potion-cure', name: 'cure potion',         price: 35 },
+      { itemId: 0x0F0C, definitionId: 'potion-lesser-heal', script: 'potion-heal', name: 'lesser heal potion',  price: 25 },
+      { itemId: 0x0F0C, definitionId: 'potion-heal', script: 'potion-heal', name: 'heal potion',         price: 50 },
+      { itemId: 0x0F0C, definitionId: 'potion-greater-heal', script: 'potion-heal', name: 'greater heal potion', price: 80 },
+      { itemId: 0x0F0B, definitionId: 'potion-refresh', script: 'potion-refresh', name: 'refresh potion',      price: 12 },
       // ServUO `SBHealer` carries the eight Magery reagents so the
       // healer can self-cast Cure / Greater Heal and Pally / Necro
       // adventurers can resupply before pushing back into a dungeon.
@@ -501,7 +500,7 @@ export const VENDOR_KINDS = {
     name: 'Thomas the Scribe',
     body: 0x0190, hue: 0x041C,
     stock: [
-      { itemId: 0x0FBB, name: 'scribe pen',          price: 6 },
+      { itemId: 0x0FBF, definitionId: 'ScribesPen', name: 'scribe pen',          price: 6 },
       {
         itemId: 0x0E34, name: 'blank scroll', price: 5, amount: 50,
         definitionId: 'blank-scroll', category: 'blank-scroll', stackable: true,
@@ -523,13 +522,13 @@ export const VENDOR_KINDS = {
     body: 0x0191, hue: 0x0490,
     stock: [
       { itemId: 0x0E9B, name: 'mortar and pestle',   price: 28 },
-      { itemId: 0x0F0C, name: 'heal potion',         price: 50 },
+      { itemId: 0x0F0C, definitionId: 'potion-heal', script: 'potion-heal', name: 'heal potion',         price: 50 },
       { itemId: 0x0F08, name: 'agility potion',      price: 38 },
-      { itemId: 0x0F0B, name: 'refresh potion',      price: 12 },
+      { itemId: 0x0F0B, definitionId: 'potion-refresh', script: 'potion-refresh', name: 'refresh potion',      price: 12 },
       { itemId: 0x0F09, name: 'strength potion',     price: 38 },
-      { itemId: 0x0F07, name: 'cure potion',         price: 35 },
+      { itemId: 0x0F07, definitionId: 'potion-cure', script: 'potion-cure', name: 'cure potion',         price: 35 },
       { itemId: 0x0F0A, name: 'poison potion',       price: 62 },
-      { itemId: 0x0F0C, name: 'lesser heal potion',  price: 25 },
+      { itemId: 0x0F0C, definitionId: 'potion-lesser-heal', script: 'potion-heal', name: 'lesser heal potion',  price: 25 },
       { itemId: 0x0F86, name: 'mandrake root',       price: 6 },
       { itemId: 0x0F88, name: 'nightshade',          price: 5 },
     ],
@@ -592,6 +591,9 @@ export const VENDOR_KINDS = {
       { itemId: 0x152E, name: 'long pants',      price: 24 },
       { itemId: 0x1517, name: 'shirt',           price: 30 },
       { itemId: 0x1F03, name: 'robe',            price: 70 },
+      { itemId: 0x1F03, name: "beggar's robe", hue: 0x3E9, price: 70, stock: 1,
+        definitionId: 'beggars-robe', script: 'beggars-robe', clothing: true, equipLayer: 22,
+        paperdollGumpId: 50469, paperdollFemaleGumpId: 60469, stackable: false },
       { itemId: 0x1B73, name: 'doublet',         price: 32 },
       { itemId: 0x1539, name: 'half apron',      price: 18 },
     ],
@@ -641,8 +643,8 @@ export const VENDOR_KINDS = {
     stock: [
       { itemId: 0x0FF1, name: 'book',            price: 5 },
       { itemId: 0x0FBE, name: 'quill',           price: 2 },
-      { itemId: 0x0FF0, name: 'scribe pen',      price: 10 },
-      { itemId: 0x1F4D, name: 'blank scroll',    price: 8 },
+      { itemId: 0x0FBF, definitionId: 'ScribesPen', name: 'scribe pen',      price: 10 },
+      { itemId: 0x0E34, definitionId: 'blank-scroll', category: 'blank-scroll', stackable: true, name: 'blank scroll',    price: 8 },
     ],
   },
   cartographer: {
@@ -719,10 +721,10 @@ export const VENDOR_KINDS = {
     name: 'Marcus the Potion Seller',
     body: 0x0190, hue: 0x047D,
     stock: [
-      { itemId: 0x0F09, name: 'lesser heal potion',  price: 18 },
-      { itemId: 0x0F0C, name: 'greater heal potion', price: 60 },
-      { itemId: 0x0F0B, name: 'cure potion',         price: 22 },
-      { itemId: 0x0F0E, name: 'refresh potion',      price: 18 },
+      { itemId: 0x0F0C, definitionId: 'potion-lesser-heal', script: 'potion-heal', name: 'lesser heal potion',  price: 18 },
+      { itemId: 0x0F0C, definitionId: 'potion-greater-heal', script: 'potion-heal', name: 'greater heal potion', price: 60 },
+      { itemId: 0x0F07, definitionId: 'potion-cure', script: 'potion-cure', name: 'cure potion',         price: 22 },
+      { itemId: 0x0F0B, definitionId: 'potion-refresh', script: 'potion-refresh', name: 'refresh potion',      price: 18 },
       { itemId: 0x0F0D, name: 'explosion potion',    price: 38 },
     ],
   },
@@ -767,8 +769,8 @@ export const VENDOR_KINDS = {
       { itemId: 0x0F85, name: 'ginseng',         price: 2, amount: 100 },
       { itemId: 0x0F86, name: 'mandrake root',   price: 5, amount: 100 },
       { itemId: 0x0F88, name: 'nightshade',      price: 4, amount: 100 },
-      { itemId: 0x0F8C, name: 'spider silk',     price: 3, amount: 100 },
-      { itemId: 0x0F8D, name: 'sulfurous ash',   price: 3, amount: 100 },
+      { itemId: 0x0F8D, name: 'spider silk',     price: 3, amount: 100 },
+      { itemId: 0x0F8C, name: 'sulfurous ash',   price: 3, amount: 100 },
     ],
   },
   faction_reagent_minax: {
@@ -781,8 +783,8 @@ export const VENDOR_KINDS = {
       { itemId: 0x0F85, name: 'ginseng',         price: 2, amount: 100 },
       { itemId: 0x0F86, name: 'mandrake root',   price: 5, amount: 100 },
       { itemId: 0x0F88, name: 'nightshade',      price: 4, amount: 100 },
-      { itemId: 0x0F8C, name: 'spider silk',     price: 3, amount: 100 },
-      { itemId: 0x0F8D, name: 'sulfurous ash',   price: 3, amount: 100 },
+      { itemId: 0x0F8D, name: 'spider silk',     price: 3, amount: 100 },
+      { itemId: 0x0F8C, name: 'sulfurous ash',   price: 3, amount: 100 },
     ],
   },
   faction_reagent_shadowlords: {
@@ -795,8 +797,8 @@ export const VENDOR_KINDS = {
       { itemId: 0x0F85, name: 'ginseng',         price: 2, amount: 100 },
       { itemId: 0x0F86, name: 'mandrake root',   price: 5, amount: 100 },
       { itemId: 0x0F88, name: 'nightshade',      price: 4, amount: 100 },
-      { itemId: 0x0F8C, name: 'spider silk',     price: 3, amount: 100 },
-      { itemId: 0x0F8D, name: 'sulfurous ash',   price: 3, amount: 100 },
+      { itemId: 0x0F8D, name: 'spider silk',     price: 3, amount: 100 },
+      { itemId: 0x0F8C, name: 'sulfurous ash',   price: 3, amount: 100 },
     ],
   },
   faction_reagent_council: {
@@ -809,8 +811,8 @@ export const VENDOR_KINDS = {
       { itemId: 0x0F85, name: 'ginseng',         price: 2, amount: 100 },
       { itemId: 0x0F86, name: 'mandrake root',   price: 5, amount: 100 },
       { itemId: 0x0F88, name: 'nightshade',      price: 4, amount: 100 },
-      { itemId: 0x0F8C, name: 'spider silk',     price: 3, amount: 100 },
-      { itemId: 0x0F8D, name: 'sulfurous ash',   price: 3, amount: 100 },
+      { itemId: 0x0F8D, name: 'spider silk',     price: 3, amount: 100 },
+      { itemId: 0x0F8C, name: 'sulfurous ash',   price: 3, amount: 100 },
     ],
   },
   // Necromancy reagent merchants (same 4 factions). ServUO splits
@@ -1009,7 +1011,7 @@ function spendVendorGold(api, protocol, buyerState, buyer, packSerial, totalCost
         serial: item.serial, itemId: item.itemId, amount: item.amount,
         hue: item.hue ?? 0, gridX: item.gridX ?? 0, gridY: item.gridY ?? 0,
         gridLocation: item.gridLocation ?? 0,
-      }, packSerial);
+      }, item.parent ?? packSerial);
       if (packet) buyerState.send?.(packet);
     }
   }
@@ -1042,6 +1044,8 @@ export default function (api) {
     }
     mob._listensToSpeech = true;
     mob._speechKeywords = ['buy', 'sell', 'shop', ...Object.keys(kind?.speech ?? {})];
+    if (inVesper(mob)) mob._speechKeywords.push('lighthouse');
+    if (api.systems?.maginciaPlants?.district?.(mob)) mob._speechKeywords.push('news');
   }
 
   function hydrateVendorStock(row) {
@@ -1182,6 +1186,24 @@ export default function (api) {
             if (!entry?.text || !entry.speaker?.client) continue;
             if (ctx.now - state.lastSpeechReplyAt < 1500) continue;
             const lcText = String(entry.text).toLowerCase();
+            if (/^(?:town |port )?news[?!.]?$/.test(lcText.trim()) && api.systems?.maginciaPlants?.district?.(mob)) {
+              const listener = entry.speaker;
+              if (listener.map !== mob.map || Math.max(Math.abs(listener.x - mob.x), Math.abs(listener.y - mob.y)) > 4
+                  || listener.client.mobile !== listener || listener.client._closed) continue;
+              // Several vendors can hear one utterance. Open just one window.
+              if ((listener.client._nextPortNewsAt ?? 0) > ctx.now) continue;
+              listener.client._nextPortNewsAt = ctx.now + 2000;
+              state.lastSpeechReplyAt = ctx.now;
+              api.commands?.dispatch?.('ports', { state: listener.client, sender: listener, world: ctx.world });
+              break;
+            }
+            if (inVesper(mob) && /\blighthouse\b/.test(lcText)) {
+              state.lastSpeechReplyAt = ctx.now;
+              api.commands?.dispatch?.('vesper', {
+                state: entry.speaker.client, sender: entry.speaker, world: ctx.world,
+              });
+              break;
+            }
             const want = (
               lcText.includes('vendor buy') || lcText.includes('shop buy') ||
               lcText === 'buy' || lcText.endsWith(' buy') ||
@@ -1240,7 +1262,18 @@ export default function (api) {
               state.lastGreetAt = ctx.now;
               // Wave 13: bump visits; pick greeting from customer history.
               const hist = bumpCustomerHistory(mob, serial, 'visits', 1);
-              const line = greetingForHistory(hist);
+              const town = localTown(api, mob);
+              const member = residentOf(town, player);
+              const hour = api.dayNight?.hourOfDay?.() ?? 12;
+              // Workshop bonds and pending votes are private. Other people
+              // at the stall hear only aggregate news or a normal greeting.
+              const personal = member?.renown >= 7 || (member?.contributed && member.vote < 0)
+                ? civicGreeting(api, mob, player)
+                : player.vesperRenown?.marks ? harbourGreeting(ctx.world._vesper, mob, player, hour) : null;
+              if (personal) player.client?.sendSystemMessage?.(personal);
+              const line = portHeadline(api, mob)
+                ?? harbourGreeting(ctx.world._vesper, mob, null, hour)
+                ?? greetingForHistory(hist);
               ctx.broadcastSpeech(mob, line, 0x03B2);
               const dx = Math.sign(player.x - mob.x);
               const dy = Math.sign(player.y - mob.y);
@@ -1261,7 +1294,11 @@ export default function (api) {
         const dx = mob.x - state.home.x;
         const dy = mob.y - state.home.y;
         let dir;
-        if (Math.abs(dx) > WANDER_RADIUS || Math.abs(dy) > WANDER_RADIUS) {
+        // Vesper keeps the night shift close to the counter and makes its
+        // morning deliveries in a wider circuit. Services remain available.
+        const hour = inVesper(mob) || localTown(api,mob) ? api.dayNight?.hourOfDay?.() ?? 12 : 12;
+        const radius = hour < 5 || hour >= 21 ? 1 : hour < 9 ? 6 : WANDER_RADIUS;
+        if (Math.abs(dx) > radius || Math.abs(dy) > radius) {
           const angle = Math.atan2(state.home.y - mob.y, state.home.x - mob.x);
           dir = (Math.round(angle / (Math.PI / 4)) + 2 + 8) & 7;
         } else {
@@ -1309,6 +1346,25 @@ export default function (api) {
     // server-side gate filters cheaply.
     applySpeechProfile(mob, resolvedKey, kind);
 
+    bindTrade(mob, kind);
+
+    if (api.ai) {
+      try { api.ai.attach(mob, serviceBehavior(resolvedKey)); }
+      catch (e) { console.error('[vendor] attach threw:', e); }
+    }
+
+    for (const c of nearbyClients(world, mob)) {
+      c.client.send(protocol.mobileIncoming({
+        serial: mob.serial, body: mob.body, x: mob.x, y: mob.y, z: mob.z,
+        direction: mob.direction, hue: mob.hue, flags: mob.flags, notoriety: 1,
+      }));
+    }
+
+    state.sendSystemMessage?.(`${mob.name} has arrived.`);
+  }
+
+  // New shops and persisted NPCs must quote and settle the same transaction.
+  function bindTrade(mob, kind) {
     // BUGFIX #23 (PHASE BG): synthetic vendor-stock serials used to
     // overlap with real item allocations. The original encoding
     // `0x40000000 | mob.serial | ((i+1)<<20)` produced serials like
@@ -1344,28 +1400,35 @@ export default function (api) {
         recipeUnlock: s.recipeUnlock,
         spellcraftUnlock: s.spellcraftUnlock,
         spellcraftXp: s.spellcraftXp,
+        accountBound: s.accountBound, blessed: s.blessed, newbied: s.newbied,
+        clothing: s.clothing, equipLayer: s.equipLayer,
+        paperdollGumpId: s.paperdollGumpId, paperdollFemaleGumpId: s.paperdollFemaleGumpId,
         maxStock,
         currentStock: maxStock,
       };
     });
 
     const stockBySerial = new Map(stockItems.map((row) => [row.serial, row]));
+    // The classic sell menu quotes by art. Where several variants share
+    // art, never price all of them as the most expensive variant.
+    const sellPrices = () => {
+      const byId = new Map();
+      for (const s of stockItems) {
+        const half = Math.max(1, Math.floor(s.price / 2));
+        if (half < (byId.get(s.itemId) ?? Infinity)) byId.set(s.itemId, half);
+      }
+      for (const row of kind.sellOverrides ?? []) {
+        const resolved = hydrateSellOverride(row);
+        if (resolved) byId.set(resolved.itemId, Math.max(1, resolved.price | 0));
+      }
+      return byId;
+    };
     vendors.register({
       vendorSerial: mob.serial,
       listStock: () => stockItems,
-      listSellable: () => {
-        const byId = new Map();
-        for (const s of stockItems) {
-          const price = Math.max(1, Math.floor((s.price ?? 0) / 2));
-          if (price > (byId.get(s.itemId)?.price ?? 0)) byId.set(s.itemId, { itemId: s.itemId, price });
-        }
-        for (const s of kind.sellOverrides ?? []) {
-          const resolved = hydrateSellOverride(s);
-          if (resolved) byId.set(resolved.itemId, { itemId: resolved.itemId, price: Math.max(1, resolved.price | 0) });
-        }
-        return [...byId.values()];
-      },
-      onBuy: (buyerState, picks) => {
+      quoteStock: () => quoteImports(world._vesper, mob, stockItems),
+      listSellable: () => Array.from(sellPrices(), ([itemId, price]) => ({ itemId, price })),
+      onBuy: (buyerState, picks, sessionPrices) => {
         const buyer = buyerState.mobile;
         // BUGFIX #136 (PHASE JC): the previous code used `buyer.serial`
         // as the parent for spawned items. That's the MOB serial, not
@@ -1399,7 +1462,16 @@ export default function (api) {
         for (const p of adjustedPicks) {
           const def = stockBySerial.get(p.serial >>> 0);
           if (!def) continue;
-          totalCost += (def.price ?? 0) * Math.max(1, p.amount);
+          // A passing deadline or a restock must never increase the sum
+          // after the customer opens the shop. Only the server session
+          // supplies a quote. Script callers receive the current tariff.
+          const unitPrice = sessionPrices?.get(p.serial >>> 0)
+            ?? quoteImports(world._vesper, mob, [def])[0].price;
+          totalCost += unitPrice * p.amount;
+        }
+        if (!adjustedPicks.some(p => p.amount > 0)) {
+          buyerState.sendSystemMessage?.('Those goods are out of stock.');
+          return;
         }
         // Phase H.1.12 — Faction Reagent Merchant 20% discount for same-
         // faction buyers. `mob.faction` is set from VENDOR_KINDS;
@@ -1440,7 +1512,6 @@ export default function (api) {
             `Haggle saves you ${totalCost - discounted} gp (${Math.round(haggle.pct * 100)}% off).`,
           );
           totalCost = discounted;
-          haggleMap.delete(buyer.serial);
         }
         if (!isStaff) {
           let goldOwned = 0;
@@ -1455,32 +1526,37 @@ export default function (api) {
         // rolled back so a buyer can neither lose gold nor receive a
         // partially fulfilled order.
         const created = [];
-        for (const p of adjustedPicks) {
-          if (p.amount <= 0) continue;
-          const def = stockBySerial.get(p.serial >>> 0);
-          if (!def) continue;
-          const item = api.game?.mobile?.giveItem?.(buyer, {
-            itemId: def.itemId, hue: def.hue, amount: p.amount,
-            name: def.description, tagId: def.tagId,
-            definitionId: def.definitionId, script: def.script,
-            kind: def.kind, category: def.category, weight: def.weight,
-            stackable: def.stackable, recipeUnlock: def.recipeUnlock,
-            spellcraftUnlock: def.spellcraftUnlock,
-            spellcraftXp: def.spellcraftXp,
-          }, { notify: false, randomGrid: true });
-          if (!item) {
-            for (const made of created) destroyItemBySerial(api, made.item.serial);
-            buyerState.sendSystemMessage?.('Your backpack cannot receive that order.');
-            return;
+        try {
+          for (const p of adjustedPicks) {
+            if (p.amount <= 0) continue;
+            const def = stockBySerial.get(p.serial >>> 0);
+            if (!def) continue;
+            const item = api.game?.mobile?.giveItem?.(buyer, {
+              itemId: def.itemId, hue: def.hue, amount: p.amount,
+              name: def.description, tagId: def.tagId,
+              definitionId: def.definitionId, script: def.script,
+              kind: def.kind, category: def.category, weight: def.weight,
+              stackable: def.stackable, recipeUnlock: def.recipeUnlock,
+              spellcraftUnlock: def.spellcraftUnlock,
+              spellcraftXp: def.spellcraftXp,
+              accountBound: def.accountBound, blessed: def.blessed, newbied: def.newbied,
+              clothing: def.clothing, equipLayer: def.equipLayer,
+              paperdollGumpId: def.paperdollGumpId, paperdollFemaleGumpId: def.paperdollFemaleGumpId,
+            }, { notify: false, randomGrid: true });
+            if (!item) throw new Error('backpack unavailable');
+            created.push({ item, def, amount: p.amount });
           }
-          created.push({ item, def, amount: p.amount });
+        } catch {
+          for (const made of created) destroyItemBySerial(api, made.item.serial);
+          buyerState.sendSystemMessage?.('Your backpack cannot receive that order.');
+          return;
         }
         if (!isStaff && !spendVendorGold(api, protocol, buyerState, buyer, packSerial, totalCost)) {
           for (const made of created) destroyItemBySerial(api, made.item.serial);
           return;
         }
-        let stockShorted = false;
-        for (const p of adjustedPicks) if (p.amount <= 0) stockShorted = true;
+        if (haggle && !isStaff) haggleMap.delete(buyer.serial);
+        const stockShorted = adjustedPicks.some((p, index) => p.amount < picks[index].amount);
         for (const made of created) {
           const { item, def, amount } = made;
           // Wave 10: decrement live stock so the next listStock() reflects
@@ -1495,7 +1571,7 @@ export default function (api) {
           // pack. ServUO does this automatically; without the merge,
           // buying 5×1 gold piles created 5 separate slots instead of
           // a single +5 increase.
-          const existing = api.items.findMergeableStack?.(world, packSerial, item);
+          const existing = api.items?.findMergeableStack?.(world, packSerial, item);
           if (existing) {
             api.items.mergeStacks(world, existing, item);
             buyerState.send(protocol.containerContentUpdate(existing, packSerial));
@@ -1513,6 +1589,10 @@ export default function (api) {
         // Wave 13: track customer history so greetings + haggle responses
         // adapt over time.
         bumpCustomerHistory(mob, buyer.serial, 'buys', 1, { protocol, world });
+        if (!isStaff && totalCost >= 100 && localTown(api,mob)
+            && api.systems.maginciaPlants.district(mob) === api.systems.maginciaPlants.district(buyer)) {
+          serveTown(api,buyer,0);
+        }
         // Wave 14: append to the vendor's transaction ring buffer
         // (capped at 50 entries, oldest evicted) — used by `[shop log`.
         appendTransaction(mob, {
@@ -1522,88 +1602,71 @@ export default function (api) {
         }, api);
       },
       onSell: (sellerState, picks) => {
-        let gold = 0;
-        const backpack = api.game?.inventory?.findBackpack?.(sellerState.mobile);
-        if (!backpack) return;
-        const ownedSerials = new Set(
-          [...packItems(api, sellerState.mobile)].map((item) => item.serial),
-        );
-        // Wave 9: prefer canonical SBInfo sell prices when present.
-        // sellOverrides comes from extracted vendor-inventory.sell with
-        // explicit {itemId, price}. Fall back to half-of-buy lookup for
-        // hand-authored kinds.
-        const priceByItemId = new Map();
-        for (const s of stockItems) {
-          const prior = priceByItemId.get(s.itemId) ?? 0;
-          if (s.price > prior) priceByItemId.set(s.itemId, Math.max(1, Math.floor(s.price / 2)));
+        const seller = sellerState.mobile;
+        const pack = api.game?.inventory?.findBackpack?.(seller);
+        if (!pack) return;
+        const owned = new Map();
+        const nonempty = new Set();
+        for (const item of packItems(api, seller)) {
+          owned.set(item.serial, item);
+          nonempty.add(item.parent);
         }
-        const overrides = kind.sellOverrides ?? [];
-        for (const o of overrides) {
-          // Override always wins — the SBInfo price is canonical.
-          const resolved = hydrateSellOverride(o);
-          if (resolved) priceByItemId.set(resolved.itemId, Math.max(1, resolved.price));
-        }
+        const prices = sellPrices();
         const planned = [];
-        for (const p of picks) {
-          const item = itemBySerial({ world }, p.serial);
-          if (!item || !ownedSerials.has(item.serial)) continue;
-          const amount = Math.min(Math.max(1, p.amount), item.amount ?? 1);
-          const price = priceByItemId.get(item.itemId);
-          if (!price || item.insured || item.blessed || item.movable === false) continue;
+        let gold = 0;
+        for (const pick of picks) {
+          const item = owned.get(pick.serial);
+          if (!item || nonempty.has(item.serial) || item.insured || item.blessed || item.newbied
+              || item.accountBound || item.boundAccount || item.movable === false) continue;
+          const amount = Math.min(pick.amount | 0, item.amount ?? 1);
+          const price = prices.get(item.itemId);
+          if (!price || amount <= 0) continue;
+          owned.delete(item.serial);
           gold += price * amount;
           planned.push({ item, amount });
         }
-        if (gold > 0) {
-          for (const { item, amount } of planned) {
-            if (amount >= (item.amount ?? 1)) {
-              destroyItemBySerial(api, item.serial);
-              sellerState.send(protocol.removeEntity(item.serial));
-            } else {
-              item.amount -= amount;
-              sellerState.send(protocol.containerContentUpdate(item, item.parent));
-            }
+        if (!Number.isSafeInteger(gold) || gold <= 0) return;
+        // Allocate protocol-sized piles before removing any player property.
+        const payouts = [];
+        try {
+          for (let left = gold; left > 0; left -= 60_000) {
+            const payout = api.game.mobile.giveItem(seller, {
+              itemId: 0x0EED, amount: Math.min(60_000, left), name: 'gold coins', stackable: true,
+            }, { notify: false, randomGrid: true });
+            if (!payout) throw new Error('backpack unavailable');
+            payouts.push(payout);
           }
-          const payout = api.game?.mobile?.giveItem?.(sellerState.mobile, {
-            itemId: 0x0EED, amount: gold, name: 'gold coins', stackable: true,
-          }, { notify: false, randomGrid: true });
-          if (!payout) {
-            // Extremely defensive fallback: preserve value even if pack
-            // allocation fails. The scalar is persisted and bankers expose it.
-            sellerState.mobile.gold = (sellerState.mobile.gold ?? 0) + gold;
-          } else {
-            const existing = api.items.findMergeableStack?.(world, backpack.serial, payout);
-            if (existing) {
-              api.items.mergeStacks(world, existing, payout);
-              sellerState.send(protocol.containerContentUpdate(existing, backpack.serial));
-              if (itemBySerial(api, payout.serial)) sellerState.send(protocol.containerContentUpdate(payout, backpack.serial));
-            } else sellerState.send(protocol.containerContentUpdate(payout, backpack.serial));
-          }
-          sellerState.sendSystemMessage?.(`You receive ${gold} gold.`);
-          // Wave 13: track sell-side history too.
-          bumpCustomerHistory(mob, sellerState.mobile.serial, 'sells', 1);
-          // Wave 14: log sell-side transaction.
-          appendTransaction(mob, {
-            type: 'sell', customerSerial: sellerState.mobile.serial,
-            customerName: sellerState.mobile.name,
-            itemCount: picks.length, gold, ts: Date.now(),
-          }, api);
+        } catch {
+          for (const payout of payouts) destroyItemBySerial(api, payout.serial);
+          sellerState.sendSystemMessage?.('The vendor cannot pay you. You keep your items.');
+          return;
         }
+        for (const { item, amount } of planned) {
+          if (amount === (item.amount ?? 1)) destroyItemBySerial(api, item.serial);
+          else item.amount -= amount;
+        }
+        for (const { item } of planned) {
+          sellerState.send?.(itemBySerial(api, item.serial)
+            ? protocol.containerContentUpdate(item, item.parent) : protocol.removeEntity(item.serial));
+        }
+        for (const payout of payouts) {
+          const existing = api.items?.findMergeableStack?.(world, pack.serial, payout);
+          if (existing) {
+            api.items.mergeStacks(world, existing, payout);
+            sellerState.send?.(protocol.containerContentUpdate(existing, pack.serial));
+          }
+          if (!existing || itemBySerial(api, payout.serial)) {
+            sellerState.send?.(protocol.containerContentUpdate(payout, pack.serial));
+          }
+        }
+        sellerState.sendSystemMessage?.(`You receive ${gold} gold.`);
+        bumpCustomerHistory(mob, seller.serial, 'sells', 1);
+        appendTransaction(mob, {
+          type: 'sell', customerSerial: seller.serial, customerName: seller.name,
+          itemCount: planned.reduce((count, row) => count + row.amount, 0), gold, ts: Date.now(),
+        }, api);
       },
     });
-
-    if (api.ai) {
-      try { api.ai.attach(mob, serviceBehavior(resolvedKey)); }
-      catch (e) { console.error('[vendor] attach threw:', e); }
-    }
-
-    for (const c of Array.from(allMobiles({ world })).filter((m) => m.client)) {
-      c.client.send(protocol.mobileIncoming({
-        serial: mob.serial, body: mob.body, x: mob.x, y: mob.y, z: mob.z,
-        direction: mob.direction, hue: mob.hue, flags: mob.flags, notoriety: 1,
-      }));
-    }
-
-    state.sendSystemMessage?.(`${mob.name} has arrived.`);
   }
 
   // `[vendor [kind]` is the one catalogue entry. Keep only five long-standing
@@ -1653,133 +1716,7 @@ export default function (api) {
         try { applyVendorOutfit(api, world, mob, kindKey); }
         catch (e) { api.log?.(`vendor reattach outfit: ${e?.message ?? e}`); }
       }
-      const stockItems = kind.stock.map((raw, i) => {
-        const s = hydrateVendorStock(raw);
-        return {
-        serial: (0x70000000 + ((mob.serial & 0xFFFFFF) << 8) + ((i + 1) & 0xFF)) >>> 0,
-        itemId: s.itemId, hue: s.hue ?? 0,
-        amount: Number.isFinite(s.stock) && s.stock > 0 ? s.stock : Infinity,
-        price: s.price, description: s.name, tagId: s.tagId,
-        definitionId: s.definitionId,
-        script: s.script,
-        kind: s.kind,
-        category: s.category,
-        weight: s.weight,
-        stackable: s.stackable,
-        recipeUnlock: s.recipeUnlock,
-        spellcraftUnlock: s.spellcraftUnlock,
-        spellcraftXp: s.spellcraftXp,
-        maxStock: Number.isFinite(s.stock) && s.stock > 0 ? s.stock : Infinity,
-        currentStock: Number.isFinite(s.stock) && s.stock > 0 ? s.stock : Infinity,
-        };
-      });
-      const stockBySerial = new Map(stockItems.map((row) => [row.serial, row]));
-      vendors.register({
-        vendorSerial: mob.serial,
-        listStock: () => stockItems,
-        listSellable: () => {
-          const rows = new Map();
-          for (const s of stockItems) rows.set(s.itemId, { itemId: s.itemId, price: Math.max(1, Math.floor(s.price / 2)) });
-          for (const s of kind.sellOverrides ?? []) {
-            const resolved = hydrateSellOverride(s);
-            if (resolved) rows.set(resolved.itemId, { itemId: resolved.itemId, price: Math.max(1, resolved.price | 0) });
-          }
-          return [...rows.values()];
-        },
-        onBuy: (buyerState, picks) => {
-          const buyer = buyerState.mobile;
-          const pack = api.game?.inventory?.findBackpack?.(buyer);
-          if (!pack) {
-            buyerState.sendSystemMessage?.('You have no backpack.');
-            return;
-          }
-          const accepted = [];
-          let totalCost = 0;
-          for (const p of picks) {
-            const def = stockBySerial.get(p.serial >>> 0);
-            if (!def) continue;
-            const amount = Math.min(Math.max(1, p.amount | 0), def.currentStock);
-            if (amount <= 0) continue;
-            accepted.push({ def, amount });
-            totalCost += Math.max(0, def.price | 0) * amount;
-          }
-          const made = [];
-          for (const { def, amount } of accepted) {
-            const item = api.game?.mobile?.giveItem?.(buyer, {
-              itemId: def.itemId, hue: def.hue, amount,
-              name: def.description, tagId: def.tagId,
-              definitionId: def.definitionId, script: def.script,
-              kind: def.kind, category: def.category, weight: def.weight,
-              stackable: def.stackable, recipeUnlock: def.recipeUnlock,
-              spellcraftUnlock: def.spellcraftUnlock,
-              spellcraftXp: def.spellcraftXp,
-            }, { notify: false, randomGrid: true });
-            if (!item) {
-              for (const row of made) destroyItemBySerial(api, row.item.serial);
-              buyerState.sendSystemMessage?.('The vendor could not deliver those goods.');
-              return;
-            }
-            made.push({ def, amount, item });
-          }
-          if (!spendVendorGold(api, protocol, buyerState, buyer, pack.serial, totalCost)) {
-            for (const row of made) destroyItemBySerial(api, row.item.serial);
-            return;
-          }
-          let delivered = 0;
-          for (const { def, amount, item } of made) {
-            def.currentStock = Math.max(0, def.currentStock - amount);
-            def.amount = def.currentStock;
-            delivered += amount;
-            const packet = protocol.containerContentUpdate?.(item, pack.serial);
-            if (packet) buyerState.send?.(packet);
-          }
-          buyerState.sendSystemMessage?.(
-            delivered > 0 ? `The goods are yours (paid ${totalCost} gp).` : 'The vendor could not deliver those goods.',
-          );
-        },
-        onSell: (sellerState, picks) => {
-          let gold = 0;
-          const pack = api.game?.inventory?.findBackpack?.(sellerState.mobile);
-          if (!pack) return;
-          const ownedSerials = new Set(
-            [...packItems(api, sellerState.mobile)].map((item) => item.serial),
-          );
-          const allowed = new Map();
-          for (const row of kind.sellOverrides ?? []) {
-            const resolved = hydrateSellOverride(row);
-            if (resolved) allowed.set(resolved.itemId, Math.max(1, resolved.price | 0));
-          }
-          for (const stock of stockItems) if (!allowed.has(stock.itemId)) allowed.set(stock.itemId, Math.max(1, Math.floor(stock.price / 2)));
-          const planned = [];
-          for (const pick of picks) {
-            const item = itemBySerial({ world }, pick.serial);
-            if (!item || !ownedSerials.has(item.serial)) continue;
-            const amount = Math.min(Math.max(1, pick.amount | 0), item.amount ?? 1);
-            const price = allowed.get(item.itemId);
-            if (!price || item.insured || item.blessed || item.movable === false) continue;
-            gold += price * amount;
-            planned.push({ item, amount });
-          }
-          if (gold > 0) {
-            for (const { item, amount } of planned) {
-              if (amount >= (item.amount ?? 1)) {
-                destroyItemBySerial(api, item.serial);
-                const packet = protocol.removeEntity?.(item.serial);
-                if (packet) sellerState.send?.(packet);
-              } else {
-                item.amount -= amount;
-                sellerState.send?.(protocol.containerContentUpdate?.(item, item.parent));
-              }
-            }
-            const payout = api.game?.mobile?.giveItem?.(sellerState.mobile, {
-              itemId: 0x0EED, amount: gold, name: 'gold coins', stackable: true,
-            }, { notify: false, randomGrid: true });
-            if (payout) sellerState.send?.(protocol.containerContentUpdate?.(payout, pack.serial));
-            else sellerState.mobile.gold = (sellerState.mobile.gold ?? 0) + gold;
-            sellerState.sendSystemMessage?.(`You receive ${gold} gold.`);
-          }
-        },
-      });
+      bindTrade(mob, kind);
       if (api.ai) {
         const fallbackBehavior = serviceBehavior(kindKey);
         const preferredBehavior = typeof mob.aiBehavior === 'string' && mob.aiBehavior
@@ -1988,6 +1925,8 @@ export default function (api) {
       // worn-equipment payload so observers don't see a naked frame
       // until the next 0x77 movement broadcast. Build the equipment
       // list from items parented to this mob with a non-zero layer.
+      const observers = [...nearbyClients(world, mob)];
+      if (!observers.length) return mob;
       const equipment = [];
       for (const it of equipped(api, mob)) {
         if (!it.layer) continue;
@@ -1995,16 +1934,12 @@ export default function (api) {
           serial: it.serial, itemId: it.itemId, layer: it.layer, hue: it.hue ?? 0,
         });
       }
-      for (const c of allMobiles({ world })) {
-        if (!c.client) continue;
-        if (c.map !== mob.map) continue;
-        if (Math.abs(c.x - mob.x) > 18 || Math.abs(c.y - mob.y) > 18) continue;
-        c.client.send(protocol.mobileIncoming({
-          serial: mob.serial, body: mob.body, x: mob.x, y: mob.y, z: mob.z,
-          direction: mob.direction, hue: mob.hue, flags: mob.flags, notoriety: 1,
-          equipment,
-        }));
-      }
+      const incoming = protocol.mobileIncoming({
+        serial: mob.serial, body: mob.body, x: mob.x, y: mob.y, z: mob.z,
+        direction: mob.direction, hue: mob.hue, flags: mob.flags, notoriety: 1,
+        equipment,
+      });
+      for (const c of observers) c.client.send(incoming);
       return mob;
     },
   };
@@ -2038,6 +1973,8 @@ export default function (api) {
       // staggered ±20% so the speech lines spread out instead of all
       // firing at once.
       const nowMs = Date.now();
+      const market = api.systems?.maginciaPlants?.regionalMarket?.(world, mob, nowMs);
+      const civicRate = portRestockRate(localTown(api, mob, nowMs), market, api.dayNight?.hourOfDay?.(nowMs) ?? 12);
       const PER_LINE_COOLDOWN_MS = 8 * 60_000;     // 8 min minimum between restocks per line
       for (const it of list) {
         const baseline = it._basePrice ?? (it._basePrice = it.price);
@@ -2057,7 +1994,7 @@ export default function (api) {
         // 3× faster than a dust-gathering decoration.
         const popularity = Math.min(3, 1 + (it._salesCount ?? 0) / 10);
         const wasZero = it.currentStock === 0;
-        const refillSize = Math.ceil((gap / 2) * popularity);
+        const refillSize = Math.ceil((gap / 2) * popularity * civicRate);
         it.currentStock = Math.min(it.maxStock, it.currentStock + refillSize);
         it.amount = it.currentStock;
         // Decay the sales counter so a once-popular item that fell out
@@ -2087,9 +2024,7 @@ export default function (api) {
           serial: mob.serial, graphic: mob.body, type: 0,
           hue: 0x03B2, font: 3, language: 'ENU', name: mob.name, text: line,
         });
-        for (const m of allMobiles({ world })) {
-          if (!m.client || m.map !== mob.map) continue;
-          if (Math.abs(m.x - mob.x) > 12 || Math.abs(m.y - mob.y) > 12) continue;
+        for (const m of nearbyClients(world, mob, null, 12)) {
           m.client.send(pkt);
         }
       }

@@ -13,12 +13,18 @@ export class GameWorldPicker {
     this.isMobileLayerReady = isMobileLayerReady;
   }
 
-  pickTile(sx, sy) {
+  pickTile(sx, sy, planeZ = null) {
     const { world, camera, assets } = this;
     if (!world.player) return null;
     const zoom = camera.zoom || 1;
     const isoX = camera.cx + (sx - (camera.viewX + camera.viewW / 2)) / zoom;
     const isoY = camera.cy + (sy - (camera.viewY + camera.viewH / 2)) / zoom;
+    // House tools work on a fixed floor, even above a slope. Other targets
+    // continue to refine the intersection against the terrain below.
+    if (Number.isFinite(planeZ)) {
+      const point = screenToWorld(isoX, isoY, planeZ);
+      return { x: Math.round(point.x), y: Math.round(point.y), z: planeZ };
+    }
     let point = screenToWorld(isoX, isoY, world.player.z | 0);
     let x = Math.round(point.x);
     let y = Math.round(point.y);

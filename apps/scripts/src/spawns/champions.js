@@ -9,7 +9,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
-import { allItems, allMobiles } from '../_spatial.js';
+import { allItems, allMobiles, nearbyItems, nearbyClients } from '../_spatial.js';
 import { canCreateItem, createItem, destroyItemBySerial } from '../_items.js';
 import { registerWorldContentSeed } from '../_world-content.js';
 import { itemBySerial } from '../_entities.js';
@@ -72,12 +72,8 @@ export default function register(api) {
   function broadcastStatus(world, cfg, status) {
     const feature = 'world.champion';
     const range = cfg.radius * 4;
-    for (const m of allMobiles({ world })) {
-      if (!m.client) continue;
+    for (const m of nearbyClients(world, { x: cfg.cx, y: cfg.cy, map: cfg.map }, null, range)) {
       if (!m.client.supportsNodeUO?.(feature)) continue;
-      if (m.map !== cfg.map) continue;
-      if (Math.abs(m.x - cfg.cx) > range) continue;
-      if (Math.abs(m.y - cfg.cy) > range) continue;
       api.nodeUO?.send?.(m.client, { feature, namespace: 'nodeuo.champion', payload: status });
     }
   }
@@ -130,7 +126,8 @@ export default function register(api) {
   // tile players can navigate to. Without this the champ system runs
   // with no on-map landmark.
   function placeAltarVisual(cfg) {
-    const existing = [...allItems(api)].find((item) =>
+    const tile = { map: cfg.map, x: cfg.cx, y: cfg.cy };
+    const existing = [...nearbyItems(api, tile, 0)].find((item) =>
       (item.champion === cfg.name || item.name === `Champion Altar: ${cfg.name}`) &&
       item.map === cfg.map && item.x === cfg.cx && item.y === cfg.cy && item.z === cfg.cz);
     if (existing) {

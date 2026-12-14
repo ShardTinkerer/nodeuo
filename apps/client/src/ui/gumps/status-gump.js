@@ -247,7 +247,9 @@ export class StatusGump extends WindowGump {
       bus.on('mobile:stamina', (i) => this._maybeUpdateST(i)),
       bus.on('mobile:status',  (i) => this._maybeStatus(i)),
       bus.on('mobile:attrs',   (i) => this._maybeAttrs(i)),
-      bus.on('mobile:update',  () => this._refresh()),
+      bus.on('mobile:update',  ({ serial }) => {
+        if (serial === world.player?.serial) this._refresh();
+      }),
       bus.on('mobile:stat-locks', (i) => this._maybeStatLocks(i)),
     ];
     // Ask the server for a full snapshot (kind=4 = status). Without this
@@ -281,14 +283,14 @@ export class StatusGump extends WindowGump {
     // Classic 0x0802 layout: bar slots are pure text "cur/max" — call
     // _writeBar which handles either Bar control (mini variant) or
     // Label (classic variant).
-    this._writeBar('hp', p.hp ?? 0, p.hpMax);
-    this._writeBar('mp', p.mp ?? p.mana ?? 0, p.mpMax ?? p.manaMax);
-    this._writeBar('stm', p.st ?? p.stam ?? 0, p.stMax ?? p.stamMax);
+    this._writeBar('hp', p.hp ?? p.hits ?? 0, p.hpMax ?? p.hitsMax);
+    this._writeBar('mp', p.mana ?? p.mp ?? 0, p.manaMax ?? p.mpMax);
+    this._writeBar('stm', p.stam ?? p.st ?? 0, p.stamMax ?? p.stMax);
     this._setVal('str', p.str);
     this._setVal('dex', p.dex);
     this._setVal('int', p.int);
     this._setVal('ar',  p.ar);
-    this._setVal('wt',  p.weight, p.weightMax);
+    this._setVal('wt',  p.weight, p.weightMax ?? p.maxWeight);
     this._setVal('gld', p.gold);
     this._setVal('fol', p.followers, p.followersMax);
   }

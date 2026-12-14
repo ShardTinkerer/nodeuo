@@ -373,7 +373,7 @@
   {
     "definitionId": "allosaurus",
     "name": "an allosaurus",
-    "bodyId": 1291,
+    "bodyId": 1290,
     "hp": 1100,
     "str": 1100,
     "dex": 140,
@@ -977,6 +977,26 @@
     "loot": "troll-common"
   },
   {
+    "definitionId": "arena-dummy",
+    "name": "an arena dummy",
+    "bodyId": 400,
+    "hue": 20,
+    "hp": 55,
+    "str": 39,
+    "dex": 44,
+    "int": 25,
+    "dmgMin": 3,
+    "dmgMax": 7,
+    "notoriety": 5,
+    "aggroRange": 1,
+    "attackInterval": 2000,
+    "ai": "aggressive",
+    "gold": [
+      0,
+      0
+    ]
+  },
+  {
     "definitionId": "automaton",
     "name": "automaton",
     "bodyId": 204,
@@ -1559,6 +1579,27 @@
       "tameable"
     ],
     "ai": "melee"
+  },
+  {
+    "definitionId": "bedlam-inmate",
+    "name": "a Bedlam inmate",
+    "bodyId": 148,
+    "hue": 2106,
+    "hp": 178,
+    "str": 155,
+    "dex": 75,
+    "int": 132,
+    "manaMax": 132,
+    "dmgMin": 9,
+    "dmgMax": 13,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 2000,
+    "ai": "necro",
+    "gold": [
+      23,
+      68
+    ]
   },
   {
     "definitionId": "bedlam-large-flies",
@@ -2472,6 +2513,29 @@
     "fame": 7500
   },
   {
+    "definitionId": "boura-king",
+    "name": "the Boura King",
+    "bodyId": 715,
+    "hue": 2213,
+    "hp": 2650,
+    "str": 635,
+    "dex": 112,
+    "int": 86,
+    "dmgMin": 17,
+    "dmgMax": 26,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "aggressive",
+    "gold": [
+      300,
+      1007
+    ],
+    "tier": "boss",
+    "boss": true,
+    "loot": "boss-hoard"
+  },
+  {
     "definitionId": "brigand",
     "name": "a brigand",
     "bodyId": 400,
@@ -2962,9 +3026,32 @@
     ]
   },
   {
+    "definitionId": "charybdis",
+    "name": "Charybdis",
+    "bodyId": 1244,
+    "hp": 30000,
+    "str": 780,
+    "dex": 150,
+    "int": 690,
+    "manaMax": 690,
+    "dmgMin": 22,
+    "dmgMax": 32,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "mage",
+    "gold": [
+      300,
+      1200
+    ],
+    "tier": "boss",
+    "boss": true,
+    "loot": "boss-hoard"
+  },
+  {
     "definitionId": "chicken",
     "name": "a chicken",
-    "bodyId": 209,
+    "bodyId": 208,
     "hp": 6,
     "str": 4,
     "notoriety": 3,
@@ -3540,6 +3627,7 @@
     "definitionId": "cold-drake",
     "name": "a cold drake",
     "bodyId": 60,
+    "hue": 1319,
     "hp": 500,
     "str": 670,
     "dex": 160,
@@ -3809,6 +3897,26 @@
     ]
   },
   {
+    "definitionId": "corrupted-creature",
+    "name": "a corrupted creature",
+    "bodyId": 205,
+    "hue": 1435,
+    "hp": 314,
+    "str": 285,
+    "dex": 87,
+    "int": 195,
+    "dmgMin": 11,
+    "dmgMax": 15,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 2000,
+    "ai": "aggressive",
+    "gold": [
+      41,
+      119
+    ]
+  },
+  {
     "definitionId": "corrupted-dryad",
     "name": "corrupted dryad",
     "bodyId": 175,
@@ -3847,6 +3955,26 @@
     ],
     "ai": "mage",
     "fame": 6500
+  },
+  {
+    "definitionId": "corrupted-root",
+    "name": "a corrupted root",
+    "bodyId": 301,
+    "hue": 2129,
+    "hp": 182,
+    "str": 154,
+    "dex": 66,
+    "int": 72,
+    "dmgMin": 8,
+    "dmgMax": 14,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 2000,
+    "ai": "aggressive",
+    "gold": [
+      24,
+      69
+    ]
   },
   {
     "definitionId": "corrupted-soul",
@@ -7599,6 +7727,69 @@
     "servuoPath": "templates/ServUO/Scripts/Mobiles/Bosses/DespiseBosses.cs"
   },
   {
+    "definitionId": "eodon-tribesman",
+    "name": "an Eodon tribesman",
+    "bodyId": 400,
+    "hue": 1052,
+    "hp": 135,
+    "str": 125,
+    "dex": 105,
+    "int": 45,
+    "dmgMin": 8,
+    "dmgMax": 13,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "aggressive",
+    "gold": [
+      18,
+      51
+    ]
+  },
+  {
+    "definitionId": "eodon-warlord",
+    "name": "the Eodon Warlord",
+    "bodyId": 400,
+    "hue": 1052,
+    "hp": 2025,
+    "str": 397,
+    "dex": 133,
+    "int": 100,
+    "dmgMin": 15,
+    "dmgMax": 21,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "aggressive",
+    "gold": [
+      263,
+      770
+    ],
+    "tier": "boss",
+    "boss": true,
+    "loot": "boss-hoard"
+  },
+  {
+    "definitionId": "ethereal-warrior",
+    "name": "an ethereal warrior",
+    "bodyId": 123,
+    "hp": 420,
+    "str": 290,
+    "dex": 105,
+    "int": 260,
+    "manaMax": 260,
+    "dmgMin": 12,
+    "dmgMax": 17,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "mage",
+    "gold": [
+      55,
+      160
+    ]
+  },
+  {
     "definitionId": "ettin",
     "name": "an ettin",
     "bodyId": 2,
@@ -7701,7 +7892,7 @@
   {
     "definitionId": "evil-mage-lord",
     "name": "an evil mage lord",
-    "bodyId": 291,
+    "bodyId": 125,
     "hue": 145,
     "hp": 130,
     "hpMax": 175,
@@ -7785,6 +7976,21 @@
     "fame": 4000
   },
   {
+    "definitionId": "exodus",
+    "name": "Clockwork Exodus",
+    "bodyId": 1248,
+    "hp": 50000,
+    "str": 900,
+    "dex": 150,
+    "int": 500,
+    "notoriety": 6,
+    "aggroRange": 14,
+    "attackInterval": 1800,
+    "gold": [3000, 5000],
+    "loot": "boss-hoard",
+    "tameable": false
+  },
+  {
     "definitionId": "exodus-minion",
     "name": "exodus minion",
     "bodyId": 757,
@@ -7834,6 +8040,26 @@
     "gold": [
       97,
       585
+    ]
+  },
+  {
+    "definitionId": "experimental-construct",
+    "name": "an experimental construct",
+    "bodyId": 752,
+    "hue": 2419,
+    "hp": 258,
+    "str": 245,
+    "dex": 77,
+    "int": 82,
+    "dmgMin": 12,
+    "dmgMax": 17,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 2000,
+    "ai": "aggressive",
+    "gold": [
+      34,
+      98
     ]
   },
   {
@@ -8302,7 +8528,7 @@
   {
     "definitionId": "fire-gargoyle",
     "name": "fire gargoyle",
-    "bodyId": 4,
+    "bodyId": 130,
     "hue": 1268,
     "hp": 400,
     "hpMax": 430,
@@ -8546,6 +8772,7 @@
     "definitionId": "frost-dragon",
     "name": "a frost dragon",
     "bodyId": 12,
+    "hue": 1319,
     "hp": 2250,
     "str": 1400,
     "dex": 125,
@@ -8577,8 +8804,8 @@
   {
     "definitionId": "frost-drake",
     "name": "a frost drake",
-    "bodyId": 112,
-    "hue": 1150,
+    "bodyId": 60,
+    "hue": 1319,
     "hp": 200,
     "hpMax": 250,
     "str": 325,
@@ -12741,7 +12968,7 @@
   {
     "definitionId": "ki-rin",
     "name": "a ki-rin",
-    "bodyId": 121,
+    "bodyId": 132,
     "hp": 175,
     "hpMax": 215,
     "str": 293,
@@ -14025,6 +14252,26 @@
     ]
   },
   {
+    "definitionId": "lizard-hatchling",
+    "name": "a lizard hatchling",
+    "bodyId": 716,
+    "hue": 1435,
+    "hp": 38,
+    "str": 33,
+    "dex": 65,
+    "int": 10,
+    "dmgMin": 3,
+    "dmgMax": 6,
+    "notoriety": 5,
+    "aggroRange": 8,
+    "attackInterval": 2000,
+    "ai": "aggressive",
+    "gold": [
+      5,
+      14
+    ]
+  },
+  {
     "definitionId": "lizardman",
     "name": "a lizardman",
     "bodyId": 35,
@@ -14373,6 +14620,7 @@
     "definitionId": "macaw",
     "name": "vicious macaw",
     "bodyId": 5,
+    "hue": 2117,
     "hp": 800,
     "str": 150,
     "dex": 500,
@@ -14761,6 +15009,69 @@
     "loot": "snake-common"
   },
   {
+    "definitionId": "marauder",
+    "name": "a marauder",
+    "bodyId": 400,
+    "hue": 1002,
+    "hp": 186,
+    "str": 165,
+    "dex": 97,
+    "int": 46,
+    "dmgMin": 10,
+    "dmgMax": 16,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 2000,
+    "ai": "aggressive",
+    "gold": [
+      24,
+      71
+    ]
+  },
+  {
+    "definitionId": "marauder-scout",
+    "name": "a marauder scout",
+    "bodyId": 401,
+    "hue": 1002,
+    "hp": 125,
+    "str": 107,
+    "dex": 117,
+    "int": 43,
+    "dmgMin": 9,
+    "dmgMax": 14,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "archer",
+    "gold": [
+      16,
+      48
+    ]
+  },
+  {
+    "definitionId": "marauder-warlord",
+    "name": "the Marauder Warlord",
+    "bodyId": 400,
+    "hue": 1002,
+    "hp": 1490,
+    "str": 322,
+    "dex": 122,
+    "int": 95,
+    "dmgMin": 16,
+    "dmgMax": 22,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "aggressive",
+    "gold": [
+      194,
+      566
+    ],
+    "tier": "boss",
+    "boss": true,
+    "loot": "boss-hoard"
+  },
+  {
     "definitionId": "massof-plague",
     "name": "Mass of Plague",
     "bodyId": 157,
@@ -15014,6 +15325,29 @@
     ],
     "ai": "melee",
     "fame": 7500
+  },
+  {
+    "definitionId": "maze-warden",
+    "name": "the Maze Warden",
+    "bodyId": 280,
+    "hue": 2121,
+    "hp": 1280,
+    "str": 405,
+    "dex": 115,
+    "int": 93,
+    "dmgMin": 15,
+    "dmgMax": 21,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "aggressive",
+    "gold": [
+      166,
+      486
+    ],
+    "tier": "boss",
+    "boss": true,
+    "loot": "boss-hoard"
   },
   {
     "definitionId": "medusa",
@@ -15921,7 +16255,7 @@
   {
     "definitionId": "myrmidex-drone",
     "name": "myrmidex drone",
-    "bodyId": 737,
+    "bodyId": 1402,
     "hue": 1853,
     "hp": 250,
     "hpMax": 280,
@@ -15966,7 +16300,7 @@
   {
     "definitionId": "myrmidex-larva",
     "name": "myrmidex larva",
-    "bodyId": 737,
+    "bodyId": 1293,
     "hue": 0,
     "hp": 160,
     "hpMax": 190,
@@ -16011,7 +16345,7 @@
   {
     "definitionId": "myrmidex-queen",
     "name": "myrmidex queen",
-    "bodyId": 737,
+    "bodyId": 1404,
     "hue": 1275,
     "hp": 700,
     "hpMax": 730,
@@ -16056,7 +16390,7 @@
   {
     "definitionId": "myrmidex-warrior",
     "name": "myrmidex warrior",
-    "bodyId": 737,
+    "bodyId": 1403,
     "hue": 2413,
     "hp": 450,
     "hpMax": 480,
@@ -16122,7 +16456,7 @@
   {
     "definitionId": "najasaurus",
     "name": "a najasaurus",
-    "bodyId": 1290,
+    "bodyId": 1289,
     "hp": 700,
     "str": 800,
     "dex": 150,
@@ -16248,6 +16582,26 @@
       35000
     ],
     "loot": "boss-hoard"
+  },
+  {
+    "definitionId": "navrey-spiderling",
+    "name": "a Navrey spiderling",
+    "bodyId": 736,
+    "hue": 1109,
+    "hp": 142,
+    "str": 120,
+    "dex": 105,
+    "int": 48,
+    "dmgMin": 8,
+    "dmgMax": 14,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "aggressive",
+    "gold": [
+      18,
+      54
+    ]
   },
   {
     "definitionId": "naxatilor",
@@ -17457,6 +17811,7 @@
     "definitionId": "panther",
     "name": "a panther",
     "bodyId": 214,
+    "hue": 2305,
     "hp": 51,
     "str": 85,
     "dex": 105,
@@ -17642,6 +17997,27 @@
     ]
   },
   {
+    "definitionId": "phantasm",
+    "name": "a phantasm",
+    "bodyId": 26,
+    "hue": 1150,
+    "hp": 245,
+    "str": 155,
+    "dex": 88,
+    "int": 225,
+    "manaMax": 225,
+    "dmgMin": 10,
+    "dmgMax": 14,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 2000,
+    "ai": "necro",
+    "gold": [
+      32,
+      93
+    ]
+  },
+  {
     "definitionId": "phoenix",
     "name": "a phoenix",
     "bodyId": 832,
@@ -17675,7 +18051,7 @@
   {
     "definitionId": "pig",
     "name": "a pig",
-    "bodyId": 223,
+    "bodyId": 203,
     "hp": 18,
     "str": 12,
     "notoriety": 3,
@@ -17763,6 +18139,26 @@
     ],
     "ai": "melee",
     "fame": 5000
+  },
+  {
+    "definitionId": "pirate-spectre",
+    "name": "a pirate spectre",
+    "bodyId": 26,
+    "hue": 1151,
+    "hp": 148,
+    "str": 128,
+    "dex": 100,
+    "int": 55,
+    "dmgMin": 8,
+    "dmgMax": 12,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "aggressive",
+    "gold": [
+      19,
+      56
+    ]
   },
   {
     "definitionId": "pit-fiend",
@@ -18387,7 +18783,7 @@
   {
     "definitionId": "pumpkin-head",
     "name": "a pumpkin head",
-    "bodyId": 50,
+    "bodyId": 1246,
     "hue": 75,
     "hp": 250,
     "str": 200,
@@ -18874,6 +19270,26 @@
     "fame": 1800
   },
   {
+    "definitionId": "ratman-chief",
+    "name": "the ratman chief",
+    "bodyId": 42,
+    "hue": 2213,
+    "hp": 510,
+    "str": 212,
+    "dex": 105,
+    "int": 84,
+    "dmgMin": 12,
+    "dmgMax": 18,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "aggressive",
+    "gold": [
+      66,
+      194
+    ]
+  },
+  {
     "definitionId": "ravager",
     "name": "a ravager",
     "bodyId": 314,
@@ -19097,7 +19513,7 @@
   {
     "definitionId": "relanord",
     "name": "a relanord",
-    "bodyId": 252,
+    "bodyId": 756,
     "hue": 2104,
     "hp": 575,
     "hpMax": 625,
@@ -19206,6 +19622,77 @@
     "servuoPath": "templates/ServUO/Scripts/Mobiles/Normal/RenegadeChangeling.cs"
   },
   {
+    "definitionId": "renowned-dungeon-dweller",
+    "name": "a renowned crypt lich",
+    "bodyId": 24,
+    "hue": 1109,
+    "hp": 2500,
+    "str": 305,
+    "dex": 115,
+    "int": 585,
+    "manaMax": 585,
+    "dmgMin": 15,
+    "dmgMax": 21,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "necro",
+    "gold": [
+      300,
+      950
+    ],
+    "tier": "boss",
+    "boss": true,
+    "loot": "boss-hoard"
+  },
+  {
+    "definitionId": "renowned-forest-creature",
+    "name": "a renowned forest pixie",
+    "bodyId": 128,
+    "hue": 1435,
+    "hp": 1800,
+    "str": 280,
+    "dex": 140,
+    "int": 455,
+    "manaMax": 455,
+    "dmgMin": 13,
+    "dmgMax": 18,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "mage",
+    "gold": [
+      234,
+      684
+    ],
+    "tier": "boss",
+    "boss": true,
+    "loot": "boss-hoard"
+  },
+  {
+    "definitionId": "renowned-mountain-creature",
+    "name": "a renowned mountain wyvern",
+    "bodyId": 62,
+    "hue": 1151,
+    "hp": 2734,
+    "str": 420,
+    "dex": 151,
+    "int": 192,
+    "dmgMin": 15,
+    "dmgMax": 22,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "aggressive",
+    "gold": [
+      300,
+      1039
+    ],
+    "tier": "boss",
+    "boss": true,
+    "loot": "boss-hoard"
+  },
+  {
     "definitionId": "reptalon",
     "name": "a reptalon",
     "bodyId": 276,
@@ -19297,6 +19784,25 @@
     ],
     "ai": "necro",
     "fame": 3500
+  },
+  {
+    "definitionId": "restless-corpse",
+    "name": "a restless corpse",
+    "bodyId": 3,
+    "hp": 55,
+    "str": 48,
+    "dex": 40,
+    "int": 15,
+    "dmgMin": 4,
+    "dmgMax": 8,
+    "notoriety": 5,
+    "aggroRange": 8,
+    "attackInterval": 2000,
+    "ai": "aggressive",
+    "gold": [
+      7,
+      21
+    ]
   },
   {
     "definitionId": "restless-soul",
@@ -19435,6 +19941,26 @@
     "loot": "boss-hoard"
   },
   {
+    "definitionId": "rogue",
+    "name": "a rogue",
+    "bodyId": 401,
+    "hue": 1048,
+    "hp": 90,
+    "str": 81,
+    "dex": 104,
+    "int": 46,
+    "dmgMin": 6,
+    "dmgMax": 11,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "aggressive",
+    "gold": [
+      12,
+      34
+    ]
+  },
+  {
     "definitionId": "ronin",
     "name": "a ronin",
     "bodyId": 401,
@@ -19511,6 +20037,27 @@
     "gold": [
       62,
       375
+    ]
+  },
+  {
+    "definitionId": "royal-wraith",
+    "name": "a royal wraith",
+    "bodyId": 26,
+    "hue": 2213,
+    "hp": 210,
+    "str": 165,
+    "dex": 94,
+    "int": 233,
+    "manaMax": 233,
+    "dmgMin": 10,
+    "dmgMax": 13,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 2000,
+    "ai": "mage",
+    "gold": [
+      27,
+      80
     ]
   },
   {
@@ -20023,7 +20570,7 @@
   {
     "definitionId": "saurosaurus",
     "name": "saurosaurus",
-    "bodyId": 732,
+    "bodyId": 1291,
     "hue": 0,
     "hp": 650,
     "hpMax": 680,
@@ -22233,6 +22780,26 @@
     ]
   },
   {
+    "definitionId": "stitched-monstrosity",
+    "name": "a stitched monstrosity",
+    "bodyId": 304,
+    "hue": 2106,
+    "hp": 620,
+    "str": 305,
+    "dex": 75,
+    "int": 60,
+    "dmgMin": 14,
+    "dmgMax": 20,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 2000,
+    "ai": "aggressive",
+    "gold": [
+      81,
+      236
+    ]
+  },
+  {
     "definitionId": "stone-cobra",
     "name": "stone cobra",
     "bodyId": 53,
@@ -23761,6 +24328,7 @@
     "definitionId": "triton",
     "name": "Triton",
     "bodyId": 720,
+    "hue": 2713,
     "hp": 700,
     "str": 250,
     "dex": 220,
@@ -24663,6 +25231,27 @@
     "loot": "elemental-earth-common"
   },
   {
+    "definitionId": "vernix-the-defiler",
+    "name": "Vernix the Defiler",
+    "bodyId": 400,
+    "hue": 1030,
+    "hp": 735,
+    "str": 255,
+    "dex": 124,
+    "int": 310,
+    "manaMax": 310,
+    "dmgMin": 13,
+    "dmgMax": 19,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "necro",
+    "gold": [
+      96,
+      279
+    ]
+  },
+  {
     "definitionId": "virulent",
     "name": "Virulent",
     "bodyId": 11,
@@ -24940,6 +25529,51 @@
     ]
   },
   {
+    "definitionId": "wandering-shade",
+    "name": "a wandering shade",
+    "bodyId": 740,
+    "hue": 1151,
+    "hp": 480,
+    "str": 206,
+    "dex": 102,
+    "int": 260,
+    "manaMax": 260,
+    "dmgMin": 11,
+    "dmgMax": 16,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "mage",
+    "gold": [
+      62,
+      182
+    ]
+  },
+  {
+    "definitionId": "warden-of-bedlam",
+    "name": "Warden of Bedlam",
+    "bodyId": 125,
+    "hue": 1109,
+    "hp": 1800,
+    "str": 390,
+    "dex": 110,
+    "int": 550,
+    "manaMax": 550,
+    "dmgMin": 15,
+    "dmgMax": 20,
+    "notoriety": 6,
+    "aggroRange": 8,
+    "attackInterval": 1700,
+    "ai": "necro",
+    "gold": [
+      234,
+      684
+    ],
+    "tier": "boss",
+    "boss": true,
+    "loot": "boss-hoard"
+  },
+  {
     "definitionId": "warrior-guard",
     "name": "Warrior Guard",
     "bodyId": 401,
@@ -25191,7 +25825,7 @@
   {
     "definitionId": "wild-tiger",
     "name": "wild tiger",
-    "bodyId": 217,
+    "bodyId": 1254,
     "hue": 0,
     "hp": 400,
     "hpMax": 430,

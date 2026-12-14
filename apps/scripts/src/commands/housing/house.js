@@ -2,6 +2,7 @@ import { allMobiles } from '../../_spatial.js';
 import { itemBySerial } from '../../_entities.js';
 import { demolishMultiWithDeed } from './placemulti.js';
 import { openHouseManagement, syncRegistryHouseToMulti } from './multi-house-bridge.js';
+import { reviewDesign } from './_design-review.js';
 
 // These ServUO helper classes are represented by command verbs, the house
 // registry transaction and the 0xD8 custom-house packet handler below rather
@@ -57,13 +58,16 @@ export default function register(api) {
 
   api.commands.register({
     name: 'house',
-    help: '[house [gump|customize|info|lock|release|friend|coowner|ban|secure|transfer|remove]',
+    help: '[house [gump|customize|review|info|lock|release|friend|coowner|ban|secure|transfer|remove]',
     access: 'Player',
     run(ctx) {
       let sub = String(ctx.args[0] ?? '').toLowerCase();
       const mob = ctx.sender;
 
       if (!sub) sub = 'gump';
+      if (sub === 'review') {
+        return reviewDesign(api,ctx.state,api.houses.houseAt(mob.x,mob.y,mob.map));
+      }
 
       // Houses are physical multis placed through deeds/the GM multi browser.
       if (sub === 'place') {
@@ -145,7 +149,7 @@ export default function register(api) {
         if (packet) ctx.state.send?.(packet);
         else ctx.state.sendSystemMessage('House customization protocol is unavailable.');
         const revision = api.protocol?.extHouseRevision?.({
-          serial, revision: house.revision | 0,
+          serial, revision: (house.editing?.revision ?? house.revision) >>> 0,
         });
         if (revision) ctx.state.send?.(revision);
         return;

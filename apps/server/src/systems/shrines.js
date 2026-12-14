@@ -44,12 +44,9 @@ export function placeShrine(api, world, opts) {
     name: `Shrine of ${opts.name}`,
     hue: opts.hue ?? 0,
     movable: false,
+    script: 'shrine',
+    shrine: { name: opts.name, fullRestore: opts.fullRestore === true },
   });
-  item.script = 'shrine';
-  item.shrine = {
-    name: opts.name,
-    fullRestore: opts.fullRestore === true,
-  };
   return item;
 }
 

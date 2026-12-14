@@ -20,7 +20,6 @@ function downloadJson(name, value) {
 export class ResourceDiagnosticsGump extends WindowGump {
   constructor() {
     super({ title: 'Resource diagnostics', width: 520, height: 380, x: 210, y: 90 });
-    this.positionKey = 'resource-diagnostics';
     this._labels = [];
     for (let i = 0; i < 9; i++) {
       const label = new Label('', { fontSize: 11, hue: i === 0 ? 0x9fdcff : 0xfff0c0 });

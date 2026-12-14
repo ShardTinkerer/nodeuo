@@ -15,7 +15,7 @@
 import { Text, TextStyle } from 'pixi.js';
 import { Control } from '../control.js';
 import { UoBitmapText, uoFontsReady } from './uo-bitmap-text.js';
-import { UI_FONT_FAMILY, UI_TEXT_RESOLUTION } from '../text-quality.js';
+import { GUMP_TEXT_RESOLUTION, gumpTextStroke, UI_FONT_FAMILY } from '../text-quality.js';
 import { profile } from '../../managers/profile-manager.js';
 
 /** Map our requested CSS-ish fontSize to one of the 10 UO ASCII fonts.
@@ -42,8 +42,12 @@ function normalizeHue(h) {
 }
 
 const _textStyleCache = new Map();
+function labelStroke(hue, stroke) {
+  return stroke === 'contrast' ? gumpTextStroke(hue) : { color: 0x000000, width: 1, join: 'round' };
+}
+
 function labelTextStyle(fill, fontSize, fontFamily, stroke, fontWeight) {
-  const key = `${fill >>> 0}|${fontSize}|${fontFamily}|${stroke ? 1 : 0}|${fontWeight}`;
+  const key = `${fill >>> 0}|${fontSize}|${fontFamily}|${stroke}|${fontWeight}`;
   let style = _textStyleCache.get(key);
   if (style) return style;
   style = new TextStyle({
@@ -51,7 +55,7 @@ function labelTextStyle(fill, fontSize, fontFamily, stroke, fontWeight) {
     fontSize,
     fontFamily,
     fontWeight,
-    ...(stroke ? { stroke: { color: 0x000000, width: 1, join: 'round' } } : {}),
+    ...(stroke ? { stroke: labelStroke(fill, stroke) } : {}),
   });
   // Server gumps can supply thousands of hue/font combinations during a
   // long session. Evict cache ownership only; live labels retain the style.
@@ -64,8 +68,9 @@ export class Label extends Control {
   constructor(text = '', {
     hue = 0xfff0c0, fontSize = 13,
     font = UI_FONT_FAMILY,
-    fontWeight = 500,
-    stroke = false,
+    serverText = false,
+    fontWeight = serverText ? 600 : 500,
+    stroke = serverText ? 'contrast' : false,
     bitmap = false,
     maxWidth = 0,
     wordWrap = false,
@@ -95,7 +100,7 @@ export class Label extends Control {
       this._text = new Text({
         text: this._cachedText,
         style: this._makeStyle(this._layoutStyle),
-        resolution: UI_TEXT_RESOLUTION,
+        resolution: GUMP_TEXT_RESOLUTION,
         roundPixels: true,
       });
       this.node.addChild(this._text);
@@ -124,6 +129,20 @@ export class Label extends Control {
     } else {
       this._text.style = this._makeStyle(this._layoutStyle);
     }
+  }
+
+  setTypography(fontSize, fontWeight) {
+    if (this._mode !== 'pixi') return;
+    const minimum = Math.max(8, Math.min(18, Number(profile.get('ui.minTextPx')) || 10));
+    const size = Number.isFinite(fontSize) ? Math.min(48, Math.max(minimum, fontSize)) : this._fontSize;
+    const weight = [400, 500, 600, 700].includes(fontWeight) ? fontWeight : this._fontWeight;
+    if (size === this._fontSize && weight === this._fontWeight) return;
+    this._fontSize = size;
+    this._fontWeight = weight;
+    // TextStyles can be shared across windows. Never mutate a cached style.
+    this._text.style = this._makeStyle(this._layoutStyle);
+    this._sync();
+    this._invalidateUiPickCache();
   }
 
   _sync() {
@@ -157,7 +176,7 @@ export class Label extends Control {
         wordWrapWidth: this._maxWidth || 100,
         breakWords: true,
       } : {}),
-      ...(this._stroke ? { stroke: { color: 0x000000, width: 1, join: 'round' } } : {}),
+      ...(this._stroke ? { stroke: labelStroke(this._hue, this._stroke) } : {}),
     });
   }
 }

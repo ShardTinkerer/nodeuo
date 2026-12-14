@@ -1,6 +1,6 @@
 // Default region set — Britannia (Trammel facet 1) plus the canonical
-// Felucca duplicates (facet 0), Lost Lands (Ilshenar facet 2), Tokuno
-// (facet 5), and TerMur (facet 4). Town rectangles ported from ServUO's
+// Felucca duplicates (facet 0), Ilshenar (2), Malas (3), Tokuno
+// (4), and Ter Mur (5). Town rectangles ported from ServUO's
 // `Data/Regions.xml` + `Scripts/Regions/`. Music ids match the client
 // `Music/Digital/Config.txt` mapping.
 
@@ -93,7 +93,7 @@ export default function (api) {
 
   // Wind (mage academy in mountains).
   add({ name: 'Wind', map: 1, guarded: true, music: 'dungeon9',
-        rects: [{ x1: 5170, y1: 30, x2: 5450, y2: 290 }] });
+        rects: [{ x1: 5132, y1: 3, x2: 5365, y2: 260 }] });
 
   // Occlo (training island).
   add({ name: 'Occlo', map: 1, guarded: true, music: 'tavern02',
@@ -101,23 +101,26 @@ export default function (api) {
 
   // ============ Dungeons (no guards, dramatic music) ============
   add({ name: 'Despise',   map: 1, music: 'dungeon9',
-        rects: [{ x1: 5380, y1: 530,  x2: 5640, y2: 950 }] });
+        rects: [{ x1: 5377, y1: 516, x2: 5630, y2: 1021 }] });
   add({ name: 'Destard',   map: 1, music: 'dungeon2',
-        rects: [{ x1: 5170, y1: 690,  x2: 5380, y2: 950 }] });
+        rects: [{ x1: 5120, y1: 770, x2: 5370, y2: 1027 }] });
   add({ name: 'Deceit',    map: 1, music: 'dungeon9',
-        rects: [{ x1: 5140, y1: 530,  x2: 5300, y2: 690 }] });
+        rects: [{ x1: 5122, y1: 518, x2: 5369, y2: 769 }] });
   add({ name: 'Hythloth',  map: 1, music: 'dungeon9',
-        rects: [{ x1: 5630, y1: 1300, x2: 5970, y2: 1500 }] });
+        rects: [{ x1: 5898, y1: 2, x2: 6135, y2: 245 }] });
   add({ name: 'Shame',     map: 1, music: 'dungeon9',
-        rects: [{ x1: 5380, y1: 1797, x2: 5630, y2: 2046 }] });
+        rects: [{ x1: 5377, y1: 2, x2: 5633, y2: 261 },
+                { x1: 5635, y1: 2, x2: 5894, y2: 125 }] });
   add({ name: 'Wrong',     map: 1, music: 'dungeon9',
-        rects: [{ x1: 5630, y1: 50,   x2: 6020, y2: 510 }] });
+        rects: [{ x1: 5633, y1: 511, x2: 5885, y2: 1020 }] });
   add({ name: 'Covetous',  map: 1, music: 'dungeon2',
         rects: [{ x1: 5380, y1: 1798, x2: 5630, y2: 2046 }] });
   add({ name: 'Ice Dungeon', map: 1, music: 'dungeon9',
-        rects: [{ x1: 5950, y1: 50,   x2: 6160, y2: 510 }] });
+        rects: [{ x1: 5668, y1: 130, x2: 5887, y2: 267 },
+                { x1: 5800, y1: 319, x2: 5862, y2: 383 },
+                { x1: 5654, y1: 300, x2: 5707, y2: 339 }] });
   add({ name: 'Fire Dungeon', map: 1, music: 'dungeon2',
-        rects: [{ x1: 5630, y1: 1300, x2: 5970, y2: 1500 }] });
+        rects: [{ x1: 5635, y1: 1285, x2: 5879, y2: 1519 }] });
 
   // ============ Felucca (map 0) — duplicates with PvP enabled ============
   // ServUO ships separate XML region files per facet (Felucca.xml +
@@ -137,20 +140,31 @@ export default function (api) {
   }
 
   // ============ Additional dungeons (peerless + special) ============
-  add({ name: 'Doom Gauntlet', map: 1, music: 'dungeon9',
-        rects: [{ x1: 2450, y1: 800, x2: 2620, y2: 1000 }] });
+  add({ name: 'Doom', map: 3, music: 'dungeon9',
+        rects: [{ x1: 256, y1: 0, x2: 511, y2: 303 }] });
+  add({ name: 'Doom Gauntlet', map: 3, music: 'dungeon9',
+        rects: [{ x1: 256, y1: 304, x2: 511, y2: 559 }] });
   add({ name: 'Khaldun', map: 1, music: 'dungeon2',
         rects: [{ x1: 5450, y1: 1390, x2: 5610, y2: 1620 }] });
   add({ name: 'Painted Caves', map: 1, music: 'dungeon9',
-        rects: [{ x1: 5070, y1: 1380, x2: 5180, y2: 1500 }] });
+        rects: [{ x1: 6240, y1: 860, x2: 6309, y2: 919 }] });
   add({ name: "Travesty's Lair", map: 1, music: 'dungeon9',     // Citadel
         rects: [{ x1: 6020, y1: 50, x2: 6160, y2: 200 }] });
-  add({ name: "Tomb of Kings", map: 4, music: 'dungeon2',
-        rects: [{ x1: 935, y1: 3400, x2: 1100, y2: 3550 }] });
-  add({ name: 'Stygian Abyss', map: 4, music: 'dungeon9',
-        rects: [{ x1: 935, y1: 3550, x2: 1090, y2: 3700 }] });
-  add({ name: 'Underworld', map: 4, music: 'dungeon2',
-        rects: [{ x1: 935, y1: 3700, x2: 1090, y2: 3850 }] });
+  add({ name: "Tomb of Kings", map: 5, music: 'dungeon2',
+        rects: [{ x1: 0, y1: 14, x2: 181, y2: 259 }] });
+  add({ name: 'Stygian Abyss', map: 5, music: 'dungeon9',
+        rects: [{ x1: 301, y1: 328, x2: 1075, y2: 801 },
+                { x1: 780, y1: 32, x2: 1075, y2: 327 },
+                { x1: 436, y1: 802, x2: 739, y2: 979 },
+                { x1: 754, y1: 881, x2: 861, y2: 973 },
+                { x1: 756, y1: 1049, x2: 859, y2: 1141 },
+                { x1: 756, y1: 1214, x2: 860, y2: 1312 },
+                { x1: 0, y1: 684, x2: 133, y2: 859 },
+                { x1: 0, y1: 485, x2: 133, y2: 646 },
+                { x1: 0, y1: 286, x2: 136, y2: 444 },
+                { x1: 254, y1: 70, x2: 499, y2: 252 }] });
+  add({ name: 'Underworld', map: 5, music: 'dungeon2',
+        rects: [{ x1: 898, y1: 808, x2: 1279, y2: 1230 }] });
   // T2A — Lost Lands (Felucca facet 0, sub-region after expansion).
   add({ name: 'Papua',       map: 0, guarded: true, music: 'samlethe',
         rects: [{ x1: 5670, y1: 3050, x2: 5910, y2: 3290 }] });
@@ -166,15 +180,15 @@ export default function (api) {
   add({ name: 'Champion - Shame',    map: 0, music: 'dungeon9',
         rects: [{ x1: 5470, y1: 1880, x2: 5490, y2: 1900 }] });
 
-  // ============ Tokuno (map 5) — Asian-themed continent ============
-  add({ name: 'Zento', map: 5, guarded: true, music: 'tokuno1',
-        rects: [{ x1: 707, y1: 1140, x2: 808, y2: 1252 }] });
-  add({ name: 'Homare-Jima', map: 5, music: 'tokuno1',
-        rects: [{ x1: 0, y1: 0, x2: 1448, y2: 700 }] });
-  add({ name: 'Makoto-Jima', map: 5, music: 'tokuno1',
-        rects: [{ x1: 0, y1: 700, x2: 1448, y2: 1300 }] });
-  add({ name: 'Isamu-Jima', map: 5, music: 'tokuno1',
-        rects: [{ x1: 0, y1: 1300, x2: 1448, y2: 1448 }] });
+  // Island envelopes follow the landmarks in ServUO Data/Locations/tokuno.xml.
+  add({ name: 'Homare-Jima', map: 4, music: 'tokuno1',
+        rects: [{ x1: 0, y1: 0, x2: 559, y2: 1447 }] });
+  add({ name: 'Makoto-Jima', map: 4, music: 'tokuno1',
+        rects: [{ x1: 560, y1: 700, x2: 899, y2: 1447 }] });
+  add({ name: 'Isamu-Jima', map: 4, music: 'tokuno1',
+        rects: [{ x1: 900, y1: 0, x2: 1447, y2: 1447 }] });
+  add({ name: 'Zento', map: 4, guarded: true, music: 'tokuno1',
+        rects: [{ x1: 656, y1: 1192, x2: 815, y2: 1319 }] });
 
   // ============ Ilshenar (map 2) — Lost Lands ============
   add({ name: 'Lakeshire', map: 2, guarded: true, music: 'forest_a',
@@ -184,9 +198,9 @@ export default function (api) {
   add({ name: 'Montor',    map: 2, guarded: true, music: 'magincia',
         rects: [{ x1: 1730, y1: 690,  x2: 1900, y2: 830 }] });
 
-  // ============ TerMur (map 4) — Gargoyle realm ============
-  add({ name: 'Royal City', map: 4, guarded: true, music: 'magincia',
-        rects: [{ x1: 880, y1: 3400, x2: 1100, y2: 3650 }] });
+  // ============ TerMur (map 5) — Gargoyle realm ============
+  add({ name: 'Royal City', map: 5, guarded: true, music: 'magincia',
+        rects: [{ x1: 624, y1: 3296, x2: 926, y2: 3582 }] });
 
   return () => {
     regions.regions = regions.regions.filter((r) => !registered.includes(r));

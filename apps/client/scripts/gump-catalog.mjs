@@ -162,17 +162,19 @@ for (const requiredId of gameSystemsRequiredIds) {
   if (!gameSystemsSource.includes(`'${requiredId}'`)) failures.push(`Game Systems source is missing layoutId '${requiredId}'`);
 }
 
-if (process.argv.includes('--write')) {
-  const output = join(appRoot, '.generated', 'gump-catalog.json');
-  const runtimeOutput = join(appRoot, 'public', 'client-gumps.json');
-  mkdirSync(dirname(output), { recursive: true });
-  writeFileSync(output, `${JSON.stringify({ version: 1, generatedAt: new Date().toISOString(), count: catalog.length, gumps: catalog }, null, 2)}\n`);
-  mkdirSync(dirname(runtimeOutput), { recursive: true });
-  let previous = [];
-  try { previous = existsSync(runtimeOutput) ? JSON.parse(readFileSync(runtimeOutput, 'utf8')) : []; } catch { previous = []; }
-  const previousById = new Map((Array.isArray(previous) ? previous : []).map((entry) => [entry?.definitionId, entry]));
-  const generatedIds = new Set(editableGumps.map((entry) => entry.definitionId));
-  const runtimeCatalog = editableGumps.map((entry) => {
+// Regenerate structural metadata without baking enabled edits into the base
+// or throwing away a disabled draft that the editor can re-enable later.
+export function composeRuntimeCatalog(generated, previous) {
+  if (!Array.isArray(previous)) throw new Error('client-gumps.json must contain an array');
+  const previousById = new Map();
+  for (const entry of previous) {
+    if (!entry?.definitionId || previousById.has(entry.definitionId)) {
+      throw new Error('Cannot regenerate client-gumps.json with missing or duplicate definitionIds');
+    }
+    previousById.set(entry.definitionId, entry);
+  }
+  const generatedIds = new Set(generated.map((entry) => entry.definitionId));
+  const runtimeCatalog = generated.map((entry) => {
     const authored = previousById.get(entry.definitionId);
     if (!authored) return entry;
     return {
@@ -182,11 +184,24 @@ if (process.argv.includes('--write')) {
       frame: authored.frame && typeof authored.frame === 'object' ? authored.frame : entry.frame,
       behavior: authored.behavior && typeof authored.behavior === 'object' ? authored.behavior : entry.behavior,
       controlOverrides: Array.isArray(authored.controlOverrides) ? authored.controlOverrides : [],
+      ...(Object.hasOwn(authored, 'override') ? { override: authored.override } : {}),
     };
   });
-  for (const authored of Array.isArray(previous) ? previous : []) {
-    if (authored?.definitionId && !generatedIds.has(authored.definitionId)) runtimeCatalog.push({ ...authored, orphaned: true });
+  for (const authored of previous) {
+    if (!generatedIds.has(authored.definitionId)) runtimeCatalog.push({ ...authored, orphaned: true });
   }
+  return runtimeCatalog;
+}
+
+if (process.argv.includes('--write')) {
+  const output = join(appRoot, '.generated', 'gump-catalog.json');
+  const runtimeOutput = checkedRuntimeOutput;
+  // Never overwrite unreadable author data with constructor defaults.
+  const previous = existsSync(runtimeOutput) ? JSON.parse(readFileSync(runtimeOutput, 'utf8')) : [];
+  const runtimeCatalog = composeRuntimeCatalog(editableGumps, previous);
+  mkdirSync(dirname(output), { recursive: true });
+  writeFileSync(output, `${JSON.stringify({ version: 1, generatedAt: new Date().toISOString(), count: catalog.length, gumps: catalog }, null, 2)}\n`);
+  mkdirSync(dirname(runtimeOutput), { recursive: true });
   writeFileSync(runtimeOutput, `${JSON.stringify(runtimeCatalog, null, 2)}\n`);
   console.log(`[gump-catalog] wrote ${relative(appRoot, output)}`);
   console.log(`[gump-catalog] wrote ${relative(appRoot, runtimeOutput)} (${runtimeCatalog.length} editable records)`);

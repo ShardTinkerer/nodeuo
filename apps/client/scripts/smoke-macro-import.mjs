@@ -12,6 +12,7 @@ globalThis.document = globalThis.document ?? {
 };
 
 const { macroManager } = await import('../src/managers/macro-manager.js');
+const { net } = await import('../src/net/net-client.js');
 
 const classicXml = `<?xml version="1.0" encoding="utf-8"?>
 <macros>
@@ -47,6 +48,21 @@ assert.deepEqual(macro.actions, [
   { kind: 'target-self' },
 ]);
 assert.equal(JSON.parse(store.get('uo.macros')).length, 1);
+
+const sent = [];
+const previousSend = net.send;
+try {
+  net.send = (bytes) => sent.push(Buffer.from(bytes).toString('hex'));
+  macroManager.run([macro.actions[1], macro.actions[2], macro.actions[5],
+    { kind: 'last-skill' }, { kind: 'cast-last' },
+    { kind: 'cast-spellweaving', arg: "Nature's Fury" }, { kind: 'cast', arg: '678' }]);
+} finally {
+  net.send = previousSend;
+}
+assert.deepEqual(sent, [
+  'bf0009001c00020004', '1200082434362030', '1200082432312030',
+  '1200082432312030', 'bf0009001c00020004', 'bf0009001c0002025e', 'bf0009001c000202a6',
+]);
 
 const json = JSON.stringify({ macros: [{ hotkey: 'Ctrl+Alt+X', actions: [{ kind: 'say', arg: 'ok' }] }] });
 assert.equal(macroManager.importFromString(json), 1);

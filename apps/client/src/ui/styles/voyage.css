@@ -1,0 +1,48 @@
+.vf-book {
+  padding:0; color:#f0e2c9; background:var(--bg); width:min(660px,96vw); height:min(730px,94dvh);
+  max-width:96vw; max-height:94dvh; border:1px solid var(--edge); border-radius:12px;
+  box-shadow:0 20px 70px #000b, 0 0 0 3px #070d10, 0 0 0 4px #9780647a;
+  overflow:hidden; font:15px/1.5 "Segoe UI",system-ui,sans-serif; text-align:left; color-scheme:dark;
+}
+.vf-book[open] {display:flex; flex-direction:column}
+.vf-book::backdrop {background:#04080e8f}
+.vf-book * {box-sizing:border-box}
+.vf-book header {background-size:cover; background-position:50% 40%; padding:clamp(18px,5vh,48px) 25px 20px; text-shadow:0 2px 6px black}
+.vf-book header button {float:right; margin-top:-6px; background:#0a1015d9; font-size:21px; line-height:1}
+.vf-book small {font-size:11px; font-weight:650; color:#ead3a6; letter-spacing:1.5px}
+.vf-book header small {letter-spacing:3px; color:#eed6a9}
+.vf-book h1,.vf-book h2 {font:normal clamp(23px,4vw,34px)/1.2 Georgia,serif; margin:9px 0 6px; color:#fff1d2}
+.vf-book h2 {font-size:22px; margin:14px 0}
+.vf-book section {padding:8px 24px 24px; flex:auto; overflow-y:auto; overscroll-behavior:contain; scrollbar-color:var(--edge) transparent}
+.vf-book footer {padding:10px 24px; border-top:1px solid #ffffff20; font-size:13px; color:var(--accent)}
+.vf-book nav {display:flex; border-block:1px solid var(--edge); background:#060b0e88; overflow-x:auto; min-height:46px}
+.vf-book button,.vf-book input {border:1px solid #ffe7b933; border-radius:5px; background:var(--panel); font:600 14px/1.25 "Segoe UI",system-ui,sans-serif; color:#f5e6ca; padding:9px 13px; cursor:pointer; min-height:37px}
+.vf-book nav button {flex:1; border:none; border-radius:0; background:transparent}
+.vf-book button:not(:disabled):hover,.vf-book button[aria-pressed=true] {color:var(--accent); background:var(--panel); box-shadow:inset 0 -2px var(--accent)}
+.vf-book button:disabled {opacity:.46;cursor:default}
+.vf-book :focus-visible {outline:2px solid var(--accent); outline-offset:-3px}
+.vf-book input {padding:11px 14px; cursor:text; font-size:16px; font-weight:400; width:100%; min-width:90px; background:#0003; user-select:text}
+.vf-book input::placeholder {color:#b4b6b3}
+.vf-book article {display:flex; align-items:center; gap:19px; border-top:1px solid #e6c9973b; padding:12px 0; overflow-wrap:anywhere}
+.vf-book article img {width:34%; border:1px solid var(--edge); border-radius:4px}
+.vf-book article>div {flex:1; min-width:0}
+.vf-book strong {display:block; font-size:16px}
+.vf-book p {margin:5px 0 15px; color:#dad9d1; user-select:text}
+.vf-book .vf-row {display:flex; gap:7px; align-items:center; flex-wrap:wrap; margin:12px 0}
+.vf-row strong,.vf-row input {flex:1}
+.vf-reader p {padding:10px 0; border-bottom:1px solid #ffffff24; margin:0; white-space:pre-wrap; overflow-wrap:anywhere}
+.vf-reader em {display:block; color:var(--accent)}
+.vf-book .vf-offers {display:grid; grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr)); gap:12px; padding:10px 0}
+.vf-book .vf-offers button {display:flex; flex-direction:column; text-align:left; justify-content:flex-start; background-size:cover; background-position:center; padding:78px 14px 15px; text-shadow:0 1px 5px #000}
+.vf-book .vf-offers button:hover:not(:disabled) {background-size:cover; background-position:center}
+.vf-book .vf-offers strong {font:22px/1.2 Georgia,serif; color:#ffe7bd; margin:4px 0}
+.vf-book .vf-offers span {font-weight:400; line-height:1.45; color:#e4e6e3}
+.vf-book .vf-offers button:focus-visible,.vf-book .vf-offers button:hover {border-color:var(--accent)}
+@media(max-width:540px),(max-height:490px) {
+  .vf-book nav button {font-size:12px; padding:8px}
+  .vf-book section,.vf-book footer,.vf-book header {padding:10px 14px}
+  .vf-book header small {font-size:10px; letter-spacing:1px}
+  .vf-book h1 {font-size:20px; margin:5px 0}
+  .vf-book article {gap:10px}
+  .vf-book .vf-row input {min-width:100%}
+}

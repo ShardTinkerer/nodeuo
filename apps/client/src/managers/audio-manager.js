@@ -97,6 +97,7 @@ class AudioManager {
     // this the britain theme kept playing through LoginScene after a
     // server kick and the stale audio refs leaked into the next session.
     bus.on('net:close', () => {
+      this._beforeScore = this._preCombatMusicId = this._combatTrackId = null;
       try { this._stopMusic?.(); } catch { /* ignore */ }
       try { this._onAmbient?.(null); } catch { /* ignore */ }
     });
@@ -403,7 +404,16 @@ class AudioManager {
     } catch {
       src.connect(gain);
     }
-    gain.connect(this._sfx);
+    if (world.playerIndoors && Math.max(Math.abs(dx),Math.abs(dy)) >= 5 &&
+        profile.get('graphics.localAtmosphere') !== false && this.ctx.createBiquadFilter) {
+      if (!this._indoorFilter) {
+        this._indoorFilter = this.ctx.createBiquadFilter();
+        this._indoorFilter.type = 'lowpass';
+        this._indoorFilter.frequency.value = 2400;
+        this._indoorFilter.connect(this._sfx);
+      }
+      gain.connect(this._indoorFilter);
+    } else gain.connect(this._sfx);
     src.start();
   }
 
@@ -490,7 +500,8 @@ class AudioManager {
     // Pin once per active combat window so it doesn't strobe between
     // tracks across repeated combat:state pulses; reset on exit.
     if (inCombat) {
-      if (this._preCombatMusicId == null) this._preCombatMusicId = this._musicId;
+      if (this._preCombatMusicId == null) this._preCombatMusicId = typeof this._musicId === 'string'
+        ? this._beforeScore ?? 0xFFFF : this._musicId;
       if (this._combatTrackId == null) {
         this._combatTrackId = 38 + (Math.random() * 3) | 0;
       }
@@ -504,22 +515,49 @@ class AudioManager {
       // ambient / region logic recompute the right track.
       if (this._preCombatMusicId !== 0xFFFF) {
         this._onMusicRequest(this._preCombatMusicId);
-      }
+      } else this._stopMusic();
       this._preCombatMusicId = null;
     }
   }
 
   _onMusicRequest(musicId) {
+    const generation = this._musicGeneration = (this._musicGeneration ?? 0) + 1;
     // ServUO uses 0xFFFF to mean "stop music".
     if (musicId === 0xFFFF) {
       this._stopMusic();
       return;
     }
     if (this._musicId === musicId) return;
-    this._ensureInitialized().then(() => this._playMusic(musicId));
+    this._ensureInitialized().then(() => {
+      if (this._musicGeneration === generation) this._playMusic(musicId);
+    });
+  }
+
+  playScore(id) {
+    if (id !== 'vesper-nocturne' && id !== 'vesper-daybreak') return;
+    if (this._musicId === id) return;
+    if (Number.isInteger(this._musicId)) this._beforeScore = this._musicId;
+    this._playMusic(id, { file: id + '.mp3', loop: false });
+    const track = this._musicEl;
+    const generation = this._musicGeneration;
+    const restore = () => {
+      if (generation !== this._musicGeneration) return;
+      this.stopScore(true);
+    };
+    track?.addEventListener('ended', restore, { once: true });
+    track?.addEventListener('error', restore, { once: true });
+  }
+
+  stopScore(ended = false) {
+    if (!ended && typeof this._musicId !== 'string') return;
+    const resume = this._beforeScore;
+    this._beforeScore = null;
+    this._stopMusic();
+    if (Number.isInteger(resume) && resume !== 0xffff) this._onMusicRequest(resume);
   }
 
   _stopMusic() {
+    this._musicGeneration = (this._musicGeneration ?? 0) + 1;
     if (this._musicEl) {
       // Soft fade-out over 800ms — symmetric with `_playMusic` fade-in
       // so the two tracks overlap evenly for a true crossfade (CUO
@@ -541,9 +579,8 @@ class AudioManager {
     this._musicId = 0xFFFF;
   }
 
-  _playMusic(musicId) {
-    if (!this._musicIndex) return;
-    const meta = this._musicIndex.entries?.[musicId];
+  _playMusic(musicId, score = null) {
+    const meta = score ?? this._musicIndex?.entries?.[musicId];
     if (!meta) return;
     // Cross-fade: start the new track BEFORE stopping the old one and
     // ramp its volume from 0 → target while _stopMusic fades the
@@ -551,7 +588,7 @@ class AudioManager {
     // both" overlap on track swap; the previous serial stop-then-start
     // left a 400 ms silence gap on every region transition.
     this._stopMusic();
-    const el = new Audio(`${BASE}/music/${encodeURIComponent(meta.file)}`);
+    const el = new Audio(`${score ? '/custom' : BASE}/music/${encodeURIComponent(meta.file)}`);
     // Audit #31 P2 #7 — CUO `AudioManager.PlayMusic(id, loop)` honors the
     // `loop` column from `Music/Digital/Config.txt`. Was hardcoded `true`
     // → one-shot stings (death id=4, victory fanfare, intro) replayed
@@ -563,7 +600,6 @@ class AudioManager {
         if (this._musicEl === el) { this._musicEl = null; this._musicId = 0xFFFF; }
       });
     }
-    const target = (profile.get('audio.master') ?? 0.6) * (profile.get('audio.music') ?? 0.4);
     el.volume = 0;
     el.preload = 'auto';
     el.play().catch((e) => {
@@ -575,6 +611,7 @@ class AudioManager {
     const fadeIn = () => {
       if (this._musicEl !== el) return;     // a newer track started — bail
       const t = (performance.now() - t0) / 800;
+      const target = (profile.get('audio.master') ?? 0.6) * (profile.get('audio.music') ?? 0.4);
       if (t >= 1) { try { el.volume = target; } catch { /* ignore */ } return; }
       try { el.volume = target * t; } catch { /* ignore */ }
       requestAnimationFrame(fadeIn);

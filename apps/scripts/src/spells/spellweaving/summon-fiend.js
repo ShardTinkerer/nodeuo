@@ -5,7 +5,7 @@ export default {
     const c = ctx.sender;
     const factory = api.ctx?.spawnFactory;
     if (!factory) return ctx.state.sendSystemMessage('Summoning unavailable.');
-    const kind = api.monsters?.get?.('arcane-fiend') ? 'arcane-fiend' : 'skeleton';
+    const kind = api.monsters?.get?.('arcane-fiend') ? 'arcane-fiend' : 'arcane-daemon';
     const fiend = factory(api.world, kind, { x: c.x + 1, y: c.y, z: c.z, map: c.map });
     if (!fiend) return ctx.state.sendSystemMessage('The fiend refuses to come.');
     fiend.controlMaster = c.serial >>> 0; fiend.notoriety = 1;

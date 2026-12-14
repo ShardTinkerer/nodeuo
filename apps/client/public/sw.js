@@ -11,7 +11,9 @@ const META_CACHE = 'nodeuo-assets-meta-v1';
 const META_URL = '/__nodeuo_asset_cache_state__';
 const CACHE_PREFIX = 'uo-assets-';
 const ASSET_PATH = /^\/assets\/.+\.(png|json|bin|mp3|ogg|wav|ktx2)$/;
-const MUTABLE_ASSET_PATH = /^\/assets\/(?:overrides\/.*\.png|(?:mobiles-atlas-index|asset-overrides|patches|tiledata|hues|animdata|multi|radarcol|cliloc|sounds|music|cursors)\.json)$/;
+// The old Remaster files and support URLs moved out of this namespace.
+const RETIRED_GFX_PATH = /^\/assets\/gfxv2\//;
+const MUTABLE_ASSET_PATH = /^\/assets\/(?:nodeuo-originals-support\/(?:index|metadata\/[^/]+)\.json|overrides\/.*\.png|(?:mobiles-atlas-index|asset-overrides|patches|tiledata|hues|animdata|multi|radarcol|cliloc|sounds|music|cursors)\.json)$/;
 let statePromise = null;
 
 function cleanGeneration(value, fallback = CACHE_VERSION) {
@@ -69,6 +71,18 @@ async function cleanupCaches(state) {
   } catch { return { state, pressure: 0, usage: 0, quota: 0 }; }
 }
 
+async function removeRetiredGfxCacheEntries() {
+  const names = (await caches.keys()).filter(name => name.startsWith(CACHE_PREFIX));
+  await Promise.all(names.map(async name => {
+    const cache = await caches.open(name);
+    for (const request of await cache.keys()) {
+      const { origin, pathname } = new URL(request.url);
+      if (origin === self.location.origin && RETIRED_GFX_PATH.test(pathname))
+        await cache.delete(request, { ignoreVary: true });
+    }
+  }));
+}
+
 self.addEventListener('install', (event) => {
   self.skipWaiting();
   event.waitUntil((async () => {
@@ -85,6 +99,7 @@ self.addEventListener('activate', (event) => {
     });
     await caches.open(cacheName(state.active));
     await cleanupCaches(state);
+    await removeRetiredGfxCacheEntries();
     await self.clients.claim();
   })());
 });
@@ -95,7 +110,8 @@ async function warmGeneration(generation, files = []) {
   const target = await caches.open(cacheName(clean));
   await writeState({ ...state, staging: clean });
   const urls = [...new Set(files.map((entry) => typeof entry === 'string' ? entry : entry?.name)
-    .filter(Boolean).map((name) => name.startsWith('/assets/') ? name : `/assets/${name}`))].slice(0, 4096);
+    .filter(Boolean).map((name) => name.startsWith('/assets/') ? name : `/assets/${name}`)
+    .filter(name => !RETIRED_GFX_PATH.test(new URL(name, self.location.origin).pathname)))].slice(0, 4096);
   let next = 0, completed = 0, failed = 0, bytes = 0;
   const worker = async () => {
     while (next < urls.length) {
@@ -150,7 +166,7 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET' || request.headers.has('range')) return;
   let url;
   try { url = new URL(request.url); } catch { return; }
-  if (url.origin !== self.location.origin || !ASSET_PATH.test(url.pathname)) return;
+  if (url.origin !== self.location.origin || !ASSET_PATH.test(url.pathname) || RETIRED_GFX_PATH.test(url.pathname)) return;
   event.respondWith((async () => {
     const state = await readState();
     const active = await caches.open(cacheName(state.active));

@@ -10,6 +10,7 @@ import {
   getItemByDefinition as contentItemByDefinition,
   getItemByTag as contentItemByTag,
 } from '../content/items/index.js';
+import { getRecipe } from '../systems/crafting/registry.js';
 import { runtimeGovernor } from '../systems/runtime-governor.js';
 import { EntityDirty } from './interest-management.js';
 
@@ -200,7 +201,7 @@ export function createItem(world, data) {
     '_spinningWheelSpinningUntil', 'light', 'labelNumber', 'weight', 'stackable',
     'bandageHealingBonus',
     'firstAidBelt', 'firstAidMaxBandages', 'firstAidHealingBonus', 'firstAidWeightReduction',
-    'blessed', 'newbied', 'accountBound', 'boundAccount', 'schemaDiscoveries',
+    'blessed', 'newbied', 'accountBound', 'boundAccount', 'schemaDiscoveries', 'schemaSpells',
     'schemaOwnerAccount', 'schemaSpellId', 'schemaSpellName', 'schemaCharge',
     'schemaActive', 'schemaTargetSerial', 'schemaNextRunAt',
     '_logs', '_nextResourceCount', 'waterSourceQuantity',
@@ -335,6 +336,7 @@ export function createItem(world, data) {
     _historyMod ??= maybeLoadHistory();
     _historyMod?.record?.(serial, 'create', { where: `${item.x},${item.y}` });
   } catch { /* ignore */ }
+  world.events?.emit?.('item:created', { item });
   return item;
 }
 
@@ -366,9 +368,9 @@ function resolveContentDefinition(data = {}) {
 
 /**
  * Rehydrate old persisted items after content scripts have registered their
- * definitions. Only stable identity (`definitionId` / `tagId`) is used here;
- * art-id fallback is deliberately excluded because many unrelated UO items
- * share one graphic. Returns diagnostics for startup logs and tests.
+ * definitions. Older crafted items may instead have a recipe id whose output
+ * explicitly declares the definition and matches the persisted base art.
+ * Returns diagnostics for startup logs and tests.
  */
 export function rehydrateWorldItemDefinitions(world) {
   const result = { items: 0, fields: 0, scripts: 0 };
@@ -377,12 +379,23 @@ export function rehydrateWorldItemDefinitions(world) {
     try {
       if (item.definitionId) definition = contentItemByDefinition?.(item.definitionId) ?? null;
       if (!definition && item.tagId) definition = contentItemByTag?.(item.tagId) ?? null;
+      if (!item.definitionId && !item.tagId && Number.isInteger(item.craftRecipeId)) {
+        const recipe = getRecipe(item.craftRecipeId);
+        if (recipe?.outputDefinitionId && recipe.outputItemId === Number(item.artId ?? item.itemId)) {
+          const output = contentItemByDefinition?.(recipe.outputDefinitionId);
+          if (output?.artId === recipe.outputItemId) definition = output;
+        }
+      }
     } catch {
       definition = null;
     }
     if (!definition) continue;
     const hadScript = !!item.script;
     let fields = applyItemDefinitionDefaults(item, definition);
+    if (!item.definitionId && !item.tagId) {
+      item.definitionId = definition.definitionId;
+      fields++;
+    }
     // Definition-owned appearance is also a migration boundary. Old saves may
     // contain the pre-audit ground graphic, worn layer, or explicit zero gump
     // placeholders. Stable definition identity lets us repair those safely;
@@ -471,6 +484,7 @@ export function destroyItem(world, serial) {
     }
   }
   world._childrenByParent?.delete?.(serial);
+  if (it) world.events?.emit?.('item:destroyed', { item:it, serial });
   try { _historyMod?.record?.(serial, 'destroy'); } catch { /* ignore */ }
 }
 
@@ -616,6 +630,12 @@ export function findItemBy(world, containerSerial, predicate, recursive = true) 
     if (predicate(it)) return it;
   }
   return null;
+}
+
+/** Wrapping a bound codex or reward in a bag cannot make it transferable. */
+export function containsAccountBoundItem(world, item) {
+  return !!item?.accountBound
+    || !!(world && item?.gumpId && findItemBy(world, item.serial, child => child.accountBound));
 }
 
 /**
@@ -789,6 +809,18 @@ export function isStackableItemId(itemId) {
   return STACKABLE_ITEM_IDS.has(itemId | 0);
 }
 
+// Schema scrolls reuse ordinary Magery art. Even two copies of the same
+// spell are individually authored items, including in older saves which
+// may not explicitly carry stackable:false.
+export function isCustomSpellScroll(item) {
+  return item?.customSpellId != null || item?.script === 'custom-spell-scroll'
+    || item?.definitionId === 'custom-spell-scroll';
+}
+
+function isStackableItem(item) {
+  return item && item.stackable !== false && !isCustomSpellScroll(item) && isStackableItemId(item.itemId);
+}
+
 /**
  * Find an existing item in `containerSerial` that can absorb `incoming`
  * — same itemId + same hue + stackable. Returns null when no merge is
@@ -800,8 +832,7 @@ export function isStackableItemId(itemId) {
  * @param {Item} incoming
  */
 export function findMergeableStack(world, containerSerial, incoming) {
-  if (!incoming) return null;
-  if (!isStackableItemId(incoming.itemId)) return null;
+  if (!isStackableItem(incoming)) return null;
   const incomingKey = stackKeyItemId(incoming.itemId);
   const incomingDefinitionId = String(incoming.definitionId ?? incoming.tagId ?? '').trim();
   // BH #12 B1 — use reverse parent index. Was a full 110k items walk
@@ -824,6 +855,7 @@ export function findMergeableStack(world, containerSerial, incoming) {
     if (it.serial === incoming.serial) continue;
     if ((it.layer ?? 0) > 0) continue;        // worn — never merge
     if (stackKeyItemId(it.itemId) !== incomingKey) continue;
+    if (!isStackableItem(it)) continue;
     const existingDefinitionId = String(it.definitionId ?? it.tagId ?? '').trim();
     // Configured items are the same stack only when their stable identities
     // match. Graphic equality is merely a presentation check and must never
@@ -837,7 +869,7 @@ export function findMergeableStack(world, containerSerial, incoming) {
 }
 
 export function splitStack(world, item, amount) {
-  if (!item || !isStackableItemId(item.itemId)) return null;
+  if (!isStackableItem(item)) return null;
   const have = Math.max(1, item.amount | 0);
   const take = Math.max(1, Math.min(have, amount | 0));
   if (take >= have) return null;
@@ -865,6 +897,7 @@ export function splitStack(world, item, amount) {
 const MAX_STACK = 60000;
 
 export function mergeStacks(world, target, incoming) {
+  if (!isStackableItem(target) || !isStackableItem(incoming)) return null;
   const coinBase = coinBaseItemId(target?.itemId) || coinBaseItemId(incoming?.itemId);
   if (coinBase) {
     target.itemId = coinBase;

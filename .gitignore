@@ -53,6 +53,7 @@ profiles/
 /apps/client/.generated/
 /apps/client/.screenshots/runtime-audit/
 /apps/client/.screenshots/menus/
+/apps/client/.screenshots/voyage/
 /apps/client/.screenshots/movement-animation/
 /apps/client/.screenshots/shop/
 /apps/client/.screenshots/buttons/
@@ -76,3 +77,6 @@ tools/ServUO.lnk
 .mobius-logs/
 apps/client/art/custom/gfxv2/
 apps/client/public/custom/gfxv2/
+# Optional NodeUO Originals. NPC dialogue assets alongside it ship with the client.
+/apps/client/public/custom/nodeuo-originals/
+__pycache__/

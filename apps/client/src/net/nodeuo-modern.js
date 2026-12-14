@@ -13,33 +13,51 @@ import {
 } from '@uo/nodeuo-protocol';
 import { bus } from '../core/event-bus.js';
 import { world } from '../world/world.js';
+import { readClock, weatherFromTimeline } from '../world/sky.js';
 import { walker } from '../managers/walker.js';
+import { profile } from '../managers/profile-manager.js';
 import { assets } from '../assets/asset-manager.js';
 import { DIR_MASK, DIR_RUNNING_BIT } from '../shared/directions.js';
 
 const cinematicTimers = new Map();
 
+export function stopCinematics() {
+  for (const timers of cinematicTimers.values()) for (const timer of timers) clearTimeout(timer);
+  cinematicTimers.clear();
+}
+bus.on('net:session-reset', stopCinematics);
+bus.on('net:close', stopCinematics);
+
 function playCinematic(net, payload) {
-  const id = String(payload?.id ?? 'cinematic');
-  for (const timer of cinematicTimers.get(id) ?? []) clearTimeout(timer);
-  const timers = [];
+  const id = String(payload?.id ?? 'cinematic').slice(0, 64);
+  stopCinematics();
+  if (profile.get('ui.storyCards') === false) return;
+  const timers = new Set();
   const serverNow = Date.now() + (net.nodeUOClock?.offsetMs ?? 0);
-  const delay = Math.max(0, Number(payload?.serverStartsAt) - serverNow || 0);
+  const delay = Math.min(60000, Math.max(0, Number(payload?.serverStartsAt) - serverNow || 0));
   for (const cue of Array.isArray(payload?.cues) ? payload.cues.slice(0, 256) : []) {
-    timers.push(setTimeout(() => {
-      const event = { id, ...cue };
+    if (!cue || typeof cue.type !== 'string') continue;
+    const timer = setTimeout(() => {
+      timers.delete(timer);
+      if (!timers.size) cinematicTimers.delete(id);
+      if (profile.get('ui.storyCards') === false) return;
+      if (['camera-pan','camera-shake','fade'].includes(cue.type)
+        && globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches) return;
+      const event = { ...cue, id };
       bus.emit('cinematic:cue', event);
       if (cue.type === 'caption' && cue.text) bus.emit('message:journal', {
         name: 'Story', text: cue.text, textType: 1, hue: 0xffdf88,
       });
       else if (cue.type === 'camera-shake') bus.emit('camera:shake', {
-        magnitude: Number(cue.value) || 4, durationMs: Number(cue.durationMs) || 500,
+        magnitude: Math.min(10, Math.abs(Number(cue.value) || 4)),
+        durationMs: Math.min(2000, Math.max(0, Number(cue.durationMs) || 500)),
       });
       else if (cue.type === 'fade') bus.emit('cinematic:fade', event);
       else if (cue.type === 'music') bus.emit('music:play', { id: cue.asset ?? cue.value });
-    }, delay + Math.max(0, Number(cue.atMs) || 0)));
+    }, delay + Math.min(600000, Math.max(0, Number(cue.atMs) || 0)));
+    timers.add(timer);
   }
-  cinematicTimers.set(id, timers);
+  if (timers.size) cinematicTimers.set(id, timers);
   bus.emit('cinematic:start', { id, delayMs: delay, cues: payload?.cues ?? [] });
 }
 
@@ -92,7 +110,10 @@ function dispatchChannel(message) {
   switch (message.namespace) {
     case 'nodeuo.timeline': {
       const p = message.payload ?? {};
+      const clock = readClock(p.hour, p.cyclePeriodMs);
+      if (clock) world.skyClock = clock;
       if (Number.isFinite(p.lightLevel)) {
+        world.lastLightPacketAt = Date.now();
         world.lightLevel = p.lightLevel | 0;
         bus.emit('atmosphere:light', { level: world.lightLevel, serverTime: p.serverTime });
       }
@@ -100,9 +121,11 @@ function dispatchChannel(message) {
         world.season = p.season | 0;
         bus.emit('atmosphere:season', { season: world.season, playSound: false });
       }
-      if (Number.isFinite(p.weather)) bus.emit('atmosphere:weather', {
-        kind: p.weather | 0, intensity: p.intensity | 0, temperature: p.temperature | 0,
-      });
+      const weather = weatherFromTimeline(p, world.localWeather);
+      if (weather) {
+        world.localWeather = weather;
+        bus.emit('atmosphere:weather', weather);
+      }
       world.timeline = p;
       bus.emit('nodeuo:world-timeline', p);
       break;
@@ -333,8 +356,12 @@ function applyWorldEntity(entity, { interpolate = false } = {}) {
       definitionId: 'definitionId', artId: 'itemId', hue: 'hue', flags: 'flags', amount: 'amount',
       paperdollGumpId: 'paperdollGumpId', paperdollMaleGumpId: 'paperdollMaleGumpId',
       paperdollFemaleGumpId: 'paperdollFemaleGumpId',
+      sourceDefinitionId: 'sourceDefinitionId',
     });
-    if (entity.artId !== undefined) item.artId = entity.artId;
+    if (entity.artId !== undefined) {
+      item.artId = entity.artId;
+      if (entity.artId === 0x2006) item.isCorpse = true;
+    }
     if (entity.mask & NodeUOWorldField.Parent) assignDefined(item, entity,
       { parent: 'parent', layer: 'layer' });
     world.linkItemParent(item, old.parent);

@@ -1,17 +1,8 @@
-// MinimapGump — small overhead-style overlay showing the player's
-// surroundings. Mirrors ClassicUO's Game/UI/Gumps/MiniMapGump.cs (small
-// variant). We use the radar-colours derived from the land-tile graphics:
-// average each tile's pixels into one RGB and store it in a 1-pixel-per-tile
-// minimap texture, then crop the visible window.
-//
-// Implementation strategy (PHASE 7 minimal):
-//   - We don't have a pre-computed radar texture, so we sample by
-//     rendering 64×64 nearby tiles as 1×1 pixels each and updating a
-//     CPU buffer every few frames.
-//   - The buffer is uploaded to a Pixi Texture and drawn inside the gump.
-
-import { Texture, Graphics } from 'pixi.js';
-import { WindowGump } from './window-gump.js';
+// Local 64 × 64 tile radar. Scroll the canvas in two-pixel increments
+// and paint only newly uncovered tiles as the player walks.
+import { Texture } from 'pixi.js';
+import { Gump } from '../gump.js';
+import { BRASS, FACETS, IVORY, JADE, addHudFrame, fitHud, fitHudLabel, hudViewport, playerPin, watchHudLayout } from './hud-frame.js';
 import { Label } from '../controls/label.js';
 import { world } from '../../world/world.js';
 import { assets } from '../../assets/asset-manager.js';
@@ -32,9 +23,26 @@ function paintDot2(pixels, x, y, packed) {
   pixels[row + SIZE_PX + 1] = packed;
 }
 
-export class MinimapGump extends WindowGump {
+export class MinimapGump extends Gump {
   constructor() {
-    super({ title: 'Minimap', width: SIZE_PX + 20, height: SIZE_PX + 38, x: window.innerWidth - SIZE_PX - 30, y: 60 });
+    super();
+    const w = SIZE_PX + 28, h = SIZE_PX + 59;
+    const frame = addHudFrame(this, w, h, 'Minimap');
+    frame.rect(12, 27, SIZE_PX + 4, SIZE_PX + 4)
+      .fill(0x0b1417).stroke({ width: 1, color: BRASS });
+    // Eight-tile divisions use the margin so no terrain is obscured.
+    for (let i = 0; i <= SIZE_PX; i += 16) {
+      const len = i % 32 ? 3 : 6;
+      frame.moveTo(14 + i, 159).lineTo(14 + i, 159 + len)
+        .moveTo(12, 29 + i).lineTo(12 - len, 29 + i)
+        .moveTo(w - 12, 29 + i).lineTo(w - 12 + len, 29 + i)
+        .stroke({ color: BRASS, width: 1, alpha: .8 });
+    }
+    const north = this.add(new Label('N', { font: 'Georgia', fontWeight: 700, fontSize: 11, hue: IVORY }));
+    fitHudLabel(north, w - 24, 6, 12, 15);
+    this.setPosition(hudViewport(this).width - w - 10, 64);
+    fitHud(this);
+    this._unwatch = watchHudLayout(this, () => fitHud(this));
 
     if (typeof OffscreenCanvas !== 'undefined') {
       this._canvas = new OffscreenCanvas(SIZE_PX, SIZE_PX);
@@ -48,31 +56,30 @@ export class MinimapGump extends WindowGump {
     this._pixelsU32 = this._img ? new Uint32Array(this._img.data.buffer) : null;
     this._texture = Texture.from(this._canvas);
     this._sprite = acquireUiSprite(this._texture);
-    this._sprite.position.set(10, 28);
+    this._sprite.position.set(14, 29);
     this.node.addChild(this._sprite);
 
-    this._playerDot = new Graphics()
-      .circle(0, 0, 2.5)
-      .fill({ color: 0xffe680 });
-    this._playerDot.position.set(10 + SIZE_PX / 2, 28 + SIZE_PX / 2);
+    this._playerDot = playerPin();
+    this._playerDot.position.set(14 + SIZE_PX / 2 + 1, 29 + SIZE_PX / 2 + 1);
     this.node.addChild(this._playerDot);
 
-    this._lastRender = 0;
+    this._lastRender = Infinity;
     this._terrainAge = Infinity;
     this._terrainMap = null;
     this._terrainCx = 0;
     this._terrainCy = 0;
     this._basePixels = null;
     this._terrainScratch = null;
-    this._coordLbl = new Label('', { fontSize: 10, hue: 0xc0b890, stroke: false });
-    this._coordLbl.setPosition(10, 28 + SIZE_PX + 2);
-    this.add(this._coordLbl);
+    this._facetLbl = this.add(new Label('', { font: 'Georgia', fontSize: 12, hue: JADE }));
+    this._coordLbl = this.add(new Label('', { fontSize: 11, hue: IVORY }));
   }
 
   get type() { return 'minimap'; }
 
   dispose() {
+    this._unwatch();
     releaseUiSprite(this._sprite);
+    this._texture.destroy(true);
     this._sprite = null;
     super.dispose?.();
   }
@@ -84,10 +91,17 @@ export class MinimapGump extends WindowGump {
     this._terrainAge += dt;
     if (this._lastRender < 0.25) return; // 4 Hz
     this._lastRender = 0;
+    const facet = world.player.map ?? world.mapId ?? 0;
+    if (this._facet !== facet) {
+      this._facet = facet;
+      this._facetLbl.setText(FACETS[facet] ?? `Facet ${facet}`);
+      fitHudLabel(this._facetLbl, 11, 165, 59, 15, 'left');
+    }
     const coord = `${world.player.x}, ${world.player.y}`;
     if (this._coordText !== coord) {
       this._coordText = coord;
       this._coordLbl.setText(coord);
+      fitHudLabel(this._coordLbl, 71, 165, 74, 15, 'right');
     }
     this._render(this._terrainAge >= 2);
   }
@@ -95,9 +109,10 @@ export class MinimapGump extends WindowGump {
   _render(forceTerrain = false) {
     if (!this._ctx || !world.player) return;
     const cx = world.player.x | 0, cy = world.player.y | 0;
-    const map = world.player.map ?? world.mapId ?? 1;
+    const map = world.player.map ?? world.mapId ?? 0;
     const mobileRev = world._mobileSpatialRevision ?? 0;
     const radarRev = assets.radarcol?.land?.length ?? 0;
+    forceTerrain ||= radarRev !== this._lastFrameRadarRev;
     if (!forceTerrain
         && cx === this._lastFrameCx
         && cy === this._lastFrameCy
@@ -109,6 +124,7 @@ export class MinimapGump extends WindowGump {
     this._lastFrameMap = map;
     this._lastFrameMobileRev = mobileRev;
     this._lastFrameRadarRev = radarRev;
+    this._warmTerrain(cx, cy, map);
     const img = this._img ?? (this._img = this._ctx.createImageData(SIZE_PX, SIZE_PX));
     const pixels = this._pixelsU32 ?? (this._pixelsU32 = new Uint32Array(img.data.buffer));
     if (!this._basePixels || this._basePixels.length !== pixels.length) {
@@ -162,6 +178,21 @@ export class MinimapGump extends WindowGump {
     }
     this._ctx.putImageData(img, 0, 0);
     this._texture.source.update();
+  }
+
+  // The world renderer only requests the chunks in its camera. On small
+  // screens or at high zoom the radar sees further. Fetch just the missing
+  // land blocks and let the next 4 Hz update replace any blank edges.
+  _warmTerrain(cx, cy, map) {
+    if (this._warming || !assets.isMapRegionLoaded) return;
+    const x0 = (cx - RADIUS_TILES) >> 3, y0 = (cy - RADIUS_TILES) >> 3;
+    const x1 = (cx + RADIUS_TILES - 1) >> 3, y1 = (cy + RADIUS_TILES - 1) >> 3;
+    if (assets.isMapRegionLoaded(x0, y0, x1, y1, map)) return;
+    this._warming = true;
+    void assets.fetchBlockRegion(x0, y0, x1, y1, map).then(() => {
+      if (this._sprite && assets.isMapRegionLoaded(x0, y0, x1, y1, map)) this._terrainAge = Infinity;
+    }).catch(() => { /* Keep partial terrain while offline. */ })
+      .finally(() => { this._warming = false; });
   }
 
   _paintFullTerrain(pixels, cx, cy, map) {

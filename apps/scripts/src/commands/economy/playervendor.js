@@ -212,7 +212,11 @@ export default function register(api) {
           }
           const v = PV.findVendorByOwner(sender.serial);
           if (!v) { ctx.state.sendSystemMessage('You have no active vendor.'); return; }
-          PV.addStock(v, item, price, args.slice(3).join(' '), api.world);
+          if (!PV.addStock(v, item, price, args.slice(3).join(' '), api.world)) {
+            ctx.state.sendSystemMessage('This item or price cannot be listed.');
+            return;
+          }
+          if (api.protocol?.removeEntity) ctx.state.send?.(api.protocol.removeEntity(item.serial));
           ctx.state.sendSystemMessage(`Listed ${item.name ?? 'item'} for ${price}gp.`);
           return;
         }
@@ -225,21 +229,19 @@ export default function register(api) {
             ctx.state.sendSystemMessage('You have no backpack.');
             return;
           }
-          if (!PV.removeStock(v, itemSerial)) {
+          const item = itemBySerial(api, itemSerial);
+          if (!item || item.parent !== v.serial || !PV.removeStock(v, itemSerial)) {
             ctx.state.sendSystemMessage('Item not on this vendor.');
             return;
           }
-          const item = itemBySerial(api, itemSerial);
-          if (item) {
-            const gridX = 60 + ((Math.random() * 80) | 0);
-            const gridY = 60 + ((Math.random() * 60) | 0);
-            moveItem(api, item, { parent: pack.serial, x: gridX, y: gridY, z: 0 });
-            item.gridX = gridX;
-            item.gridY = gridY;
-            item.gridLocation = 0;
-            if (api.protocol?.containerContentUpdate) {
-              ctx.state.send?.(api.protocol.containerContentUpdate(item, pack.serial));
-            }
+          const gridX = 60 + ((Math.random() * 80) | 0);
+          const gridY = 60 + ((Math.random() * 60) | 0);
+          moveItem(api, item, { parent: pack.serial, x: gridX, y: gridY, z: 0 });
+          item.gridX = gridX;
+          item.gridY = gridY;
+          item.gridLocation = 0;
+          if (api.protocol?.containerContentUpdate) {
+            ctx.state.send?.(api.protocol.containerContentUpdate(item, pack.serial));
           }
           ctx.state.sendSystemMessage('Item returned to your pack.');
           return;
@@ -273,7 +275,8 @@ export default function register(api) {
           const v = PV.findVendorByOwner(sender.serial);
           if (!v) { ctx.state.sendSystemMessage('You have no active vendor.'); return; }
           const r = PV.reclaim(api.world, v);
-          ctx.state.sendSystemMessage(`Vendor dismissed. ${r?.items?.length ?? 0} item(s) and ${r?.refund ?? 0}gp returned.`);
+          if (!r) { ctx.state.sendSystemMessage('Could not return vendor goods. Check your backpack.'); return; }
+          ctx.state.sendSystemMessage(`Vendor dismissed. ${r.items.length} item(s) and ${r.refund}gp returned.`);
           return;
         }
         default:

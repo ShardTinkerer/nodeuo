@@ -22,6 +22,20 @@ function define(id, effect, extra = {}) {
 }
 
 describe('central spell target-kind validation', () => {
+  it('does not refund unspent mana when a scroll fizzles', () => {
+    const { world, caster } = harness();
+    caster.skills[26] = 40;
+    const effect = vi.fn();
+    define(9906, effect, { minSkill: 60, mana: 30 });
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0.99);
+    try {
+      expect(castSpell({ caster, target: caster, world, spellId: 9906, scroll: true, instant: true }))
+        .toMatchObject({ ok: true, reason: 'fizzled' });
+      expect(caster.mana).toBe(100);
+      expect(effect).not.toHaveBeenCalled();
+    } finally { random.mockRestore(); }
+  });
+
   it('executes location-target effects instead of looking for a fake mobile serial', () => {
     const { world, caster } = harness();
     let received = null;

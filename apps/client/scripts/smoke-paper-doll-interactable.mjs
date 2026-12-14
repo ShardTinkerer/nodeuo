@@ -7,6 +7,7 @@ globalThis.cancelAnimationFrame = globalThis.cancelAnimationFrame
 
 const { PaperDollInteractable } = await import('../src/ui/controls/paper-doll-interactable.js');
 const { resolveEquipGumpId } = await import('../src/ui/gumps/paperdoll-gump.js');
+const { assets } = await import('../src/assets/asset-manager.js');
 
 const customWearable = {
   itemId: 0x0ff1, paperdollGumpId: 0xc351,
@@ -18,6 +19,23 @@ assert.equal(resolveEquipGumpId(0x191, customWearable), 0xea62,
   'female paperdoll override is independent of ground item art');
 assert.equal(resolveEquipGumpId(0x190, { itemId: 0x0ff1, paperdollGumpId: 0xc351 }), 0xc351,
   'unisex paperdoll override remains available for arbitrary custom clothing');
+
+const priorAssetState = { graphicsVersion: assets.graphicsVersion, tiledata: assets.tiledata, gumpAtlas: assets.gumpAtlas };
+try {
+  assets.graphicsVersion = 'originals';
+  assets.tiledata = { statics: { 0x48b0: { animId: 1028 }, 0x48ae: { animId: 1032 } } };
+  assets.gumpAtlas = { tiles: { 0xc754: {}, 0xee64: {}, 0xc758: {}, 0xee68: {} } };
+  assert.equal(resolveEquipGumpId(0x29a, 0x48b0), 0xc754, 'male Gargish axe keeps its native hand position');
+  assert.equal(resolveEquipGumpId(0x29b, 0x48b0), 0xee64, 'female Gargish axe uses its authored hand position');
+  assert.equal(resolveEquipGumpId(0x29a, 0x48ae), 0xc758, 'male Gargish regional equipment uses its registered graphic');
+  assert.equal(resolveEquipGumpId(0x29b, 0x48ae), 0xee68, 'female Gargish regional equipment uses its authored graphic');
+  delete assets.gumpAtlas.tiles[0xee68];
+  assert.equal(resolveEquipGumpId(0x29b, 0x48ae), 0xc758, 'Gargish regional equipment falls back when the alternate graphic is absent');
+  assets.graphicsVersion = 'classic';
+  assert.equal(resolveEquipGumpId(0x29b, 0x48b0), 0xc754, 'the legacy mode keeps its existing paperdoll lookup');
+} finally {
+  Object.assign(assets, priorAssetState);
+}
 
 const calls = [];
 const ctrl = new PaperDollInteractable({

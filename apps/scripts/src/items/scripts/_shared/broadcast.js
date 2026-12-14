@@ -53,7 +53,7 @@ export function resolveWearerLight(world, item) {
   return { wearer, level: lvl };
 }
 
-export function broadcastItemUpdate(api, world, item) {
+export function broadcastItemUpdate(api, world, item, { worldItemFlags } = {}) {
   if (!api?.protocol) return;
   if (item.parent) {
     // Equipped directly on a mobile (layer 1/2, parent = wearer
@@ -106,6 +106,7 @@ export function broadcastItemUpdate(api, world, item) {
   const wi = api.protocol.worldItemSA({
     serial: item.serial, itemId: item.itemId, hue: item.hue,
     amount: item.amount ?? 1, x: item.x, y: item.y, z: item.z,
+    ...(worldItemFlags === undefined ? {} : { flags: worldItemFlags }),
   });
   for (const m of clientsNear(api, world, item, 18)) {
     m.client.send(wi);

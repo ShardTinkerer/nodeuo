@@ -13,7 +13,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { createRequire, registerHooks } from 'node:module';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runtimeGovernor } from './systems/runtime-governor.js';
 
 // File discovery is deterministic but comparatively expensive on Windows
@@ -76,7 +77,10 @@ export class ScriptRuntime {
     /** @type {{ reason: string, emitEvent: boolean } | null} */
     this._pendingLoadRequest = null;
     this._watchQuietUntil = 0;
-    this._importSequence = 0;
+    this._versions = new Map();
+    this._fullReload = null;
+    this._watchChanges = new Set();
+    this._watchSignatures = new Map();
     this._lastSuppressedWatchLogAt = 0;
     this._watchDebounceMs = positiveIntEnv('UO_SCRIPT_WATCH_DEBOUNCE_MS', 600);
     this._watchQuietMs = positiveIntEnv('UO_SCRIPT_WATCH_QUIET_MS', 1200);
@@ -107,26 +111,39 @@ export class ScriptRuntime {
     SCRIPT_MANIFEST_CACHE.delete(path.resolve(this.scriptsDir));
   }
 
+  // A full reload and a targeted reload must never dispose each other's
+  // active generation. Keep the queue usable after a failed candidate.
+  _serialize(operation) {
+    const result = this._loadChain ? this._loadChain.then(operation, operation) : operation();
+    const tracked = result.finally(() => {
+      if (this._loadChain === tracked) this._loadChain = null;
+    });
+    this._loadChain = tracked;
+    return tracked;
+  }
+
   /** Load (or reload) all scripts. */
   async load(options = {}) {
     const request = normalizeLoadRequest(options);
-    if (this._loadChain) {
+    if (this._fullReload) {
       this._pendingLoadRequest = mergeLoadRequests(this._pendingLoadRequest, request);
-      return this._loadChain;
+      return this._fullReload;
     }
-    this._loadChain = this._drainLoadQueue(request).finally(() => {
-      this._loadChain = null;
-    });
-    return this._loadChain;
+    this._fullReload = this._serialize(() => this._drainLoadQueue(request));
+    try { return await this._fullReload; }
+    finally {
+      this._fullReload = null;
+      this._pendingLoadRequest = null;
+    }
   }
 
   async _drainLoadQueue(firstRequest) {
     let request = firstRequest;
     while (request) {
-      this._pendingLoadRequest = null;
       await this._loadOnce(request);
       if (request.emitEvent) this._emitReloaded();
       request = this._pendingLoadRequest;
+      this._pendingLoadRequest = null;
     }
   }
 
@@ -147,24 +164,25 @@ export class ScriptRuntime {
       const scanMs = performance.now() - scanStarted;
       const importStarted = performance.now();
       const imported = [];
-      const stamp = Date.now();
+      const generation = createScriptGeneration(this.scriptsDir, previousLoaded.length > 0);
       // Dynamic imports are I/O-heavy and independent. Import in bounded
       // batches, then initialise in the original sorted order so command/
       // content registration remains deterministic. The previous serial
       // await paid 400+ event-loop round trips on every cold start.
-      for (let start = 0; start < files.length; start += this.importConcurrency) {
-        const batch = files.slice(start, start + this.importConcurrency);
-        const results = await Promise.all(batch.map(async (file, index) => {
-          const t0 = performance.now();
-          try {
-            const url = `${pathToFileURL(file).href}?t=${stamp}`;
-            return { file, order: start + index, mod: await import(url), importMs: performance.now() - t0 };
-          } catch (error) {
-            return { file, order: start + index, error, importMs: performance.now() - t0 };
-          }
-        }));
-        imported.push(...results);
-      }
+      await generation.run(async (load) => {
+        for (let start = 0; start < files.length; start += this.importConcurrency) {
+          const batch = files.slice(start, start + this.importConcurrency);
+          const results = await Promise.all(batch.map(async (file, index) => {
+            const t0 = performance.now();
+            try {
+              return { file, order: start + index, mod: await load(file), importMs: performance.now() - t0 };
+            } catch (error) {
+              return { file, order: start + index, error, importMs: performance.now() - t0 };
+            }
+          }));
+          imported.push(...results);
+        }
+      });
       const importMs = performance.now() - importStarted;
       const initStarted = performance.now();
       const timings = [];
@@ -257,6 +275,7 @@ export class ScriptRuntime {
         throw activationError;
       }
       if (activationError) throw activationError;
+      this._versions = generation.versions;
       this._rebuildDependencyGraph();
       const reason = request.reason && request.reason !== 'manual' ? `, reason=${request.reason}` : '';
       const skippedLabel = skipped > 0 ? `${skipped} skipped (no default export)` : '0 skipped';
@@ -277,6 +296,10 @@ export class ScriptRuntime {
    * than necessary when only one file changed.
    */
   async reloadOne(rel) {
+    return this._serialize(() => this._reloadOne(rel));
+  }
+
+  async _reloadOne(rel) {
     const reloadStarted = performance.now();
     const rememberReload = (result) => {
       const entry = { at: Date.now(), rel: String(rel), ms: Math.round(performance.now() - reloadStarted), ...result };
@@ -284,7 +307,6 @@ export class ScriptRuntime {
       if (this.reloadHistory.length > 100) this.reloadHistory.splice(0, this.reloadHistory.length - 100);
       return entry;
     };
-    if (this._loadChain) await this._loadChain;
     const target = path.resolve(this.scriptsDir, rel.replace(/[\\/]/g, path.sep));
     const scriptsRoot = path.resolve(this.scriptsDir);
     if (!target.startsWith(`${scriptsRoot}${path.sep}`)) {
@@ -292,14 +314,15 @@ export class ScriptRuntime {
     }
     this.invalidateManifest();
     const label = this._rel(target);
-    this.audit.clearLabel(label);
-    if (!fs.existsSync(target)) {
+    if (!target.endsWith('.js') || !fs.existsSync(target)) {
       return rememberReload({ ok: false, error: `script not found: ${rel}`, phase: 'validate' });
     }
+    this._acknowledgeWatchChange(target);
     // Import and validate before touching the active implementation. Syntax
     // errors and missing exports therefore leave the live shard unchanged.
     let mod;
-    try { mod = await import(`${pathToFileURL(target).href}?t=${Date.now()}-${++this._importSequence}`); }
+    const generation = createScriptGeneration(scriptsRoot, true, this._versions, [target]);
+    try { mod = await generation.run((load) => load(target)); }
     catch (error) { return rememberReload({ ok: false, error: error.message, phase: 'import', rolledBack: false }); }
     const fn = mod.default;
     if (typeof fn !== 'function') return rememberReload({ ok: false, error: 'no default export', phase: 'validate', rolledBack: false });
@@ -307,6 +330,7 @@ export class ScriptRuntime {
     // stores absolute paths, callers may pass either separator).
     const idx = this.loaded.findIndex((s) => path.resolve(s.file) === target);
     const previous = idx >= 0 ? this.loaded[idx] : null;
+    this.audit.clearLabel(label);
     if (idx >= 0) {
       const s = this.loaded[idx];
       if (s.disposer) {
@@ -342,6 +366,8 @@ export class ScriptRuntime {
       };
       if (idx >= 0) this.loaded.splice(idx, 0, activeEntry);
       else this.loaded.push(activeEntry);
+      this._versions = generation.versions;
+      this._rebuildDependencyGraph();
       this.api.log(`script reloaded: ${this._rel(target)}`);
       this._emitReloaded();
       return rememberReload({ ok: true, rel: this._rel(target), phase: 'activate',
@@ -358,7 +384,10 @@ export class ScriptRuntime {
           const scoped = createScopedScriptApi(this.api, label);
           let restoreError = null;
           const maybeDisposer = safeCall(previous.initializer, scoped.api, (error) => { restoreError = error; });
-          if (restoreError) throw restoreError;
+          if (restoreError) {
+            scoped.lifecycle.dispose();
+            throw restoreError;
+          }
           const restored = { ...previous, disposer: composeDisposer(maybeDisposer, scoped.lifecycle), lifecycle: scoped.lifecycle };
           this.loaded.splice(idx, 0, restored);
           rolledBack = true;
@@ -375,45 +404,44 @@ export class ScriptRuntime {
     return this.dependencyGraph;
   }
 
-  /** Reload a changed module plus every active root importing it. Versioned
-   * sibling modules propagate cache busting through the affected chain, so
-   * Node's ESM cache cannot retain an old helper implementation. */
+  /** Reload a changed module plus every active root importing it. */
   async reloadAffected(rel) {
-    if (this._loadChain) await this._loadChain;
+    return this._serialize(() => this._reloadAffected(rel));
+  }
+
+  async _reloadAffected(rel) {
     const started = performance.now();
     const root = path.resolve(this.scriptsDir);
     const target = path.resolve(root, String(rel).replace(/[\\/]/g, path.sep));
     if (!target.startsWith(`${root}${path.sep}`) || !fs.existsSync(target)) {
       return { ok: false, error: 'script not found or outside scripts directory', phase: 'validate' };
     }
-    const graph = this._rebuildDependencyGraph();
+    if (!/\.(?:js|json)$/i.test(target)) {
+      return { ok: false, error: 'unsupported script extension', phase: 'validate' };
+    }
+    this._acknowledgeWatchChange(target);
+    const graph = buildScriptDependencyGraph(this.scriptsDir);
     const closure = affectedDependencyClosure(graph, target);
     const previousAll = this.loaded.slice();
     const active = previousAll.filter((entry) => closure.has(path.resolve(entry.file)));
     if (active.length === 0) {
+      // If another module starts importing this helper later, it must see
+      // the new contents rather than an orphaned URL from an earlier load.
+      for (const file of closure) this._versions.delete(file);
+      this.dependencyGraph = graph;
       return { ok: true, rel: this._rel(target), affected: [], skipped: true,
         reason: 'changed module has no active script dependents', ms: Math.round(performance.now() - started) };
     }
-    const stamp = `${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const variants = new Map();
-    for (const original of closure) {
-      if (fs.existsSync(original)) variants.set(original, original.replace(/\.js$/i, `.nodeuo-hot-${stamp}.mjs`));
-    }
-    const temporaryFiles = [];
+    const generation = createScriptGeneration(root, true, this._versions, closure);
     try {
-      for (const [original, temporary] of variants) {
-        const source = fs.readFileSync(original, 'utf8');
-        fs.writeFileSync(temporary, rewriteAffectedImports(source, original, variants), 'utf8');
-        temporaryFiles.push(temporary);
-      }
       const candidates = [];
-      for (const previous of active) {
-        const temporary = variants.get(path.resolve(previous.file));
-        if (!temporary) throw new Error(`missing hot-reload variant for ${this._rel(previous.file)}`);
-        const mod = await import(`${pathToFileURL(temporary).href}?v=${stamp}`);
-        if (typeof mod.default !== 'function') throw new Error(`${this._rel(previous.file)} has no default export`);
-        candidates.push({ previous, mod, fn: mod.default });
-      }
+      await generation.run(async (load) => {
+        for (const previous of active) {
+          const mod = await load(previous.file);
+          if (typeof mod.default !== 'function') throw new Error(`${this._rel(previous.file)} has no default export`);
+          candidates.push({ previous, mod, fn: mod.default });
+        }
+      });
       // Validate every import before releasing any live registration.
       for (let index = active.length - 1; index >= 0; index--) {
         const entry = active[index];
@@ -445,24 +473,30 @@ export class ScriptRuntime {
           safeCall(activated[index].disposer, undefined, () => {});
         }
         const restored = [];
+        const rollbackErrors = [];
         for (const previous of active) {
           const label = this._rel(previous.file);
+          this.audit.clearLabel(label);
           const scoped = createScopedScriptApi(this.api, label);
           let restoreError = null;
           const maybeDisposer = safeCall(previous.initializer, scoped.api, (error) => { restoreError = error; });
           if (restoreError) {
-            throw new Error(
-              `reload failed (${activationError.message}); rollback failed (${restoreError.message})`,
-              { cause: activationError },
-            );
+            scoped.lifecycle.dispose();
+            rollbackErrors.push(`${label}: ${restoreError.message}`);
+            continue;
           }
           restored.push({ ...previous, disposer: composeDisposer(maybeDisposer, scoped.lifecycle), lifecycle: scoped.lifecycle });
         }
         const restoreMap = new Map(restored.map((entry) => [path.resolve(entry.file), entry]));
-        this.loaded = previousAll.map((entry) => restoreMap.get(path.resolve(entry.file)) ?? entry);
-        return { ok: false, error: activationError.message, phase: 'activate', rolledBack: true,
+        this.loaded = previousAll.map((entry) => closure.has(path.resolve(entry.file))
+          ? restoreMap.get(path.resolve(entry.file)) : entry).filter(Boolean);
+        const error = rollbackErrors.length
+          ? `${activationError.message}; rollback failed: ${rollbackErrors.join(', ')}` : activationError.message;
+        return { ok: false, error, phase: 'activate', rolledBack: !rollbackErrors.length,
           affected: active.map((entry) => this._rel(entry.file)), ms: Math.round(performance.now() - started) };
       }
+      this._versions = generation.versions;
+      this.dependencyGraph = graph;
       this._emitReloaded();
       const result = { ok: true, rel: this._rel(target), phase: 'activate',
         affected: active.map((entry) => this._rel(entry.file)), modules: closure.size,
@@ -475,9 +509,6 @@ export class ScriptRuntime {
       return { ok: false, error: error.message, phase: 'import', rolledBack: false,
         affected: active.map((entry) => this._rel(entry.file)), ms: Math.round(performance.now() - started) };
     } finally {
-      for (const temporary of temporaryFiles) {
-        try { fs.unlinkSync(temporary); } catch { /* best effort */ }
-      }
       this._extendWatchQuietWindow();
     }
   }
@@ -489,9 +520,22 @@ export class ScriptRuntime {
     }
     const started = performance.now();
     try {
-      const mod = await import(`${pathToFileURL(target).href}?dry=${Date.now()}`);
-      if (typeof mod.default !== 'function') return { ok: false, error: 'no default export', exports: Object.keys(mod) };
-      return { ok: true, rel: this._rel(target), exports: Object.keys(mod), ms: Math.round(performance.now() - started) };
+      if (!target.endsWith('.js')) return { ok: false, error: 'expected a JavaScript module' };
+      const closure = affectedDependencyClosure(buildScriptDependencyGraph(this.scriptsDir), target);
+      const active = this.loaded.filter((entry) => closure.has(path.resolve(entry.file)));
+      const generation = createScriptGeneration(this.scriptsDir, true, this._versions, closure);
+      const mod = await generation.run(async (load) => {
+        const candidate = await load(target);
+        for (const entry of active) {
+          const root = await load(entry.file);
+          if (typeof root.default !== 'function') throw new Error(`${this._rel(entry.file)} has no default export`);
+        }
+        return candidate;
+      });
+      const helper = typeof mod.default !== 'function';
+      if (helper && !active.length) return { ok: false, error: 'no default export', exports: Object.keys(mod) };
+      return { ok: true, rel: this._rel(target), helper, affected: active.map((entry) => this._rel(entry.file)),
+        exports: Object.keys(mod), ms: Math.round(performance.now() - started) };
     } catch (error) { return { ok: false, error: error.message, ms: Math.round(performance.now() - started) }; }
   }
 
@@ -500,10 +544,10 @@ export class ScriptRuntime {
    * rejected at the cheapest common gate; resume is therefore instant. */
   async control(rel, action, { durationMs } = {}) {
     const normalized = String(rel ?? '').replace(/\\/g, '/');
-    const entry = this.loaded.find((row) => this._rel(row.file) === normalized);
-    if (!entry) return { ok: false, error: 'loaded script not found' };
     if (action === 'dry-run') return this.dryRunOne(normalized);
     if (action === 'reload') return this.reloadAffected(normalized);
+    const entry = this.loaded.find((row) => this._rel(row.file) === normalized);
+    if (!entry) return { ok: false, error: 'loaded script not found' };
     if (action === 'pause') entry.lifecycle?.pause?.(durationMs, 'operator');
     else if (action === 'quarantine') entry.lifecycle?.pause?.(null, 'quarantine');
     else if (action === 'resume') entry.lifecycle?.resume?.();
@@ -536,10 +580,13 @@ export class ScriptRuntime {
         const changed = normalizeWatchScriptFilename(this.scriptsDir, filename);
         if (!changed) return;
         SCRIPT_MANIFEST_CACHE.delete(path.resolve(this.scriptsDir));
-        if (this._loadChain || Date.now() < this._watchQuietUntil) {
+        const signature = watchSignature(path.resolve(this.scriptsDir, changed));
+        if ((this._loadChain || Date.now() < this._watchQuietUntil)
+            && this._watchSignatures.get(changed) === signature) {
           this._logSuppressedWatchChange(changed);
           return;
         }
+        this._watchSignatures.set(changed, signature);
         this._scheduleWatchReload(changed);
       });
       this.api.log(`watching ${this.scriptsDir}`);
@@ -549,6 +596,8 @@ export class ScriptRuntime {
   }
 
   stop() {
+    this._watchChanges.clear();
+    this._watchSignatures.clear();
     if (this._watcher) { this._watcher.close(); this._watcher = null; }
     if (this._reloadTimer) { clearTimeout(this._reloadTimer); this._reloadTimer = null; }
   }
@@ -556,25 +605,40 @@ export class ScriptRuntime {
   /** Stop watching and release every script-owned timer/listener/command. */
   async dispose() {
     this.stop();
-    if (this._loadChain) await this._loadChain;
-    await this._dispose();
+    await this._serialize(() => this._dispose());
+  }
+
+  // Studio saves atomically and explicitly activates the saved file. Drop
+  // only the matching scheduled watch event, never a later edit to that file.
+  _acknowledgeWatchChange(file) {
+    if (!this._watcher) return;
+    const changed = this._rel(file);
+    this._extendWatchQuietWindow();
+    this._watchSignatures.set(changed, watchSignature(file));
+    if (this._watchChanges.delete(changed) && !this._watchChanges.size && this._reloadTimer) {
+      clearTimeout(this._reloadTimer);
+      this._reloadTimer = null;
+    }
   }
 
   _scheduleWatchReload(changed) {
+    this._watchChanges.add(changed);
     if (this._reloadTimer) clearTimeout(this._reloadTimer);
     this._reloadTimer = setTimeout(() => {
       this._reloadTimer = null;
-      if (this._loadChain || Date.now() < this._watchQuietUntil) {
-        this._logSuppressedWatchChange(changed);
-        return;
-      }
-      this.api.log(`reloading affected scripts (changed: ${changed})`);
-      const reload = this.reloadAffected(changed)
-        .catch((e) => this.api.log(`reload failed: ${e.message}`));
-      const tracked = reload.finally(() => {
-        if (this._loadChain === tracked) this._loadChain = null;
-      });
-      this._loadChain = tracked;
+      const changes = [...this._watchChanges];
+      this._watchChanges.clear();
+      this.api.log(`reloading affected scripts (changed: ${changes.join(', ')})`);
+      // Creation, deletion or a multi-file save may alter root membership.
+      // Promote the burst to one transaction instead of losing all but its
+      // final filename or activating a partially written set of helpers.
+      const file = path.resolve(this.scriptsDir, changed);
+      const full = changes.length > 1 || !fs.existsSync(file)
+        || (changed.endsWith('.js') && !this.dependencyGraph.dependencies.has(file));
+      const reload = full ? this.load({ reason: 'watch', emitEvent: true }) : this.reloadAffected(changed);
+      reload.then((result) => {
+        if (result?.ok === false) this.api.log(`reload failed: ${result.error}`);
+      }, (e) => this.api.log(`reload failed: ${e.message}`));
     }, this._watchDebounceMs);
     this._reloadTimer.unref?.();
   }
@@ -626,7 +690,7 @@ export class ScriptRuntime {
     return restored;
   }
 
-  _rel(file) { return path.relative(this.scriptsDir, file); }
+  _rel(file) { return path.relative(this.scriptsDir, file).replace(/\\/g, '/'); }
 }
 
 /**
@@ -663,6 +727,16 @@ function positiveIntEnv(name, fallback) {
   return Number.isFinite(value) && value > 0 ? value : fallback;
 }
 
+function watchSignature(file) {
+  try {
+    const stat = fs.statSync(file, { throwIfNoEntry: false, bigint: true });
+    return stat ? `${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}` : 'deleted';
+  } catch {
+    // A locked file may be in the middle of an atomic save. Recheck it.
+    return Symbol('locked');
+  }
+}
+
 function normalizeWatchScriptFilename(scriptsDir, filename) {
   if (!filename) return null;
   const raw = Buffer.isBuffer(filename) ? filename.toString('utf8') : String(filename);
@@ -670,7 +744,7 @@ function normalizeWatchScriptFilename(scriptsDir, filename) {
   const full = path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(scriptsDir, raw);
   const rel = path.relative(scriptsDir, full).replace(/\\/g, '/');
   if (!rel || rel.startsWith('../') || rel === '..' || path.isAbsolute(rel)) return null;
-  if (!rel.endsWith('.js')) return null;
+  if (!rel.endsWith('.js') && rel !== 'data/config/spells.json') return null;
   if (rel.endsWith('.d.js') || rel.endsWith('.min.js.map')) return null;
   if (/(^|\/)(node_modules|\.git|dist|coverage|tmp|\.tmp)(\/|$)/i.test(rel)) return null;
   if (/(^|\/)[^/]*(?:~|\.swp|\.tmp)$/.test(rel)) return null;
@@ -724,7 +798,19 @@ export function buildScriptDependencyGraph(scriptsDir) {
     const rows = new Set();
     let source = '';
     try { source = fs.readFileSync(file, 'utf8'); } catch { /* disappearing watch file */ }
-    for (const specifier of importSpecifiers(source)) {
+    const specifiers = importSpecifiers(source);
+    if (file === path.join(root, 'spells', 'index.js')) {
+      // These import() specifiers are templates populated from data, not
+      // string literals. Keep the manifest itself in the graph as well.
+      specifiers.add('../data/config/spells.json');
+      try {
+        const spells = JSON.parse(fs.readFileSync(path.join(root, 'data', 'config', 'spells.json'), 'utf8'));
+        for (const row of Object.values(spells)) {
+          if (typeof row?.script === 'string') specifiers.add('./' + row.script);
+        }
+      } catch { /* the loader reports catalog errors without replacing the active generation */ }
+    }
+    for (const specifier of specifiers) {
       const resolved = resolveLocalImport(file, specifier, root);
       if (!resolved) continue;
       rows.add(resolved);
@@ -748,26 +834,45 @@ export function affectedDependencyClosure(graph, changedFile) {
   return closure;
 }
 
-function rewriteAffectedImports(source, importer, variants) {
-  const replaceSpecifier = (specifier) => {
-    if (variants.size === 0) return specifier;
-    // Every variant belongs to one scripts tree; walk upward until the local
-    // import resolver can use the known affected target set directly.
-    const base = path.resolve(path.dirname(importer), specifier);
-    const candidates = [base, `${base}.js`, path.join(base, 'index.js')].map((file) => path.resolve(file));
-    const original = candidates.find((file) => variants.has(file));
-    if (!original) return specifier;
-    let relative = path.relative(path.dirname(importer), variants.get(original)).replace(/\\/g, '/');
-    if (!relative.startsWith('.')) relative = `./${relative}`;
-    return relative;
+const importScript = createRequire(import.meta.url)('./script-import.cjs');
+let generationId = 0;
+
+// The Node resolver sees static imports, re-exports and dynamic imports
+// during top-level await (including the catalog-driven spell imports).
+// Only follow edges from this candidate. No temporary source files, global
+// cache flushes or modifications to the shared server / protocol modules.
+// Every unchanged dependency keeps its last successfully activated URL.
+function createScriptGeneration(scriptsDir, reload, previous = [], changed = []) {
+  const versions = new Map(previous);
+  const root = path.resolve(scriptsDir) + path.sep;
+  const stamp = `${reload ? 'reload' : 'load'}-${process.pid}-${++generationId}`;
+  for (const file of changed) versions.set(path.resolve(file), stamp);
+  const versionedUrl = (url, file) => {
+    if (!versions.has(file)) versions.set(file, stamp);
+    url.searchParams.set('nodeuoScript', versions.get(file));
+    return url.href;
   };
-  return source
-    .replace(/(\b(?:import|export)\s+[^'";]*?\bfrom\s*)(['"])([^'"]+)(\2)/g,
-      (whole, prefix, quote, specifier) => `${prefix}${quote}${replaceSpecifier(specifier)}${quote}`)
-    .replace(/(\bimport\s*\(\s*)(['"])([^'"]+)(\2)(\s*\))/g,
-      (whole, prefix, quote, specifier, _closingQuote, suffix) => `${prefix}${quote}${replaceSpecifier(specifier)}${quote}${suffix}`)
-    .replace(/(\bimport\s*)(['"])([^'"]+)(\2)/g,
-      (whole, prefix, quote, specifier) => `${prefix}${quote}${replaceSpecifier(specifier)}${quote}`);
+  return {
+    versions,
+    async run(importAll) {
+      const hooks = registerHooks({
+        resolve(specifier, context, next) {
+          const result = next(specifier, context);
+          if (!specifier.startsWith('.') || !context.parentURL?.endsWith('nodeuoScript=' + stamp)
+              || !result.url.startsWith('file:')) return result;
+          const url = new URL(result.url);
+          const file = fileURLToPath(url);
+          if (!file.startsWith(root) || !/\.(?:m?js|json)$/i.test(file)) return result;
+          return { ...result, url: versionedUrl(url, file) };
+        },
+      });
+      try {
+        return await importAll((file) => importScript(versionedUrl(pathToFileURL(file), path.resolve(file))));
+      } finally {
+        hooks.deregister();
+      }
+    },
+  };
 }
 
 function collectScriptFiles(dir, out = [], root = dir) {
@@ -1104,7 +1209,8 @@ function createScopedCommands(baseCommands, lifecycle, label) {
 
 function createScriptLifecycle(label, baseApi = {}) {
   const log = baseApi.log ?? (() => {});
-  const disposers = [];
+  const disposers = new Set();
+  const timers = new Map();
   const resourceKinds = new Map();
   const callbackStats = new Map();
   let callbackWindowAt = performance.now();
@@ -1195,14 +1301,42 @@ function createScriptLifecycle(label, baseApi = {}) {
     const key = String(kind);
     resourceKinds.set(key, (resourceKinds.get(key) ?? 0) + 1);
     const tracked = () => {
-      if (!tracked.active) return;
-      tracked.active = false;
+      if (!disposers.delete(tracked)) return;
       resourceKinds.set(key, Math.max(0, (resourceKinds.get(key) ?? 1) - 1));
       return fn();
     };
-    tracked.active = true;
-    disposers.push(tracked);
+    disposers.add(tracked);
     return tracked;
+  };
+
+  const schedule = (kind, fn, delay, args) => {
+    if (disposed || typeof fn !== 'function') return null;
+    const scheduler = baseApi.scheduler ?? baseApi.ctx?.scheduler;
+    const repeat = kind === 'interval';
+    const scheduleFn = repeat ? scheduler?.every : scheduler?.once;
+    const clear = repeat ? clearInterval : kind === 'timeout' ? clearTimeout : clearImmediate;
+    let completed = false;
+    let handle;
+    const fire = () => {
+      if (!repeat) {
+        completed = true;
+        timers.get(handle)?.();
+      }
+      return runCallback(kind, fn, args);
+    };
+    handle = scheduleFn
+      ? scheduleFn.call(scheduler, `script:${label}:${kind}:${++timerSequence}`, delay, fire)
+      : repeat ? setInterval(fire, delay) : kind === 'timeout' ? setTimeout(fire, delay) : setImmediate(fire);
+    if (completed) return handle;
+    handle?.unref?.();
+    const release = onDispose(() => {
+      timers.delete(handle);
+      if (completed) return;
+      if (typeof handle?.cancel === 'function') handle.cancel();
+      else clear(handle);
+    }, kind);
+    if (!disposed) timers.set(handle, release);
+    return handle;
   };
 
   const lifecycle = {
@@ -1267,7 +1401,7 @@ function createScriptLifecycle(label, baseApi = {}) {
 
     event(sourceOrName, eventNameOrHandler, maybeHandler) {
       const source = typeof sourceOrName === 'string'
-        ? baseApi.world?.events
+        ? baseApi.events ?? baseApi.world?.events
         : sourceOrName;
       const eventName = typeof sourceOrName === 'string'
         ? sourceOrName
@@ -1289,45 +1423,29 @@ function createScriptLifecycle(label, baseApi = {}) {
       return trackedCleanup;
     },
 
-    setTimeout(fn, delay, ...args) {
-      const scheduler = baseApi.scheduler ?? baseApi.ctx?.scheduler;
-      const handle = scheduler?.once
-        ? scheduler.once(`script:${label}:timeout:${++timerSequence}`, delay, () => runCallback('timeout', fn, args))
-        : setTimeout(() => runCallback('timeout', fn, args), delay);
-      handle.unref?.();
-      onDispose(() => typeof handle?.cancel === 'function' ? handle.cancel() : clearTimeout(handle), 'timeout');
-      return handle;
-    },
+    setTimeout(fn, delay, ...args) { return schedule('timeout', fn, delay, args); },
 
-    setInterval(fn, delay, ...args) {
-      const scheduler = baseApi.scheduler ?? baseApi.ctx?.scheduler;
-      const handle = scheduler?.every
-        ? scheduler.every(`script:${label}:interval:${++timerSequence}`, delay, () => runCallback('interval', fn, args))
-        : setInterval(() => runCallback('interval', fn, args), delay);
-      handle.unref?.();
-      onDispose(() => typeof handle?.cancel === 'function' ? handle.cancel() : clearInterval(handle), 'interval');
-      return handle;
-    },
+    setInterval(fn, delay, ...args) { return schedule('interval', fn, delay, args); },
 
-    setImmediate(fn, ...args) {
-      const scheduler = baseApi.scheduler ?? baseApi.ctx?.scheduler;
-      const handle = scheduler?.once
-        ? scheduler.once(`script:${label}:immediate:${++timerSequence}`, 0, () => runCallback('immediate', fn, args))
-        : setImmediate(() => runCallback('immediate', fn, args));
-      handle.unref?.();
-      onDispose(() => typeof handle?.cancel === 'function' ? handle.cancel() : clearImmediate(handle), 'immediate');
-      return handle;
+    setImmediate(fn, ...args) { return schedule('immediate', fn, 0, args); },
+
+    /** Cancel a timer created by this script and release its lifecycle entry. */
+    cancelTimer(handle) {
+      const release = timers.get(handle);
+      if (!release) return false;
+      release();
+      return true;
     },
 
     dispose() {
       if (disposed) return;
       disposed = true;
-      for (let i = disposers.length - 1; i >= 0; i--) {
-        safeCall(disposers[i], undefined, (e) => {
+      for (const release of [...disposers].reverse()) {
+        safeCall(release, undefined, (e) => {
           log(`script ${label} lifecycle disposer threw: ${e.message}`);
         });
       }
-      disposers.length = 0;
+      disposers.clear();
     },
 
     stats() {

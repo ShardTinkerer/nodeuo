@@ -106,6 +106,54 @@ describe('mlquests', () => {
     expect(m.mlQuests[0].completed).toBe(false);
   });
 
+  it('preserves pending rewards and pays each completed repeat exactly once', () => {
+    mlq.registerQuest({ id: 'help', objectives: [{ type: 'slay', kind: 'rat' }],
+      rewards: [{ type: 'gold', amount: 25 }] });
+    const mob = makeMob();
+    mlq.offer(mob, 'help');
+    mlq.trackKill(mob, 'rat');
+    expect(mlq.offer(mob, 'help')).toMatchObject({ ok: false, reason: 'reward-pending' });
+    expect(mlq.turnIn(mob, 'help')).toHaveLength(1);
+    mob.mlQuests[0].rewardChoice = 'first';
+    expect(mlq.offer(mob, 'help').ok).toBe(true);
+    expect(mob.mlQuests[0].rewardChoice).toBeUndefined();
+    expect(mlq.turnIn(mob, 'help')).toEqual([]);
+    mlq.trackKill(mob, 'rat');
+    expect(mlq.turnIn(mob, 'help')).toHaveLength(1);
+    expect(mlq.turnIn(mob, 'help')).toEqual([]);
+    expect(mob.gold).toBe(50);
+  });
+
+  it('cannot erase the claim history of a unique quest by abandoning it', () => {
+    mlq.registerQuest({ id: 'unique', objectives: [{ type: 'slay', kind: 'rat' }],
+      rewards: [{ type: 'gold', amount: 25 }], unique: true });
+    const mob = makeMob();
+    mlq.offer(mob, 'unique');
+    mlq.trackKill(mob, 'rat');
+    mlq.turnIn(mob, 'unique');
+    expect(mlq.abandon(mob, 'unique')).toBe(false);
+    expect(mlq.offer(mob, 'unique').reason).toBe('already-completed');
+  });
+
+  it('rejects invalid choices and stale confirmation windows after a repeat', () => {
+    mlq.registerQuest({ id: 'choice', objectives: [{ type: 'slay', kind: 'rat' }],
+      rewards: [{ type: 'gold', amount: 25 }], rewardChoices: [{ key: 'first' }, { key: 'second' }] });
+    const mob = makeMob();
+    mlq.offer(mob, 'choice');
+    mlq.trackKill(mob, 'rat');
+    let reply;
+    mlq.openTurnInGump({ send: (_state, _spec, cb) => { reply = cb; } }, {}, mob, 'choice');
+    reply({ buttonId: 1, switches: [999] });
+    expect(mob.gold).toBeUndefined();
+    reply({ buttonId: 1, switches: [101] });
+    expect(mob.mlQuests[0].rewardChoice).toBe('second');
+    mlq.offer(mob, 'choice');
+    mlq.trackKill(mob, 'rat');
+    reply({ buttonId: 1, switches: [100] });
+    expect(mob.gold).toBe(25);
+    expect(mob.mlQuests[0].turnedIn).toBeFalsy();
+  });
+
   it('abandon drops the entry', () => {
     mlq.registerQuest({ id: 'qAb', objectives: [{ type: 'slay', kind: 'rat', count: 1 }] });
     const m = makeMob();

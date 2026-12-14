@@ -19,6 +19,7 @@ import sharp from './safe-sharp.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { containerChildren } from '../world/items.js';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ASSETS_DIR = path.resolve(HERE, '..', '..', '..', 'client', 'public', 'assets');
@@ -167,12 +168,7 @@ export async function composePaperdoll(world, mob) {
   // Walk equipped layers in CUO order.
   /** @type {Map<number, object>} */
   const byLayer = new Map();
-  const indexed = world?._childrenByParent?.get?.(mob.serial);
-  const equipped = indexed
-    ? Array.from(indexed, (serial) => world.items.get(serial)).filter(Boolean)
-    : (world?.items?.values?.() ?? []);
-  for (const it of equipped) {
-    if (it.parent !== mob.serial) continue;
+  for (const it of containerChildren(world, mob.serial)) {
     if ((it.layer ?? 0) === 0) continue;
     byLayer.set(it.layer | 0, it);
   }

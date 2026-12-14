@@ -39,6 +39,9 @@ import zlib from 'node:zlib';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { isMobileSerial, isItemSerial } from './serial.js';
+import { persistentItemParent } from './character-inventory.js';
+import { restoreWards } from '../systems/housing/wards.js';
+import { restoreSeals } from '../systems/housing/ward-trials.js';
 import { CURRENT_SNAPSHOT_VERSION, migrateSnapshot } from './persistence-migrations.js';
 import { mutationJournalDiagnostics } from './mutation-journal.js';
 import {
@@ -215,7 +218,7 @@ const MOBILE_EXT_KEYS = [
   // Summon expire — bug-hunt #6 P2 #7. Without this a player who
   // relogs mid-summon gets a permanent Daemon.
   'summoned', 'summonedBy', 'summonedUntil', 'commandableSummon',
-  'vendorKind', 'npcKind', 'isGuard', 'teaches',
+  'vendorKind', 'npcKind', 'isGuard', 'teaches', '_regionalId', '_doomBoss',
   '_listensToSpeech', '_speechKeywords',
   'profileBody', 'tithingPoints',
   'skillCaps', 'skillLocks',
@@ -227,7 +230,7 @@ const MOBILE_EXT_KEYS = [
   // server restart silently reset it to 100/100/100, so a player's
   // 250-stat-point grind round-trip-evaporated. Same bug class as #24.
   'statCaps',
-  'stabled', 'activeQuests', 'mlQuests', '_chainQuests',
+  'stabled', 'activeQuests', 'mlQuests', '_chainQuests', 'masteryUnlocked', 'fame',
   'kills', 'karma', 'criminalUntil',
   // ServUO AnkhOfSacrificeComponent: players can lock karma gains and
   // ankh resurrection has a one-hour cooldown.
@@ -420,11 +423,12 @@ const MOBILE_EXT_KEYS = [
   // serial after a save round-trip would silently take over the slot
   // and the account would log in as the spawned NPC. `resolvePlayerMobile`
   // validates BOTH fields before accepting a binding.
-  'isPlayer', 'accountName', 'spellcraft',
+  'isPlayer', 'accountName', 'race', 'spellcraft',
   // Cross-restart activity tokens, completion counts, and earned titles.
   // Live instances are stored once in worldMeta; only personal progression
   // belongs on the mobile row.
-  'gameSystems',
+  'gameSystems', 'vesperRenown', 'commissionBook', 'coastalLegacy', 'harbourKin',
+  'lineage', 'nextBreedingAt',
 ];
 const ITEM_EXT_KEYS = [
   'nodeUOWorldLayer',
@@ -432,7 +436,7 @@ const ITEM_EXT_KEYS = [
   // persisted explicitly even though itemId remains its wire-compatible alias.
   'definitionId', 'artId', 'paperdollGumpId', 'paperdollMaleGumpId', 'paperdollFemaleGumpId',
   'door', 'solid', 'locked', 'lockedDown', 'lockDifficulty', 'lockpickDifficulty', 'lockLevel',
-  'requiredSkill', 'treasureLevel', 'paragonChest',
+  'requiredSkill', 'treasureLevel', '_xmlTreasureId', 'paragonChest',
   'powerScroll', 'statScroll', 'house', 'treasureMap', 'seed',
   // Personal Bless Deed binding + scroll consumed flag + soulstone bind.
   '_personalBlessed', '_consumed', 'soulstoneAccount', 'soulstone',
@@ -495,8 +499,9 @@ const ITEM_EXT_KEYS = [
   // ItemScript; `equipLayer`/`slot`/`clothing` drive paperdoll routing;
   // payload data various scripts read.
   'script', 'equipLayer', 'clothing', 'slot', 'weight', 'stackable',
-  '_sigilTown', '_worldContentSeed',
-  'blessed', 'newbied', 'accountBound', 'boundAccount', 'schemaDiscoveries',
+  '_sigilTown', '_worldContentSeed', '_gauntletKey', '_isDarkAltar',
+  '_skyGardenTree', '_skyGardenSpecies', '_skyGardenOwner', '_skyGardenLastHarvestAt', '_skyGardenBonsai',
+  'blessed', 'newbied', 'accountBound', 'boundAccount', 'schemaDiscoveries', 'schemaSpells',
   'schemaOwnerAccount', 'schemaSpellId', 'schemaSpellName', 'schemaCharge',
   'schemaActive', 'schemaTargetSerial', 'schemaNextRunAt',
   '_xmlAttach', '_xmlData', '_xmlSpawnerEntry',
@@ -660,7 +665,7 @@ const ITEM_EXT_KEYS = [
   // `_noDecay` opts an item out entirely (used by quest items, GM marks,
   // anything that shouldn't disappear unattended).
   'decayAt', '_noDecay',
-  'sourceKind', 'sourceBody', 'sourceWasPlayer', 'carveYields', 'carvedAt',
+  'sourceKind', 'sourceDefinitionId', 'sourceBody', 'sourceWasPlayer', 'carveYields', 'carvedAt',
   // Spellbook marker — set by `handleUseReq` the first time a spellbook
   // graphic gets opened. The hand-mutex (`handleWearItem`) reads it to
   // allow staff (2H weapon) + spellbook (1H slot) to coexist, which is
@@ -779,9 +784,16 @@ export function serializeMobile(m) {
     hp: m.hp, hpMax: m.hpMax,
     mana: m.mana, manaMax: m.manaMax,
     stam: m.stam, stamMax: m.stamMax,
-    str: m.str, dex: m.dex, int: m.int,
+    // Temporary petal effects have an in-memory expiry callback. Saving the
+    // boosted value without the callback would grant permanent strength.
+    str: m.effects?.some?.(e => e.name === 'trinsic-petal') ? m.str - 5 : m.str,
+    dex: m.dex, int: m.int,
     gold: m.gold, sex: m.sex,
     skills: m.skills,
+    // Pet training changes the live stats in addition to recording the
+    // purchased abilities. A restart must not leave the points spent while
+    // silently losing the applied bonuses.
+    ...(m.petTrainingAbilities?.length ? copyExtensions(m, ['armor', 'resists', 'attackInterval']) : {}),
     ...copyExtensions(m, MOBILE_EXT_KEYS),
   };
 }
@@ -805,7 +817,7 @@ export function serializeItem(it) {
     serial: it.serial, itemId: it.itemId, hue: it.hue, amount: it.amount,
     x: it.x, y: it.y, z: it.z, map: it.map,
     name: it.name, movable: it.movable,
-    parent: it.parent ?? null,
+    parent: persistentItemParent(it),
     gumpId: it.gumpId ?? 0,
     gridX: it.gridX ?? 0,
     gridY: it.gridY ?? 0,
@@ -814,6 +826,31 @@ export function serializeItem(it) {
     template: it.template,
     ...extensions,
   };
+}
+
+// XML sources are rebuilt from data. Save only their pending deadlines.
+// A lift or destruction can occur between the last 5s refresh and save.
+function pendingXmlItems(world) {
+  const deadlines = new Map(world._xmlItemDeadlines);
+  const now = Date.now();
+  for (const [id, { sp, slots }] of world._xmlItemGroups ?? []) {
+    if (!world._xmlSpawnersApplied?.has(id)) continue;
+    const pending = slots.map(slot => {
+      if (slot.guardian) {
+        const mob = world.mobiles.get(slot.guardian);
+        return mob && mob.hp > 0 && !mob.ghost ? 0 : now + sp.minDelayMs;
+      }
+      if (!slot.serial) return slot.readyAt ?? 0;
+      const item = world.items.get(slot.serial);
+      const src = item?._xmlSpawnerEntry;
+      if (src?.itemGroup === id && item.parent == null && item.map === src.map
+        && item.x === src.x && item.y === src.y && item.z === src.z) return 0;
+      return now + sp.minDelayMs;
+    });
+    if (pending.some(Boolean)) deadlines.set(id, pending);
+    else deadlines.delete(id);
+  }
+  return [...deadlines].filter(([id]) => world._xmlSpawnersApplied?.has(id));
 }
 
 export function serializeWorldMeta(world) {
@@ -830,12 +867,21 @@ export function serializeWorldMeta(world) {
     createWorldVersion: Math.max(0, world._createWorldVersion | 0),
     saveGeneration: Math.max(0, world._saveGeneration | 0),
     xmlSpawnersApplied: [...(world._xmlSpawnersApplied ?? [])],
+    xmlItemDeadlines: pendingXmlItems(world),
     treasureChestsApplied: [...(world._treasureChestsApplied ?? [])],
     // Housing is part of the same SQLite transaction as the entity rows.
     // The old houses.json writer remains only as a one-time migration source.
     houses: world._houseRegistry?.snapshot?.() ?? world._persistedHouses ?? null,
     auctionHouse,
     gameSystems: world._gameSystemRuntime?.serialize?.() ?? world._persistedGameSystems ?? null,
+    // Keep the harbour clock, outcome ledger and pending contributors in
+    // the same save generation as the prism, rewards and character rows.
+    vesper: world._vesper ? structuredClone(world._vesper) : null,
+    councils: world._councils ? structuredClone(world._councils) : null,
+    cityLoyalty: world._cityLoyalty?.serialize?.() ?? world._persistedCityLoyalty ?? null,
+    harbourRumors: world._harbourRumors ? structuredClone(world._harbourRumors) : null,
+    commissions: world._commissions ? structuredClone(world._commissions) : null,
+    farming: world._farming ? structuredClone(world._farming) : null,
   };
 }
 
@@ -920,7 +966,7 @@ function partitionWorld(world) {
   /** @type {Map<number, number[]>} parentSerial → child serials */
   const childrenByParent = new Map();
   for (const it of world.items.values()) {
-    const p = it.parent;
+    const p = persistentItemParent(it, world);
     if (p == null) continue;
     let list = childrenByParent.get(p);
     if (!list) { list = []; childrenByParent.set(p, list); }
@@ -1089,8 +1135,17 @@ export function restoreWorld(world, snap) {
   world._corpses?.clear?.();
   world._summons?.clear?.();
   world._xmlSpawnersApplied?.clear?.();
+  world._xmlItemGroups?.clear?.();
+  world._xmlItemDeadlines = new Map();
   world._treasureChestsApplied?.clear?.();
   world._auctionHouse = undefined;
+  world._vesper = undefined;
+  world._councils = undefined;
+  world._persistedCityLoyalty = undefined;
+  world._cityLoyalty?.load?.(null);
+  world._harbourRumors = undefined;
+  world._commissions = undefined;
+  world._farming = undefined;
   world._corpseIndexReady = false;
   world._summonIndexReady = false;
   world.multiSpatial?.clear?.();
@@ -1279,6 +1334,13 @@ export function restoreWorld(world, snap) {
   if (snap.worldMeta && typeof snap.worldMeta === 'object') {
     world._persistedHouses = snap.worldMeta.houses ?? null;
     world._persistedGameSystems = snap.worldMeta.gameSystems ?? null;
+    if (snap.worldMeta.vesper?.version === 1) world._vesper = structuredClone(snap.worldMeta.vesper);
+    if (snap.worldMeta.councils?.version === 1) world._councils = structuredClone(snap.worldMeta.councils);
+    if (world._cityLoyalty) world._cityLoyalty.load(snap.worldMeta.cityLoyalty);
+    else world._persistedCityLoyalty = snap.worldMeta.cityLoyalty ?? null;
+    if (snap.worldMeta.harbourRumors?.version === 1) world._harbourRumors = structuredClone(snap.worldMeta.harbourRumors);
+    if (snap.worldMeta.commissions?.version === 1) world._commissions = structuredClone(snap.worldMeta.commissions);
+    if (snap.worldMeta.farming?.version === 1) world._farming = structuredClone(snap.worldMeta.farming);
     if (Object.prototype.hasOwnProperty.call(snap.worldMeta, 'createWorldDone')) {
       world._createWorldDone = snap.worldMeta.createWorldDone === true;
     }
@@ -1290,6 +1352,10 @@ export function restoreWorld(world, snap) {
     }
     for (const id of snap.worldMeta.xmlSpawnersApplied ?? []) {
       if (typeof id === 'string' && id) world._xmlSpawnersApplied.add(id);
+    }
+    for (const row of snap.worldMeta.xmlItemDeadlines ?? []) {
+      if (!Array.isArray(row) || !world._xmlSpawnersApplied.has(row[0]) || !Array.isArray(row[1])) continue;
+      world._xmlItemDeadlines.set(row[0], row[1].map(t => Number.isSafeInteger(t) && t > 0 ? t : 0));
     }
     for (const id of snap.worldMeta.treasureChestsApplied ?? []) {
       if (typeof id === 'string' && id) world._treasureChestsApplied.add(id);
@@ -1384,6 +1450,7 @@ function writeSaveJournalSync(saveDir, generation, status) {
 
 function serializeHouse(h) {
   return {
+    wards:h.wards ?? [], wardRevision:h.wardRevision ?? 0, wardSeals:[...(h.wardSeals ?? [])],
     id: h.id,
     ownerSerial: h.ownerSerial >>> 0,
     ownerName: h.ownerName,
@@ -1420,7 +1487,10 @@ function serializeHouse(h) {
 }
 
 function deserializeHouse(raw) {
+  const wards=restoreWards(raw.wards);
   return {
+    wards, wardRevision:Number.isSafeInteger(raw.wardRevision)?raw.wardRevision:0,
+    wardSeals:restoreSeals(wards.length===raw.wards?.length?raw.wardSeals:[]),
     id: raw.id,
     ownerSerial: raw.ownerSerial >>> 0,
     ownerName: raw.ownerName ?? 'Unknown',
@@ -1966,6 +2036,7 @@ export function saveWorldSync(world, saveDir) {
   world.mutationJournal?.beginCheckpoint?.();
   const result = writeWorldBatchSync(saveDir, sqliteFullBatch(world));
   sqliteCheckpointSync(saveDir, 'PASSIVE');
+  world.events?.emit?.('world:saved', { format:'sqlite-wal', full:true });
   return { ...result, format: 'sqlite-wal' };
 }
 
@@ -1975,7 +2046,10 @@ export function saveWorldSync(world, saveDir) {
 export function saveWorldAsync(world, saveDir) {
   if (world.mutationJournal?.flushAllAsync) {
     return world.mutationJournal.flushAllAsync({ includeMeta: true })
-      .then((result) => ({ ...result, format: 'sqlite-wal' }));
+      .then((result) => {
+        world.events?.emit?.('world:saved', { format:'sqlite-wal', full:false });
+        return { ...result, format: 'sqlite-wal' };
+      });
   }
   return Promise.resolve(saveWorldSync(world, saveDir));
 }

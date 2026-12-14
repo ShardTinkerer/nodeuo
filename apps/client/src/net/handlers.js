@@ -1,6 +1,7 @@
 // Decode server opcodes, mutate the world mirror and publish UI events.
 import { world } from '../world/world.js';
 import { bus } from '../core/event-bus.js';
+import { decodeMahjongTable } from '@uo/protocol';
 import {
   decodeClientTalk,
   decodeLoginRejection, decodeConnectionError, decodeServerList,
@@ -22,18 +23,19 @@ import {
   decodeNewMapMessage, decodeKrrios,
   decodeMobileAttributes, decodeEquipUpdate, decodeSwing,
   decodeMovePlayer, decodeTextEntryDialog, decodeDeathAction,
-  decodeCharacterProfile, decodeQuestArrow, decodeUnicodePrompt,
+  decodeCharacterProfile, decodeQuestArrow, decodeUnicodePrompt, decodeConferenceChat,
   decodeGoldReward, decodeSemivisible, decodeUpdateObject,
   decodeCharMoveAnim, decodeBuffDebuff, decodeBoatMoving,
   decodePersonalLight, decodeCustomHouse, decodeOpenBook, decodeOpenBookLegacy,
   decodeMobileStatus, decodeNewHealthbarUpdate, decodeDeathStatus,
   decodeSecureTrade, decodeAttackReply, decodeLogoutResponse,
-  decodeCorpseEquipment, decodeAllNames, decodeDyeData, decodeClilocAffix,
-  decodeDragAnimation, decodeOpenMenu, decodeWaypoint,
+  decodeCorpseEquipment, decodeAllNames, decodeDyeData, decodeClilocAffix, decodeHelpResponse,
+  decodeDragAnimation, decodeOpenMenu, decodeTipWindow, decodeWaypoint,
   decodeDisplaySignGump,
 } from './incoming.js';
 import {
   buildAsciiSpeechAck,
+  buildChatJoinConf,
   buildClientType,
   buildClientVersion,
   buildHuePickerResponse,
@@ -128,6 +130,7 @@ function _clearMobileEquipment(m) {
 /** @param {import('./net-client.js').NetClient} net */
 export function registerHandlers(net) {
   const delayedDeathRemovals = new Map();
+  const skillCache = new Map();
   let loginConfirmSerial = 0;
   let customHouseDecodeQueue = Promise.resolve();
   let customHouseSession = 0;
@@ -139,6 +142,7 @@ export function registerHandlers(net) {
   bus.on('net:session-reset', () => {
     for (const timer of delayedDeathRemovals.values()) clearTimeout(timer);
     delayedDeathRemovals.clear();
+    skillCache.clear();
     loginConfirmSerial = 0;
     resetNodeUOModernState();
     world.reset();
@@ -598,7 +602,10 @@ export function registerHandlers(net) {
       bus.emit('atmosphere:music', { musicId: world.lastMusicId });
     }
   });
-  net.on(0x65, (pkt) => bus.emit('atmosphere:weather', decodeWeather(pkt)));
+  net.on(0x65, (pkt) => {
+    world.localWeather = decodeWeather(pkt);
+    bus.emit('atmosphere:weather', world.localWeather);
+  });
   net.on(0x6D, (pkt) => {
     const info = decodePlayMusic(pkt);
     // Audit #33 P2.3 — stash the last music id so a 0xBC season packet
@@ -616,10 +623,12 @@ export function registerHandlers(net) {
   // sub-type byte; downstream listeners can register on
   // `net:krrios` to consume specific protocols.
   net.on(0xF0, (pkt) => bus.emit('net:krrios', decodeKrrios(pkt)));
-  // 0x5B SetTime — no-op in CUO (server clock is purely informational
-  // for our day/night already-driven-from-overall-light packet 0x4F).
-  // We accept the packet so the framer doesn't desync, but emit no event.
-  net.on(0x5B, () => { /* server-time notification, ignored */ });
+  // 0x5B SetTime adjusts the sun direction only. Keep 0x4F authoritative.
+  net.on(0x5B, pkt => {
+    if (pkt.length === 4 && pkt[1] < 24 && pkt[2] < 60 && pkt[3] < 60) {
+      world.skyClock = { hour:pkt[1] + pkt[2]/60 + pkt[3]/3600, period:0, at:Date.now() };
+    }
+  });
   // 0x56 MapData — paper-map pin add/remove/clear/edit. Only meaningful
   // when a MapGump is open; we surface an event so a future map UI can
   // listen without us re-wiring the framer.
@@ -784,8 +793,11 @@ export function registerHandlers(net) {
   // another packet-table audit.
   net.on(0xC3, (pkt) => emitRareOpcode(0xC3, pkt, 'fx:particle'));
   net.on(0xC6, (pkt) => emitRareOpcode(0xC6, pkt, 'notice-board:packet'));
-  net.on(0xC9, (pkt) => emitRareOpcode(0xC9, pkt, 'fx:hued-short'));
-  net.on(0xCA, (pkt) => emitRareOpcode(0xCA, pkt, 'ui:highlight-packet'));
+  const onTripTime = pkt => emitRareOpcode(pkt[0], pkt, 'net:trip-time', {
+    sequence: pkt[1], serverTicks: u32(pkt, 2),
+  });
+  net.on(0xC9, onTripTime);
+  net.on(0xCA, onTripTime);
   net.on(0xD0, (pkt) => emitRareOpcode(0xD0, pkt, 'config:file-packet'));
   net.on(0xDB, (pkt) => emitRareOpcode(0xDB, pkt, 'character-transfer:log'));
   // Audit close-out — every opcode declared in `incoming-table.js` should
@@ -895,15 +907,15 @@ export function registerHandlers(net) {
     bus.emit('aos:cmd', { subop, length: pkt.length, raw: pkt });
   });
 
-  // 0xDE UpdateMobileStatus — 1B attack-flag pushed for combat-confirmation.
-  // ServUO rarely emits (mainstream uses 0x2F Swing). Stub avoids silent
-  // null dispatch. CUO `PacketHandlers.cs:UpdateMobileStatus` reads 1u8.
+  // ClassicUO UpdateMobileStatus: the variable-length header precedes
+  // the serial and status. Status 1 includes an attacker serial.
   net.on(0xDE, (pkt) => {
-    if (pkt.length >= 6) {
-      const serial = u32(pkt, 1);
-      const flag = pkt[5];
-      bus.emit('mobile:status-flag', { serial, flag });
-    }
+    if (pkt.length < 8) return;
+    const serial = u32(pkt, 3);
+    const flag = pkt[7];
+    if (flag === 1 && pkt.length < 12) return;
+    const attackerSerial = flag === 1 ? u32(pkt, 8) : null;
+    bus.emit('mobile:status-flag', { serial, flag, attackerSerial });
   });
 
   // ---- Extra opcodes -----------------------------------------------------
@@ -1058,7 +1070,10 @@ export function registerHandlers(net) {
       catch { /* socket transient */ }
     }
   });
-  net.on(0xB7, (_pkt) => { /* help response — not surfaced */ });
+  net.on(0xB7, (pkt) => {
+    const info = decodeHelpResponse(pkt);
+    if (info.text) bus.emit('chat:system', info);
+  });
   // Audit #41 client P2 #14/#15 — 0xA5 OpenUrl / 0xA6 TipWindow were
   // declared in incoming-table but had no handler → silently dropped.
   net.on(0xA5, (pkt) => {
@@ -1068,18 +1083,11 @@ export function registerHandlers(net) {
     if (url) bus.emit('chat:system', { text: `[server URL] ${url}` });
   });
   net.on(0xA6, (pkt) => {
-    // Tip window. CUO `PacketHandlers.cs:3473-3477`:
-    //   op(1) + len(2) + flag(1) + tipId(u32) + strLen(u16) + ASCII text
-    // flag==1 means "cancel current tip" — abort to avoid phantom lines.
-    if (pkt.length < 10) return;
-    const flag = pkt[3];
-    if (flag === 1) { bus.emit('tip:cancel', {}); return; }
-    const strLen = (pkt[8] << 8) | pkt[9];
-    let text = '';
-    for (let i = 10; i < pkt.length && i < 10 + strLen && pkt[i]; i++) {
-      text += String.fromCharCode(pkt[i]);
-    }
-    if (text) bus.emit('chat:system', { text: `[tip] ${text}` });
+    const tip = decodeTipWindow(pkt);
+    if (!tip) return;
+    if (tip.flag === 1) { bus.emit('tip:cancel', {}); return; }
+    bus.emit('tip:window', tip);
+    bus.emit('chat:system', { text: `[tip] ${tip.text}` });
   });
   // 0x3B CloseVendorInterface — server-initiated vendor-shop close.
   // Audit #46 P1#5 — was mislabelled in incoming-table.js as 'BuyList'.
@@ -1247,56 +1255,41 @@ export function registerHandlers(net) {
   // a clear event the drag manager listens to.
   net.on(0x28, () => bus.emit('drag:cancel-by-server', {}));
   // 0x7C OpenMenu — gray "ServerMenu" choice list. UI subscribes.
-  net.on(0x7C, (pkt) => bus.emit('menu:open', decodeOpenMenu(pkt)));
-  // 0xB2 ChatMessage — full conference-chat decoder. Audit #46 P1#4 —
-  // CUO `PacketHandlers.cs:3811-3920` branches on cmd(u16) at byte 3:
-  //   0x03E8 create-conference            0x03E9 destroy-conference
-  //   0x03EA leave-conference             0x03EB enter-chat (username prompt)
-  //   0x03EC close-chat                   0x03ED already-have-name
-  //   0x03EE name-too-long                0x03EF name-conflict
-  //   0x03F0 joined-conference (member list follows)
-  //   0x03F1 user-joined                  0x03F4 user-left
-  //   0x0025 conference message           0x0026 emote
-  //   0x0027 system msg in chat
-  // Layout per CUO:
-  //   op(1) + len(u16) + cmd(u16) + [args depending on cmd]
-  // Args generally Unicode-BE null-terminated strings.
+  net.on(0x7C, (pkt) => {
+    const menu = decodeOpenMenu(pkt);
+    if (menu) bus.emit('menu:open', menu);
+  });
+  // ServUO ChatCommand and ClassicUO ChatMessage.
   net.on(0xB2, (pkt) => {
-    try {
-      if (pkt.length < 5) return;
-      const cmd = (pkt[3] << 8) | pkt[4];
-      // Read a list of null-terminated UTF-16-BE strings starting at off.
-      const readUStrings = (off) => {
-        const out = [];
-        let cur = '';
-        while (off + 1 < pkt.length) {
-          const code = (pkt[off] << 8) | pkt[off + 1];
-          off += 2;
-          if (code === 0) { out.push(cur); cur = ''; }
-          else cur += String.fromCharCode(code);
-        }
-        if (cur) out.push(cur);
-        return out;
-      };
-      const args = readUStrings(5);
-      switch (cmd) {
-        case 0x03E8: bus.emit('chat:conf-create',   { name: args[0] || '' }); break;
-        case 0x03E9: bus.emit('chat:conf-destroy',  {}); break;
-        case 0x03EA: bus.emit('chat:conf-leave',    {}); break;
-        case 0x03EB: bus.emit('chat:enter-username', {}); break;
-        case 0x03EC: bus.emit('chat:close',         {}); break;
-        case 0x03ED: bus.emit('chat:already-named', {}); break;
-        case 0x03EE: bus.emit('chat:name-too-long', {}); break;
-        case 0x03EF: bus.emit('chat:name-conflict', {}); break;
-        case 0x03F0: bus.emit('chat:joined-conf',   { conf: args[0] || '', members: args.slice(1) }); break;
-        case 0x03F1: bus.emit('chat:user-joined',   { user: args[0] || '' }); break;
-        case 0x03F4: bus.emit('chat:user-left',     { user: args[0] || '' }); break;
-        case 0x0025: bus.emit('chat:message',       { from: args[0] || '', text: args[1] || '' }); break;
-        case 0x0026: bus.emit('chat:emote',         { from: args[0] || '', text: args[1] || '' }); break;
-        case 0x0027: bus.emit('chat:system-line',   { text: args[0] || '' }); break;
-        default:     bus.emit('chat:unknown',       { cmd, args }); break;
+    const data = decodeConferenceChat(pkt);
+    if (!data) return;
+    const { command, first, second } = data;
+    const user = first.replace(/^[0-9]?(?:<\d+>)?/, '');
+    switch (command) {
+      case 0x03E8: bus.emit('chat:conf-create', { name: first, protected: second === '1' }); break;
+      case 0x03E9: bus.emit('chat:conf-destroy', { name: first }); break;
+      case 0x03EB: bus.emit('chat:enter-username', {}); break;
+      case 0x03EC: bus.emit('chat:close', {}); break;
+      case 0x03ED:
+        bus.emit('chat:already-named', { name: first });
+        net.send(buildChatJoinConf('General'));
+        break;
+      case 0x03EE: bus.emit('chat:user-joined', { user }); break;
+      case 0x03EF: bus.emit('chat:user-left', { user }); break;
+      case 0x03F0: bus.emit('chat:clear-members', {}); break;
+      case 0x03F1: bus.emit('chat:joined-conf', { conf: first }); break;
+      case 0x03F4: bus.emit('chat:conf-leave', { conf: first }); break;
+      case 0x0025:
+      case 0x0026:
+      case 0x0027: {
+        const text = second || first;
+        const event = command === 0x25 ? 'chat:message' : command === 0x26 ? 'chat:emote' : 'chat:system-line';
+        bus.emit(event, { from: user, text });
+        bus.emit('chat:conference', { from: user, text: second && user ? `${user}: ${text}` : text });
+        break;
       }
-    } catch { /* malformed — silent drop */ }
+      default: bus.emit('chat:unknown', { cmd: command, args: [first, second] }); break;
+    }
   });
   // 0xE5 / 0xE6 — quest/journey waypoint pin add/remove on the world map.
   net.on(0xE5, (pkt) => bus.emit('waypoint:add',    decodeWaypoint(pkt)));
@@ -1350,10 +1343,8 @@ export function registerHandlers(net) {
   });
   net.on(0x4E, (pkt) => bus.emit('atmosphere:personal-light', decodePersonalLight(pkt)));
   net.on(0xD4, (pkt) => bus.emit('book:open',       decodeOpenBook(pkt)));
-  // Audit #42 client P2 #19 — was raw passthrough. CUO
-  // `PacketHandlers.cs:2344-2400` walks: serial(u32) + pageCount(u16) +
-  // per-page (u16 pageNum + u16 lineCount + per-line ASCII null-term).
-  // Was: book gump always rendered with blank pages on server push.
+  // ServUO BaseBook uses UTF-8 lines terminated by one zero byte.
+  const bookText = new TextDecoder();
   net.on(0x66, (pkt) => {
     if (pkt.length < 9) { bus.emit('book:data', { raw: pkt }); return; }
     const serial = u32(pkt, 3);
@@ -1365,10 +1356,10 @@ export function registerHandlers(net) {
       const lines = u16(pkt, off);     off += 2;
       const text  = [];
       for (let l = 0; l < lines && off < pkt.length; l++) {
-        let s = '';
-        while (off < pkt.length && pkt[off]) { s += String.fromCharCode(pkt[off++]); }
-        off++;   // skip null terminator
-        text.push(s);
+        const end = pkt.indexOf(0, off);
+        if (end < 0) return;
+        text.push(bookText.decode(pkt.subarray(off, end)));
+        off = end + 1;
       }
       pages.push({ num, lines: text });
     }
@@ -1690,6 +1681,7 @@ export function registerHandlers(net) {
     // through ongoing rain + region music kept playing + warmode flag
     // stayed lit (defender could swing as a ghost on next reconnect).
     if (info.action !== 0x01) {
+      world.localWeather = null;
       bus.emit('atmosphere:weather', { kind: 0xFE, particles: 0, temperature: 0 });
       bus.emit('atmosphere:music', { musicId: 42 });
       if (world.player?.warMode) {
@@ -1813,13 +1805,9 @@ export function registerHandlers(net) {
     }
   });
 
-  // Mahjong (0xDA) — generic state push from server. Payload schema is
-  // open-ended; we just surface the raw bytes so the gump can decode.
   net.on(0xDA, (pkt) => {
-    if (pkt.length < 8) return;
-    const sub = pkt[3];
-    const gameSerial = ((pkt[4] << 24) | (pkt[5] << 16) | (pkt[6] << 8) | pkt[7]) >>> 0;
-    bus.emit('mahjong:state', { gameSerial, sub, raw: pkt.subarray(8), tiles: [] });
+    const table = decodeMahjongTable(pkt);
+    if (table) bus.emit('mahjong:state', table);
   });
   net.on(0x73, (pkt) => bus.emit('net:ping',    decodePing(pkt))); // keep-alive echo
 
@@ -1944,9 +1932,9 @@ export function registerHandlers(net) {
   // Audit #36 P2 #7 — track per-skill `realValue` so the 0x3A handler
   // can compute a delta and post the CUO "Your X has increased by 0.1"
   // journal line gated on `profile.skills.showChange`.
-  const _skillCache = new Map();
   net.on(0x3A, (pkt) => {
     const info = decodeSkills(pkt);
+    if (!info.skills.length) return;
     const SKILL_NAMES = [
       'Alchemy','Anatomy','Animal Lore','Item Identification','Arms Lore',
       'Parrying','Begging','Blacksmithy','Bowcraft/Fletching','Peacemaking',
@@ -1972,9 +1960,8 @@ export function registerHandlers(net) {
         // It is now 12.5") which the user found unhelpful for tracking
         // progress jumps. Still gated by `profile.skills.showChange`
         // (default ON) so power users who want a quiet log can hide
-        // them. Wire is 0-indexed after `decodeSkills`'s `id - 1` so
-        // SKILL_NAMES[s.id] resolves the canonical name.
-        const prev = _skillCache.get(s.id | 0);
+        // them. decodeSkills normalizes snapshots and deltas to the same index.
+        const prev = skillCache.get(s.id | 0);
         const cur  = s.value | 0;
         if (showChange && prev != null && Math.abs(cur - prev) >= (deltaFixed | 0)) {
           const sign = cur > prev ? 'increased' : 'decreased';
@@ -1986,12 +1973,13 @@ export function registerHandlers(net) {
             hue: 0x58,
           });
         }
-        _skillCache.set(s.id | 0, s.value | 0);
+        skillCache.set(s.id | 0, s.value | 0);
         bus.emit('skills:update', { skill: s });
       }
     } else {
       // List update — repopulate cache without journal noise.
-      for (const s of info.skills) _skillCache.set(s.id | 0, s.value | 0);
+      skillCache.clear();
+      for (const s of info.skills) skillCache.set(s.id | 0, s.value | 0);
       bus.emit('skills:list', { skills: info.skills });
     }
   });

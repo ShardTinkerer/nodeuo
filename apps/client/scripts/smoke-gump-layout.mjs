@@ -74,6 +74,7 @@ const { CheckerTrans } = await import('../src/ui/controls/checker-trans.js');
 const { GumpPic } = await import('../src/ui/controls/gump-pic.js');
 const { resolveContainerGridLayout } = await import('../src/ui/gumps/container-gump.js');
 const { Label } = await import('../src/ui/controls/label.js');
+const { GUMP_TEXT_RESOLUTION } = await import('../src/ui/text-quality.js');
 const { OptionsGump } = await import('../src/ui/gumps/options-gump.js');
 const { SpellbookGump } = await import('../src/ui/gumps/spellbook-gump.js');
 const { CraftGump, parseCraftPayload } = await import('../src/ui/gumps/craft-gump.js');
@@ -403,6 +404,47 @@ html.onWheel(120);
 assert(html._scrollY > beforeScroll, 'scrollable htmlgump should move through overflow content');
 
 gump.dispose();
+
+// Shard hues should remain exact even when the contrast outline flips.
+const readable = parseGumpLayout({
+  layout: '{ text 36 42 32767 0 }{ croppedtext 280 42 180 19 32767 1 }{ textentrylimited 16 70 52 24 32767 5 2 24 }',
+  textLines: ['Britain Bank', '(1434,1699,2)', 'WWWWWWWWWW'],
+  serverSerial: 1, gumpSerial: 3, x: 0, y: 0,
+});
+const [destination, coords, field] = readable.children;
+assert(destination.x === 36 && destination.y === 42 && !destination.acceptMouseInput,
+  'shard labels must preserve protocol anchors and pointer passthrough');
+assert(destination._text.resolution === GUMP_TEXT_RESOLUTION && destination._text.style.fontWeight === 600,
+  'server text should use the readable weight and even backing resolution');
+const lightInkOutline = destination._text.style.stroke.color;
+destination.setHue(0xc60831);
+assert(destination._text.style.fill === 0xc60831 && destination._text.style.stroke.color !== lightInkOutline,
+  'dark red glyphs should keep their hue and contrast against a light outline');
+assert(coords._label._text.style.stroke.color === lightInkOutline && coords._label.width <= coords.width,
+  'cropped text should measure its real outline and retain the original style');
+const ordinary = new Label('Britain Bank');
+assert(ordinary._text.resolution === GUMP_TEXT_RESOLUTION && !ordinary._text.style.stroke,
+  'ordinary client labels should retain their own styling');
+ordinary.dispose();
+assert(field._text.x < 4 && field.serializeResponse().text === 'WWWWWWWWWW',
+  'long input should reveal its caret without modifying the server reply');
+field.onKeyDown({ key: 'Home', preventDefault() {} });
+assert(field._text.x === 4, 'Home should reveal the beginning of a scrolled field');
+readable.dispose();
+
+let clicked;
+const links = new HtmlControl({
+  text: '<center>WWWW <a href="info">Help</a></center><br><basefont color="#c60831" size="24">A</basefont><br>Next',
+  maxWidth: 180, maxHeight: 90, onLinkClick: href => { clicked = href; },
+});
+const [wide, , link, tall, next] = links._runs;
+assert(wide.x > 0 && wide.x + links._textObjects[0].width <= link.x,
+  'centered HTML should position the next link after the actual measured word');
+assert(tall.y + tall.h <= next.y && links._textObjects[3].style.fill === 0xc60831,
+  'a larger run should reserve enough line height without altering its colour');
+links.onMouseDown(0, link.x + 1, link.y + 1);
+assert(clicked === 'info', 'the link hit rectangle should follow measured glyph positions');
+links.dispose();
 
 // Fuzz boundary: malformed coordinates and command floods must stay bounded,
 // finite and disposable without allocating an unbounded control tree.

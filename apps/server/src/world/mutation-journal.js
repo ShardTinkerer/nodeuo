@@ -2,6 +2,7 @@ import path from 'node:path';
 import { Worker } from 'node:worker_threads';
 import { fileURLToPath } from 'node:url';
 import { EntityDirty } from './interest-management.js';
+import { persistentItemParent } from './character-inventory.js';
 import {
   sqliteCheckpointSync,
   sqliteDiagnosticsSync,
@@ -41,7 +42,7 @@ function mobileBelongsToPlayer(world, mobile) {
 }
 
 function itemBelongsToPlayer(world, item) {
-  let parent = Number(item?.parent) >>> 0;
+  let parent = Number(persistentItemParent(item, world)) >>> 0;
   const visited = new Set();
   while (parent && visited.size < 256 && !visited.has(parent)) {
     visited.add(parent);
@@ -49,7 +50,7 @@ function itemBelongsToPlayer(world, item) {
     if (mobile) return mobileBelongsToPlayer(world, mobile);
     const container = world?.items?.get(parent);
     if (!container) return false;
-    parent = Number(container.parent) >>> 0;
+    parent = Number(persistentItemParent(container, world)) >>> 0;
   }
   return false;
 }
@@ -72,6 +73,8 @@ export class WorldMutationJournal {
     this.serializeMeta = serializeMeta;
     this.sequence = 0;
     this.pending = new Map();
+    this._domainKeys = new Set();
+    this._domainDepth = 0;
     this.world = null;
     this.scheduler = null;
     this._unsubscribe = null;
@@ -145,6 +148,7 @@ export class WorldMutationJournal {
       revision: Math.max(previous?.revision ?? 0, Number(revision) || 0),
       sequence: ++this.sequence,
     });
+    if (this._domainDepth > 0) this._domainKeys.add(key);
     this.stats.queued++;
     return true;
   }
@@ -154,6 +158,15 @@ export class WorldMutationJournal {
     if (!this.enabled || this._closed || !this.world) return false;
     this.metaDirty = true;
     return true;
+  }
+
+  /** Group dirty entities touched by a synchronous gameplay commit with
+   * its registry state. A later coalesced mark keeps the key in this group.
+   * Gameplay must still validate inputs before changing anything. */
+  withWorldMeta(commit) {
+    this._domainDepth++;
+    try { return commit(); }
+    finally { this._domainDepth--; }
   }
 
   _workerForWrites() {
@@ -194,7 +207,21 @@ export class WorldMutationJournal {
     const rows = [];
     const removals = [];
     const keys = [];
-    for (const [key, pending] of this.pending) {
+    let entries = this.pending;
+    if (this._domainKeys.size > 0) {
+      // Keep the usual FIFO budget for unrelated work. Only the touched
+      // keys may exceed that budget, never the entire pending queue.
+      entries = new Map();
+      for (const [key, value] of this.pending) {
+        entries.set(key, value);
+        if (entries.size >= limit) break;
+      }
+      for (const key of this._domainKeys) {
+        if (this.pending.has(key)) entries.set(key, this.pending.get(key));
+      }
+      limit = entries.size;
+    }
+    for (const [key, pending] of entries) {
       const entity = pending.kind === 'mobile'
         ? this.world?.mobiles?.get(pending.serial)
         : this.world?.items?.get(pending.serial);
@@ -218,11 +245,23 @@ export class WorldMutationJournal {
       keys.push(key);
       if (keys.length >= limit) break;
     }
+    const batch = { rows, removals, keys };
+    if (this._domainKeys.size > 0) {
+      batch.generation = Math.max(1, (this.world._saveGeneration | 0) + 1);
+      this.world._saveGeneration = batch.generation;
+      batch.meta = this._meta();
+      this.metaDirty = false;
+      this._domainKeys.clear();
+    }
     for (const key of keys) this.pending.delete(key);
-    return { rows, removals, keys };
+    return batch;
   }
 
   _restoreBatch(batch) {
+    if (batch?.meta) {
+      this.metaDirty = true;
+      for (const key of batch.keys) this._domainKeys.add(key);
+    }
     for (const row of batch?.rows ?? []) {
       this.queue(row.data.serial, EntityDirty.All, row.kind, row.revision);
     }
@@ -271,7 +310,7 @@ export class WorldMutationJournal {
         this.world._saveGeneration = batch.generation;
         batch.meta = this._meta();
       }
-      if (!batch.keys.length && !writesMeta) return { rows: 0, removals: 0, bytes: 0, ms: 0 };
+      if (!batch.keys.length && !batch.meta) return { rows: 0, removals: 0, bytes: 0, ms: 0 };
       try {
         const result = await this._rpc('write', { batch });
         this.stats.written += result.rows ?? 0;
@@ -299,7 +338,7 @@ export class WorldMutationJournal {
       try {
         do {
           inFlight = this._takeBatch(this.batchSize);
-          if (!inFlight.keys.length) break;
+          if (!inFlight.keys.length && !inFlight.meta) break;
           const result = await this._rpc('write', { batch: inFlight });
           total.rows += result.rows ?? 0;
           total.removals += result.removals ?? 0;
@@ -313,8 +352,8 @@ export class WorldMutationJournal {
         if (includeMeta) {
           const generation = Math.max(1, (this.world._saveGeneration | 0) + 1);
           this.world._saveGeneration = generation;
-          await this._rpc('write', { batch: { meta: this._meta(), generation } });
           this.metaDirty = false;
+          await this._rpc('write', { batch: { meta: this._meta(), generation } });
         }
       } catch (error) {
         this._restoreBatch(inFlight);
@@ -333,14 +372,16 @@ export class WorldMutationJournal {
   flushSync(limit = Infinity, { includeMeta = false } = {}) {
     if (!this.enabled || !this.world) return { rows: 0, removals: 0, bytes: 0, ms: 0 };
     const batch = this._takeBatch(Number.isFinite(limit) ? Math.max(1, limit | 0) : Number.MAX_SAFE_INTEGER);
-    if (includeMeta) {
+    if (includeMeta && !batch.meta) {
       const generation = Math.max(1, (this.world._saveGeneration | 0) + 1);
       this.world._saveGeneration = generation;
       batch.meta = this._meta();
       batch.generation = generation;
     }
     if (!batch.keys.length && !batch.meta) return { rows: 0, removals: 0, bytes: 0, ms: 0 };
-    const result = writeWorldBatchSync(this.saveDir, batch);
+    let result;
+    try { result = writeWorldBatchSync(this.saveDir, batch); }
+    catch (error) { this._restoreBatch(batch); throw error; }
     if (batch.meta) this.metaDirty = false;
     this.stats.written += result.rows ?? 0;
     this.stats.removed += result.removals ?? 0;

@@ -1,0 +1,42 @@
+dialog.ward-plan {
+  width:min(916px,96vw);height:min(675px,94dvh);max-width:96vw;max-height:94dvh;box-sizing:border-box;
+  background:#0b1922;color:#deebe7;border:1px solid #ad8c52;border-radius:12px;
+  padding:0;box-shadow:0 12px 70px #000b;font:14px/1.45 'Segoe UI',sans-serif;overflow:hidden;
+}
+.ward-plan[open]{display:grid;grid-template-rows:auto minmax(0,1fr) auto}
+.ward-plan::backdrop{background:#010a11ce}
+.ward-plan header,.ward-plan footer,.wp-links{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.ward-plan>header,.ward-plan footer{justify-content:space-between;padding:18px 24px;border-block:1px solid #b49b693d}
+.ward-plan>header{background:linear-gradient(90deg,#09131dfc,#09131d55 80%),url('/custom/ui/drawing-room.webp') center 43%/cover}
+.ward-plan small{letter-spacing:2px;color:#dcbb76;font-weight:600;font-size:11px}
+.ward-plan h2,.ward-plan h3{margin:0;color:#ffe8b6;font:normal 28px/1.3 Georgia,serif;overflow-wrap:anywhere}
+.ward-plan h3{font-size:21px;flex:1}
+.ward-plan button{font:inherit;font-weight:500;cursor:pointer;padding:7px 12px;border-radius:6px;border:1px solid #46565b;background:#14232c;color:#e5e9df}
+.ward-plan button:is(:hover,:focus-visible,[aria-pressed=true]){background:#17413f;border-color:#76d5bd;color:#b9ffeb}
+.ward-plan button:disabled{opacity:.5;cursor:default}
+.ward-plan footer{background:#0d1d25;color:#bed3d9}
+.ward-plan footer button{background:#e8c585;color:#1d211f;padding:9px 16px}
+.wp-body{display:grid;min-height:0;grid-template-columns:28% minmax(0,1fr)}
+.wp-body aside,.wp-body section{padding:20px;overflow:auto;display:flex;flex-direction:column;gap:14px;scrollbar-color:#776947 #0a161c}
+.wp-body aside{background:#0f202a;border-right:1px solid #936f3d54;gap:8px}
+.wp-body aside button{display:grid;gap:4px;text-align:left;overflow-wrap:anywhere;padding-block:12px}
+.wp-body aside span,.wp-body p{margin:0;color:#b8cacf;font-size:13px;font-weight:400}
+.wp-edge{margin-left:18px;color:#e1c282;font:italic 16px Georgia,serif}
+.wp-links span{margin-right:auto;overflow-wrap:anywhere}
+.wp-map{flex:1 0 170px;min-width:0;overflow:auto;display:flex;box-shadow:inset 0 0 48px #020e15;border:1px solid #435058;border-radius:8px;background:radial-gradient(ellipse,#163843,#081621)}
+.wp-floor{position:relative;flex:none;margin:auto;background:
+ repeating-linear-gradient(60.64deg,#80d7c929 0 1px,transparent 1px 31.38px) center,
+ repeating-linear-gradient(-60.64deg,#80d7c929 0 1px,transparent 1px 31.38px) center}
+.wp-thread{pointer-events:none;position:absolute;transform-origin:0 50%;background:#ffdf92;height:2px;box-shadow:0 0 10px #fbb261}
+.wp-thread.wp-passage{height:3px;background:#81fdd7;box-shadow:0 0 10px #38dcb8}
+.wp-floor button{position:absolute;transform:translate(-50%,-50%);border-radius:24px;padding:0 4px;min-width:30px;max-width:58px;overflow:hidden;height:28px;border-color:#dfbc76;color:#ffe2a9;box-shadow:0 3px 8px #0009}
+.wp-floor button[aria-current]{outline:1px solid #ffd78b;outline-offset:3px}
+@media(max-width:680px){
+  .wp-body{grid-template-columns:100%;grid-template-rows:auto minmax(0,1fr)}
+  .wp-body aside{flex-direction:row;align-items:center;max-height:110px}
+  .wp-body aside button{flex:0 0 165px;padding:6px}
+  .wp-body aside small,.wp-edge{display:none}
+  .wp-body aside,.wp-body section,.ward-plan>header,.ward-plan footer{padding:10px;gap:8px}
+  .ward-plan h2{font-size:19px}
+  .ward-plan footer span{flex:1;min-width:120px;font-size:12px}
+}

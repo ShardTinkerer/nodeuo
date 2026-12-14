@@ -58,9 +58,34 @@ export function bodyForRace(race, female = false) {
   }
 }
 
+/** Base paperdoll gump for players and the character creation preview. */
+export function paperdollBodyGump(body) {
+  switch (livingPaperdollBody(body)) {
+    case BODY_HUMAN_FEMALE: return 0x000D;
+    case BODY_ELF_MALE: return 0x000E;
+    case BODY_ELF_FEMALE: return 0x000F;
+    case BODY_GARGOYLE_MALE: return 0x029A;
+    case BODY_GARGOYLE_FEMALE: return 0x0299;
+    default: return 0x000C;
+  }
+}
+
 /** Truth-test for the body being one of the dead-form variants. */
 export function isDeadBody(body) {
   return DEAD_BODIES.has(body | 0);
+}
+
+/** Ghost bodies use the same paperdoll anatomy and equipment bank as their race. */
+export function livingPaperdollBody(body) {
+  switch (body | 0) {
+    case 0x0192: return BODY_HUMAN_MALE;
+    case 0x0193: return BODY_HUMAN_FEMALE;
+    case 0x025f: return BODY_ELF_MALE;
+    case 0x0260: return BODY_ELF_FEMALE;
+    case 0x02b6: return BODY_GARGOYLE_MALE;
+    case 0x02b7: return BODY_GARGOYLE_FEMALE;
+    default: return body | 0;
+  }
 }
 
 /** Truth-test for the body being a humanoid (eligible for paperdoll /

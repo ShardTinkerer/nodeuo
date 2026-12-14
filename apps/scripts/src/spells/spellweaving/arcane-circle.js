@@ -37,6 +37,7 @@ export default {
     m._arcaneFocusLevel = focus;
     m._arcaneFocus = focus;                       // legacy alias for `_helpers.js` damage reader
     m._arcaneFocusUntil = Date.now() + 600_000;   // 10 min
+    api.systems?.questChains?.recordAction?.(m, 'use', 'arcane-circle');
     // ServUO `ArcaneCircleSpell.AddArcaneFocus` also drops a wooden
     // Arcane Focus necklace into the caster's pack — physical token of
     // the buff. Without it third-party UO clients can't show the icon.

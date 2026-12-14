@@ -1,5 +1,9 @@
 # Game systems
 
+Start with [Seven Ports](seven-ports.md) for a playable route through the new systems, the compatibility matrix, an Academy trial and the commands for the focused checks.
+
+The [Living Coast player guide](living-coast.md) covers the classic-compatible Vesper campaign, player-funded routes, relic surveys, regional farming and animal husbandry. These systems run directly in the shard and its scripts alongside the activity catalog.
+
 NodeUO ships a data-driven activity layer for one hundred complete game-loop definitions. The layer does not replace the existing boss, crafting, housing, economy, quest, PvP, or world systems. It coordinates them behind one catalog, one persistence contract, one Classic UO facade, and one enhanced NodeUO workbench.
 
 ## Architecture

@@ -264,6 +264,18 @@ describe('durable account character slots', () => {
 });
 
 describe('offline character deletion', () => {
+  it('keeps order escrow and unclaimed commission balances attached to the original character', async () => {
+    const { create, state, world } = fixture({ durable: false });
+    const author = create(0);
+    world._commissions = { version: 1, orders: [{ author: author.serial, reward: 100 }] };
+    expect(await deleteAccountCharacter(state, 0)).toMatchObject({ ok: false, reason: 'restricted' });
+    world._commissions.orders.length = 0;
+    author.commissionBook = { credit: 100 };
+    expect(await deleteAccountCharacter(state, 0)).toMatchObject({ ok: false, reason: 'restricted' });
+    author.commissionBook.credit = 0;
+    expect(await deleteAccountCharacter(state, 0)).toMatchObject({ ok: true });
+  });
+
   it('atomically clears one stable slot and its complete inventory without compacting or affecting other characters', async () => {
     const { create, world, saveDir, state, account } = fixture();
     const first = create(0);

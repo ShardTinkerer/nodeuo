@@ -12,6 +12,7 @@
 //                      cloth recolours)
 //   3 = hue-text       grayscale text — every pixel replaced regardless
 //                      of the original RGB
+//   4 = spectral       translucent mounted material derived from luminance
 //
 // PERFORMANCE NOTE (OPT WIN#1, 2026-05-07):
 //   Pixi.Filter instances batch by reference: every sprite sharing the
@@ -82,6 +83,8 @@ uniform sampler2D uHues;
 uniform float uHueIndex;
 uniform float uHueCount;
 uniform float uMode;
+uniform float uPremultiplied;
+uniform float uDyeMix;
 
 float grayscale(vec3 c) {
     return floor(((c.r + c.g + c.b) / 3.0) * 31.0 + 0.5);
@@ -91,21 +94,32 @@ void main(void) {
     vec4 src = texture(uTexture, vTextureCoord);
     if (src.a < 0.05) { finalColor = src; return; }
     if (uMode < 0.5)  { finalColor = src; return; }
+    if (uMode > 3.5) {
+        vec3 base = clamp(src.rgb / src.a, 0.0, 1.0);
+        float light = pow(dot(base, vec3(0.24, 0.69, 0.07)), 0.64);
+        vec3 tint = mix(vec3(0.13, 0.20, 0.30), vec3(0.74, 0.86, 0.92), light);
+        float alpha = src.a * (0.53 + 0.30 * light);
+        finalColor = vec4(tint * alpha, alpha);
+        return;
+    }
 
-    float v = grayscale(src.rgb);
+    // Sample the material before alpha weighting and keep the result
+    // premultiplied so transparent cloth edges do not glow after dyeing.
+    float alphaFactor = uPremultiplied > 0.5 ? src.a : 1.0;
+    vec3 base = clamp(src.rgb / alphaFactor, 0.0, 1.0);
+    float v = grayscale(base);
     float u = (v + 0.5) / 32.0;
     float w = (uHueIndex + 0.5) / max(uHueCount, 1.0);
     vec4 lut = texture(uHues, vec2(u, w));
 
-    if (uMode > 2.5) {
-        finalColor = vec4(lut.rgb, src.a);
-    } else if (uMode > 1.5) {
-        float maxC = max(src.r, max(src.g, src.b));
-        float minC = min(src.r, min(src.g, src.b));
+    vec4 dyed = vec4(lut.rgb * alphaFactor, src.a);
+    if (uMode > 1.5 && uMode <= 2.5) {
+        float maxC = max(base.r, max(base.g, base.b));
+        float minC = min(base.r, min(base.g, base.b));
         float greyish = step(maxC - minC, 0.04);
-        finalColor = mix(src, vec4(lut.rgb, src.a), greyish);
+        finalColor = mix(src, dyed, greyish * uDyeMix);
     } else {
-        finalColor = vec4(lut.rgb, src.a);
+        finalColor = mix(src, dyed, uDyeMix);
     }
 }
 `;
@@ -140,6 +154,8 @@ struct HueUniforms {
   uHueIndex: f32,
   uHueCount: f32,
   uMode: f32,
+  uPremultiplied: f32,
+  uDyeMix: f32,
 };
 
 @group(0) @binding(0) var<uniform> gfu: GlobalFilterUniforms;
@@ -179,8 +195,17 @@ fn mainFragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
   let src = textureSample(uTexture, uSampler, uv);
   if (src.a < 0.05) { return src; }
   if (hueUniforms.uMode < 0.5) { return src; }
+  if (hueUniforms.uMode > 3.5) {
+    let base = clamp(src.rgb / src.a, vec3<f32>(0.0), vec3<f32>(1.0));
+    let light = pow(dot(base, vec3<f32>(0.24, 0.69, 0.07)), 0.64);
+    let tint = mix(vec3<f32>(0.13, 0.20, 0.30), vec3<f32>(0.74, 0.86, 0.92), light);
+    let alpha = src.a * (0.53 + 0.30 * light);
+    return vec4<f32>(tint * alpha, alpha);
+  }
 
-  let v = grayscale(src.rgb);
+  let alphaFactor = select(1.0, src.a, hueUniforms.uPremultiplied > 0.5);
+  let base = clamp(src.rgb / alphaFactor, vec3<f32>(0.0), vec3<f32>(1.0));
+  let v = grayscale(base);
   let u = (v + 0.5) / 32.0;
   let w = (hueUniforms.uHueIndex + 0.5) / max(hueUniforms.uHueCount, 1.0);
   // textureSampleLevel (not textureSample) — the LUT lookup doesn't
@@ -191,16 +216,14 @@ fn mainFragment(@location(0) uv: vec2<f32>) -> @location(0) vec4<f32> {
   // be called from uniform control flow').
   let lut = textureSampleLevel(uHues, uHuesSampler, vec2<f32>(u, w), 0.0);
 
-  if (hueUniforms.uMode > 2.5) {
-    return vec4<f32>(lut.rgb, src.a);
-  } else if (hueUniforms.uMode > 1.5) {
-    let maxC = max(src.r, max(src.g, src.b));
-    let minC = min(src.r, min(src.g, src.b));
+  let dyed = vec4<f32>(lut.rgb * alphaFactor, src.a);
+  if (hueUniforms.uMode > 1.5 && hueUniforms.uMode <= 2.5) {
+    let maxC = max(base.r, max(base.g, base.b));
+    let minC = min(base.r, min(base.g, base.b));
     let greyish = step(maxC - minC, 0.04);
-    return mix(src, vec4<f32>(lut.rgb, src.a), greyish);
-  } else {
-    return vec4<f32>(lut.rgb, src.a);
+    return mix(src, dyed, greyish * hueUniforms.uDyeMix);
   }
+  return mix(src, dyed, hueUniforms.uDyeMix);
 }
 `;
 
@@ -228,7 +251,7 @@ function _getGpuProgram() {
   return _gpuProgram;
 }
 
-function _buildFilter(hueIndex, mode, resolution) {
+function _buildFilter(hueIndex, mode, resolution, premultiplied, dyeMix) {
   if (!_lutTexture) {
     throw new Error('HueFilter: setSharedHueLut() must be called before applyHueTo');
   }
@@ -243,6 +266,8 @@ function _buildFilter(hueIndex, mode, resolution) {
     uHueIndex: { value: hueIndex, type: 'f32' },
     uHueCount: { value: _hueCount, type: 'f32' },
     uMode:     { value: mode,     type: 'f32' },
+    uPremultiplied: { value: Number(premultiplied), type: 'f32' },
+    uDyeMix: { value: dyeMix, type: 'f32' },
   });
   // Pixi v8 binds a sampler in TWO resource entries: the TextureSource
   // under the shader's `sampler2D` / `texture_2d` name, AND its sampler
@@ -264,17 +289,19 @@ function _buildFilter(hueIndex, mode, resolution) {
   });
 }
 
-function _cacheKey(hueIndex, mode, resolution) { return `${hueIndex >>> 0}:${mode | 0}:${resolution}`; }
+function _cacheKey(hueIndex, mode, resolution, premultiplied, dyeMix) {
+  return `${hueIndex >>> 0}:${mode | 0}:${resolution}:${Number(premultiplied)}:${dyeMix}`;
+}
 
-function _getCachedFilter(hueIndex, mode, resolution) {
-  const key = _cacheKey(hueIndex, mode, resolution);
+function _getCachedFilter(hueIndex, mode, resolution, premultiplied, dyeMix) {
+  const key = _cacheKey(hueIndex, mode, resolution, premultiplied, dyeMix);
   let f = _filterCache.get(key);
   if (f) {
     _filterCache.delete(key);
     _filterCache.set(key, f);
     return f;
   }
-  f = _buildFilter(hueIndex, mode, resolution);
+  f = _buildFilter(hueIndex, mode, resolution, premultiplied, dyeMix);
   if (_filterCache.size >= FILTER_CACHE_CAP) {
     const oldest = _filterCache.keys().next().value;
     _filterCache.delete(oldest);
@@ -311,6 +338,8 @@ export function makeHueFilter(lutTexture, hueCount) {
     uHueIndex: { value: 0,        type: 'f32' },
     uHueCount: { value: hueCount, type: 'f32' },
     uMode:     { value: 0,        type: 'f32' },
+    uPremultiplied: { value: 0, type: 'f32' },
+    uDyeMix: { value: 1, type: 'f32' },
   });
   const lutSource = lutTexture.source;
   return new Filter({
@@ -336,6 +365,17 @@ export function normalizeUoHueIndex(hue) {
   return paletteHue > 0 ? paletteHue - 1 : -1;
 }
 
+export function artworkHueMode(hue, texture, partialHue = false) {
+  if (normalizeUoHueIndex(hue) < 0) return 0;
+  const dyeMode = texture?._uoDyeMode;
+  return partialHue || (texture?._uoGfxV2 && (hue & 0x4000)) || dyeMode === 'partial' || dyeMode === 'skin' ? 2 : 1;
+}
+
+export function paperdollSkinHue(hue, texture, gumpId) {
+  if (normalizeUoHueIndex(hue) >= 0 || texture?._uoDyeMode !== 'skin') return hue;
+  return gumpId === 665 || gumpId === 666 ? 0x86DB : 0x841C;
+}
+
 /**
  * Stamp a cached hue filter onto a Pixi DisplayObject. Sprites sharing
  * the same (hue, mode) pair use the same Filter instance and batch
@@ -346,14 +386,16 @@ export function normalizeUoHueIndex(hue) {
  *
  * @param {import('pixi.js').Container} target
  * @param {number} hueIndex
- * @param {number} mode      0 none / 1 hued / 2 partial / 3 text
+ * @param {number} mode      0 none / 1 hued / 2 partial / 3 text / 4 spectral
  * @param {import('pixi.js').Texture} [lutTexture]
  * @param {number} [hueCount]
- * @param {{resolution?: number}} [options] Higher density for one-time HD portraits.
+ * @param {{resolution?: number, premultiplied?: boolean, dyeMix?: number}} [options]
  */
-export function applyHueTo(target, hueIndex, mode, lutTexture, hueCount, { resolution = 1 } = {}) {
+export function applyHueTo(target, hueIndex, mode, lutTexture, hueCount, {
+  resolution = 1, premultiplied = false, dyeMix = 1,
+} = {}) {
   if (!target) return;
-  const normalizedHue = normalizeUoHueIndex(hueIndex);
+  const normalizedHue = mode === 4 ? 0 : normalizeUoHueIndex(hueIndex);
   if (normalizedHue < 0 || mode === 0) {
     if (target._uoHueFilterKey || target.filters) target.filters = null;
     target._uoHueFilterKey = '';
@@ -373,6 +415,8 @@ export function applyHueTo(target, hueIndex, mode, lutTexture, hueCount, { resol
     const ug = f.resources.hueUniforms;
     ug.uniforms.uHueIndex = normalizedHue;
     ug.uniforms.uMode     = mode;
+    ug.uniforms.uPremultiplied = Number(premultiplied);
+    ug.uniforms.uDyeMix = dyeMix;
     ug.update();
     target._uoHueFilterKey = '';
     target.filters = [f];
@@ -396,8 +440,8 @@ export function applyHueTo(target, hueIndex, mode, lutTexture, hueCount, { resol
   // cardinality flip by clearing first, then re-applying. The cost is
   // one extra `removeEffect`/`addEffect` pair per hue change, which is
   // negligible — hue changes are events, not per-frame.
-  const nextKey = _cacheKey(normalizedHue, mode, resolution);
-  const next = _getCachedFilter(normalizedHue, mode, resolution);
+  const nextKey = _cacheKey(normalizedHue, mode, resolution, premultiplied, dyeMix);
+  const next = _getCachedFilter(normalizedHue, mode, resolution, premultiplied, dyeMix);
   const cur = target.filters;
   if (target._uoHueFilterKey === nextKey && Array.isArray(cur) && cur[0] === next) return;
   if (Array.isArray(cur) && cur.length > 0 && cur[0] !== next) {
@@ -405,6 +449,12 @@ export function applyHueTo(target, hueIndex, mode, lutTexture, hueCount, { resol
   }
   target.filters = [next];
   target._uoHueFilterKey = nextKey;
+}
+
+/** Use the protocol's spectral flag for mounts that share their opaque bank. */
+export function applyMountHueTo(target, hue, lutTexture, hueCount) {
+  const mode = hue & 0x4000 ? 4 : hue === 0 ? 0 : 1;
+  applyHueTo(target, hue, mode, lutTexture, hueCount);
 }
 
 /** Drop all cached filters. Useful after a hot-reload of asset packs. */

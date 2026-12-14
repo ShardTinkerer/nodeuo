@@ -115,7 +115,7 @@ asset work instead of creating a worker for every request.
   actions;
 - semantic world deltas, timeline, effects, animations, combat, containers,
   properties, quest journal, vendor search and social snapshots;
-- spell composer, specializations, housing tools and live collaborative housing
+- [Arcane Codex, spell graphs and house magic](../arcane-codex.md), specializations, housing tools and live collaborative housing
   cursors;
 - structured crafting-workbench updates, build/map previews and naval cannon
   range overlays (their private v1 packets and UI sentinels are migration-only);

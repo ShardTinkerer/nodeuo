@@ -3,6 +3,83 @@ import { Spawner } from '../src/spawner.js';
 import { World } from '../src/world/world.js';
 
 describe('Spawner', () => {
+  it('only attempts a zero-delay group once per tick even when its factory fails', () => {
+    const world = new World();
+    const attempts = [];
+    const spawner = new Spawner(world, (_w, kind) => { attempts.push(kind); return null; });
+    for (const id of ['one', 'two']) {
+      spawner.add({
+        id, kinds: [id], map: 1, rect: { x1: 0, y1: 0, x2: 1, y2: 1 },
+        maxCount: 1, respawnMs: [0, 0], nextSpawnAt: 1,
+      });
+    }
+    spawner.tick(10);
+    spawner.tick(10);
+    expect(attempts).toEqual(['one', 'two', 'one', 'two']);
+  });
+
+  it('keeps restored, freshly tamed and detached pets outside destructive group cleanup', () => {
+    const world = new World();
+    const restored = world.createMobile({ map: 1 });
+    Object.assign(restored, { controlMaster: 500, spawnerId: 'wild' });
+    const spawner = new Spawner(world, (w, name, pos) => w.createMobile({ name, ...pos }));
+    const group = spawner.add({
+      id: 'wild', kinds: ['wolf'], map: 1, rect: { x1: 5, y1: 5, x2: 6, y2: 6 },
+      maxCount: 2, respawnMs: [0, 0], nextSpawnAt: 1,
+    });
+    expect(group.spawnedSerials.size).toBe(0);
+    expect(restored.spawnerId).toBeUndefined();
+    spawner.tick(5);
+    spawner.tick(5);
+    const [first, second] = [...group.spawnedSerials].map((s) => world.mobiles.get(s));
+    first.controlMaster = 500;
+    second.controlMaster = 501;
+    spawner.remove(group.id, { preserveRuntime: true });
+    expect(spawner.releaseMobile(first)).toBe(true);
+    expect(first.spawnerId).toBeUndefined();
+    spawner.remove(group.id, { despawn: true });
+    expect(second.spawnerId).toBeUndefined();
+    expect(world.mobiles.size).toBe(3);
+    expect(spawner.runtimeSnapshot().trackedMobiles).toBe(0);
+  });
+
+  it.each([true, false])('uses the entire spawn rectangle on login (online index %s)', (indexed) => {
+    const world = new World();
+    if (indexed) world.enableOnlineMobileIndex();
+    const spawner = new Spawner(world, (w, name, pos) => w.createMobile({ name, ...pos }));
+    const group = spawner.add({
+      id: 'dungeon', kinds: ['wolf'], map: 1, rect: { x1: 65, y1: 105, x2: 299, y2: 110 },
+      maxCount: 1, respawnMs: [60_000, 60_000], proximityRange: 5,
+    });
+    const other = spawner.add({
+      id: 'foreign', kinds: ['wolf'], map: 2, rect: { x1: 0, y1: 0, x2: 7167, y2: 4095 },
+      maxCount: 1, respawnMs: [60_000, 60_000], proximityRange: 5,
+    });
+    const before = other.nextSpawnAt;
+    const player = world.createMobile({ x: 60, y: 100, map: 1 });
+    player.client = {};
+    world.markMobileOnline(player);
+    expect(other.nextSpawnAt).toBe(before);
+    expect([...spawner.groupsNear(1, 60, 100, 4)]).toEqual([]);
+    expect([...spawner.groupsNear(1, 60, 100, 5)]).toEqual([group]);
+    spawner.tick();
+    expect(group.spawnedSerials.size).toBe(1);
+    expect(other.spawnedSerials.size).toBe(0);
+  });
+
+  it('checks the actual XML height and keeps the world receiver for spawn checks', () => {
+    const world = new World();
+    world.canSpawnMobile = function (_x, _y, z) { return this === world && z === 85; };
+    const spawner = new Spawner(world, (w, name, pos) => w.createMobile({ name, ...pos }));
+    const group = spawner.add({
+      id: 'tower', kinds: [{ kind: 'keeper', z: 85 }], map: 1,
+      rect: { x1: 50, y1: 50, x2: 51, y2: 51 },
+      maxCount: 1, respawnMs: [50, 50], nextSpawnAt: 1,
+    });
+    spawner.tick(1);
+    expect(world.mobiles.get([...group.spawnedSerials][0])?.z).toBe(85);
+  });
+
   it('spawns up to maxCount then stops, and respawns after a death', () => {
     const world = new World();
     let created = 0;

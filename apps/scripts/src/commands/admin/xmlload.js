@@ -7,16 +7,19 @@
 // Ilshenar/Malas/Tokuno/TerMur), all the revamped dungeons, Eodon, the
 // solen hives, and assorted SA / TOL content.
 //
-// XmlSpawner type names are PascalCase C# class names (Rat, Ratman,
-// EarthElemental, OrcLord). We normalise to our kebab-case `kind` ids
-// and silently drop spawn types not in our monster catalog — running
-// [xmlload on a sparsely-stocked shard still places the spawn rect for
-// the *known* kinds and ignores the rest.
+// XmlSpawner mixes PascalCase C# class names, lowercase aliases, named
+// NPCs and item directives. Resolve against the live registries and only
+// send recognized mobile types to the spawn factory.
 
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
-import { allItems } from '../../_spatial.js';
+import { allItems, allMobiles } from '../../_spatial.js';
+import { cageFits, fillCage, removeCage } from '../../items/scripts/world/kurak.js';
+import { findStandingZ } from '../../_movement.js';
+import { itemBySerial, mobileBySerial } from '../../_entities.js';
+import { destroyMobileBySerial } from '../../_mobiles.js';
+import { broadcastItemUpdate } from '../../items/scripts/_shared/broadcast.js';
 import { createItem, destroyItemBySerial } from '../../_items.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -27,7 +30,7 @@ const DATA_PATH    = resolve(__dirname, '..', '..', 'data', 'world', 'xmlspawner
 const MONSTERS     = resolve(__dirname, '..', '..', 'data', 'config', 'monsters.json');
 
 let _cache = null;
-let _knownKinds = null;
+let _fallbackKinds = null;
 
 function loadCatalog() {
   if (_cache) return _cache;
@@ -37,15 +40,21 @@ function loadCatalog() {
   return _cache;
 }
 
-function loadKnownKinds() {
-  if (_knownKinds) return _knownKinds;
-  _knownKinds = new Set();
-  if (!existsSync(MONSTERS)) return _knownKinds;
+function loadKnownKinds(monsters) {
+  // The live registry also contains generated and script-owned definitions.
+  // Rebuild this small lookup per import so a hot reload takes effect.
+  if (monsters?.kinds) return new Set(monsters.kinds());
+  if (_fallbackKinds) return _fallbackKinds;
+  _fallbackKinds = new Set();
+  if (!existsSync(MONSTERS)) return _fallbackKinds;
   try {
     const arr = JSON.parse(readFileSync(MONSTERS, 'utf8'));
-    for (const m of arr) if (m?.kind) _knownKinds.add(m.kind);
+    for (const m of arr) {
+      const id = m?.definitionId ?? m?.kind;
+      if (id) _fallbackKinds.add(id);
+    }
   } catch (e) { console.warn('[xmlload] monsters read failed', e.message); }
-  return _knownKinds;
+  return _fallbackKinds;
 }
 
 // Map ServUO PascalCase class name → our kebab-case `kind` id. Most of the
@@ -185,6 +194,10 @@ const NAME_OVERRIDES = {
   // them to a placeholder for now — the camp itself is just an
   // ambient orcs / ratmen cluster.
   orccamp:              'orc',
+  brigandcamp:          'brigand',
+  magecamp:             'mage',
+  bankercamp:           'banker',
+  healercamp:           'healer',
   ratcamp:              'ratman',
   lizardmencamp:        'lizardman',
   ophidiancamp:         'ophidian-warrior',
@@ -469,21 +482,51 @@ function parseSpawnDirectives(rawName) {
   return { props, attachments, actions };
 }
 
-function pascalToKebab(name) {
-  const cleaned = baseKindToken(name);
-  if (!cleaned) return null;
-  // Case-insensitive override lookup — ServUO XML mixes casing for the
-  // same kind (`Ridablellama` vs `ridablellama` both appear in
-  // `Spawns/trammel.xml`). Match the lowercase form so one override
-  // entry covers both spellings.
-  const lc = cleaned.toLowerCase();
-  if (NAME_OVERRIDES[lc]) return NAME_OVERRIDES[lc];
-  if (NAME_OVERRIDES[cleaned]) return NAME_OVERRIDES[cleaned];
+function pascalToKebab(cleaned) {
   // Insert a dash between (lowercase|number)→Uppercase boundaries.
   return cleaned
     .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
     .replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2')
     .toLowerCase();
+}
+
+function createKindResolver(api) {
+  const known = loadKnownKinds(api.monsters);
+  const compact = new Map();
+  for (const id of known) {
+    const key = id.replaceAll('-', '').toLowerCase();
+    // Ambiguous spellings (hell-cat and hellcat) need an exact match.
+    compact.set(key, compact.has(key) ? null : id);
+  }
+  const npcs = new Map();
+  if (api.vendors?.spawnAt && api.npcs?.get) {
+    for (const id of api.npcs.kinds?.() ?? []) {
+      const npc = api.npcs.get(id);
+      if (npc?.servuoClass) npcs.set(npc.servuoClass.toLowerCase(), id);
+      npcs.set(id.replaceAll('-', '').toLowerCase(), id);
+    }
+  }
+  const resolved = new Map();
+  return (rawName) => {
+    const token = baseKindToken(rawName);
+    if (!token) return null;
+    if (resolved.has(token)) return resolved.get(token);
+    const lower = token.toLowerCase();
+    const canonical = pascalToKebab(token);
+    // Prefer a real definition over legacy approximations such as
+    // Nightmare -> nightmare-piranha and Anchisaur -> drake.
+    const monster = known.has(canonical) ? canonical
+      : api.monsters?.get?.(token)?.definitionId ?? compact.get(lower);
+    const fallback = Object.hasOwn(NAME_OVERRIDES, lower) ? NAME_OVERRIDES[lower] : canonical;
+    let result = null;
+    if (api.vendors?.hasKind?.(lower)) result = { kind: lower, spawnAs: 'vendor' };
+    else if (monster) result = { kind: monster };
+    else if (api.vendors?.hasKind?.(fallback)) result = { kind: fallback, spawnAs: 'vendor' };
+    else if (npcs.has(lower)) result = { kind: npcs.get(lower), spawnAs: 'npc' };
+    else if (known.has(fallback)) result = { kind: fallback };
+    resolved.set(token, result);
+    return result;
+  };
 }
 
 /** Detect `TreasureLevel<N>` (any case) and return the level 1..5, or 0.
@@ -497,29 +540,18 @@ function treasureLevelOf(rawName) {
   return n >= 1 && n <= 5 ? n : 0;
 }
 
-function normaliseKinds(rawKinds, known, vendorHas) {
+function normaliseKinds(rawKinds, resolveKind) {
   const out = [];
   for (const k of rawKinds) {
     // Treasure chests are spawned through a separate item-spawn path
     // (see `applyTreasureChests` below). Skip from the mob normaliser
     // so they don't get rejected as unknown monster kinds.
     if (treasureLevelOf(k.name)) continue;
-    const kind = pascalToKebab(k.name);
-    if (!kind) continue;
-    // Two acceptance paths: monster catalog (hostile aggro mobs) OR
-    // vendor registry (banker / blacksmith / tailor / etc.). ServUO's
-    // XmlSpawner files list vendors alongside monsters using the same
-    // <Objects2>banker:MX=1...</Objects2> notation, so we accept both
-    // and let `spawnFactory` route to the right spawn path at tick
-    // time. Without the vendor branch, 50 banker spawners + ~6000
-    // other vendor entries silently get `dropped` on every [createworld
-    // and Britain Bank ends up empty.
-    const isKnownMonster = known.size && known.has(kind);
-    const isKnownVendor  = typeof vendorHas === 'function' && vendorHas(kind);
-    if (!isKnownMonster && !isKnownVendor) continue;
+    const resolved = resolveKind(k.name);
+    if (!resolved) continue;
     const meta = parseSpawnDirectives(k.name);
     out.push({
-      kind,
+      ...resolved,
       weight: Math.max(1, k.max | 0),
       raw: k.name,
       ...meta,
@@ -539,10 +571,157 @@ function treasureKindsFor(rawKinds) {
   return out;
 }
 
+// Item classes are not mobile aliases. Only opt in simple collectibles and
+// existing functional scripts. Addons, teleporters and encounter keys require
+// dedicated handlers even when the item-type catalogue knows their artwork.
+const COLLECTIBLES = new Map([
+  ['farmablecotton', { itemId:0x0C50, script:'farmable-plant', movable:false }],
+  // The extracted class stores spell 677 as its art. Use the actual
+  // Mysticism scroll graphic, matching the Inscription catalogue.
+  ['netherboltscroll', { itemId:0x2D9E, spellId:677, script:'magic-scroll', movable:true, stackable:true }],
+  ['blightedcotton', { itemId:0x02db, hue:0x35, weight:1, movable:true, blessed:true, script:'twisted-weald-key' }],
+  ['thornybriar', { itemId:0x3020, hue:0x214, weight:1, movable:true, blessed:true, script:'twisted-weald-key' }],
+  ['magickey', { itemId:4114, name:'Magic Key', movable:false, script:'puzzle-room-source' }],
+  ['citadeltele', { itemId:0xe3f, name:'A shimmering crate', movable:false, script:'citadel-crate' }],
+  ['cubenclosure', { itemId:2086, name:'Tiger cub enclosure', movable:false, script:'enclosure-door' }],
+  ['tribalberry', { weight: 1, hue: 6, stackable: true }],
+  ['sosariasap', { weight: 1, blessed: true, questItem: true }],
+  ['ariellesbauble', { weight: 2, blessed: true, questItem: true }],
+  ['samplesofcorruptedwater', { blessed: true, questItem: true }],
+  ['minotaurartifact', { weight: 30, hue: 0x100, blessed: true, questItem: true }],
+  ['flintslogbook', { questItem: true }],
+  ['farmableflax', { itemId: 0x1A99, script: 'farmable-plant', movable: false }],
+  ['roseoftrinsic', { weight: 1, blessed: true, script: 'rose-of-trinsic' }],
+  ['prismaticcrystal', { movable: false, hue: 0x32, script: 'prismatic-crystal' }],
+  ['crystalfieldtele', { movable: false, script: 'crystal-field-tele' }],
+  ['creepyweeds', { movable: false, weight: 1, script: 'creepy-weeds' }],
+  ['automatonstatue', { movable: false, script: 'kotl-statue' }],
+  ['denthesjournal', { script: 'denthes-journal', name: "Lord Denthe's Journal", questItem: true }],
+]);
+const BOOKS = new Map([
+  ['bookofcircles', 'servuo-book-book-of-circles'],
+  ['shrinemantra', 'servuo-book-shrine-mantra'],
+]);
+const MIXED_ITEMS = new Set(['netherboltscroll', 'farmablecotton']);
+
+function xmlItemSpec(api, sp) {
+  if (sp.kinds.length !== 1) return null;
+  const raw = sp.kinds[0].name;
+  const key = raw.toLowerCase();
+  if (!COLLECTIBLES.has(key) && !BOOKS.has(key)) return null;
+  const type = api.itemTypes?.resolve?.(raw);
+  if (!type?.itemId) return null;
+  const base = { definitionId: type.definitionId, itemId: type.itemId, hue: type.hue, name: type.name };
+  if (BOOKS.has(key)) {
+    const book = api.catalog?.items?.getItemByTag?.(BOOKS.get(key));
+    if (!book?.pages?.length || book.script !== 'readable-book') return null;
+    return {
+      ...base, tagId: book.tagId, title: book.title, author: book.author, name: book.name,
+      script: book.script, pages: book.pages, readOnly: true, writable: false, hue: 2210, weight: 2,
+    };
+  }
+  const spec = { ...base, ...COLLECTIBLES.get(key) };
+  if (spec.script && api.itemScripts?.get && !api.itemScripts.get(spec.script)) return null;
+  if (key === 'roseoftrinsic' && (!api.statusEffects?.apply || !api.statusEffects?.has)) return null;
+  if (key === 'denthesjournal' && !(api.mlQuests ?? api.systems?.mlQuests)?.getQuest?.('last-words')) return null;
+  if ((key === 'automatonstatue' || key === 'creepyweeds') && !api.spawner?.spawn) return null;
+  return spec;
+}
+
+// Only untouched items on their original ground tile belong to a spawner.
+// A player who moved or picked up the item keeps it through a wipe/restart.
+function sourceOf(item) {
+  const src = item?._xmlSpawnerEntry;
+  if (!src?.itemGroup) return null;
+  if (item.parent == null && item.x === src.x && item.y === src.y && item.z === src.z && item.map === src.map) return src;
+  delete item._xmlSpawnerEntry;
+  return null;
+}
+
+function spawnXmlItem(api, group, index, now) {
+  const { sp, id, spec, slots } = group;
+  const width = sp.x2 - sp.x1 + 1;
+  const size = width * (sp.y2 - sp.y1 + 1);
+  const start = Math.floor(Math.random() * size);
+  const cage = spec.script === 'enclosure-door';
+  // Flint's single-tile source overlaps the desk on the shipped Ter Mur
+  // statics. Prefer the XML tile, then try the four adjacent floor tiles.
+  const logbook = size===1 && sp.name==='UnderworldQuest_Flint' && sp.map===5;
+  const offsets = logbook ? [[0,0],[-1,0],[0,-1],[1,0],[0,1]] : null;
+  const tries = offsets?.length ?? Math.min(size,cage?96:32);
+  for (let n = 0; n < tries; n++) {
+    // Spread retries over the area. A whole coastal row may be impassable.
+    const pos = (start + Math.floor(n*size/tries)) % size;
+    const x = sp.x1 + (offsets?.[n][0] ?? pos % width);
+    const y = sp.y1 + (offsets?.[n][1] ?? Math.floor(pos / width));
+    if (slots.some(slot => (slot.serial || slot.guardian) && slot.x === x && slot.y === y)) continue;
+    const z = findStandingZ(api, sp.map, x, y, logbook ? -37 : 0);
+    if (!Number.isFinite(z)) continue;
+    const point = { x, y, z, map: sp.map };
+    if (cage && !cageFits(api,point)) continue;
+    const item = createItem(api, {
+      ...spec, ...point,
+      ...(cage ? { cage:{pieces:[]} } : {}),
+      ...(spec.script === 'farmable-plant' ? { farm: {
+        kind: spec.definitionId === 'FarmableCotton' ? 'cotton' : 'flax', plantedAt: now, mature: false,
+      } } : {}),
+      ...(spec.script === 'rose-of-trinsic' ? { bloom: { petals: 0, nextAt: now + 60_000 } } : {}),
+      ...(spec.script === 'creepy-weeds' ? { weedsExpireAt: now + 600_000 } : {}),
+      ...(spec.script === 'crystal-field-tele' ? { fieldExpiresAt: now + 60_000 } : {}),
+      ...(spec.script === 'kotl-statue' ? { itemId: Math.random() < 0.5 ? 0x9DB3 : 0x9DB4 } : {}),
+      _xmlSpawnerEntry: { ...point, itemGroup: id, index },
+    });
+    if (!item) return false;
+    if (cage && !fillCage(api,item)) {
+      destroyItemBySerial(api,item);
+      return false;
+    }
+    slots[index] = { serial: item.serial, x, y };
+    try { broadcastItemUpdate(api, api.world, item); }
+    catch { /* nearby clients resync on their next world snapshot */ }
+    return true;
+  }
+  return false;
+}
+
+function tickItemGroup(api, group, now) {
+  let spawned = 0;
+  const { sp, slots } = group;
+  for (const [index, slot] of slots.entries()) {
+    if (slot.serial || slot.guardian) {
+      if (slot.guardian) {
+        const mob = mobileBySerial(api, slot.guardian);
+        if (mob?._xmlSpawnerEntry?.itemGroup === group.id && mob.hp > 0 && !mob.ghost) continue;
+      } else {
+        const src = sourceOf(itemBySerial(api, slot.serial));
+        if (src?.itemGroup === group.id && src.index === index) continue;
+      }
+      const delay = sp.minDelayMs + Math.random() * (sp.maxDelayMs - sp.minDelayMs);
+      slots[index] = { readyAt: now + Math.ceil(delay) };
+      continue;
+    }
+    if (slot.readyAt > now) continue;
+    slot.readyAt = now + 30_000; // bounded retry for blocked terrain or a missing factory
+    try {
+      if (spawnXmlItem(api, group, index, now)) spawned++;
+    } catch (e) { api.log?.(`[xmlload] item ${group.id}: ${e.message}`); }
+  }
+  return spawned;
+}
+
+export function tickXmlItems(api, now = Date.now()) {
+  let count = 0;
+  for (const [id, group] of api.world?._xmlItemGroups ?? []) {
+    if (!api.world._xmlSpawnersApplied?.has(id)) api.world._xmlItemGroups.delete(id);
+    else count += tickItemGroup(api, group, now);
+  }
+  return count;
+}
+
 export function applyXmlSpawners(api, opts = {}) {
   const catalog = loadCatalog();
   if (!catalog.length) return { added: 0, dropped: 0, chests: 0 };
-  const known = loadKnownKinds();
+  const resolveKind = createKindResolver(api);
   if (!api.spawner) {
     api.log?.('[xmlload] api.spawner missing — cannot register');
     return { added: 0, dropped: catalog.length, chests: 0 };
@@ -552,15 +731,44 @@ export function applyXmlSpawners(api, opts = {}) {
   const world = api.world;
   if (!world._xmlSpawnersApplied) world._xmlSpawnersApplied = new Set();
   if (!world._treasureChestsApplied) world._treasureChestsApplied = new Set();
+  world._xmlItemGroups ??= new Map();
+  const existing = new Map();
+  const guardians = new Map();
+  if ((!wantFacets || wantFacets.has(5)) && world._xmlSpawnersApplied.size) {
+    for (const mob of allMobiles({ world })) {
+      const src = mob._xmlSpawnerEntry;
+      if (src?.guardian && mob.hp > 0 && !mob.ghost) guardians.set(`${src.itemGroup}:${src.index}`, mob);
+    }
+  }
   // Self-heal: rebuild the treasure-chest applied set from existing items
   // so a server restart doesn't double-spawn chests beside the persisted
   // ones (matches the moongate self-heal pattern).
   for (const it of allItems({ world })) {
+    const src = sourceOf(it);
+    if (src) existing.set(`${src.itemGroup}:${src.index}`, it);
     if (it.script === 'treasure-chest' && it._xmlTreasureId) {
       world._treasureChestsApplied.add(it._xmlTreasureId);
     }
   }
   let added = 0; let dropped = 0; let chests = 0;
+  let itemGroups = 0; let items = 0; let auxiliaryGroups = 0;
+  function installItems(id, sp, spec, parentId = null) {
+    if (world._xmlSpawnersApplied.has(id) && world._xmlItemGroups.has(id)) return;
+    const slots = Array.from({ length: Math.min(sp.maxCount, sp.kinds[0].max) }, (_, index) => {
+      const guard = guardians.get(`${id}:${index}`);
+      if (guard) return { guardian: guard.serial, x: guard._xmlSpawnerEntry.x, y: guard._xmlSpawnerEntry.y };
+      const it = existing.get(`${id}:${index}`);
+      return it ? { serial: it.serial, x: it.x, y: it.y }
+        : { readyAt: world._xmlItemDeadlines?.get(id)?.[index] ?? 0 };
+    });
+    world._xmlItemDeadlines?.delete(id);
+    const group = { sp, id, spec, slots, parentId };
+    world._xmlItemGroups.set(id, group);
+    world._xmlSpawnersApplied.add(id);
+    if (parentId) auxiliaryGroups++;
+    else itemGroups++;
+    items += tickItemGroup(api, group, Date.now());
+  }
   for (let i = 0; i < catalog.length; i++) {
     const sp = catalog[i];
     if (!sp.isRunning) continue;
@@ -597,23 +805,53 @@ export function applyXmlSpawners(api, opts = {}) {
         }
       }
     }
-    const kinds = normaliseKinds(sp.kinds, known, api.vendors?.hasKind);
-    if (!kinds.length) {
-      if (!treasures.length) dropped++;
+    const id = `xml-${sp.map}-${sp.x1}-${sp.y1}-${i}`;
+    // Keep the original ID for mobile respawns and saves. Each item
+    // type in a mixed XML group has an independent slot/deadline list.
+    // SET directives name external serials and are never creatures.
+    let mobileKinds = sp.kinds;
+    if (sp.kinds.length > 1) {
+      mobileKinds = sp.kinds.filter(entry => {
+        const key = entry.name.toLowerCase();
+        if (key.startsWith('set,')) return false;
+        if (!MIXED_ITEMS.has(key)) return true;
+        const part = { ...sp, kinds:[entry] };
+        const spec = xmlItemSpec(api, part);
+        if (spec) installItems(id + '-item-' + key, part, spec, id);
+        else api.log?.('[xmlload] missing mixed item ' + entry.name + ' in ' + id);
+        return false;
+      });
+    }
+    // Markers survive restarts, live definitions do not. Skip expensive
+    // directive parsing only when both the marker and definition exist.
+    const mixed = mobileKinds.length !== sp.kinds.length;
+    const maxCount = mixed
+      ? Math.min(sp.maxCount, mobileKinds.reduce((total, entry) => total + Math.max(1, entry.max | 0), 0))
+      : Math.max(1, sp.maxCount | 0);
+    if (world._xmlSpawnersApplied.has(id) && api.spawner.groups?.has?.(id)) {
+      // An already-running world may still have the former full-group
+      // mobile cap. Lower it without despawning or resetting live actors.
+      if (mixed && maxCount) api.spawner.groups.get(id).maxCount = maxCount;
       continue;
     }
-    const id = `xml-${sp.map}-${sp.x1}-${sp.y1}-${i}`;
-    // `_xmlSpawnersApplied` is persisted with the world, while
-    // `api.spawner.groups` is runtime-only. After a restart the marker
-    // survived but every actual group was gone, so CreateWorld reported
-    // success and towns remained empty forever. Skip only when the live
-    // registry really contains the group; otherwise reconstruct it.
-    if (world._xmlSpawnersApplied.has(id) && api.spawner.groups?.has?.(id)) continue;
+    const kinds = normaliseKinds(mobileKinds, resolveKind);
+    if (!kinds.length) {
+      if (treasures.length) continue;
+      const spec = xmlItemSpec(api, sp);
+      if (!spec) { dropped++; continue; }
+      installItems(id, sp, spec);
+      continue;
+    }
     try {
       api.spawner.add({
         id, map: sp.map,
-        rect: { x1: sp.x1, y1: sp.y1, x2: sp.x2, y2: sp.y2 },
-        maxCount: Math.max(1, sp.maxCount | 0),
+        // Some coastal and mine rectangles straddle a map boundary.
+        // Keep the original coordinates in the persistent group id.
+        rect: {
+          x1: Math.max(0, sp.x1), y1: Math.max(0, sp.y1),
+          x2: Math.min(7167, sp.x2), y2: Math.min(4095, sp.y2),
+        },
+        maxCount,
         respawnMs: [Math.max(1000, sp.minDelayMs), Math.max(2000, sp.maxDelayMs)],
         kinds,
         proximityRange: sp.proximityRange > 0 ? sp.proximityRange : 0,
@@ -623,7 +861,7 @@ export function applyXmlSpawners(api, opts = {}) {
       added++;
     } catch (e) { dropped++; api.log?.(`[xmlload] add failed ${id}: ${e.message}`); }
   }
-  return { added, dropped, chests };
+  return { added, dropped, chests, itemGroups, items, ...(auxiliaryGroups ? { auxiliaryGroups } : {}) };
 }
 
 /** Make shop NPCs available immediately after an explicit population or a
@@ -653,29 +891,42 @@ export function deleteXmlSpawners(api, opts = {}) {
   const world = api.world;
   // Destroy treasure-chest items too — `[xmlwipe` should clear the
   // same surface `applyXmlSpawners` placed.
-  if (world._treasureChestsApplied) {
+  if (world._treasureChestsApplied || world._xmlSpawnersApplied?.size) {
     const victims = [];
     for (const it of allItems({ world })) {
+      if (sourceOf(it) && (!wantFacets || wantFacets.has(it.map))) victims.push(it.serial);
       if (it.script !== 'treasure-chest') continue;
       if (!it._xmlTreasureId) continue;
       if (wantFacets && !wantFacets.has(it.map)) continue;
       victims.push(it.serial);
     }
     for (const s of victims) {
-      try { destroyItemBySerial(api, s); }
+      try {
+        const it = itemBySerial(api,s);
+        if (it?.script==='enclosure-door') removeCage(api,it);
+        destroyItemBySerial(api, s);
+      }
       catch { /* gone */ }
     }
     if (wantFacets) {
-      for (const tid of world._treasureChestsApplied) {
+      for (const tid of world._treasureChestsApplied ?? []) {
         const m = tid.match(/^xml-treasure-(\d+)-/);
         const map = m ? parseInt(m[1], 10) : null;
         if (map != null && wantFacets.has(map)) world._treasureChestsApplied.delete(tid);
       }
     } else {
-      world._treasureChestsApplied.clear();
+      world._treasureChestsApplied?.clear();
     }
   }
   if (!world._xmlSpawnersApplied) return { removed: 0 };
+  if (!wantFacets || wantFacets.has(5)) {
+    for (const mob of allMobiles({ world })) {
+      const src = mob._xmlSpawnerEntry;
+      if (src?.guardian && !mob.client && !mob.controlMaster && (!wantFacets || wantFacets.has(src.map))) {
+        destroyMobileBySerial(api, mob);
+      }
+    }
+  }
   let removed = 0;
   const keep = new Set();
   for (const id of world._xmlSpawnersApplied) {
@@ -684,6 +935,8 @@ export function deleteXmlSpawners(api, opts = {}) {
       const map = m ? parseInt(m[1], 10) : null;
       if (map != null && !wantFacets.has(map)) { keep.add(id); continue; }
     }
+    world._xmlItemDeadlines?.delete(id);
+    if (world._xmlItemGroups?.delete(id)) { removed++; continue; }
     // XmlWipe/DeleteWorld owns both the definition and every creature it
     // spawned. Leaving those mobiles behind produced thousands of orphaned
     // AI actors after a nominally successful delete/recreate cycle.
@@ -714,7 +967,7 @@ export default function register(api) {
       if (fileFilter)    opts.fileFilter = fileFilter;
       const r = applyXmlSpawners(api, opts);
       ctx.state.sendSystemMessage(
-        `XmlLoad: +${r.added} groups, +${r.chests | 0} chests (dropped ${r.dropped} unknown).`,
+        `XmlLoad: +${r.added} groups, +${r.chests | 0} chests, +${r.items | 0} items (dropped ${r.dropped} unknown).`,
       );
     },
   });
@@ -756,5 +1009,11 @@ export default function register(api) {
     }
   }
 
-  return () => { if (restoreTimer) clearTimeout(restoreTimer); };
+  const refresh = () => tickXmlItems(api);
+  const itemTimer = api.lifecycle?.setInterval ? api.lifecycle.setInterval(refresh, 5000) : setInterval(refresh, 5000);
+  itemTimer?.unref?.();
+  return () => {
+    if (restoreTimer) clearTimeout(restoreTimer);
+    clearInterval(itemTimer);
+  };
 }

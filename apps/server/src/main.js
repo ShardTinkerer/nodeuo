@@ -76,6 +76,7 @@ import { MonsterRegistry } from './world/monsters.js';
 import { NpcRegistry } from './world/npcs.js';
 import { SkillRegistry } from './world/skills.js';
 import { HouseRegistry } from './systems/housing/houses.js';
+import { HouseWards } from './systems/housing/wards.js';
 import { PlayerMail } from './systems/player-mail.js';
 import { PartyFinder } from './systems/party-finder.js';
 import * as corpse from './corpse.js';
@@ -153,6 +154,7 @@ import * as shardEventsSystem from './systems/shard-events.js';
 import * as townCryerSystem from './systems/town-cryer.js';
 import * as petStableSystem from './systems/pets/pet-stable.js';
 import * as auctionHouseSystem from './systems/economy/auction-house.js';
+import * as commissions from './systems/economy/commissions.js';
 import { broadcastSystemCliloc } from './cliloc-broadcast.js';
 import { CLILOC } from './cliloc-constants.js';
 import * as talismansSystem from './systems/talismans.js';
@@ -165,6 +167,7 @@ import * as cityLoyaltySystem from './systems/city-loyalty.js';
 import * as ethicsSystem from './systems/pvp/ethics.js';
 import * as mlQuestsSystem from './systems/quests/mlquests.js';
 import * as questSystem from './systems/quests/quests.js';
+import {createDialogStore} from './systems/quests/dialog-store.js';
 import * as bodsSystem from './systems/economy/bods.js';
 import * as krampusEventSystem from './systems/events/krampus-event.js';
 import * as shrineSystem from './systems/shrines.js';
@@ -417,6 +420,7 @@ const commands = new CommandRegistry();
 const here = path.dirname(url.fileURLToPath(import.meta.url));
 const scriptsDir = path.resolve(here, '../../scripts/src');
 const saveDir = resolveSaveDir({ here });
+const questDialogs = createDialogStore(saveDir);
 const { nodeUOSettings, protocolCosts, globalTrafficGovernor, featureRollouts, contentReleases } = createPerformanceDelivery({ saveDir, here, config });
 const spellComposer = new SpellComposerService(saveDir);
 const aiGraphs = new AIBehaviorGraphRegistry(ai, saveDir);
@@ -643,7 +647,7 @@ const saveCoordinator = createSaveCoordinator({
   saveWorldState: saveWorldStateAsync,
 });
 const { requestAuxiliarySave, timer: saveTimer } = saveCoordinator;
-const cityLoyalty = new cityLoyaltySystem.CityLoyaltyRegistry();
+const cityLoyalty = new cityLoyaltySystem.CityLoyaltyRegistry(world);
 // One shared systems registry for NetState handlers and gameplay scripts.
 // Keeping two hand-maintained object literals caused imported engines such as
 // veteran rewards, camps, addons and revamped dungeons to exist in memory but
@@ -677,7 +681,7 @@ const engineSystems = {
   cleanup: cleanupSystem, bardSkills: bardSkillsSystem,
   questConversation: questConversationSystem, petCustomization: petCustomizationSystem,
   achievements: achievementsSystem, shardEvents: shardEventsSystem,
-  auctionHouse: auctionHouseSystem, quests: questSystem, bods: bodsSystem,
+  auctionHouse: auctionHouseSystem, commissions, quests: questSystem, bods: bodsSystem,
   regionOnEnter, preventInaccess: preventInaccessSystem,
   expansionFlags: expansionFlagsSystem,
   krampusEvent: krampusEventSystem, boats: boatsSystem,
@@ -731,11 +735,14 @@ const gameSystems = createGameSystemRuntime({
   }),
 });
 engineSystems.gameSystems = gameSystems;
+const wards = new HouseWards({ world, houses, dayNight, guildRegistry });
+every('house-wards', 1000, () => wards.tick());
 const sharedCtx = {
+  wards,
   world, authKeys, accounts, playerMail, config, handlers, commands, ai, aiGraphs, partyRegistry, partyFinder, scheduler: runtimeScheduler,
   guildRegistry, dayNight, regions, corpse, spawner, loot, monsters,
   cityLoyalty, protocol, items, spellComposer, specializations: specializationsSystem,
-  vendors, quests: questSystem, questConversation: questConversationSystem,
+  vendors, quests: questSystem, questDialogs, questConversation: questConversationSystem,
   npcs, skills, houses, attributes, query, ops, game,
   // Server parity audit #7 P1: region OnEnter/OnLeave dispatcher
   // (callable from net/handlers handleMovementReq). Without ctx.regionOnEnter
@@ -1431,6 +1438,10 @@ bossEncountersTimer.unref();
 const auctionTimer = every('auctions', 60_000, () => {
   try { auctionHouseSystem.tickAuctions(world); }
   catch (e) { console.error('[auction-tick]', e.message); }
+  try { commissions.expireOrders(world); }
+  catch (e) { console.error('[commissions]', e.message); }
+  try { maginciaPlantsSystem.tick(Date.now(), world); }
+  catch (e) { console.error('[garden-tick]', e.message); }
 });
 auctionTimer.unref();
 

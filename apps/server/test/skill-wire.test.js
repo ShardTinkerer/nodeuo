@@ -35,7 +35,7 @@ function skillLockPacket(clientSkillId, lock) {
 }
 
 function useSkillPacket(skillId) {
-  const text = `${skillId} 0`;
+  const text = `${skillId - 1} 0`;
   const pkt = new Uint8Array(5 + text.length);
   pkt[0] = 0x12;
   writeU16(pkt, 1, pkt.length);
@@ -54,7 +54,7 @@ function readSkillsPacket(pkt) {
   let off = 4;
   while (off + 1 < pkt.length) {
     const id = dv.getUint16(off); off += 2;
-    if (id === 0) break;
+    if (!single && id === 0) break;
     const value = dv.getUint16(off); off += 2;
     const base = dv.getUint16(off); off += 2;
     const lock = pkt[off++];
@@ -92,7 +92,22 @@ describe('skill wire parity', () => {
     const byId = new Map(entries.map((entry) => [entry.id, entry]));
     expect(byId.get(1)).toMatchObject({ value: 250, base: 250, lock: 0, cap: 1000 });
     expect(byId.get(8)).toMatchObject({ value: 500, base: 500, lock: 1, cap: 1000 });
+    expect(byId.get(9).lock).toBe(0);
     expect(byId.get(26)).toMatchObject({ value: 1000, base: 1000, lock: 2, cap: 1200 });
+    expect(byId.get(27).lock).toBe(0);
+    state.ctx.world.mobiles.set(2, { serial: 2, skills: { 26: 100 } });
+    handlers[0x34](state, statusRequest(2, 5));
+    expect(sent).toHaveLength(1);
+  });
+
+  it('rejects unknown indices and locks without adding them to the character', () => {
+    const handlers = buildHandlers();
+    const state = { stage: Stage.InWorld, mobile: {}, send: vi.fn() };
+    for (const [index, lock] of [[58, 1], [65535, 0], [1, 3]]) {
+      handlers[0x3A](state, skillLockPacket(index, lock));
+    }
+    expect(state.mobile.skillLocks).toBeUndefined();
+    expect(state.send).not.toHaveBeenCalled();
   });
 
   it('stores skill locks on canonical ids and echoes the changed skill', () => {
@@ -116,8 +131,11 @@ describe('skill wire parity', () => {
     const { type, entries } = readSkillsPacket(sent[0]);
     expect(type).toBe(0xDF);
     expect(entries).toEqual([
-      { id: 26, value: 1000, base: 1000, lock: 1, cap: 1200 },
+      { id: 25, value: 1000, base: 1000, lock: 1, cap: 1200 },
     ]);
+    handlers[0x3A](state, skillLockPacket(0, 2));
+    expect(mobile.skillLocks[1]).toBe('locked');
+    expect(readSkillsPacket(sent[1]).entries[0]).toMatchObject({ id: 0, lock: 2 });
   });
 
   it.each(Object.entries(SKILL_TO_COMMAND).map(([skillId, command]) => [Number(skillId), command]))(

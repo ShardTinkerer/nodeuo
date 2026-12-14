@@ -17,6 +17,8 @@ import { bus } from '../core/event-bus.js';
 import { buildLiftReq, buildDropReq, buildEquipReq } from '../net/outgoing.js';
 import { world } from '../world/world.js';
 import { assets } from '../assets/asset-manager.js';
+import { profile } from './profile-manager.js';
+import { markOf } from '../ui/voyage.js';
 
 const PICKUP_REJECT_REASONS = {
   0: 'You cannot pick that up.',
@@ -71,6 +73,9 @@ class DragDrop {
    *  through tiledata or world.items. */
   tryLift({ serial, itemId, hue = 0, amount = 1, layer = 0 }) {
     if (this.held) return false;
+    const marks = profile.get('ui.itemMarks');
+    if (marks && marks[markOf({ serial,itemId,hue })]?.favorite
+      && !globalThis.confirm?.('This item is protected in your folio. Pick it up?')) return false;
     this.held = { serial: serial >>> 0, itemId, hue, amount, layer: layer | 0 };
     this.liftedAt = performance.now();
     net.send(buildLiftReq(serial, amount));

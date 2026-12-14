@@ -23,6 +23,32 @@ function roster(flags = 0, update = false) {
 }
 
 describe('classic character roster', () => {
+  it('sends the advertised shard number instead of its row position', () => {
+    vi.spyOn(net, 'send').mockReturnValue(true);
+    const scene = { _servers: [{ index: 4 }, { index: 0x102 }], _serverIndex: 1,
+      _step: LoginSteps.ServerSelection, _setStep: vi.fn() };
+    LoginScene.prototype._doSelectServer.call(scene);
+    expect(net.send).toHaveBeenCalledWith(Uint8Array.of(0xA0, 1, 2));
+  });
+  it('uses classic WebSockets and the selected endpoints for both bridge connections', async () => {
+    vi.spyOn(net, 'send').mockReturnValue(true);
+    vi.spyOn(net, 'connect').mockResolvedValue();
+    vi.spyOn(net, 'close').mockImplementation(() => {});
+    const scene = { _setStep: vi.fn(), _clearReconnectTimers: vi.fn() };
+    await LoginScene.prototype._doConnect.call(scene, {
+      mode: 'bridge', bridgeUrl: 'ws://localhost:2595/bridge?target=old%3A1&relayKey=2',
+      host: 'login.example', port: 2593, account: 'Test', password: 'Test',
+    });
+    expect(net.connect.mock.calls[0]).toEqual([
+      'ws://localhost:2595/bridge?target=login.example%3A2593', { bridge: true },
+    ]);
+    expect(net.send.mock.calls.map(([packet]) => packet[0])).toEqual([0xEF, 0x80]);
+    await LoginScene.prototype._relayReconnect.call(scene, { ip: '192.0.2.9', port: 2594, authKey: 123 });
+    expect(net.connect.mock.calls[1]).toEqual([
+      'ws://localhost:2595/bridge?target=192.0.2.9%3A2594&relayKey=123', { bridge: true },
+    ]);
+    expect([...net.send.mock.calls[2][0].slice(0, 9)]).toEqual([0, 0, 0, 123, 0x91, 0, 0, 0, 123]);
+  });
   it.each([[0, 5], [0x1bc, 1], [0x40, 6], [0x1040, 7], [0x180, 5], [0x800, 5]])(
     'maps CharacterListFlags %i to %i slots without confusing expansion flags', (flags, count) => {
       expect(decodeCharacterList(roster(flags)).slotCount).toBe(count);
@@ -78,12 +104,23 @@ describe('classic character roster', () => {
   });
   it('sends the actual sparse selected slot instead of the visible row index', () => {
     vi.spyOn(net, 'send').mockReturnValue(true);
-    const scene = { _characters: Array.from({ length: 7 }, () => ({ name: '' })), _chosenSlot: 6,
-      _setStep: vi.fn(), _prepareWorld: vi.fn().mockResolvedValue() };
+    const scene = Object.assign(Object.create(LoginScene.prototype), {
+      _characters: Array.from({ length: 7 }, () => ({ name: '' })), _chosenSlot: 6,
+      _setStep: vi.fn(), _prepareWorld: vi.fn().mockResolvedValue(),
+    });
     scene._characters[6] = { name: 'Elena' };
     LoginScene.prototype._doPlay.call(scene);
     const packet = net.send.mock.calls[0][0];
     expect(new DataView(packet.buffer, packet.byteOffset).getUint32(65)).toBe(6);
+    expect(net.send.mock.invocationCallOrder[0]).toBeLessThan(scene._prepareWorld.mock.invocationCallOrder[0]);
+  });
+  it('does not warm up the world or retry creation after the socket has closed', () => {
+    vi.spyOn(net, 'send').mockReturnValue(false);
+    const scene = { _showPopup:vi.fn(), _prepareWorld:vi.fn().mockResolvedValue() };
+    LoginScene.prototype._sendEntry.call(scene, Uint8Array.of(0xf8));
+    expect(scene._showPopup).toHaveBeenCalledOnce();
+    expect(scene._prepareWorld).not.toHaveBeenCalled();
+    expect(net.send).toHaveBeenCalledOnce();
   });
   it('limits new characters while keeping existing high slots visible after the shard lowers its limit', () => {
     net.nodeUOJsonTransport = true; net.nodeUONegotiated = true; net.nodeUOCharacterSlots = 2;

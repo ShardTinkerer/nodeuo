@@ -18,6 +18,7 @@ function carpentry(id, name, category, minSkill, outputItemId, boards, opts = {}
     id, name, category, skillId: SKILL,
     minSkill, maxSkill: opts.maxSkill ?? minSkill + 250,
     outputItemId, outputCount: 1,
+    ...(opts.outputDefinitionId ? { outputDefinitionId: opts.outputDefinitionId } : {}),
     toolKind: 'carpenter',
     inputs: [{ itemId: BOARDS, count: boards }],
     exceptionalChance: opts.exceptionalChance ?? 0.1,
@@ -64,7 +65,7 @@ carpentry(13050, 'Bow',                'Weapons', 300, 0x13B2,  7);
 carpentry(13051, 'Crossbow',           'Weapons', 550, 0x0F50,  8);
 carpentry(13052, 'Heavy Crossbow',     'Weapons', 700, 0x13FD, 10);
 carpentry(13053, 'Composite Bow',      'Weapons', 750, 0x26C2,  7);
-carpentry(13054, 'Repeating Crossbow', 'Weapons', 900, 0x26C3, 10);
+carpentry(13054, 'Repeating Crossbow', 'Weapons', 900, 0x26C3, 10, { outputDefinitionId: 'repeating-crossbow' });
 
 // ---- Quivers / arrow components --------------------------------------
 carpentry(13060, 'Arrows',             'Ammo',      0, 0x0F3F,  1, { exceptionalChance: 0 });

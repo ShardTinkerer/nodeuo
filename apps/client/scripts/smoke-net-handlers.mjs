@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import {
-  openBookLegacy, openBookNew, deathAction, healthbarPoison,
-  mobileIncoming, mobileMoving, worldItemSA,
+  openBookLegacy, openBookNew, deathAction, healthbarPoison, sendSkills,
+  mobileIncoming, mobileMoving, mobileUpdate, worldItemSA, deathStatus, healthUpdate, playerAnimation, removeEntity,
 } from '@uo/protocol';
 import { NodeUOFeature, NodeUOJsonKind, NodeUONpcDialogMessage } from '@uo/nodeuo-protocol';
 
@@ -15,6 +15,7 @@ const { bus } = await import('../src/core/event-bus.js');
 const { registerHandlers } = await import('../src/net/handlers.js');
 const { handleNodeUOJsonMessage } = await import('../src/net/nodeuo-modern.js');
 const { world } = await import('../src/world/world.js');
+const { corpseManager } = await import('../src/managers/corpse-manager.js');
 
 class FakeNet {
   constructor() {
@@ -42,6 +43,20 @@ function once(topic) {
 bus.clear();
 const net = new FakeNet();
 registerHandlers(net);
+
+const skillLog = [];
+const unsubscribeSkills = bus.on('chat:system', ({ text }) => skillLog.push(text));
+const skillPacket = (id, value, type) => net.handlers.get(0x3A)(sendSkills({ skills: [{ id, value }], type }));
+skillPacket(1, 10, 0x02);
+skillPacket(1, 10.1, 0xDF);
+assert.deepEqual(skillLog, ['Your Alchemy skill increased: 10.0 → 10.1.']);
+bus.emit('net:session-reset', {});
+skillPacket(1, 5, 0xDF);
+assert.equal(skillLog.length, 1, 'a new session must not compare skills against the last character');
+skillPacket(58, 50, 0x02);
+skillPacket(1, 10, 0xFF);
+assert.equal(skillLog.length, 1, 'a fresh snapshot replaces the previous skill list');
+unsubscribeSkills();
 
 const npcDialog = once('nodeuo:npc-dialog');
 handleNodeUOJsonMessage(net, {
@@ -293,18 +308,25 @@ assert.equal(defender.steps.length, 0, 'death action cancels queued movement');
 // follow the new Mobile instance; keeping the removed object freezes camera,
 // movement and status updates even though packets continue to arrive.
 const playerSerial = world.player.serial >>> 0;
-const staleLivingPlayer = world.player;
-net.handlers.get(0x1D)(new Uint8Array([
-  0x1D,
-  (playerSerial >>> 24) & 0xff,
-  (playerSerial >>> 16) & 0xff,
-  (playerSerial >>> 8) & 0xff,
-  playerSerial & 0xff,
-]));
+const staleLivingPlayer = Object.assign(world.ensureMobile(playerSerial), world.player);
+world.player = staleLivingPlayer;
+const playerCorpse = 0x40001001;
+staleLivingPlayer.body = 0x0191;
+world.equipOnMobile(staleLivingPlayer, 22, { serial: 0x40001002, itemId: 0x1f03, hue: 38 });
+net.handlers.get(0xF3)(worldItemSA({ serial: playerCorpse, itemId: 0x2006, amount: 0x0191,
+  x: 11, y: 10, z: 0, direction: 2, dataType: 1 }));
+net.handlers.get(0xAF)(deathAction({ serial: playerSerial, corpseSerial: playerCorpse, running: true }));
+const appearance = corpseManager.getCorpseAppearance(playerCorpse);
+assert.equal(appearance.body, 0x0191);
+assert.deepEqual(appearance.equipment.get(22), { itemId: 0x1f03, hue: 38 });
+assert.equal(staleLivingPlayer.dead, true, 'the corpse visual does not delay the real dead state');
+net.handlers.get(0x6E)(playerAnimation({ serial: playerSerial, action: 21, frameCount: 5 }));
+net.handlers.get(0x2C)(deathStatus(0));
+net.handlers.get(0x1D)(removeEntity(playerSerial));
 assert.equal(world.mobiles.has(playerSerial), false, 'remove entity should evict the living player instance');
 net.handlers.get(0x78)(mobileIncoming({
   serial: playerSerial,
-  body: 0x0192,
+  body: 0x0193,
   x: 11,
   y: 10,
   z: 0,
@@ -312,10 +334,24 @@ net.handlers.get(0x78)(mobileIncoming({
   flags: 0,
   notoriety: 1,
 }));
+net.handlers.get(0x20)(mobileUpdate({ serial: playerSerial, body: 0x0193, x: 11, y: 10, z: 0, direction: 2 }));
+net.handlers.get(0xA1)(healthUpdate({ serial: playerSerial, current: 0, max: 50 }));
 assert.notEqual(world.player, staleLivingPlayer, 'ghost incoming should replace the stale player singleton');
 assert.equal(world.player, world.mobiles.get(playerSerial), 'player singleton should reference the indexed ghost mobile');
 assert.equal(world.player.isPlayer, true, 'rebuilt ghost keeps local-player identity');
 assert.equal(world.player.isDead, true, 'ghost body is recognized as dead immediately');
+assert.equal(world.player.equipment.size, 0);
+assert.equal(corpseManager.getCorpseAppearance(playerCorpse), appearance, 'corpse retains live clothes after ghost arrives');
+assert.deepEqual(corpseManager.getCorpseFacing(playerCorpse), { dir: staleLivingPlayer.direction & 7, run: true });
+const ghost = world.player;
+net.handlers.get(0x2C)(deathStatus(2));
+net.handlers.get(0x20)(mobileUpdate({ serial: playerSerial, body: 0x0191, x: 11, y: 10, z: 0, direction: 2 }));
+net.handlers.get(0xA1)(healthUpdate({ serial: playerSerial, current: 25, max: 50 }));
+assert.equal(world.player, ghost, 'local resurrection updates the existing player in place');
+assert.equal(world.player.isDead, false);
+assert.equal(corpseManager.getCorpseAppearance(playerCorpse), appearance);
+net.handlers.get(0x1D)(removeEntity(playerCorpse));
+assert.equal(corpseManager.getCorpseAppearance(playerCorpse), null, 'corpse removal releases its appearance');
 
 bus.clear();
 console.log('[smoke:net-handlers] ok');

@@ -1,4 +1,31 @@
 {
+  "stone-statue": {
+    "noDeed": true,
+    "servuoClasses": ["StoneStatueAddon", "StoneStatueDeed"],
+    "components": [
+      { "dx": 0, "dy": 0, "id": 4767 },
+      { "dx": 0, "dy": -1, "id": 4768 },
+      { "dx": -1, "dy": 0, "id": 4769 }
+    ]
+  },
+  "stone-statue-south": {
+    "name": "stone statue",
+    "servuoClasses": ["StoneStatueAddon", "StoneStatueDeed"],
+    "components": [
+      { "dx": 0, "dy": 0, "id": 4767 },
+      { "dx": 0, "dy": -1, "id": 4768 },
+      { "dx": -1, "dy": 0, "id": 4769 }
+    ]
+  },
+  "stone-statue-east": {
+    "name": "stone statue",
+    "servuoClasses": ["StoneStatueAddon", "StoneStatueDeed"],
+    "components": [
+      { "dx": 0, "dy": 0, "id": 5022 },
+      { "dx": -1, "dy": 0, "id": 5023 },
+      { "dx": 0, "dy": -1, "id": 5024 }
+    ]
+  },
   "aquarium": {
     "name": "Aquarium",
     "script": "aquarium",
@@ -10,8 +37,24 @@
     "servuoClass": "Aquarium",
     "servuoClasses": ["Aquarium", "AquariumState", "AquariumGump", "ExamineEntry", "CollectRewardEntry", "ViewEventEntry", "CancelVacationMode", "GMAddFood", "GMAddWater", "GMForceEvaluate", "GMOpen", "GMFill"],
     "components": [
-      { "dx": -1, "dy": 0, "id": 12385, "script": "aquarium", "name": "Aquarium", "container": true, "gumpId": 61, "capacity": 30, "maxWeight": 400, "servuoClass": "Aquarium", "servuoClasses": ["Aquarium", "AquariumState", "AquariumGump", "ExamineEntry", "CollectRewardEntry", "ViewEventEntry", "CancelVacationMode", "GMAddFood", "GMAddWater", "GMForceEvaluate", "GMOpen", "GMFill"] },
-      { "dx": 0, "dy": -1, "id": 12387, "script": "aquarium", "name": "Aquarium", "container": true, "gumpId": 61, "capacity": 30, "maxWeight": 400, "servuoClass": "Aquarium", "servuoClasses": ["Aquarium", "AquariumState", "AquariumGump", "ExamineEntry", "CollectRewardEntry", "ViewEventEntry", "CancelVacationMode", "GMAddFood", "GMAddWater", "GMForceEvaluate", "GMOpen", "GMFill"] }
+      { "dx": 0, "dy": 0, "id": 12384 },
+      { "dx": -1, "dy": 0, "id": 12385, "kind": "aquarium-companion", "container": false, "gumpId": 0, "capacity": 0, "maxWeight": 0, "servuoClass": "AddonContainerComponent" }
+    ]
+  },
+  "aquarium-east": {
+    "name": "Aquarium",
+    "script": "aquarium",
+    "kind": "container",
+    "container": true,
+    "gumpId": 61,
+    "capacity": 30,
+    "maxWeight": 400,
+    "servuoClass": "Aquarium",
+    "servuoClasses": ["Aquarium", "AquariumState", "AquariumGump", "ExamineEntry", "CollectRewardEntry", "ViewEventEntry", "CancelVacationMode", "GMAddFood", "GMAddWater", "GMForceEvaluate", "GMOpen", "GMFill"],
+    "deed": { "name": "Aquarium (East) Deed", "labelNumber": 1074501, "servuoClass": "AquariumEastDeed" },
+    "components": [
+      { "dx": 0, "dy": 0, "id": 12386 },
+      { "dx": 0, "dy": -1, "id": 12387, "kind": "aquarium-companion", "container": false, "gumpId": 0, "capacity": 0, "maxWeight": 0, "servuoClass": "AddonContainerComponent" }
     ]
   },
   "fountain-of-life": {
@@ -851,12 +894,12 @@
       {
         "dx": 0,
         "dy": 0,
-        "id": 4194
+        "id": 4192
       },
       {
         "dx": 0,
         "dy": 1,
-        "id": 4195
+        "id": 4191
       }
     ]
   },
@@ -865,7 +908,7 @@
       {
         "dx": 0,
         "dy": 0,
-        "id": 4116
+        "id": 4117
       }
     ]
   },
@@ -1162,6 +1205,115 @@
         "dy": 1,
         "id": 16682
       }
+    ]
+  },
+  "minotaur-statue": {
+    "servuoClasses": ["MinotaurStatue", "MinotaurStatueDeed"],
+    "deed": {
+      "addonNames": {
+        "attack south": "minotaur-statue-south-attack",
+        "attack east": "minotaur-statue-east-attack",
+        "defend south": "minotaur-statue-south-defend",
+        "defend east": "minotaur-statue-east-defend"
+      }
+    },
+    "components": [
+      { "dx": 0, "dy": 0, "id": 12396 },
+      { "dx": -1, "dy": 0, "id": 12397 },
+      { "dx": 0, "dy": -1, "id": 12398 }
+    ]
+  },
+  "minotaur-statue-south-attack": {
+    "noDeed": true,
+    "name": "minotaur statue",
+    "servuoClasses": ["MinotaurStatue", "MinotaurStatueDeed"],
+    "components": [
+      { "dx": 0, "dy": 0, "id": 12396 },
+      { "dx": -1, "dy": 0, "id": 12397 },
+      { "dx": 0, "dy": -1, "id": 12398 }
+    ]
+  },
+  "minotaur-statue-east-attack": {
+    "noDeed": true,
+    "name": "minotaur statue",
+    "servuoClasses": ["MinotaurStatue", "MinotaurStatueDeed"],
+    "components": [
+      { "dx": 0, "dy": 0, "id": 12404 },
+      { "dx": -1, "dy": 0, "id": 12405 },
+      { "dx": 0, "dy": -1, "id": 12406 }
+    ]
+  },
+  "minotaur-statue-south-defend": {
+    "noDeed": true,
+    "name": "minotaur statue",
+    "servuoClasses": ["MinotaurStatue", "MinotaurStatueDeed"],
+    "components": [
+      { "dx": 0, "dy": 0, "id": 12402 },
+      { "dx": 0, "dy": -1, "id": 12403 }
+    ]
+  },
+  "minotaur-statue-east-defend": {
+    "noDeed": true,
+    "name": "minotaur statue",
+    "servuoClasses": ["MinotaurStatue", "MinotaurStatueDeed"],
+    "components": [
+      { "dx": 0, "dy": 0, "id": 12399 },
+      { "dx": -1, "dy": 0, "id": 12400 },
+      { "dx": 0, "dy": -1, "id": 12401 }
+    ]
+  },
+  "bone-couch": {
+    "noDeed": true,
+    "servuoClasses": ["BoneCouchComponent", "BoneCouchAddon", "BoneCouchDeed"],
+    "components": [
+      { "dx": 0, "dy": 0, "id": 10842 },
+      { "dx": -1, "dy": 0, "id": 10843 }
+    ]
+  },
+  "bone-couch-south": {
+    "name": "bone couch",
+    "servuoClasses": ["BoneCouchComponent", "BoneCouchAddon", "BoneCouchDeed"],
+    "components": [
+      { "dx": 0, "dy": 0, "id": 10842 },
+      { "dx": -1, "dy": 0, "id": 10843 }
+    ]
+  },
+  "bone-couch-east": {
+    "name": "bone couch",
+    "servuoClasses": ["BoneCouchComponent", "BoneCouchAddon", "BoneCouchDeed"],
+    "components": [
+      { "dx": 0, "dy": 0, "id": 10880 },
+      { "dx": 0, "dy": 1, "id": 10879 }
+    ]
+  },
+  "curtains": {
+    "noDeed": true,
+    "servuoClasses": ["CurtainsComponent", "CurtainsAddon", "CurtainsDeed"],
+    "components": [
+      { "dx": 0, "dy": -1, "id": 15774 },
+      { "dx": 0, "dy": 0, "id": 15788 },
+      { "dx": 0, "dy": 2, "id": 15776 },
+      { "dx": 0, "dy": 1, "id": 15775 }
+    ]
+  },
+  "curtains-east": {
+    "name": "curtains",
+    "servuoClasses": ["CurtainsComponent", "CurtainsAddon", "CurtainsDeed"],
+    "components": [
+      { "dx": 0, "dy": -1, "id": 15774 },
+      { "dx": 0, "dy": 0, "id": 15788 },
+      { "dx": 0, "dy": 2, "id": 15776 },
+      { "dx": 0, "dy": 1, "id": 15775 }
+    ]
+  },
+  "curtains-south": {
+    "name": "curtains",
+    "servuoClasses": ["CurtainsComponent", "CurtainsAddon", "CurtainsDeed"],
+    "components": [
+      { "dx": 0, "dy": 0, "id": 15772 },
+      { "dx": -1, "dy": 0, "id": 15773 },
+      { "dx": 2, "dy": 0, "id": 15777 },
+      { "dx": 1, "dy": 0, "id": 15787 }
     ]
   },
   "wooden-table": {

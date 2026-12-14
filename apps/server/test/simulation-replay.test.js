@@ -17,8 +17,10 @@ describe('SimulationReplayRecorder', () => {
 
   it('never captures login payloads even in explicit input mode', () => {
     const replay = new SimulationReplayRecorder({ enabled: true, captureInputs: true });
-    replay.input({ id: 1 }, Uint8Array.from([0x80, 1, 2, 3]));
-    expect(replay.rows(1)[0]).toMatchObject({ opcode: 0x80, redacted: true });
-    expect(replay.rows(1)[0]).not.toHaveProperty('payload');
+    for (const opcode of [0x80, 0x83, 0x91]) {
+      replay.input({ id: 1 }, Uint8Array.from([opcode, 1, 2, 3]));
+      expect(replay.rows(1)[0]).toMatchObject({ opcode, redacted: true });
+      expect(replay.rows(1)[0]).not.toHaveProperty('payload');
+    }
   });
 });

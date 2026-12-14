@@ -92,8 +92,8 @@ function totalSkills(mob) {
  * happened, or `null` otherwise.
  *
  *   - Returns `null` above the per-skill cap.
- *   - Returns `null` above the total-skills cap (no auto-decay yet —
- *     that's a separate system; for now total cap is hard).
+ *   - At the total cap, a successful gain requires an eligible skill
+ *     marked down. Never debit a skill on a failed or impossible roll.
  *   - Optional `rng` lets tests pin the roll.
  *
  * The caller decides whether to surface the gain (system message,
@@ -107,6 +107,13 @@ function totalSkills(mob) {
  * @returns {number | null}
  */
 export function tryGain(mob, skillId, difficulty, rng = Math.random) {
+  return tryGainWithDecay(mob, skillId, difficulty, rng)?.value ?? null;
+}
+
+/** Apply one training roll and return the new value and optional decreased skill, or null on failure.
+ * @returns {{value: number, decay: {id: number, value: number} | null} | null}
+ */
+export function tryGainWithDecay(mob, skillId, difficulty, rng = Math.random) {
   const metric = gainMetric(skillId);
   metric.attempts++;
   if (!mob) return null;
@@ -119,13 +126,8 @@ export function tryGain(mob, skillId, difficulty, rng = Math.random) {
   if (!mob.skills) mob.skills = {};
   const cur = effectiveSkill(mob, skillId);
   const cap = skillCapFor(mob, skillId);
-  if (cur >= cap) { metric.capped++; return null; }
-  // ServUO soft total cap — at the ceiling, attempt to decay a skill
-  // marked `lock = 'down'` to make room. Only if no decay-eligible
-  // skill exists do we fall through to the hard-cap behaviour.
-  if (totalSkills(mob) >= SKILL_CAP_TOTAL) {
-    if (!tryDecay(mob, skillId)) { metric.totalCapped++; return null; }
-  }
+  const lock = mob.skillLocks?.[skillId];
+  if (cur >= cap || lock === 'locked' || lock === 'down') { metric.capped++; return null; }
   let chance = gainChance(cur, difficulty, cap);
   // Power Hour — `mob._powerHourUntil` set by consuming a Power Hour
   // scroll. 1.5× gain multiplier while active. ServUO ML-era event,
@@ -135,9 +137,18 @@ export function tryGain(mob, skillId, difficulty, rng = Math.random) {
   }
   if (chance <= 0) { metric.tooEasyOrHard++; return null; }
   if (rng() >= chance) { metric.failedRolls++; return null; }
+  // Legacy saves may contain fractional skill points. Pay only the exact
+  // shortfall after applying both caps. If the shortfall cannot be funded,
+  // the remaining free headroom can still be used without debiting a donor.
+  const room = roundSkill(SKILL_CAP_TOTAL - totalSkills(mob));
+  if (room < 0) { metric.totalCapped++; return null; }
+  let gain = roundSkill(Math.min(1, cap - cur));
+  const decay = gain > room ? decayForGain(mob, skillId, roundSkill(gain - room)) : null;
+  if (!decay) gain = Math.min(room, gain);
+  if (gain <= 0) { metric.totalCapped++; return null; }
   // Persist on the numeric key — effectiveSkill reads either form, but
   // numeric is the canonical storage shape.
-  const next = cur + 1;
+  const next = roundSkill(cur + gain);
   mob.skills[skillId] = next;
   const now = Date.now();
   const previous = lastGainAt.get(mob) ?? 0;
@@ -145,7 +156,12 @@ export function tryGain(mob, skillId, difficulty, rng = Math.random) {
   lastGainAt.set(mob, now);
   metric.gains++;
   metric.lastGainAt = now;
-  return next;
+  return { value: next, decay };
+}
+
+// Avoid charging a fractional residue caused by adding decimal values.
+function roundSkill(value) {
+  return Math.round(value * 1e9) / 1e9;
 }
 
 /**
@@ -165,9 +181,13 @@ export function tryGain(mob, skillId, difficulty, rng = Math.random) {
  * @returns {boolean} true if a skill was reduced
  */
 export function tryDecay(mob, excludeSkillId) {
-  if (!mob?.skills) return false;
+  return !!decayForGain(mob, excludeSkillId, 1);
+}
+
+function decayForGain(mob, excludeSkillId, cost) {
+  if (!mob?.skills) return null;
   const locks = mob.skillLocks ?? null;
-  if (!locks) return false;
+  if (!locks) return null;
   // ServUO `SkillCheck.cs:484 CheckReduceSkill` walks skills in id
   // order and decays the FIRST eligible down-locked skill with a
   // base ≥ the cost of the rewarding skill. Previously we picked the
@@ -175,14 +195,14 @@ export function tryDecay(mob, excludeSkillId) {
   // build for them — wrong. Walk in numeric id order.
   const ids = Object.keys(mob.skills).map(Number).sort((a, b) => a - b);
   for (const id of ids) {
-    if (id === excludeSkillId) continue;
+    if (id === Number(excludeSkillId)) continue;
     if (locks[id] !== 'down') continue;
     const v = normalizeSkillValue(mob.skills[id] ?? mob.skills[String(id)] ?? 0);
-    if (v <= 0) continue;
-    mob.skills[id] = Math.max(0, v - 1);
-    return true;
+    if (v < cost) continue;
+    mob.skills[id] = roundSkill(v - cost);
+    return { id, value: mob.skills[id] };
   }
-  return false;
+  return null;
 }
 
 /** Set a skill's lock state. ServUO `Mobile.Skills[id].Lock`. Modifies

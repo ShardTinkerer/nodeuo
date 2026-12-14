@@ -40,29 +40,36 @@ function stableCapFor(mob) {
 // withdraw are released into the wild on next `[stable list/withdraw`.
 const STABLE_EXPIRY_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** Walk the player's pack gold-piles via reverse parent index. Returns
- *  the amount actually drained (≤ `cost`). Server parity #11 #1. */
-function _consumeGold(api, mob, cost) {
+// Reserve the complete fee before consuming any pile. A failed store,
+// claim or batch claim must not destroy the player's remaining gold.
+function planPayment(api, mob, cost) {
+  const account = mob.client?.account;
+  if (!account || ['GM', 'Admin'].includes(account.accessLevel) || !cost) return () => {};
   const pack = api.game?.inventory?.findBackpack?.(mob)
     ?? api.game?.inventory?.findEquipped?.(mob, 21);
-  if (!pack) return 0;
+  if (!pack) return null;
   let remaining = cost;
-  for (const it of childrenOf(api, pack)) {
-    if (remaining <= 0) break;
-    if (it.itemId !== 0x0EED) continue;
-    const have = it.amount ?? 1;
-    if (have <= remaining) {
-      remaining -= have;
-      try {
-        destroyItemBySerial(api, it.serial);
-      }
-      catch { it.amount = 0; }
-    } else {
-      it.amount = have - remaining;
-      remaining = 0;
-    }
+  const charges = [];
+  for (const item of childrenOf(api, pack)) {
+    if (item.itemId !== 0x0EED) continue;
+    const available = item.amount ?? 1;
+    if (available < 1) continue;
+    const debit = Math.min(available, remaining);
+    charges.push({ item, left: available - debit });
+    remaining -= debit;
+    if (!remaining) break;
   }
-  return cost - remaining;
+  if (remaining) return null;
+  return (state) => {
+    for (const { item, left } of charges) {
+      if (!left) destroyItemBySerial(api, item.serial);
+      else {
+        item.amount = left;
+        api.world.markEntityProperties?.(item, 'item');
+      }
+    }
+    state.sendSystemMessage(`The animal trainer takes ${cost} gold.`);
+  };
 }
 
 function broadcastIncoming(api, mob) {
@@ -80,13 +87,67 @@ function broadcastIncoming(api, mob) {
 }
 
 function pruneExpired(mob, now = Date.now()) {
-  if (!mob.stabled) return 0;
-  const before = mob.stabled.length;
-  mob.stabled = mob.stabled.filter((s) => {
-    if (s.stabledAt == null) return true;
-    return (now - s.stabledAt) < STABLE_EXPIRY_MS;
-  });
-  return before - mob.stabled.length;
+  const slots = mob.stabled;
+  const before = slots.length;
+  for (let i = slots.length - 1; i >= 0; i--) {
+    const since = slots[i].stabledAt;
+    if (since != null && now - since >= STABLE_EXPIRY_MS) slots.splice(i, 1);
+  }
+  if (before !== slots.length) mob._world?.markEntityProperties?.(mob, 'mobile');
+  return before - slots.length;
+}
+
+function followerCost(snapshot) {
+  return Math.max(0, (snapshot._followerCost ?? snapshot.controlSlots ?? 1) | 0);
+}
+
+function claimPets(api, ctx, first, count, batch = false) {
+  const mob = ctx.sender;
+  const snapshots = mob.stabled.slice(first, first + count);
+  const slots = snapshots.reduce((sum, snapshot) => sum + followerCost(snapshot), 0);
+  if ((mob.followers | 0) + slots > (mob.followersMax ?? 5)) {
+    ctx.state.sendSystemMessage('You have too many followers to claim these pets.');
+    return;
+  }
+  const total = STABLE_COST * snapshots.length;
+  const pay = planPayment(api, mob, total);
+  if (!pay) {
+    ctx.state.sendSystemMessage(`You need ${total} gold to claim ${batch ? 'them all' : 'a pet'}.`);
+    return;
+  }
+  // Prepare the entire group before removing slots or taking gold. Until
+  // committed, removal must not release any of the owner's active slots.
+  const created = [];
+  try {
+    for (const snapshot of snapshots) {
+      const pet = createMobile(api, api.world, {
+        ...snapshot, serial: undefined, x: mob.x, y: mob.y, z: mob.z, map: mob.map,
+        controlMaster: mob.serial >>> 0, controlled: true, team: mob.serial >>> 0,
+        _followerCost: 0, _listensToSpeech: true, _speechKeywords: ['all'], petCommand: 'follow',
+      });
+      if (!pet) throw new Error('Failed to create a stabled pet');
+      created.push(pet);
+    }
+  } catch {
+    for (const pet of created) destroyMobileBySerial(api, pet.serial);
+    ctx.state.sendSystemMessage('Unable to return the pets. They remain in the stable.');
+    return;
+  }
+  mob.stabled.splice(first, snapshots.length);
+  mob.followers = (mob.followers | 0) + slots;
+  for (const [i, pet] of created.entries()) {
+    pet._followerCost = followerCost(snapshots[i]);
+    api.world._pets?.add(pet.serial);
+  }
+  api.world.markEntityProperties?.(mob, 'mobile');
+  pay(ctx.state);
+  for (const pet of created) {
+    api.ai?.attach?.(pet, 'pet', { command: 'follow', targetSerial: 0 });
+    broadcastIncoming(api, pet);
+  }
+  ctx.state.sendSystemMessage(batch
+    ? `${created.length} pet${created.length === 1 ? '' : 's'} returned.`
+    : `${created[0].name ?? created[0].kind} returns to your side.`);
 }
 
 export default function register(api) {
@@ -113,7 +174,7 @@ export default function register(api) {
     run(ctx) {
       const sub = String(ctx.args[0] ?? '').toLowerCase();
       const mob = ctx.sender;
-      mob.stabled ??= [];
+      mob.stabled ??= mob._stable ?? [];
 
       if (sub === 'gump') {
         // Open the client-side PetStableGump. The client subscribes to
@@ -124,7 +185,7 @@ export default function register(api) {
         pruneExpired(mob);
         const cap = stableCapFor(mob);
         ctx.state.sendSystemMessage('@@OPEN_STABLE_GUMP@@');
-        for (let i = 0; i < cap; i++) {
+        for (let i = 0; i < Math.max(cap, mob.stabled.length); i++) {
           const p = mob.stabled[i];
           if (!p) {
             ctx.state.sendSystemMessage(`STABLE ${i} empty`);
@@ -162,6 +223,7 @@ export default function register(api) {
       }
 
       if (sub === 'store' || sub === 'deposit') {
+        pruneExpired(mob);
         if (mob.stabled.length >= stableCapFor(mob)) {
           ctx.state.sendSystemMessage(`Stable is full (${stableCapFor(mob)}).`);
           return;
@@ -207,36 +269,31 @@ export default function register(api) {
             return;
           }
         }
-        // Server parity #11 #1 — ServUO `AnimalTrainer.StableCost = 30gp`
-        // per pet on store. Was free.
-        // Bypass cost gate for staff OR test fixtures (no account).
-        const staff = !mob.client?.account
-                   || mob.client.account.accessLevel === 'GM'
-                   || mob.client.account.accessLevel === 'Admin';
-        if (!staff) {
-          const drained = _consumeGold(api, mob, STABLE_COST);
-          if (drained < STABLE_COST) {
-            ctx.state.sendSystemMessage(`You need ${STABLE_COST} gold to stable a pet.`);
+        const pay = planPayment(api, mob, STABLE_COST);
+        if (!pay) {
+          ctx.state.sendSystemMessage(`You need ${STABLE_COST} gold to stable a pet.`);
+          return;
+        }
+        const stable = api.systems?.petStable?.stable;
+        if (stable?.deposit) {
+          const result = stable.deposit(null, mob, pet, { slots: stableCapFor(mob) });
+          if (!result.ok) {
+            ctx.state.sendSystemMessage(result.reason === 'carrying-items'
+              ? 'I will not stable that with cargo.' : 'I cannot stable that creature.');
             return;
           }
-          ctx.state.sendSystemMessage(`The animal trainer takes ${STABLE_COST} gold.`);
+        } else {
+          // Lightweight script hosts can omit the engine stable service.
+          const fields = ['serial', 'kind', 'name', 'body', 'hue', 'hp', 'hpMax', 'str', 'dex', 'int',
+            'mana', 'manaMax', 'stam', 'stamMax', 'notoriety', 'controlMaster', 'map', 'bonded',
+            'tameSince', 'skills', 'armor', 'resists', 'attackInterval', 'loyalty', 'hunger',
+            'controlSlots', '_followerCost', 'petXp', 'petLevel', 'lineage', 'nextBreedingAt',
+            '_origPetHpMax', '_origPetStr', 'petTrainingAbilities', '_petTrainingBaseline',
+            '_petBonusDamage', '_petCaster', '_petFireBreath', '_petPoisonAttack'];
+          const snapshot = Object.fromEntries(fields.map((key) => [key, pet[key]]));
+          mob.stabled.push({ ...snapshot, stabledAt: Date.now() });
         }
-        // Snapshot pet — strip volatile runtime fields that don't survive
-        // the round-trip (path-cache, AI binding state).
-        const snapshot = {
-          serial: pet.serial, kind: pet.kind, name: pet.name, body: pet.body,
-          hue: pet.hue, hp: pet.hp, hpMax: pet.hpMax, str: pet.str, dex: pet.dex,
-          int: pet.int, mana: pet.mana, manaMax: pet.manaMax,
-          stam: pet.stam, stamMax: pet.stamMax,
-          notoriety: pet.notoriety, controlMaster: mob.serial >>> 0,
-          map: pet.map,
-          // PHASE DJ: expiration timer.
-          stabledAt: Date.now(),
-          // Preserve pet training (PHASE DF) across the round-trip.
-          petXp: pet.petXp, petLevel: pet.petLevel,
-          _origPetHpMax: pet._origPetHpMax, _origPetStr: pet._origPetStr,
-        };
-        mob.stabled.push(snapshot);
+        pay(ctx.state);
         // Drop pet from the world through the mobile lifecycle.
         if (api.protocol?.removeEntity) {
           const rm = api.protocol.removeEntity(pet.serial);
@@ -244,7 +301,8 @@ export default function register(api) {
         }
         destroyMobileBySerial(api, pet.serial);
         api.ai?.detach?.(pet);
-        ctx.state.sendSystemMessage(`${snapshot.name ?? snapshot.kind} is now stabled.`);
+        api.world.markEntityProperties?.(mob, 'mobile');
+        ctx.state.sendSystemMessage(`${pet.name ?? pet.kind} is now stabled.`);
         return;
       }
 
@@ -256,72 +314,18 @@ export default function register(api) {
         const idx = sub === 'claim' ? Math.max(0, raw) : Math.max(0, raw - 1);
         const snap = mob.stabled[idx];
         if (!snap) { ctx.state.sendSystemMessage('No pet at that slot.'); return; }
-        // Server parity #11 #1 — claim fee 30gp.
-        // Bypass cost gate for staff OR test fixtures (no account).
-        const staff = !mob.client?.account
-                   || mob.client.account.accessLevel === 'GM'
-                   || mob.client.account.accessLevel === 'Admin';
-        if (!staff) {
-          const drained = _consumeGold(api, mob, STABLE_COST);
-          if (drained < STABLE_COST) {
-            ctx.state.sendSystemMessage(`You need ${STABLE_COST} gold to claim a pet.`);
-            return;
-          }
-          ctx.state.sendSystemMessage(`The animal trainer takes ${STABLE_COST} gold.`);
+        if (snap.stabledAt != null && Date.now() - snap.stabledAt >= STABLE_EXPIRY_MS) {
+          pruneExpired(mob);
+          ctx.state.sendSystemMessage('That pet has reached the 30-day boarding limit.');
+          return;
         }
-        mob.stabled.splice(idx, 1);
-        // BUGFIX #4 (PHASE AI): createMobile only spreads its own
-        // canonical fields (name/body/hue/stats/skills) — it does NOT
-        // copy `kind`, `controlMaster`, or any other ad-hoc tags from
-        // the input data. Round-tripping through the stable used to
-        // strip the pet's `kind`, so the pet AI behaviour couldn't
-        // look up its template (api.monsters.get(undefined) → no
-        // attackInterval, no hp tuning). Restore those fields by
-        // hand after createMobile returns.
-        const fresh = createMobile(api, api.world, {
-          ...snap, serial: undefined, x: mob.x, y: mob.y, z: mob.z,
-        });
-        fresh.kind = snap.kind;
-        fresh.controlMaster = mob.serial >>> 0;
-        api.ai?.attach?.(fresh, 'pet', { command: 'follow', targetSerial: 0 });
-        broadcastIncoming(api, fresh);
-        ctx.state.sendSystemMessage(`${fresh.name ?? fresh.kind} returns to your side.`);
+        claimPets(api, ctx, idx, 1);
         return;
       }
 
       if (sub === 'pickall') {
-        // Audit #40 P2 #14 — ServUO `AnimalTrainer.ClaimAll` charges
-        // the same per-pet fee as a single claim. Was: free batch
-        // rescue — 20 pets for 0gp instead of 600gp.
-        const staffPick = !mob.client?.account
-                       || mob.client.account.accessLevel === 'GM'
-                       || mob.client.account.accessLevel === 'Admin';
-        const totalCost = STABLE_COST * mob.stabled.length;
-        if (!staffPick && mob.stabled.length > 0) {
-          const drained = _consumeGold(api, mob, totalCost);
-          if (drained < totalCost) {
-            // Refund whatever we partially took before bailing.
-            if (drained > 0) {
-              ctx.state.sendSystemMessage(`The animal trainer returns ${drained} gold.`);
-            }
-            ctx.state.sendSystemMessage(`You need ${totalCost} gold to claim them all.`);
-            return;
-          }
-          ctx.state.sendSystemMessage(`The animal trainer takes ${totalCost} gold.`);
-        }
-        let n = 0;
-        while (mob.stabled.length > 0) {
-          const snap = mob.stabled.shift();
-          const fresh = createMobile(api, api.world, {
-            ...snap, serial: undefined, x: mob.x, y: mob.y, z: mob.z,
-          });
-          fresh.kind = snap.kind;
-          fresh.controlMaster = mob.serial >>> 0;
-          api.ai?.attach?.(fresh, 'pet', { command: 'follow', targetSerial: 0 });
-          broadcastIncoming(api, fresh);
-          n++;
-        }
-        ctx.state.sendSystemMessage(`${n} pet${n === 1 ? '' : 's'} returned.`);
+        pruneExpired(mob);
+        claimPets(api, ctx, 0, mob.stabled.length, true);
         return;
       }
 

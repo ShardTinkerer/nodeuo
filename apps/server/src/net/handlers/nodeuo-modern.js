@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { playerAnimation } from '@uo/protocol';
+import { hidesPublicInterior } from './query-visibility.js';
 import {
   buildNodeUOManifest,
   createNodeUOMessage,
@@ -190,6 +191,7 @@ export function entityDeltaRow(entity, mask, kind = null) {
     serial: entity.serial, entityType, mask,
     x: entity.x, y: entity.y, z: entity.z, map: entity.map, direction: entity.direction,
     definitionId: entity.definitionId ?? entity.kind,
+    sourceDefinitionId: entity.sourceDefinitionId ?? undefined,
     bodyId: entityType === NodeUOEntityType.Mobile ? (entity.bodyId ?? entity.body) : undefined,
     artId: entityType === NodeUOEntityType.Mobile ? (entity.bodyId ?? entity.body) : (entity.multiId ?? entity.artId ?? entity.itemId),
     hue: entity.hue, flags: entity.flags, notoriety: entity.notoriety, amount: entity.amount,
@@ -209,6 +211,7 @@ function componentEntityRow(row, revision = 0, subscription = null, viewer = nul
   };
   if (row.mask & NodeUOWorldField.Appearance) components.appearance = {
     definitionId: row.definitionId, bodyId: row.bodyId,
+    sourceDefinitionId: row.sourceDefinitionId,
     artId: row.artId, hue: row.hue, flags: row.flags, notoriety: row.notoriety, amount: row.amount,
     paperdollGumpId: row.paperdollGumpId,
     paperdollMaleGumpId: row.paperdollMaleGumpId,
@@ -320,6 +323,14 @@ function subscriptionAllowsEntity(subscription, entity, viewer) {
     : dx * dx + dy * dy <= area.radius * area.radius;
 }
 
+function visibleItem(state, serial) {
+  const item = state.ctx.world?.items?.get?.(serial >>> 0);
+  if (hidesPublicInterior(state, item)) return null;
+  if (!item || !state.ctx.wards) return item;
+  return state._visibleItems?.has(serial >>> 0) ? state.ctx.wards.streamed(item, state)
+    : state.ctx.wards.project(item, state.mobile);
+}
+
 function visibleSnapshot(state) {
   const rows = [];
   const mobileMask = NodeUOWorldField.Position | NodeUOWorldField.Appearance
@@ -327,7 +338,7 @@ function visibleSnapshot(state) {
   const itemMask = NodeUOWorldField.Position | NodeUOWorldField.Appearance | NodeUOWorldField.Parent;
   const seen = new Set();
   const addItem = (serial) => {
-    const entity = state.ctx.world.items.get(serial >>> 0);
+    const entity = visibleItem(state, serial);
     if (entity && !seen.has(entity.serial)) {
       seen.add(entity.serial);
       rows.push(entityDeltaRow(entity, itemMask, 'item'));
@@ -458,7 +469,7 @@ export function trySendNodeUOEntityBatch(state, changes) {
   const normalized = [];
   for (const change of (changes ?? []).slice(0, 512)) {
     const serial = Number(change?.serial) >>> 0;
-    const entity = state.ctx.world.mobiles.get(serial) ?? state.ctx.world.items.get(serial);
+    const entity = state.ctx.world.mobiles.get(serial) ?? visibleItem(state, serial);
     if (!entity) continue;
     const mask = Number(change?.mask) & 0xffff;
     if (!mask) continue;
@@ -657,7 +668,9 @@ export function initializeNodeUOModern(state) {
   sendNodeUOChannel(state, {
     channel: NodeUOChannel.World, namespace: 'nodeuo.timeline', kind: NodeUOChannelMessage.Snapshot,
     payload: { serverTime: Date.now(), season: day?.season ?? 1, lightLevel: day?.currentLevel?.() ?? 0,
-      weather: day?.weatherKind ?? 0xFE, gameMinute: day?.gameMinute ?? null },
+      weather: day?.weatherKind ?? 0xFE, gameMinute: day?.gameMinute ?? null,
+      intensity: day?.weatherIntensity ?? 0, temperature: day?.weatherTemperature ?? 0,
+      hour: day?.hourOfDay?.() ?? null, cyclePeriodMs: day?.cyclePeriodMs ?? null },
   });
   sendNodeUOChannel(state, {
     channel: NodeUOChannel.Quest, namespace: 'nodeuo.quest', kind: NodeUOChannelMessage.Snapshot,
@@ -742,7 +755,7 @@ export function vendorSearch(state, payload, vendors) {
     const vendor = state.ctx.world.mobiles.get(vendorSerial >>> 0);
     if (!vendor || (serial && (vendor.map !== actor.map
         || Math.max(Math.abs(vendor.x - actor.x), Math.abs(vendor.y - actor.y)) > 12))) continue;
-    const stock = typeof cfg?.listStock === 'function' ? cfg.listStock() : cfg?.buyStock;
+    const stock = cfg?.quoteStock?.() ?? (typeof cfg?.listStock === 'function' ? cfg.listStock() : cfg?.buyStock);
     for (const entry of Array.isArray(stock) ? stock : []) {
       const text = `${entry.name ?? entry.description ?? ''} ${entry.itemId ?? ''}`.toLowerCase();
       const price = Math.max(0, entry.price | 0);
@@ -767,6 +780,9 @@ export function vendorSearch(state, payload, vendors) {
 
 function structuredProperties(state, serialLike) {
   const serial = Number(serialLike) >>> 0;
+  const item = state.ctx.world?.items?.get?.(serial);
+  if (hidesPublicInterior(state, item)) return { ok:false, serial, entries:[] };
+  if (item && state.ctx.wards && state.ctx.wards.project(item, state.mobile) !== item) return { ok:false, serial, entries:[] };
   const source = state.ctx.propertyProvider?.(serial, state);
   if (!source) return { ok: false, serial, entries: [] };
   return { ok: true, serial, hash: source.hash ?? null,
@@ -831,7 +847,7 @@ function componentRepairSnapshot(state, payload = {}) {
   const entities = [];
   for (const serial of serials) {
     const mobile = state.ctx.world?.mobiles?.get?.(serial);
-    const item = state.ctx.world?.items?.get?.(serial);
+    const item = visibleItem(state, serial);
     if (!mobile && !item) continue;
     const visible = serial === (state.mobile?.serial >>> 0)
       || (mobile ? state._visibleMobiles?.has?.(serial) : state._visibleItems?.has?.(serial));
@@ -973,7 +989,7 @@ export function handleNodeUOJsonMessage(state, message, { vendors } = {}) {
     const result = state.ctx.world.interest.changesSince(message.payload?.cursor, { sectorKeys, limit: 2048 });
     const entities = [];
     for (const change of result.changes) {
-      const entity = state.ctx.world.mobiles.get(change.serial) ?? state.ctx.world.items.get(change.serial);
+      const entity = state.ctx.world.mobiles.get(change.serial) ?? visibleItem(state, change.serial);
       if (!entity) {
         if ((change.mask & EntityDirty.Removed) && state._nodeUOWorldKnown?.has(change.serial)) {
           const removed = { serial: change.serial, type: change.kind, removed: true };

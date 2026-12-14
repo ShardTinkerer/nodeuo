@@ -1,8 +1,7 @@
 import { chromium } from 'playwright';
 import assert from 'node:assert/strict';
-import { mkdir, writeFile, readFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { createHash } from 'node:crypto';
 
 // Offline, read-only reconstruction of the reported Trinsic viewport. Uses
 // real streamed map/art and the normal GameScene without a server connection.
@@ -14,7 +13,7 @@ const browser = await chromium.launch({ headless: true, ...(process.env.WORLD_AU
 try {
   const page = await browser.newPage({ viewport: { width: Number(process.env.WORLD_AUDIT_WIDTH) || 2048,
     height: Number(process.env.WORLD_AUDIT_HEIGHT) || 900 } });
-  // Hundreds of standalone GFX images otherwise exhaust the browser's
+  // Hundreds of asset requests otherwise exhaust the browser's
   // default 250-entry resource buffer before lazy scene modules arrive.
   // Losing their HMR URLs would import duplicate singleton registries.
   await page.addInitScript(() => performance.setResourceTimingBufferSize(20_000));
@@ -22,54 +21,12 @@ try {
   const failedImages = [];
   page.on('pageerror', (error) => errors.push(error.message));
   page.on('response', (response) => {
-    if (response.url().includes('/assets/gfxv2/') && (response.status() >= 400
+    const { pathname } = new URL(response.url());
+    if ((pathname.startsWith('/assets/nodeuo-originals-support/') || pathname.startsWith('/custom/nodeuo-originals/')) && (response.status() >= 400
       || response.headers()['content-type']?.includes('text/html')))
       failedImages.push({ url: response.url(), status: response.status(), type: response.headers()['content-type'] });
   });
   page.on('console', (message) => { if (message.text().includes('[npc-dialog]')) console.log(message.text()); });
-  if (process.env.WORLD_AUDIT_GFX_PREVIEW === '1') {
-    // Test-only route: permit already-exported samples while the full build
-    // continues. This never publishes a partial pack to the actual client.
-    const partial = JSON.parse(await readFile(resolve('public/assets/gfxv2/build-status.json'), 'utf8'));
-    await page.route('**/assets/gfxv2/index.json', (route) => route.fulfill({ json: { ...partial, complete: true } }));
-  }
-  if (process.env.WORLD_AUDIT_GFX_PREVIEW === 'ai4x') {
-    // Isolated browser routes let us inspect finished 4x files before the full
-    // pack is published. No catalog or metadata on disk is changed.
-    const publicAssets = resolve('public/assets');
-    const load = async (file) => JSON.parse(await readFile(resolve(publicAssets, file), 'utf8'));
-    const partial = await load('gfxv2/ai4x/build-status.json');
-    const previews = new Map();
-    for (const kind of ['gump', 'land', 'static', 'texmap']) {
-      const manifest = await load(`gfxv2/meta/${kind}.json`);
-      for (const tile of Object.values(manifest.tiles)) Object.assign(tile, {
-        file: tile.file.replace('gfxv2/hd/', 'gfxv2/ai4x/hd/'), scale: 4,
-        pixelWidth: tile.w * 4, pixelHeight: tile.h * 4,
-      });
-      manifest.scale = 4;
-      previews.set(partial.metadata[kind], JSON.stringify(manifest));
-    }
-    const mobileIndex = await load('gfxv2/meta/mobiles-index.json');
-    for (const [group, row] of Object.entries(mobileIndex.shards)) {
-      const shard = await load(row.file);
-      for (const body of Object.values(shard.bodies)) for (const action of Object.values(body.actions))
-        for (const frames of Object.values(action.dirs)) for (const frame of frames) if (frame) {
-          frame.customFile = frame.customFile.replace('gfxv2/hd/', 'gfxv2/ai4x/hd/'); frame.customScale = 4;
-        }
-      const payload = JSON.stringify(shard), sha256 = createHash('sha256').update(payload).digest('hex');
-      const file = `gfxv2/ai4x/meta/audit-mobiles-${group}-${sha256.slice(0, 16)}.json`;
-      mobileIndex.shards[group] = { file, sha256, bytes: Buffer.byteLength(payload) };
-      previews.set(file, payload);
-    }
-    mobileIndex.scale = 4;
-    previews.set(partial.mobileIndex, JSON.stringify(mobileIndex));
-    await page.route('**/assets/gfxv2/ai4x/meta/**', (route) => {
-      const file = new URL(route.request().url()).pathname.replace('/assets/', '');
-      const body = previews.get(file);
-      return body ? route.fulfill({ contentType: 'application/json', body }) : route.abort();
-    });
-    await page.route('**/assets/gfxv2/index.json', (route) => route.fulfill({ json: { ...partial, complete: true } }));
-  }
   const auditUrl = new URL(process.env.WORLD_AUDIT_URL || 'http://127.0.0.1:5173/?runtimeAudit=1');
   if (process.env.WORLD_AUDIT_GRAPHICS) auditUrl.searchParams.set('graphicsVersion', process.env.WORLD_AUDIT_GRAPHICS);
   await page.goto(auditUrl.href);
@@ -117,7 +74,7 @@ try {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Profiler.enable');
   const report = { generatedAt: new Date().toISOString(), scenario: 'Trinsic 1845,2748,0; real map; offline player',
-    partialPackPreview: process.env.WORLD_AUDIT_GFX_PREVIEW || false, cases: {}, errors, failedImages };
+    cases: {}, errors, failedImages };
   report.gpu = await page.evaluate(() => {
     const gl = globalThis.__uo.gc.app.renderer.gl;
     const extension = gl?.getExtension('WEBGL_debug_renderer_info');
@@ -141,18 +98,6 @@ try {
     return { body: describe(await assets.gumpTexture(12)), chest: describe(await assets.staticTexture(0x0e42)),
       mobile: { ...describe(mobile?.texture), cx: mobile?.cx, cy: mobile?.cy, w: mobile?.w, h: mobile?.h } };
   });
-  if (process.env.WORLD_AUDIT_GRAPHICS === 'gfxv2') {
-    for (const row of Object.values(report.textureContracts)) assert.equal(row.density, report.pack.scale);
-    assert.equal(report.textureContracts.body.width, 260);
-    assert.equal(report.textureContracts.body.pixelWidth, 260 * report.textureContracts.body.density);
-    assert.equal(report.textureContracts.chest.width, 50);
-    assert.equal(report.textureContracts.chest.pixelWidth, 50 * report.textureContracts.chest.density);
-    assert.equal(report.textureContracts.mobile.cx, 13);
-    assert.equal(report.textureContracts.mobile.cy, -4);
-    assert.equal(report.textureContracts.mobile.width, report.textureContracts.mobile.w);
-    assert.equal(report.textureContracts.mobile.pixelWidth,
-      report.textureContracts.mobile.w * report.textureContracts.mobile.density);
-  }
   report.targetPreview = await page.evaluate(async () => {
     const { targetCursor } = await globalThis.__auditImport('/src/managers/target-cursor.js');
     let reference;
@@ -160,7 +105,7 @@ try {
       await targetCursor._setPreview(0x0e42, 0);
       const canvas = document.querySelector('#uo-build-preview canvas');
       if (!canvas) throw new Error('Missing item target preview');
-      reference = await globalThis.createImageBitmap(await (await fetch('/assets/gfxv2/original/static/4e42.png')).blob());
+      reference = await globalThis.createImageBitmap(await (await fetch('/assets/nodeuo-originals-support/original/static/4e42.png')).blob());
       const original = document.createElement('canvas');
       original.width = reference.width; original.height = reference.height;
       original.getContext('2d').drawImage(reference, 0, 0);
@@ -271,8 +216,7 @@ try {
       32, 'all 32 mobiles must display changing textures during the measurement');
     await writeFile(resolve(output, `${name}.cpuprofile`), JSON.stringify(cpu));
     await writeFile(resolve(output, 'report.json'), JSON.stringify(report, null, 2));
-    if (!['1', 'ai4x'].includes(process.env.WORLD_AUDIT_GFX_PREVIEW))
-      assert.equal(report.cases[name].graphics.failures, 0, 'complete pack must load every requested sprite');
+    assert.equal(report.cases[name].graphics.failures, 0, 'selected graphics must load every requested sprite');
     console.log(name, JSON.stringify({ frames: report.cases[name].frames, render: report.cases[name].renderCpuMs,
       objects: report.cases[name].drawObjects, lights: report.cases[name].lighting.visible,
       cpuTop: report.cases[name].cpuTop.slice(0, 5) }));
@@ -327,11 +271,6 @@ try {
       globalThis.__auditRestoreExtract();
       return globalThis.__auditPortraitFilters;
     });
-    if (process.env.WORLD_AUDIT_GRAPHICS === 'gfxv2') {
-      assert.ok(report.portraitFilters.length >= 2, 'audit must inspect both hued portraits');
-      for (const row of report.portraitFilters) assert.equal(row.filterDensity, row.textureDensity,
-        'portrait hue must preserve the original texture density');
-    }
     report.bodyHue = await page.evaluate(async () => {
       const { renderPaperdollPortrait } = await globalThis.__auditImport('/src/ui/npc-paperdoll-portrait.js');
       const rows = [];

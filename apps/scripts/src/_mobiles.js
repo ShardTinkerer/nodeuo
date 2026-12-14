@@ -36,6 +36,29 @@ export function canCreateMobile(apiOrWorld, worldOverride = undefined) {
   return !!apiOrWorld?.game?.mobile?.create || typeof world?.createMobile === 'function';
 }
 
+// Speech, context menus and the pet command all relinquish the same
+// ownership. Release the follower cost while the master is still known.
+export function releasePet(api, mob, master) {
+  if (!mob?.controlMaster || mob.controlMaster !== master?.serial) return false;
+  const world = worldOf(api);
+  world.releaseFollowerSlots?.(mob);
+  world._pets?.delete(mob.serial);
+  mob.controlMaster = 0;
+  mob.controlled = false;
+  if (mob.team === master.serial) mob.team = 0;
+  mob.controlTarget = 0;
+  mob.notoriety = 3;
+  mob.aiBehavior = 'wander';
+  delete mob.controlOrder;
+  delete mob.petCommand;
+  delete mob.bonded;
+  delete mob.tameSince;
+  delete mob._listensToSpeech;
+  delete mob._speechKeywords;
+  api.ai?.attach?.(mob, 'wander');
+  return true;
+}
+
 export function destroyMobileBySerial(apiOrWorld, mobileOrSerial) {
   const serial = serialOf(mobileOrSerial);
   if (!serial) return false;

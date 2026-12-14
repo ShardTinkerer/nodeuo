@@ -8,8 +8,10 @@
 // All altars share the same structure so we can ship them as siblings
 // of the same builder.
 
-function blessEffect(api, world, mob, label, ticks = 60) {
-  api.statusEffects?.apply?.(world, mob, `altar:${label}`, { ticks, intensity: 1 });
+function blessEffect(api, mob, label) {
+  api.statusEffects?.apply?.(mob, {
+    name: `altar:${label}`, durationMs: 600_000, data: { intensity: 1 }, icon: api.statusEffects.BUFF_ICONS?.Bless,
+  });
   mob.client?.sendSystemMessage?.(`You feel the blessing of ${label}.`);
 }
 
@@ -25,7 +27,7 @@ export function buildVirtueAltar(api) {
         return true;
       }
       const v = String(item.virtue ?? 'Honor');
-      blessEffect(api, world, user, v, 600); // 10 minutes
+      blessEffect(api, user, v);
       // Per-virtue accrual hook (existing system in server/systems/rewards/virtues.js).
       api.virtues?.invoke?.(world, user, v);
       return true;
@@ -41,8 +43,10 @@ export function buildPeerlessChaosAltar(api) {
         user.client?.sendSystemMessage?.('You must be closer to invoke the altar.');
         return true;
       }
-      // Chaos altar grants a brief damage bonus + criminal flag.
-      api.statusEffects?.apply?.(world, user, 'altar:chaos', { ticks: 120, intensity: 1 });
+      // Mark the user for two minutes and apply the criminal flag.
+      api.statusEffects?.apply?.(user, {
+        name: 'altar:chaos', durationMs: 120_000, data: { intensity: 1 }, icon: api.statusEffects.BUFF_ICONS?.Curse,
+      });
       user.client?.sendSystemMessage?.('You feel a surge of dark power. You are marked.');
       user.notoriety = 4; // Criminal
       return true;

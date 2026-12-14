@@ -24909,7 +24909,7 @@
   {
     "kind": "pirate-crew",
     "name": "Orcish Crew",
-    "body": 0,
+    "body": 181,
     "hue": 53,
     "hp": 2000,
     "hpMax": 2000,
@@ -34937,7 +34937,7 @@
   {
     "kind": "vv-v-mount",
     "name": "Vv V Mount",
-    "body": 10,
+    "body": 226,
     "hue": 53,
     "hp": 240,
     "hpMax": 240,
@@ -35566,7 +35566,7 @@
   {
     "kind": "wild-black-tiger",
     "name": "Wild Black Tiger",
-    "body": 16071,
+    "body": 1254,
     "hue": 1175,
     "hp": 450,
     "hpMax": 450,
@@ -35594,7 +35594,7 @@
   {
     "kind": "wild-tiger",
     "name": "Wild Tiger",
-    "body": 16071,
+    "body": 1254,
     "hue": 53,
     "hp": 450,
     "hpMax": 450,
@@ -35623,7 +35623,7 @@
   {
     "kind": "wild-white-tiger",
     "name": "Wild White Tiger",
-    "body": 16071,
+    "body": 1254,
     "hue": 2500,
     "hp": 450,
     "hpMax": 450,

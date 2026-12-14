@@ -22,7 +22,7 @@ import { bus } from '../core/event-bus.js';
 import {
   buildUnicodeSpeech, buildTextCommand, buildAttackReq, buildClearAttack,
   buildUseReq, buildWarMode, buildLogoutRequest, buildUseSkill,
-  buildOpenSpellBook,
+  buildOpenSpellBook, buildCastSpellModern,
 } from '../net/outgoing.js';
 import { targetManager } from './target-manager.js';
 import { world } from '../world/world.js';
@@ -132,6 +132,29 @@ const CUO_SPELL_SUBTYPES = [
   'Nether Cyclone', 'Rising Colossus', 'Inspire', 'Invigorate', 'Resilience',
   'Perseverance', 'Tribulation', 'Despair',
 ];
+
+// Macro subcodes run continuously through the schools. The classic wire
+// uses the school-specific spell numbers even for imported XML macros.
+const spellKey = (name) => String(name).toLowerCase().replace(/[^a-z0-9]/g, '');
+const macroSpellIds = new Map();
+const schoolStarts = new Map([
+  ['Clumsy', 1], ['Animate Dead', 101], ['Cleanse By Fire', 201],
+  ['Honorable Execution', 401], ['Focus Attack', 501], ['Arcane Circle', 601],
+  ['Nether Bolt', 678], ['Inspire', 701],
+]);
+let spellNumber = 0;
+for (const name of CUO_SPELL_SUBTYPES) {
+  spellNumber = schoolStarts.get(name) ?? spellNumber + 1;
+  macroSpellIds.set(spellKey(name), spellNumber);
+}
+
+function sendMacroSpell(value) {
+  const text = String(value).trim();
+  const id = /^\d+$/.test(text) ? Number(text) : macroSpellIds.get(spellKey(text));
+  if (id > 0 && id <= 0xffff) return net.send(buildCastSpellModern(id));
+  // Preserve custom text-based shard commands outside the UO catalogue.
+  return net.send(buildTextCommand(0x56, text));
+}
 
 const SDL_SPECIAL_KEYS = Object.freeze({
   8: 'backspace',
@@ -674,17 +697,14 @@ class MacroManager {
     this.registerRunner('arm-disarm',        () => bus.emit('macro:arm-disarm'));
     this.registerRunner('equip-last',        () => bus.emit('macro:equip-last'));
     // ---- Spells ---------------------------------------------------------
-    // ServUO accepts `cast <SpellName>` via 0x12 TextCommand type 0x56.
-    // CUO sends the spell ID directly (0x12 type 0x56 + ascii spell-id);
-    // both decode the same way in PacketHandlers.
     this.registerRunner('cast', (spellName) => {
       if (!spellName) return;
-      net.send(buildTextCommand(0x56, String(spellName)));
+      sendMacroSpell(spellName);
       this._lastSpell = String(spellName);
       bus.emit('macro:cast-fired', { spellName: String(spellName) });
     });
     this.registerRunner('cast-last', () => {
-      if (this._lastSpell) net.send(buildTextCommand(0x56, this._lastSpell));
+      if (this._lastSpell) sendMacroSpell(this._lastSpell);
     });
     this.registerRunner('open-spellbook', () => sendOpenSpellbook('spellbook'));
     // ---- Skills ---------------------------------------------------------
@@ -863,13 +883,13 @@ class MacroManager {
     // ---- Spell / skill memory --------------------------------------
     this.registerRunner('cast-last-on-self',   () => {
       if (this._lastSpell && world.player) {
-        net.send(buildTextCommand(0x56, this._lastSpell));
+        sendMacroSpell(this._lastSpell);
         targetManager.pickSelf(world.player.serial);
       }
     });
     this.registerRunner('cast-last-on-last',   () => {
       if (this._lastSpell) {
-        net.send(buildTextCommand(0x56, this._lastSpell));
+        sendMacroSpell(this._lastSpell);
         targetManager.pickLast?.();
       }
     });
@@ -960,7 +980,7 @@ class MacroManager {
     for (const spellSchool of ['magery', 'necromancy', 'chivalry', 'bushido', 'ninjitsu', 'spellweaving', 'mysticism', 'mastery']) {
       this.registerRunner(`cast-${spellSchool}`, (spellName) => {
         if (!spellName) return;
-        net.send(buildTextCommand(0x56, spellName));
+        sendMacroSpell(spellName);
         this._lastSpell = spellName;
       });
     }

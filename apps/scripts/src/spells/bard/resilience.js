@@ -12,9 +12,13 @@ export default {
   name: 'resilience',
   cast(api, ctx) {
     const caster = ctx.sender;
+    const opponent = ctx.state?.combatant ?? caster.client?.combatant ?? caster.combatant;
+    let fighting = false;
     radius(api, caster, 8, (m) => {
+          if (m.serial === opponent && m !== caster && m.hp > 0) fighting = true;
           if (m === caster || m.notoriety > 2) return;
           m._resilienceUntil = Date.now() + 30_000;
         });
+    if (fighting) api.systems?.questChains?.recordAction?.(caster, 'special', 'resilience-in-combat');
   },
 };

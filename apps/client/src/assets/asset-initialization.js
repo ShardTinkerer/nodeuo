@@ -2,7 +2,9 @@ import { Assets } from 'pixi.js';
 import { bus } from '../core/event-bus.js';
 import { setSharedHueLut } from '../renderer/hue-filter.js';
 import { fetchJson, fetchJsonOptional } from './asset-fetch.js';
-import { initializeGfxV2 } from './gfxv2.js';
+import { initializeGfxV2, usesGfxV2 } from './gfxv2.js';
+import { probeLoginGraphics, restoreClassicGraphics } from './login-graphics.js';
+import { loadOriginalsAuxiliary } from './originals-auxiliary.js';
 
 const BASE = '/assets';
 const ATLAS_BOOT_PRELOAD_CONCURRENCY = 4;
@@ -13,7 +15,7 @@ const EAGER_MOBILE_BODIES = Object.freeze([
   0x000C, 0x000D, 0x00C8, 0x00E2, 0x00E4, 0x00CC, 0x0035,
 ]);
 
-async function loadMobileAtlasRoot() {
+async function loadMobileAtlasIndex() {
   const index = await fetchJsonOptional(`${BASE}/mobiles-atlas-index.json`);
   if (index?.format === 'nodeuo.mobile-atlas-shards'
     && (index.schemaVersion | 0) >= 4
@@ -21,7 +23,51 @@ async function loadMobileAtlasRoot() {
     && index.shards && typeof index.shards === 'object') {
     return { ...index, bodies: {} };
   }
-  return fetchJsonOptional(`${BASE}/mobiles-atlas.json`);
+  return null;
+}
+
+function sharedMobileAtlasIndex(manager) {
+  return manager._mobileAtlasIndexPromise ??= loadMobileAtlasIndex();
+}
+
+async function loadMobileAtlasRoot(manager) {
+  return await sharedMobileAtlasIndex(manager) ?? fetchJsonOptional(`${BASE}/mobiles-atlas.json`);
+}
+
+function notifyCursorAtlas() {
+  try { bus.emit('cursors:ready'); } catch { /* A cursor consumer is optional. */ }
+}
+
+function initializeCursorAtlases(manager, legacy, allowOriginals = true) {
+  manager.cursorsManifest = legacy;
+  if (legacy && !manager.cursorsImage) {
+    const image = new Image();
+    image.decoding = 'async';
+    image.onload = notifyCursorAtlas;
+    image.src = `${BASE}/${legacy.atlas ?? 'cursors-atlas.png'}`;
+    manager.cursorsImage = image;
+  }
+  if (manager.graphicsVersion !== 'originals') {
+    if (manager._originalsCursorAtlas) {
+      manager._originalsCursorAtlas = null;
+      manager._cursorCanvasCache.clear();
+      notifyCursorAtlas();
+    }
+    return;
+  }
+  if (!allowOriginals) return;
+  manager._originalsCursorLoad ??= loadOriginalsAuxiliary(manager).then(async catalog => {
+    const atlas = catalog?.cursors;
+    if (!atlas || manager.graphicsVersion !== 'originals') return;
+    const image = new Image();
+    image.decoding = 'async';
+    image.src = atlas.file;
+    try { await image.decode(); } catch { return; }
+    if (manager.graphicsVersion !== 'originals' || image.naturalWidth !== atlas.w || image.naturalHeight !== atlas.h) return;
+    manager._originalsCursorAtlas = { atlas, image };
+    manager._cursorCanvasCache.clear();
+    notifyCursorAtlas();
+  });
 }
 
 /** Load only assets required by the account/character-selection shell. The previous
@@ -33,17 +79,15 @@ export async function initializeLogin(manager, opts = {}) {
   const onProgress = opts.onProgress ?? (() => {});
   manager._loginInitPromise = (async () => {
     onProgress(0, 'login manifests');
-    const [cursorsManifest] = await Promise.all([
-      manager.cursorsManifest ?? fetchJsonOptional(`${BASE}/cursors.json`),
-    ]);
-    manager.cursorsManifest = cursorsManifest;
-    if (cursorsManifest && !manager.cursorsImage) {
-      const img = new Image();
-      img.decoding = 'async';
-      img.onload = () => { try { bus?.emit?.('cursors:ready'); } catch { /* ignore */ } };
-      img.src = `${BASE}/${cursorsManifest.atlas ?? 'cursors-atlas.png'}`;
-      manager.cursorsImage = img;
-    }
+    // Keep the login form and Classic pointer responsive while the optional
+    // pack is checked. LoginScene consumes the same probe when it mounts.
+    manager._loginGraphicsProbe = probeLoginGraphics();
+    const cursorsManifest = manager.cursorsManifest ?? await fetchJsonOptional(`${BASE}/cursors.json`);
+    initializeCursorAtlases(manager, cursorsManifest, false);
+    void manager._loginGraphicsProbe.then((available) => {
+      if (!available) restoreClassicGraphics(manager);
+      else if (usesGfxV2(manager.graphicsVersion)) initializeCursorAtlases(manager, cursorsManifest);
+    });
     manager._loginReady = true;
     onProgress(1, 'login ready');
   })();
@@ -61,17 +105,32 @@ export async function initializeCharacterCreation(manager) {
       manager.tiledata ?? fetchJson(`${BASE}/tiledata.json`),
       manager.gumpAtlas ?? fetchJsonOptional(`${BASE}/gump-atlas.json`),
       manager.professions ?? fetchJsonOptional(`${BASE}/professions.json`),
-    ]).then(([tiledata, gumpAtlas, professions]) => {
+      manager.huesMeta ?? fetchJsonOptional(`${BASE}/hues.json`),
+      manager.mobilesAtlas ?? sharedMobileAtlasIndex(manager),
+    ]).then(([tiledata, gumpAtlas, professions, hues, mobilesAtlas]) => {
       manager.tiledata = tiledata;
       manager.gumpAtlas = gumpAtlas;
       manager.professions = professions;
-      return initializeGfxV2(manager, ['gump']);
+      manager.mobilesAtlas ??= mobilesAtlas;
+      return Promise.all([
+        initializeGfxV2(manager, ['gump']),
+        loadHueTexture(manager, hues).catch(() => null),
+      ]);
     }).then(() => {
       manager._characterCreationReady = true;
     });
   }
   try { await manager._characterCreationInitPromise; }
   finally { if (!manager._characterCreationReady) manager._characterCreationInitPromise = null; }
+}
+
+async function loadHueTexture(manager, hues) {
+  if (!hues || manager.huesTexture) return;
+  const texture = await Assets.load(`${BASE}/hues.png`);
+  if (manager.huesTexture) return;
+  manager.huesMeta = hues;
+  manager.huesTexture = texture;
+  setSharedHueLut(texture, hues.count ?? 0);
 }
 
 /** Load the complete in-world asset graph. Idempotent and shared across
@@ -111,7 +170,7 @@ export async function loadWorldAssets(manager, opts = {}) {
     fetchJson(`${BASE}/static-atlas.json`),
     manager.gumpAtlas ?? fetchJsonOptional(`${BASE}/gump-atlas.json`),
     fetchJsonOptional(`${BASE}/cliloc.json`),
-    loadMobileAtlasRoot(),
+    loadMobileAtlasRoot(manager),
     fetchJsonOptional(`${BASE}/multi.json`),
     fetchJsonOptional(`${BASE}/animdata.json`),
     fetchJsonOptional(`${BASE}/texmap-atlas.json`),
@@ -203,21 +262,6 @@ export async function loadWorldAssets(manager, opts = {}) {
   manager._missingGumpTextures.clear();
   manager._missingTexmapTextures.clear();
   manager.clearMissingAssetStats();
-  // Cursor sprite manifest (extracted by `packages/extractor/cursors.js`).
-  // We additionally lazy-load the atlas PNG into an HTMLImageElement so
-  // canvas-2D consumers (target-cursor.js, drag-cursor.js) can blit a
-  // named cursor without going through the Pixi atlas pipeline.
-  manager._cursorCanvasCache.clear();
-  manager.cursorsManifest = cursorsManifest;
-  if (cursorsManifest && !manager.cursorsImage) {
-    const img = new Image();
-    img.decoding = 'async';
-    img.onload = () => {
-      try { bus?.emit?.('cursors:ready'); } catch { /* ignore */ }
-    };
-    img.src = `${BASE}/${cursorsManifest.atlas ?? 'cursors-atlas.png'}`;
-    manager.cursorsImage = img;          // ready when img.complete becomes true
-  }
   // Radarcol — 65 536 ARGB1555 entries. Used by minimap-gump and
   // worldmap-gump for accurate per-tile colours. Convert to RGB at
   // load time so per-frame minimap blits don't re-decode each pixel.
@@ -256,7 +300,10 @@ export async function loadWorldAssets(manager, opts = {}) {
     catch (e) { console.warn('[assets] asset-overrides.json malformed, ignoring:', e?.message); }
   }
   const gfxV2 = await initializeGfxV2(manager);
-  if (gfxV2) manager.configureMobileAtlas?.(await fetchJson(
+  initializeCursorAtlases(manager, cursorsManifest);
+  const { configurePointLightArt } = await import('../renderer/light-points.js');
+  await configurePointLightArt(tiledata, lights, manager);
+  if (gfxV2 && !gfxV2.useClassicAtlas) manager.configureMobileAtlas?.(await fetchJson(
     `/assets/${gfxV2.mobileIndex}?v=${encodeURIComponent(manager._gfxV2Revision)}`));
   // Audit #46 P2 — wire VerData binary applier. Was: `manager.verdata`
   // was fetched + stored but never read. Now: feeds the texture-
@@ -312,13 +359,7 @@ export async function loadWorldAssets(manager, opts = {}) {
   manager.staticsMeta = slot?.staticsMeta ?? null;
   manager.currentFacet = initialFacet;
 
-  // Hues palette texture (32 wide × N×8 tall RGBA).
-  if (hues) {
-    manager.huesTexture = await Assets.load(`${BASE}/hues.png`);
-    // OPT WIN#1 (2026-05-07): publish to the shared hue-filter cache so
-    // every applyHueTo() call uses the cached singleton-per-hue filters.
-    setSharedHueLut(manager.huesTexture, manager.huesMeta?.count ?? 0);
-  }
+  await loadHueTexture(manager, hues);
   onProgress(0.30, 'hues palette');
 
   // Eagerly load the binary terrain & statics for the *initial* facet
@@ -350,7 +391,7 @@ export async function loadWorldAssets(manager, opts = {}) {
   // as needed. Eagerly decoding every land/texmap page here held a second
   // client on the gateway for over 30 seconds in the multi-client E2E case.
   // Keep the broader warm-up available as an explicit diagnostic option.
-  if (opts.preloadAtlasPages !== true || manager.graphicsVersion === 'gfxv2') {
+  if (opts.preloadAtlasPages !== true || usesGfxV2(manager.graphicsVersion)) {
     onProgress(1.0, 'ready');
     return;
   }

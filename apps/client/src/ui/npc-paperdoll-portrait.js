@@ -1,58 +1,80 @@
 import { Container, Sprite, Rectangle } from 'pixi.js';
 import { assets } from '../assets/asset-manager.js';
-import { applyHueTo } from '../renderer/hue-filter.js';
+import { canonicalPaperdollFitDescriptor, originalPaperdollFit, originalPaperdollFitKey, originalPaperdollWearer,
+  originalsPaperdollFitDescriptor } from '../assets/originals-wearable-fit.js';
+import { applyHueTo, artworkHueMode, paperdollSkinHue } from '../renderer/hue-filter.js';
+import { Action, resolveRenderableGroup } from '../renderer/mobile-animation.js';
 import { retainTexture, releaseTexture } from '../renderer/sprite-pool.js';
-import { PAPERDOLL_DRAW_ORDER } from '../shared/layers.js';
-import { isLayerCovered, resolveEquipGumpId } from './gumps/paperdoll-gump.js';
+import { BODY_HUMAN_MALE, isDeadBody, isHumanoidBody, paperdollBodyGump } from '../shared/bodies.js';
+import { LAYER_BACKPACK } from '../shared/layers.js';
+import { staticFlags } from '../shared/tiledata.js';
+import { FLAG_PARTIAL_HUE } from '../shared/tiledata-flags.js';
+import { paperdollEquipment } from './gumps/paperdoll-gump.js';
 
-export function paperdollBodyGump(body) {
-  switch (body | 0) {
-    case 0x191: case 0x193: return 0x0D;
-    case 0x25D: case 0x25F: return 0x0E;
-    case 0x25E: case 0x260: return 0x0F;
-    case 0x29A: case 0x2B6: return 0x29A;
-    case 0x29B: case 0x2B7: return 0x299;
-    default: return 0x0C;
-  }
-}
-
-export function portraitLayers({ body = 0x190, hue = 0, equipment = [] } = {}) {
+function portraitArtwork({ body = BODY_HUMAN_MALE, hue = 0, equipment = [] }) {
   const entries = Array.isArray(equipment) ? equipment.filter((item) => item && typeof item === 'object').slice(0, 32) : [];
   const mob = { body, equipment: new Map(entries.map((item) => [item.layer | 0, item])) };
-  const layers = [{ gumpId: paperdollBodyGump(body), hue, mode: 2 }];
-  for (const layer of PAPERDOLL_DRAW_ORDER) {
-    // The backpack overlay belongs to the interactive inventory paperdoll.
-    if (layer === 21 || isLayerCovered(mob, layer)) continue;
-    const eq = mob.equipment.get(layer);
-    if (!eq) continue;
-    const gumpId = resolveEquipGumpId(body, eq);
-    if (gumpId) layers.push({ gumpId, hue: eq.hue ?? 0, mode: (eq.hue & 0x4000) ? 2 : 1 });
-  }
-  return layers;
+  const base = { gumpId: paperdollBodyGump(body), hue, mode: 2 };
+  const worn = paperdollEquipment(mob).filter(({ layer }) => layer !== LAYER_BACKPACK);
+  const layers = [base, ...worn.map(({ eq, gumpId }) => ({ gumpId, hue: eq.hue ?? 0,
+    mode: ((eq.hue & 0x4000) || (staticFlags(assets.tiledata, eq.itemId) & FLAG_PARTIAL_HUE)) ? 2 : 1,
+  }))];
+  return { layers, equipment: mob.equipment,
+    fitParts: [base.gumpId, ...worn.map(({ eq, gumpId }) => ({ gumpId, itemId: eq.itemId }))] };
 }
 
-// Render the authoritative body + wearable paperdoll layers once. The DOM
-// keeps a cropped canvas, so portraits add no animation ticker or per-frame
-// hue filters. No network assets are downloaded beyond the normal art cache.
-export async function renderPaperdollPortrait(renderer, appearance, valid = () => true) {
-  const layers = portraitLayers(appearance);
+export function portraitLayers(appearance = {}) {
+  return portraitArtwork(appearance).layers;
+}
+
+async function loadHumanoidPortrait(body, appearance, valid) {
+  const { layers, equipment, fitParts } = portraitArtwork(appearance);
+  const wearer = originalPaperdollWearer(assets, body);
+  const file = originalsPaperdollFitDescriptor(assets, wearer, equipment);
+  const classic = Boolean(canonicalPaperdollFitDescriptor(assets, wearer));
+  const fitted = await originalPaperdollFit(assets, wearer, fitParts, file, valid, equipment);
+  if (!valid()) return [];
+  return layers.map(async (layer, index) => ({ ...layer,
+    texture: fitted ? fitted.textures.get(originalPaperdollFitKey(layer.gumpId, fitParts[index]?.itemId))
+      : await (classic ? assets.gumpTexture(layer.gumpId, { classic: true }) : assets.gumpTexture(layer.gumpId)).catch(() => null),
+  }));
+}
+
+async function loadCreaturePortrait(body, hue) {
+  await assets.ensureMobileBody(body);
+  // The world sprite's southeast pose faces the conversation from the left.
+  const direction = 0;
+  const group = resolveRenderableGroup(body, Action.Idle, null, direction);
+  const frame = await assets.mobileFrameTexture(body, group, direction, 0);
+  return { texture: frame?.texture, hue: assets.mobileRenderHue(body, hue), mode: 1 };
+}
+
+// Render one cropped canvas from layered paperdoll art or a creature's idle pose.
+export async function renderPaperdollPortrait(renderer, appearance = {}, valid = () => true, { crop = true } = {}) {
+  const body = appearance.body ?? BODY_HUMAN_MALE;
+  const creature = !isHumanoidBody(body) && !isDeadBody(body);
+  const layers = creature ? [loadCreaturePortrait(assets.mobileDefinitionArtBody(body, appearance.definitionId), appearance.hue)]
+    : await loadHumanoidPortrait(body, appearance, valid);
   const textures = [];
   const stage = new Container();
   try {
-    const loaded = await Promise.all(layers.map(async (layer) => {
-      const texture = await assets.gumpTexture(layer.gumpId).catch(() => null);
+    const loaded = await Promise.all(layers.map(async (pending) => {
+      const layer = await pending;
+      const { texture } = layer;
       if (texture) { retainTexture(texture); textures.push(texture); }
-      return { ...layer, texture };
+      return layer;
     }));
-    if (!valid() || !loaded[0].texture) return null;
+    if (!valid() || !loaded[0]?.texture) return null;
     let width = 1, height = 1;
-    for (const { texture, hue, mode } of loaded) {
+    for (const { texture, hue, mode, gumpId } of loaded) {
       if (!texture) continue;
       const sprite = new Sprite(texture);
       // Hue filters default to a 1x render target, which would discard the
       // remaster's detail before the 4x portrait canvas is extracted.
-      applyHueTo(sprite, hue, mode, assets.huesTexture, assets.huesMeta?.count,
-        { resolution: texture.source?.resolution || 1 });
+      const tint = paperdollSkinHue(hue, texture, gumpId);
+      applyHueTo(sprite, tint, artworkHueMode(tint, texture, mode === 2), assets.huesTexture, assets.huesMeta?.count,
+        { resolution: texture.source?.resolution || 1, dyeMix: texture._uoDyeMix,
+          premultiplied: Boolean(texture._uoGfxV2) });
       stage.addChild(sprite);
       width = Math.max(width, texture.width);
       height = Math.max(height, texture.height);
@@ -65,6 +87,7 @@ export async function renderPaperdollPortrait(renderer, appearance, valid = () =
     raw.width = width; raw.height = height;
     const ctx = raw.getContext('2d', { willReadFrequently: true });
     ctx.drawImage(source, 0, 0);
+    if (!crop) return raw;
     const pixels = ctx.getImageData(0, 0, width, height).data;
     let left = width, top = height, right = -1, bottom = -1;
     for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
@@ -76,6 +99,12 @@ export async function renderPaperdollPortrait(renderer, appearance, valid = () =
     const canvas = document.createElement('canvas');
     canvas.width = right - left + 1; canvas.height = bottom - top + 1;
     canvas.getContext('2d').drawImage(raw, left, top, canvas.width, canvas.height, 0, 0, canvas.width, canvas.height);
+    if (creature) {
+      canvas.classList.add('uo-vn-portrait--creature');
+      // Keep Originals at their authored density and magnify Classic with sharp pixels.
+      canvas.style.setProperty('--uo-vn-creature-height', `${canvas.height / density * 4}px`);
+      if (density === 1) canvas.style.imageRendering = 'pixelated';
+    }
     return canvas;
   } finally {
     stage.destroy({ children: true });

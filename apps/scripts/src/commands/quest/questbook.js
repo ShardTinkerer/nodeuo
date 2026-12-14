@@ -6,11 +6,13 @@
 // confusing. Now `[questbook` ALSO emits the sentinel so both verbs
 // route to the SAME MLQuestsGump overlay. The richer overlay wins.
 //
-// Active/abandon/accept actions are dispatched by the overlay via
-// `[quest accept <id>` / `[quest abandon <id>` (existing commands).
+// Classic clients receive a paginated journal with the commands belonging
+// to each engine. Claimed ML records stay in persistent quest history.
 
 import { questsSystem } from '../../_quests.js';
 import { destroyItemBySerial } from '../../_items.js';
+import { giveQuestReward } from '../../quests/_reward.js';
+import { gatherMLProgress, handInGathered } from '../../quests/_gather.js';
 import { openStandardList } from '../_standard-list-gump.js';
 
 export default function register(api) {
@@ -29,33 +31,34 @@ export default function register(api) {
     run(ctx) {
       const player = ctx.sender;
       const active = player.activeQuests ?? [];
-      const mlActive = ml?.listActive?.(player) ?? [];
-      const available = quests.allQuests().filter((q) =>
-        !active.some((a) => a.id === q.id),
-      );
-      const source = active.length ? active : (mlActive.length ? mlActive : available);
+      const mlActive = (ml?.listActive?.(player) ?? []).filter(q => !q.turnedIn);
+      for (const q of mlActive) gatherMLProgress(api, player, q);
+      const definitions = new Map(quests.allQuests().map(q => [q.id, q]));
+      const current = active.map(q => definitions.get(q.id) ?? q);
+      const activeIds = new Set(active.map(q => q.id));
+      const available = [...definitions.values()].filter(q => !activeIds.has(q.id));
       if (!ctx.state?.supportsNodeUO?.('ui.rich-gumps')) {
-        const rows = source.map((quest) => {
-          const definition = quests.allQuests().find((entry) => entry.id === quest.id) ?? quest;
-          const status = active.some((entry) => entry.id === quest.id)
-            || mlActive.some((entry) => entry.id === quest.id) ? 'Active' : 'Available';
-          return { label: `${status}: ${definition.name ?? definition.title ?? quest.id}`,
-            quest: definition, status };
+        const row = (quest, status, hint) => ({
+          label: `${status}: ${quest.name ?? quest.title ?? quest.id}`, quest, hint,
         });
+        const rows = [
+          ...current.map(q => row(q, 'Active', `[questprogress, [questturn ${q.id} or [questabandon ${q.id}`)),
+          ...mlActive.map(q => row(q, q.completed ? 'Complete' : 'Active', q.completed
+            ? `[mlquest turn ${q.id}` : `[mlquest status or [mlquest abandon ${q.id}`)),
+          ...available.map(q => row(q, 'Available', `[questaccept ${q.id}`)),
+        ];
         openStandardList(api, ctx.state, { title: 'Quest journal', rows,
           emptyText: 'No quests available.', gumpId: 0x51554553,
           onSelect: (row, state) => {
             state.sendSystemMessage?.(`${row.quest.name ?? row.quest.title ?? row.quest.id}: ${row.quest.description ?? ''}`);
-            state.sendSystemMessage?.(row.status === 'Active'
-              ? `Use [quest status or [quest abandon ${row.quest.id}.`
-              : `Use [quest accept ${row.quest.id} to begin.`);
+            state.sendSystemMessage?.(`Use ${row.hint}.`);
           },
         });
         return;
       }
-      const rows = source.slice(0, 30).map((q) => {
-        const def = quests.allQuests().find((d) => d.id === q.id) ?? q;
-        return `${def.id}|${(def.name ?? def.title ?? '?').replace(/[|;]/g, '_')}|${def.expansion ?? ''}`;
+      const source = active.length || mlActive.length ? [...current, ...mlActive] : available;
+      const rows = source.slice(0, 30).map((def) => {
+        return `${def.id}|${String(def.name ?? def.title ?? '?').replace(/[|;]/g, '_')}|${def.expansion ?? ''}`;
       }).join(';');
       ctx.state.sendSystemMessage?.(`@@OPEN_MLQUESTS_GUMP@@${rows}`);
     },
@@ -73,6 +76,7 @@ export default function register(api) {
       const id = String(ctx.args?.[1] ?? '');
       if (action === 'status') {
         const rows = ml.listActive?.(ctx.sender) ?? [];
+        for (const q of rows) gatherMLProgress(api, ctx.sender, q);
         if (!rows.length) return ctx.state.sendSystemMessage?.('You have no active Mondain quests.');
         ctx.state.sendSystemMessage?.(rows.map((q) =>
           `${q.id}: ${q.title ?? q.id}${q.turnedIn ? ' [claimed]' : q.completed ? ' [complete]' : ''}`,
@@ -82,20 +86,21 @@ export default function register(api) {
       const progress = ctx.sender.mlQuests?.find?.((q) => q.id === id);
       if (!progress) return ctx.state.sendSystemMessage?.('That Mondain quest is not active.');
       if (action === 'abandon') {
-        ml.abandon?.(ctx.sender, id);
-        ctx.state.sendSystemMessage?.(`Quest abandoned: ${id}.`);
+        const removed = ml.abandon?.(ctx.sender, id);
+        ctx.state.sendSystemMessage?.(removed ? `Quest abandoned: ${id}.` : 'You cannot abandon that quest.');
         return;
       }
       if (action !== 'turn') {
         ctx.state.sendSystemMessage?.('Usage: [mlquest status|abandon|turn <id> [choice]');
         return;
       }
+      const def = ml.getQuest?.(id);
+      const takes = gatherMLProgress(api, ctx.sender, progress, def);
       if (!progress.completed || progress.turnedIn) {
         ctx.state.sendSystemMessage?.(progress.turnedIn
           ? 'That reward has already been claimed.' : 'The objectives are not complete.');
         return;
       }
-      const def = ml.getQuest?.(id);
       const choiceKey = String(ctx.args?.[2] ?? '');
       let chosen = null;
       if (def?.rewardChoices?.length) {
@@ -116,26 +121,32 @@ export default function register(api) {
       const delivered = [];
       try {
         for (const reward of itemRewards) {
-          const item = api.game.mobile.giveItem(ctx.sender, {
-            type: reward.itemType ?? reward.typeId ?? reward.template
-              ?? (reward.type !== 'item' ? reward.type : undefined),
-            definitionId: reward.definitionId,
-            itemId: reward.itemId,
-            name: reward.name,
-            hue: reward.hue ?? 0,
+          const type = reward.definitionId ?? reward.itemType ?? reward.typeId ?? reward.template
+            ?? (reward.type !== 'item' ? reward.type : undefined);
+          const tpl = type && (api.templates?.get?.(type) ?? api.templates?.get?.(reward.itemType ?? type)
+            ?? api.itemTypes?.resolve?.(type));
+          giveQuestReward(api, ctx.sender, {
+            definitionId: tpl?.definitionId ?? type,
+            contentDef: tpl,
+            itemId: reward.itemId ?? tpl?.artId ?? tpl?.itemId,
+            name: reward.name ?? tpl?.label ?? tpl?.name,
+            hue: reward.hue ?? tpl?.hue ?? 0,
             amount: reward.amount ?? 1,
-          }, { randomGrid: true });
-          if (!item) throw new Error(`cannot create ${reward.itemType ?? reward.name ?? 'item reward'}`);
-          delivered.push(item);
+          }, delivered);
         }
         const rewards = ml.turnIn?.(ctx.sender, id) ?? [];
         if (!rewards.length && !(def?.rewards?.length === 0)) throw new Error('quest turn-in was rejected');
         if (chosen) progress.rewardChoice = chosen.key;
-        ctx.state.sendSystemMessage?.(`Quest complete: ${def?.title ?? id}. Reward delivered.`);
       } catch (error) {
-        for (const item of delivered) destroyItemBySerial(api, item);
+        for (const item of delivered.reverse()) {
+          destroyItemBySerial(api, item);
+          if (api.protocol?.removeEntity) ctx.state.send?.(api.protocol.removeEntity(item.serial));
+        }
         ctx.state.sendSystemMessage?.(`Reward delivery failed; the quest remains claimable (${error.message}).`);
+        return;
       }
+      handInGathered(api, ctx.sender, takes);
+      ctx.state.sendSystemMessage?.(`Quest complete: ${def?.title ?? id}. Reward delivered.`);
     },
   });
 

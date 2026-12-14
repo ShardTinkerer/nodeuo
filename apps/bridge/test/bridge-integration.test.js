@@ -4,6 +4,16 @@ import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
 import { huffmanCompress, playServerAck } from '@uo/protocol';
+import { NetClient } from '../../client/src/net/net-client.js';
+import { buildAccountLogin, buildChangeSkillLock, buildCreateCharacter, buildGameLogin,
+  buildLoginSeed, buildPlayServer, buildSkillsRequest } from '../../client/src/net/outgoing.js';
+import { decodeCharacterList, decodeLoginConfirm, decodePlayServerAck, decodeServerList,
+  decodeSkills } from '../../client/src/net/incoming.js';
+import { buildBridgeRelayUrl } from '../../client/src/net/relay-target.js';
+import { AuthKeyRegistry } from '../../server/src/net/auth.js';
+import { buildHandlers } from '../../server/src/net/handlers.js';
+import { startTcpListener } from '../../server/src/net/tcp-listener.js';
+import { World } from '../../server/src/world/world.js';
 
 const bridgeMain = fileURLToPath(new URL('../src/main.js', import.meta.url));
 const children = new Set();
@@ -53,6 +63,67 @@ afterEach(async () => {
 });
 
 describe('browser to classic-UO TCP bridge', () => {
+  it('connects the browser NetClient over two real bridge sockets to an isolated TCP world', async () => {
+    const host = '127.0.0.1';
+    const account = { username: 'bridge', accessLevel: 'Player', banned: false };
+    const config = { shardName: 'Bridge Test', advertisedAddress: host,
+      huffmanOutgoing: true, devAutoAccept: false, characterSlots: 5 };
+    const server = startTcpListener({ host, port: 0, log() {}, sharedCtx: {
+      config, world: new World(), authKeys: new AuthKeyRegistry(), handlers: buildHandlers(),
+      accounts: { accounts: new Map([['bridge', account]]), authenticate: () => ({ ok: true, account }) },
+    } });
+    const client = new NetClient();
+    const receive = (opcode) => new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`missing opcode 0x${opcode.toString(16)}`)), 4000);
+      client.on(opcode, (packet) => { clearTimeout(timer); resolve(packet.slice()); });
+    });
+    try {
+      await new Promise((resolve, reject) => { server.once('listening', resolve); server.once('error', reject); });
+      config.tcpPort = server.address().port;
+      const target = `${host}:${config.tcpPort}`;
+      const bridgePort = await freePort();
+      const child = spawn(process.execPath, [bridgeMain], {
+        env: { ...process.env, UO_BRIDGE_HOST: host, UO_BRIDGE_PORT: String(bridgePort),
+          UO_BRIDGE_WORKERS: '1', UO_BRIDGE_ALLOW: target, UO_BRIDGE_PATH: '/bridge' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      children.add(child);
+      await waitForLine(child, /\[bridge\] ws:\/\//);
+      const url = `ws://${host}:${bridgePort}/bridge`;
+      await client.connect(`${url}?target=${target}`, { bridge: true });
+      const list = receive(0xA8);
+      client.send(buildLoginSeed());
+      client.send(buildAccountLogin(account.username, 'test'));
+      const [shard] = decodeServerList(await list).servers;
+      expect(shard.name).toBe(config.shardName);
+      const handoff = receive(0x8C);
+      client.send(buildPlayServer(shard.index));
+      const relay = decodePlayServerAck(await handoff);
+      client.close();
+      await client.connect(buildBridgeRelayUrl(url, relay, host), { bridge: true });
+      const roster = receive(0xA9);
+      const login = buildGameLogin(relay.authKey, account.username, 'test');
+      client.send(Uint8Array.of(...login.slice(1, 5), ...login));
+      expect(decodeCharacterList(await roster).cities).toHaveLength(9);
+      const entered = Promise.all([receive(0x1B), receive(0x55)]);
+      client.send(buildCreateCharacter({ name: 'Elara' }));
+      const { serial } = decodeLoginConfirm((await entered)[0]);
+      const skills = receive(0x3A);
+      client.send(buildSkillsRequest(serial));
+      expect(decodeSkills(await skills).skills).toHaveLength(58);
+      const lock = receive(0x3A);
+      client.send(buildChangeSkillLock(0, 2));
+      expect(decodeSkills(await lock).skills).toMatchObject([{ id: 0, lock: 2 }]);
+      expect(client.nodeUOJsonTransport).toBe(false);
+      expect(client.frameDiagnostics.warnings).toBe(0);
+      const health = await fetch(`http://${host}:${bridgePort}/health`).then((res) => res.json());
+      expect(health).toMatchObject({ opened: 2, rejected: 0 });
+    } finally {
+      client.close();
+      await new Promise((resolve) => server.close(resolve));
+    }
+  }, 15_000);
+
   it('requires a target allowlist before binding a public interface', () => {
     const child = spawnSync(process.execPath, [bridgeMain], {
       env: { ...process.env, UO_BRIDGE_HOST: '0.0.0.0', UO_BRIDGE_ALLOW: '' },
@@ -62,7 +133,7 @@ describe('browser to classic-UO TCP bridge', () => {
     expect(child.stderr).toContain('Public bridge bind requires UO_BRIDGE_ALLOW');
   });
 
-  it.each([0, 0x80, 0x91, 0xEF])('preserves client bytes with auth-key suffix %i, adds the seed and streams fragmented Huffman replies', async (keySuffix) => {
+  it.each([0, 0x80, 0x91, 0xEF])('uses the game auth key as seed with suffix %i and streams fragmented Huffman replies', async (keySuffix) => {
     const expectedReply = Uint8Array.of(0x82, 0x00, 0x1b, 0xff, 0x00, 0x73);
     const compressedReply = huffmanCompress(expectedReply);
     let resolveTcpPayload;
@@ -124,7 +195,7 @@ describe('browser to classic-UO TCP bridge', () => {
     ws.send(gameLogin);
 
     const forwarded = await tcpPayload;
-    expect(forwarded.subarray(0, 4)).toEqual(Buffer.from([127, 0, 0, 1]));
+    expect(forwarded.subarray(0, 4)).toEqual(gameLogin.subarray(1, 5));
     expect(forwarded.subarray(4, 4 + gameLogin.length)).toEqual(gameLogin);
     expect(await reply).toEqual(Buffer.from(expectedReply));
     const health = await fetch(`http://127.0.0.1:${bridgePort}/health`).then((response) => response.json());
@@ -147,11 +218,18 @@ describe('browser to classic-UO TCP bridge', () => {
       });
     });
     const gamePort = await listen(game);
+    const seed = Buffer.from([0xEF, 127, 0, 0, 1, 0, 0, 0, 7, 0, 0, 0, 0, 0, 0, 0, 95, 0, 0, 0, 0]);
+    const loginPayload = authKey === 0x11223344 ? Buffer.from([0x80, 0, 0, 0, 0]) : seed;
+    const expectedPayload = loginPayload === seed ? seed : Buffer.concat([Buffer.from([127, 0, 0, 1]), loginPayload]);
+    const ping = Buffer.from([0x73, 1]);
+    let received = Buffer.alloc(0);
     const login = net.createServer((socket) => {
       socket.on('error', () => {});
-      socket.once('data', () => {
+      socket.on('data', (data) => {
+        received = Buffer.concat([received, data]);
+        if (received.length < expectedPayload.length) return;
         const relay = Buffer.from(playServerAck('127.0.0.1', gamePort, authKey));
-        socket.write(relay.subarray(0, 4), () => socket.write(relay.subarray(4)));
+        socket.write(Buffer.concat([ping, relay.subarray(0, 4)]), () => socket.write(relay.subarray(4)));
       });
     });
     const loginPort = await listen(login);
@@ -175,11 +253,12 @@ describe('browser to classic-UO TCP bridge', () => {
       loginWs.on('message', (data) => {
         chunks.push(Buffer.from(data));
         bytes += data.length;
-        if (bytes >= 11) resolve(Buffer.concat(chunks));
+        if (bytes >= 13) resolve(Buffer.concat(chunks));
       });
     });
-    loginWs.send(Buffer.from([0x80, 0, 0, 0, 0]));
-    expect(await relayReceived).toEqual(Buffer.from(playServerAck('127.0.0.1', gamePort, authKey)));
+    loginWs.send(loginPayload);
+    expect(await relayReceived).toEqual(Buffer.concat([ping, playServerAck('127.0.0.1', gamePort, authKey)]));
+    expect(received).toEqual(expectedPayload);
     loginWs.close();
     await expect(openWebSocket(`${relayed}&relayKey=0`)).rejects.toThrow();
     const gameWs = await openWebSocket(`${relayed}&relayKey=${authKey}`);
@@ -188,7 +267,10 @@ describe('browser to classic-UO TCP bridge', () => {
     fused.writeUInt32BE(authKey, 0);
     fused[4] = 0x91;
     fused.writeUInt32BE(authKey, 5);
-    gameWs.send(fused);
+    if (authKey === 0x91223344) {
+      gameWs.send(fused.subarray(0, 4));
+      gameWs.send(fused.subarray(4));
+    } else gameWs.send(fused);
     expect(await gameLogin).toEqual(fused);
     expect(await reply).toEqual(gameReply);
     await expect(openWebSocket(`${relayed}&relayKey=${authKey}`)).rejects.toThrow();

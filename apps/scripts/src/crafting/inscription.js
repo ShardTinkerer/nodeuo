@@ -13,6 +13,16 @@ const MAGERY_SCROLL_BASE = 0x1F2D;
 const NECRO_SCROLL_BASE = 0x2260;
 const MYSTIC_SCROLL_BASE = 0x2D9E;
 
+// Secular calligraphy uses the real inscription workbench and pen.
+// It must stay outside the spell-scroll ID ranges and spell registry.
+export const TOKUNO_CALLIGRAPHY = {
+  id: 22_250, name: 'Tokuno Calligraphy Scroll', category: 'Calligraphy',
+  skillId: SKILL_INSCRIPTION, minSkill: 0, maxSkill: 250,
+  outputItemId: 0x14ED, outputCount: 1, outputDefinitionId: 'tokuno-calligraphy-scroll',
+  inputs: [{ itemId: BLANK_SCROLL, count: 1 }],
+  toolKind: 'inscribe', exceptionalChance: 0,
+};
+
 const R = Object.freeze({
   BP: 0x0F7A, BM: 0x0F7B, GA: 0x0F84, GI: 0x0F85,
   MR: 0x0F86, NS: 0x0F88, SA: 0x0F8C, SS: 0x0F8D,
@@ -104,6 +114,7 @@ export default function register(api) {
     ...schoolSpells('magery').map((spell, index) => recipe(spell, index, 'magery')),
     ...schoolSpells('necromancy').map((spell, index) => recipe(spell, index, 'necromancy')),
     ...schoolSpells('mysticism').map((spell, index) => recipe(spell, index, 'mysticism')),
+    TOKUNO_CALLIGRAPHY,
   ];
   let count = 0;
   const owned = [];

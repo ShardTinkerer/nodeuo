@@ -28,13 +28,30 @@ function ensureGateNetwork(item) {
   }
 }
 
+// Both clients and the legacy text picker use this path. A stale picker
+// cannot move someone who is no longer beside the gate.
+function useDestination(api, gate, user, dest) {
+  if (!user?.client || !gate || !dest || gate.parent || gate.map !== user.map
+    || Math.max(Math.abs(gate.x - user.x), Math.abs(gate.y - user.y)) > 2
+    || (api.game?.itemBySerial && api.game.itemBySerial(gate.serial) !== gate)) {
+    user?.client?.sendSystemMessage?.('Stand beside the moongate first.');
+    return;
+  }
+  const origin = { x: user.x, y: user.y, z: user.z, map: user.map };
+  if (!teleportToRune(api, user, { ...dest, map: gate.gateFacet ?? gate.map })) {
+    user.client.sendSystemMessage?.('You cannot travel there.');
+    return;
+  }
+  user.client.sendSystemMessage?.(`The world swirls around you... ${dest.name}.`);
+  api.events?.emit?.('travel:moongate', { player: user, gate, origin });
+}
+
 /** ServUO `MoongateGump` layout — three columns of city buttons + a
  *  centred "Cancel" at the bottom. We render via the standard gump
  *  protocol so it shows up in the UO gump host on the client. */
 function openMoongateGump(api, item, user) {
   ensureGateNetwork(item);
   const list = item.gateNetwork ?? [];
-  const facet = item.gateFacet ?? item.map ?? 1;
   if (!list.length) {
     user.client?.sendSystemMessage?.('This moongate has no destinations.');
     return;
@@ -82,7 +99,8 @@ function openMoongateGump(api, item, user) {
   layout.push(`{ button ${cancelX} ${H - 32} 4020 4022 1 0 0 }`);
   layout.push(`{ text ${cancelX + 32} ${H - 30} 1153 ${texts.length - 1} }`);
 
-  api.gumps.send(user.client, {
+  const session = user.client;
+  api.gumps.send(session, {
     gumpId: 0xF00FA7E0, x: 100, y: 80,
     layout: layout.join(''), texts,
   }, (resp) => {
@@ -90,10 +108,7 @@ function openMoongateGump(api, item, user) {
     if (b === 0) return;                         // Cancel
     const idx = b - 100;
     if (idx < 0 || idx >= list.length) return;
-    const dest = list[idx];
-    const ok = teleportToRune(api, user, { ...dest, map: facet });
-    if (!ok) user.client?.sendSystemMessage?.('You cannot travel there.');
-    else    user.client?.sendSystemMessage?.(`The world swirls around you... ${dest.name}.`);
+    if (session === user.client) useDestination(api, item, user, list[idx]);
   });
 }
 
@@ -145,9 +160,7 @@ export function registerMoongateCommand(api) {
         ctx.state.sendSystemMessage('Invalid destination.');
         return;
       }
-      const ok = teleportToRune(api, sender, { ...dest, map: gate.gateFacet ?? gate.map ?? 1 });
-      if (!ok) ctx.state.sendSystemMessage('You cannot travel there.');
-      else ctx.state.sendSystemMessage(`The world swirls around you... ${dest.name}.`);
+      useDestination(api, gate, sender, dest);
     },
   });
   return () => api.commands.unregister('moongate');

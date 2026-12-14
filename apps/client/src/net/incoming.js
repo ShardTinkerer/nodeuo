@@ -4,7 +4,7 @@
 //
 // Mirrors ClassicUO's PacketHandlers.cs lookup table.
 
-import { PacketReader } from '@uo/protocol';
+import { PacketReader, readBookHeader } from '@uo/protocol';
 
 const _packetReader = new PacketReader(new Uint8Array(0));
 function packetReader(pkt, offset = 0, length = pkt.length - offset) {
@@ -584,9 +584,21 @@ export function decodeHelpResponse(pkt) {
   const r = packetReader(pkt);
   r.readU8();
   r.readU16();
-  r.readU32();   // serial
-  // Unicode help text follows; mostly ignored client-side.
-  return {};
+  return { serial: r.readU32(), text: r.readUnicodeNull() };
+}
+
+/** 0xB2 ChatMessagePacket. The command precedes a fixed four-byte
+ * language field and two UTF-16BE parameters. */
+export function decodeConferenceChat(pkt) {
+  if (pkt.length < 9 || pkt[0] !== 0xB2) return null;
+  const r = packetReader(pkt);
+  r.readU8();
+  if (r.readU16() !== pkt.length) return null;
+  const command = r.readU16();
+  const language = r.readAsciiFixed(4);
+  const first = r.readUnicodeNull();
+  const second = r.readUnicodeNull();
+  return { command, language, first, second };
 }
 
 /** 0xB8 CharacterProfile (VAR). */
@@ -856,25 +868,43 @@ export function decodeDragAnimation(pkt) {
            targetSerial, targetX, targetY, targetZ };
 }
 
-/** 0x7C OpenMenu (VAR). Server-driven choice list (gray menu). */
+/** 0x7C OpenMenu (VAR). Questions and item lists share the same fields. */
 export function decodeOpenMenu(pkt) {
+  if (pkt.length < 11 || pkt[0] !== 0x7C || ((pkt[1] << 8) | pkt[2]) !== pkt.length) return null;
   const r = packetReader(pkt);
   r.readU8(); r.readU16();
   const dialogId = r.readU32();
   const menuId   = r.readU16();
   const titleLen = r.readU8();
+  if (titleLen >= r.remaining) return null;
   const title    = r.readAsciiFixed(titleLen).replace(/\0+$/, '');
   const count    = r.readU8();
   /** @type {{itemId:number, hue:number, label:string}[]} */
   const items = [];
-  for (let i = 0; i < count && r.remaining >= 5; i++) {
+  for (let i = 0; i < count; i++) {
+    if (r.remaining < 5) return null;
     const itemId = r.readU16();
     const hue    = r.readU16();
     const labLen = r.readU8();
+    if (labLen > r.remaining) return null;
     const label  = r.readAsciiFixed(labLen).replace(/\0+$/, '');
     items.push({ itemId, hue, label });
   }
   return { dialogId, menuId, title, items };
+}
+
+/** 0xA6 TipWindow. Only type zero offers page navigation in ClassicUO. */
+export function decodeTipWindow(pkt) {
+  if (pkt.length < 4 || pkt[0] !== 0xA6 || ((pkt[1] << 8) | pkt[2]) !== pkt.length) return null;
+  const flag = pkt[3];
+  if (flag === 1) return { flag };
+  if (pkt.length < 10) return null;
+  const r = packetReader(pkt, 4);
+  const tipId = r.readU32();
+  const length = r.readU16();
+  if (length > r.remaining) return null;
+  const text = r.readAsciiFixed(length).replace(/\r\n?/g, '\n');
+  return text ? { flag, tipId, text } : null;
 }
 
 /** 0xE5 WaypointMessage (VAR). Adds a waypoint to the world map. */
@@ -1048,31 +1078,13 @@ export async function decodeCustomHouse(pkt, { bounds = null } = {}) {
  *  Mainstream books use 0xD4, but legacy / shard-modified books still
  *  push 0x93 (e.g. RunUO BookItem.OnDoubleClick → SendBookHeader). */
 export function decodeOpenBookLegacy(pkt) {
-  const r = packetReader(pkt);
-  r.readU8();                       // opcode
-  const serial = r.readU32();
-  const writable = r.readU8();
-  /* const newBook = */ r.readU8();
-  const pageCount = r.readU16();
-  const title = r.readAsciiFixed(60).replace(/\0+$/, '');
-  const author = r.readAsciiFixed(30).replace(/\0+$/, '');
-  return { serial, writable, pageCount, title, author, legacy: true };
+  return { ...decodeOpenBook(pkt), legacy: true };
 }
 
 /** 0xD4 OpenBookNew (VAR) — modern unified book packet. */
 export function decodeOpenBook(pkt) {
-  const r = packetReader(pkt);
-  r.readU8();
-  r.readU16();
-  const serial = r.readU32();
-  const writable = r.readU8();
-  /* const newBook = */ r.readU8();
-  const pageCount = r.readU16();
-  const titleLen = r.readU16();
-  const title = r.readAsciiFixed(titleLen);
-  const authorLen = r.readU16();
-  const author = r.readAsciiFixed(authorLen);
-  return { serial, writable, pageCount, title, author };
+  const { serial, writable, pages, title, author } = readBookHeader(pkt);
+  return { serial, writable: Number(writable), pageCount: pages, title, author };
 }
 
 /** 0x99 MultiPlacement (30B) — server asks the client to target a ground
@@ -1369,8 +1381,8 @@ export function decodeContainerContentUpdate(pkt) {
   };
 }
 
-/** 0x3A SkillsList (VAR). One of several "type" bytes; we cover the
- * full snapshot (0x00 / 0x02) and single-skill (0xDF / 0xFF). */
+/** ClassicUO UpdateSkills normalizes all numeric 0x3A variants to
+ * zero-based indices. Only types 0x00 and 0x02 number skills from one. */
 export function decodeSkills(pkt) {
   const r = packetReader(pkt);
   r.readU8();
@@ -1378,23 +1390,26 @@ export function decodeSkills(pkt) {
   const type = r.readU8();
   /** @type {{id:number,value:number,base:number,lock:number,cap:number}[]} */
   const skills = [];
-  const isSnapshotWithCaps = type === 0x02 || type === 0xDF;
-  const isSingle           = type === 0xFF || type === 0xDF;
+  const oneBased = type === 0x00 || type === 0x02;
+  const withCaps = (type >= 1 && type <= 3) || type === 0xDF;
+  const isSingle = type === 0xFF || type === 0xDF;
+  // 0xFE is a custom skill-name catalogue, not a change to skill values.
+  if (!oneBased && !isSingle && !withCaps) return { type, skills };
   // Per-entry size: 7 bytes minimum (id + value + base + lock), +2 for
   // cap when the format is the post-AOS snapshot. Earlier the loop
   // gate was `remaining >= 7` even for the 9-byte variant, which let
   // the loop enter on the last incomplete entry and underflow when
   // it tried to read the trailing `cap` u16.
-  const entrySize = isSnapshotWithCaps ? 9 : 7;
+  const entrySize = withCaps ? 9 : 7;
   while (r.remaining >= entrySize) {
     const id = r.readU16();
-    if (id === 0) break;          // terminator in full snapshots
+    if (oneBased && id === 0) break;
     const value = r.readU16();
     const base  = r.readU16();
     const lock  = r.readU8();
     let cap = 1000;
-    if (isSnapshotWithCaps) cap = r.readU16();
-    skills.push({ id: id - 1, value, base, lock, cap });
+    if (withCaps) cap = r.readU16();
+    skills.push({ id: oneBased ? id - 1 : id, value, base, lock, cap });
     if (isSingle) break;
   }
   return { type, skills };

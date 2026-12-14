@@ -66,6 +66,47 @@ describe('tryGain', () => {
     expect(tryGain(m, 9, 50, () => 0)).toBeNull();
   });
 
+  it('only spends a down-locked point after a successful gain at the total cap', () => {
+    const mob = { skills: { 1: 100, 2: 100, 3: 100, 4: 100, 5: 100, 6: 100, 7: 100, 8: 20 },
+      skillLocks: { 1: 'down' } };
+    expect(tryGain(mob, 8, 20, () => 0.999)).toBeNull();
+    expect(tryGain(mob, 8, 100, () => 0)).toBeNull();
+    expect(mob.skills[1]).toBe(100);
+    expect(tryGain(mob, 8, 20, () => 0)).toBe(21);
+    expect(mob.skills[1]).toBe(99);
+    mob.skills[9] = 2;
+    expect(tryGain(mob, 8, 21, () => 0)).toBeNull();
+    expect(mob.skills[1]).toBe(99);
+  });
+
+  it('caps fractional gains and transfers only their uncovered cost', () => {
+    const mob = { skills: { 1: 100, 2: 100, 3: 100, 4: 100, 5: 100, 6: 100, 7: 20.2, 8: 99.8 },
+      skillLocks: { 7: 'down' } };
+    expect(tryGain(mob, 8, 99.8, () => 0)).toBe(100);
+    expect(mob.skills[7]).toBe(20);
+    mob.skills[8] = 99.5;
+    mob.skills[7] = 20.3;
+    expect(tryGain(mob, 8, 99.5, () => 0)).toBe(100);
+    expect(mob.skills[7]).toBe(20);
+    mob.skills[8] = 99.7;
+    mob.skills[7] = 20.2;
+    mob.skillLocks[7] = 'locked';
+    expect(tryGain(mob, 8, 99.7, () => 0)).toBe(99.8);
+    expect(tryGain(mob, 8, 99.8, () => 0)).toBeNull();
+    expect(mob.skills[7]).toBe(20.2);
+  });
+
+  it('never trains a down-locked or frozen skill or overdrafts a fractional donor', () => {
+    const mob = { skills: { 1: 100, 2: 100, 3: 100, 4: 100, 5: 100, 6: 100, 7: 100, 8: 19.8, 9: 0.2 },
+      skillLocks: { 8: 'locked', 9: 'down' } };
+    expect(tryGain(mob, 9, 0, () => 0)).toBeNull();
+    expect(tryGain(mob, 8, 20, () => 0)).toBeNull();
+    mob.skillLocks[8] = 'up';
+    expect(tryGain(mob, 8, 20, () => 0)).toBeNull();
+    expect(mob.skills[9]).toBe(0.2);
+    expect(mob.skills[8]).toBe(19.8);
+  });
+
   it('creates the skills map if missing and returns 1', () => {
     const m = {};
     expect(tryGain(m, 41, 0, () => 0)).toBe(1);

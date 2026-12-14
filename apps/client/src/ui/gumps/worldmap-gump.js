@@ -1,18 +1,14 @@
-// WorldmapGump — full-screen scrollable overhead map. Mirrors ClassicUO's
-// Game/UI/Gumps/WorldMap/WorldMapGump.cs at MVP scope.
-//
-// We render the entire facet 0 grid as a CPU canvas (1 px per tile) on
-// first open and reuse it. The player position is drawn as an overlay.
-// Pan with click-drag, zoom with the mouse wheel.
-
+// A draggable atlas. The canvas holds the visible land and statics.
+// Blips, paths and labels are separate, masked Pixi overlays.
 import { Texture, Graphics } from 'pixi.js';
-import { WindowGump } from './window-gump.js';
+import { Gump } from '../gump.js';
+import { Control } from '../control.js';
+import { BRASS, FACETS, IVORY, JADE, INK, addHudFrame, compassRose, fitHud, fitHudLabel, hudViewport, playerPin, watchHudLayout } from './hud-frame.js';
 import { world } from '../../world/world.js';
 import { assets } from '../../assets/asset-manager.js';
 import { profile } from '../../managers/profile-manager.js';
 import { Label } from '../controls/label.js';
-import { Combobox } from '../controls/combobox.js';
-import { Button, ButtonAction } from '../controls/button.js';
+import { Button } from '../controls/button.js';
 import { worldMapEntities } from '../../managers/world-map-entity-manager.js';
 import { packCanvasColor, packedLandRadarColor } from '../../shared/radar-color.js';
 import { acquireUiSprite, releaseUiSprite } from '../../renderer/sprite-pool.js';
@@ -23,6 +19,8 @@ import { listNodeUOWorldAnnotations, updateNodeUOWorldAnnotation } from '../../n
 const VIEWPORT_W = 600;
 const VIEWPORT_H = 400;
 const FOOTER_H = 104;
+const MAP_X = 10, MAP_Y = 28;
+const HELP = 'Drag to pan   ·   Wheel to zoom   ·   Right-click to pin   ·   Routes are visual guides only';
 const WM_PROFILE_KEYS = Object.freeze({
   showCoordinates: 'worldmap.showCoordinates',
   showParty: 'worldmap.showParty',
@@ -33,31 +31,25 @@ const WM_PROFILE_KEYS = Object.freeze({
   showMobiles: 'ui.worldMapShowMobiles',
 });
 
-export class WorldmapGump extends WindowGump {
+export class WorldmapGump extends Gump {
   constructor() {
-    super({
-      title: 'World Map', width: VIEWPORT_W + 20, height: VIEWPORT_H + FOOTER_H,
-      x: 80, y: 60,
-      // 0x1391 is a tiny 9×15 map-pin art in this client data set, not a
-      // window frame. Stretching it over 620×438 produced the giant grey
-      // bands/black silhouette visible in the report. Use the canonical
-      // parchment ResizePic chrome shared by the other native windows.
-      backgroundId: 0x0A28,
-      singleSprite: false,
+    super();
+    const frame = addHudFrame(this, VIEWPORT_W + 20, VIEWPORT_H + FOOTER_H, 'World Map');
+    fitHud(this);
+    this._unwatch = watchHudLayout(this, reason =>
+      fitHud(this, hudViewport(this), reason === 'opened' ? this.contentScale : 1));
+    frame.rect(MAP_X - 1, MAP_Y - 1, VIEWPORT_W + 2, VIEWPORT_H + 2)
+      .fill(0x0b1417).stroke({ width: 1, color: BRASS });
+    this._mapFacet = (world.player?.map ?? world.mapId ?? assets.currentFacet ?? 0) | 0;
+    // Keep every facet reachable inside the frame. A dropdown extending
+    // below its parent cannot be picked by the UIManager's hit test.
+    this._facetButtons = FACETS.map((name, i) => {
+      const button = this.add(new Button({ width: 70, height: 18, label: name, flat: true,
+        backgroundColor: i === this._mapFacet ? 0x205245 : INK, selected: i === this._mapFacet }));
+      button.setPosition(170 + i * 74, 5);
+      button.onClick = () => { void this._setFacet(i); };
+      return button;
     });
-    // Decorative parchment border — drawn over the canvas so the user
-    // can still pan/zoom. Without this the map sat on a flat dark
-    // panel that didn't match CUO's parchment+brass look.
-    this._parchmentFrame = new Graphics();
-    this._parchmentFrame
-      .roundRect(8, 26, VIEWPORT_W + 4, VIEWPORT_H + 4, 4)
-      .stroke({ width: 2, color: 0x6e5520, alpha: 0.85 })
-      .roundRect(9, 27, VIEWPORT_W + 2, VIEWPORT_H + 2, 3)
-      .stroke({ width: 1, color: 0xc8a060, alpha: 0.6 })
-      .roundRect(9, 434, VIEWPORT_W + 2, 64, 4)
-      .fill({ color: 0x11161d, alpha: 0.92 })
-      .stroke({ width: 1, color: 0x8a672e, alpha: 0.8 });
-    this.node.addChild(this._parchmentFrame);
 
     // Prefer OffscreenCanvas where available (Chrome / Edge / Safari):
     // mutating its bitmap doesn't reflow the layout tree and lets Pixi
@@ -91,112 +83,95 @@ export class WorldmapGump extends WindowGump {
     this.node.addChild(this._mapMask);
     this._sprite.mask = this._mapMask;
 
-    this._playerDot = new Graphics().circle(0, 0, 3).fill({ color: 0xffe680 });
-    this._playerDot.mask = this._mapMask;
-    this.node.addChild(this._playerDot);
-
-    // Overlays for party / guild blips and user markers. Cleared and
-    // re-painted each tick so we don't leak Graphics children.
     this._overlay = new Graphics();
     this._overlay.mask = this._mapMask;
     this.node.addChild(this._overlay);
+    this._playerDot = playerPin();
+    this._playerDot.mask = this._mapMask;
+    this.node.addChild(this._playerDot);
 
-    // Coordinate read-out at the bottom of the panel.
-    this._coordLabel = new Label('(0, 0) · zoom 1×', {
-      fontSize: 12, hue: 0xf4e7c5, stroke: true, fontWeight: 600,
-    });
-    this._coordLabel.setPosition(14, 28 + VIEWPORT_H + 7);
-    this._coordLabel.acceptMouseInput = false;
-    this.add(this._coordLabel);
+    // Keep north and a scale bar legible against either water or snow.
+    const compass = new Graphics().circle(581, 60, 22)
+      .fill({ color: INK, alpha: .87 }).stroke({ width: 1, color: BRASS });
+    const rose = compassRose(19);
+    rose.position.set(581, 60);
+    this.node.addChild(compass, rose);
+    this._ruler = new Graphics();
+    this.node.addChild(this._ruler);
+    this._scaleLabel = this.add(new Label('', { fontSize: 10, hue: IVORY }));
 
-    // Audit rev.9 P2 #6 — replace facet name label + dbl-click cycle
-    // with a proper Combobox dropdown (matches CUO chrome). Plus a new
-    // "Plot Route" toggle button that, when active, switches RMB from
-    // marker-add to waypoint-append. The route is rendered as a yellow
-    // polyline overlay; double-click "Plot" again to finalise.
-    this._mapFacet = (world.player?.map ?? world.mapId ?? assets.currentFacet ?? 0) | 0;
-    // Combobox takes `values: string[]` not `items: [{id,label}]` —
-    // the previous shape made the dropdown render empty (head text
-    // = '' from `value || values[0] || ''` with values=[]) and the
-    // popup had no rows, so the user saw a button that "didn't do
-    // anything obvious". Map facet index ↔ label by array position.
-    const FACET_NAMES = ['Felucca', 'Trammel', 'Ilshenar', 'Malas', 'Tokuno', 'TerMur'];
-    this._facetCombo = new Combobox({
-      width: 110,
-      values: FACET_NAMES,
-      value: FACET_NAMES[this._mapFacet] ?? FACET_NAMES[0],
-      onChange: (label) => this._setFacet(FACET_NAMES.indexOf(label)),
-    });
-    this._facetCombo.setPosition(VIEWPORT_W - 120, 28 + VIEWPORT_H + 30);
-    // Must use Control.add — bare `node.addChild` only attaches the Pixi
-    // node and skips the Control children array, so UIManager.pickAt
-    // never finds the combobox/button (clicks fell through to the gump
-    // background and did nothing — user report 2026-05-17).
-    this.add(this._facetCombo);
-    // Plot-route toggle button (cycles `_plotMode`).
-    this._plotMode = false;
-    this._route = this._savedRouteForFacet(this._mapFacet); // { x, y } tile coords
-    this._plotBtn = new Button({
-      normalGumpId: 0x0481, pressedGumpId: 0x0482,
-      width: 112, height: 26, label: 'Start route', action: ButtonAction.Activate, flat: true,
-    });
-    this._plotBtn.setPosition(122, 28 + VIEWPORT_H + 28);
-    this._plotBtn.onClick = () => this._togglePlot();
-    this.add(this._plotBtn);
-    this._clearRouteBtn = new Button({
-      normalGumpId: 0x0481, pressedGumpId: 0x0482,
-      width: 82, height: 26, label: 'Clear', action: ButtonAction.Activate, flat: true,
-    });
-    this._clearRouteBtn.setPosition(240, 28 + VIEWPORT_H + 28);
-    this._clearRouteBtn.onClick = () => this._clearRoute();
-    this.add(this._clearRouteBtn);
-    this._centerBtn = new Button({
-      normalGumpId: 0x0481, pressedGumpId: 0x0482,
-      width: 102, height: 26, label: 'Follow me', action: ButtonAction.Activate, flat: true,
-    });
-    this._centerBtn.setPosition(14, 28 + VIEWPORT_H + 28);
-    this._centerBtn.onClick = () => this._centerOnPlayer();
-    this.add(this._centerBtn);
-    this._annotationBtn = new Button({
-      normalGumpId: 0x0481, pressedGumpId: 0x0482,
-      width: 140, height: 26, label: 'Add / sync pin', action: ButtonAction.Activate, flat: true,
-    });
-    this._annotationBtn.setPosition(328, 28 + VIEWPORT_H + 28);
-    this._annotationBtn.enabled = !!net.supportsNodeUO?.('world.annotations');
-    this._annotationBtn.onClick = () => {
-      if (!this._annotationBtn.enabled) return;
-      void this._openMarkerEditor(Math.round(this._cx), Math.round(this._cy), true);
+    // Raw Pixi sprites are not in the UIManager's pick tree. Give the
+    // canvas its own target above the draggable frame, including RMB
+    // suppression only here. Right-clicking the frame still closes it.
+    const surface = this.add(new Control());
+    surface.setPosition(MAP_X, MAP_Y);
+    surface.setSize(VIEWPORT_W, VIEWPORT_H);
+    surface.contextMenuOnRightClick = true;
+    surface.onMouseDown = (btn, lx, ly, event) => this.onMouseDown(btn, lx + MAP_X, ly + MAP_Y, event);
+    surface.onMouseUp = () => this.onMouseUp();
+    surface.onWheel = (delta, lx, ly) => this.onMouseWheel(-delta, lx, ly);
+    this._surface = surface;
+    this._pinHints = [];
+    this._pinBadge = new Graphics();
+    this.node.addChild(this._pinBadge);
+    this._pinLabel = this.add(new Label('', { fontSize: 12, hue: IVORY }));
+    this._pinBadge.visible = this._pinLabel.node.visible = false;
+    this._trackPin = event => {
+      const scale = this._uiManager?.scale || 1;
+      this._pointerX = (event.clientX / scale - this.x) / this.contentScale;
+      this._pointerY = (event.clientY / scale - this.y) / this.contentScale;
+      this._showPin(this._pointerX, this._pointerY);
     };
-    this.add(this._annotationBtn);
-    this._helpLabel = new Label('Explore: drag to pan · wheel to zoom · routes are visual guides (no auto-walk)', {
-      fontSize: 11, hue: 0xc9bea3, stroke: true,
+    surface.onMouseEnter = event => {
+      window.addEventListener('mousemove', this._trackPin);
+      this._trackPin(event);
+    };
+    surface.onMouseLeave = () => {
+      window.removeEventListener('mousemove', this._trackPin);
+      this._pointerX = null;
+      this._hidePin();
+    };
+
+    this._coordLabel = this.add(new Label('', { fontSize: 12, hue: IVORY }));
+    this._routeLabel = this.add(new Label('', { fontSize: 11, hue: JADE }));
+    this._plotMode = false;
+    this._route = this._savedRouteForFacet(this._mapFacet);
+    const action = (x, width, label, onClick) => {
+      const button = this.add(new Button({ width, height: 24, label, flat: true }));
+      button.setPosition(x, MAP_Y + VIEWPORT_H + 26);
+      button.onClick = onClick;
+      return button;
+    };
+    this._centerBtn = action(11, 99, 'Follow me', () => this._centerOnPlayer());
+    this._plotBtn = action(116, 100, 'Start route', () => this._togglePlot());
+    this._clearRouteBtn = action(222, 91, 'Clear route', () => this._clearRoute());
+    const canSync = !!net.supportsNodeUO?.('world.annotations');
+    this._annotationBtn = action(319, 134, canSync ? 'Add / sync pin' : 'Add local pin', () => {
+      void this._openMarkerEditor(Math.round(this._cx), Math.round(this._cy), canSync);
     });
-    this._helpLabel.setPosition(14, 28 + VIEWPORT_H + 58);
-    this._helpLabel.acceptMouseInput = false;
-    this.add(this._helpLabel);
+    this._zoomOut = action(485, 29, '−', () => this.onMouseWheel(-1));
+    this._zoomIn = action(580, 29, '+', () => this.onMouseWheel(1));
+    this._zoomLabel = this.add(new Label('', { font: 'Georgia', fontSize: 14, hue: IVORY }));
+    this._helpLabel = this.add(new Label(HELP, { fontSize: 11, hue: 0xc5c6b7 }));
+    fitHudLabel(this._helpLabel, 14, 481, 590, 16, 'left');
 
     /** centre of the visible window in *tile* coords */
     this._cx = world.player?.x ?? 1500;
     this._cy = world.player?.y ?? 1600;
     /** zoom — pixels per tile (>=1) */
-    this._zoom = profile.get('worldmap.zoom') ?? 1;
+    this._zoom = Math.min(8, Math.max(1, Math.round(Number(profile.get('worldmap.zoom')) || 1)));
+    this._drawScale();
     /** auto-pan: if true, recenter on player every tick */
     this._autoPan = profile.get('worldmap.autoPan') ?? false;
-    /** Audit rev.9 P2 #6 — `_mapFacet` set above (Combobox-controlled). */
-
     this._dragging = false;
     this._lastDrag = { x: 0, y: 0 };
-    this.acceptMouseInput = true;
-    this.acceptMouseWheel = true;
 
     this._lastRedraw = 0;
-    this._lastTerrainKey = '';
     this._terrainPendingKey = '';
     this._terrainToken = 0;
     this._staticRadarKey = '';
     this._staticRadarPendingKey = '';
     this._staticRadar = new Map();
-    this._lastOverlayKey = '';
     this._lastOverlayPaintAt = 0;
     this._visibleSerials = new Uint32Array(32);
     this._visibleSerialCount = 0;
@@ -226,16 +201,10 @@ export class WorldmapGump extends WindowGump {
       this._coordText = '';
       this._lastOverlayPaintAt = 0;
     });
-    // Audit #46 P3 — auto-enable WorldMapEntityManager polling while
-    // the worldmap is open. Dynamic import so the gump file can stay
-    // cycle-free (entity manager itself imports from the gump
-    // metadata). Promise-fire-and-forget; if the import races slow we
-    // simply enable late.
-    import('../../managers/world-map-entity-manager.js').then((m) => {
-      this._wm = m.worldMapEntities;
-      this._prevEntityEnabled = this._wm?._enabled ?? false;
-      this._wm?.setEnabled?.(true);
-    }).catch(() => {});
+    // The manager is already statically imported. Delayed enable after
+    // disposal would leave polling switched on until the next map close.
+    this._prevEntityEnabled = worldMapEntities._enabled;
+    worldMapEntities.setEnabled(true);
     this._facetReady = false;
     this._ensureFacet(this._mapFacet);
     if (net.supportsNodeUO?.('world.annotations')) {
@@ -243,11 +212,30 @@ export class WorldmapGump extends WindowGump {
         void listNodeUOWorldAnnotations(net, scope).catch(() => {});
       }
     }
-    this._render(true);
     this._updatePlayerOverlay(true);
   }
 
   get type() { return 'worldmap'; }
+
+  restorePosition() {
+    // On first open, use the space between the two HUD strips if we can
+    // do so without making the map controls too small. A saved position
+    // always takes precedence over this default.
+    const viewport = hudViewport(this);
+    const top = this._uiManager?.gumps.find(g => g.type === 'topbar');
+    const bar = this._uiManager?.gumps.find(g => g.type === 'actionbar');
+    const start = top ? top.y + top.height * (top.contentScale || 1) + 6 : 6;
+    const end = bar ? bar.y - 6 : viewport.height - 6;
+    const fit = (end - start) / this.height;
+    const between = fit >= this.contentScale * .86;
+    if (between && fit < this.contentScale) {
+      this.contentScale = fit;
+      this.node.scale.set(fit);
+    }
+    this.setPosition((viewport.width - this.width * this.contentScale) / 2,
+      between ? (start + end - this.height * this.contentScale) / 2 : 60);
+    super.restorePosition();
+  }
 
   _syncProfileFlags() {
     this._showCoordinates = profile.get(WM_PROFILE_KEYS.showCoordinates) ?? true;
@@ -260,8 +248,11 @@ export class WorldmapGump extends WindowGump {
   }
 
   dispose() {
-    // Audit #46 P3 — restore WorldMapEntityManager poll state on close.
-    try { this._wm?.setEnabled?.(!!this._prevEntityEnabled); } catch { /* ignore */ }
+    this.onMouseUp(false);
+    this._surface.onMouseLeave();
+    this._unwatch();
+    worldMapEntities.setEnabled(this._prevEntityEnabled);
+    this._terrainToken++;
     this._profileSub?.();
     this._profileResetSub?.();
     this._profileBoundSub?.();
@@ -269,68 +260,126 @@ export class WorldmapGump extends WindowGump {
     this._staticRadarToken = ((this._staticRadarToken | 0) + 1) >>> 0;
     releaseUiSprite(this._sprite);
     this._sprite = null;
+    this._tex.destroy(true);
     super.dispose?.();
   }
 
-  onMouseDown(btn, lx, ly) {
-    if (lx < 10 || lx > 10 + VIEWPORT_W || ly < 28 || ly > 28 + VIEWPORT_H) return;
-    // RMB on a gump is reserved by UIManager for the canonical close
-    // gesture, so the former RMB-only waypoint branch was unreachable.
-    // In route mode a left click appends a point; outside it left-drag pans.
-    if (btn === 0 && this._plotMode) {
-      const tx = Math.round(this._cx + (lx - 10 - VIEWPORT_W / 2) / this._zoom);
-      const ty = Math.round(this._cy + (ly - 28 - VIEWPORT_H / 2) / this._zoom);
-      this._route.push({ x: tx, y: ty });
-      this._persistRoute();
-      this._updatePlayerOverlay(true);
-      return;
-    }
-    // Audit rev.4 P2 — RMB on the canvas = drop a user marker at the
-    // hit tile. Audit rev.9 P2 #6 — when Plot Route mode is active,
-    // RMB instead appends a waypoint to the in-flight route.
-    if (btn === 2) {
-      const tx = Math.round(this._cx + (lx - 10 - VIEWPORT_W / 2) / this._zoom);
-      const ty = Math.round(this._cy + (ly - 28 - VIEWPORT_H / 2) / this._zoom);
+  _hidePin() {
+    this._hoveredPin = null;
+    this._pinBadge.visible = this._pinLabel.node.visible = false;
+  }
+
+  _showPin(lx, ly) {
+    if (this._dragging || !this._showMarkers || !this._facetReady) return;
+    const radius = Math.max(9, this._markerSize);
+    const pin = this._pinHints.find(p => (p.x - lx) ** 2 + (p.y - ly) ** 2 <= radius ** 2);
+    if (!pin) { this._hidePin(); return; }
+    if (pin === this._hoveredPin) return;
+    this._hoveredPin = pin;
+    const text = String(pin.label).replace(/\s+/g, ' ').trim();
+    this._pinLabel.setText(text.length > 32 ? text.slice(0, 31) + '…' : text);
+    const w = Math.min(230, this._pinLabel.width + 16);
+    const x = Math.max(MAP_X + 3, Math.min(pin.x - w / 2, MAP_X + VIEWPORT_W - w - 3));
+    const y = pin.y < MAP_Y + 38 ? pin.y + 12 : pin.y - 35;
+    this._pinBadge.clear().roundRect(x, y, w, 23, 3).fill(INK).stroke({ width: 1, color: BRASS });
+    fitHudLabel(this._pinLabel, x + 5, y + 2, w - 10, 19);
+    this._pinBadge.visible = this._pinLabel.node.visible = true;
+  }
+
+  onMouseDown(btn, lx, ly, event) {
+    if (!this._facetReady || !this._inWindow(lx, ly) || (btn !== 0 && btn !== 2)) return;
+    if (this._plotMode || btn === 2) {
+      const x = Math.round(this._cx + (lx - MAP_X - VIEWPORT_W / 2) / this._zoom);
+      const y = Math.round(this._cy + (ly - MAP_Y - VIEWPORT_H / 2) / this._zoom);
       if (this._plotMode) {
-        this._route.push({ x: tx, y: ty });
+        this._route.push({ x, y });
+        this._persistRoute();
         this._updatePlayerOverlay(true);
       } else {
-        this._openMarkerEditor(tx, ty);
+        void this._openMarkerEditor(x, y);
       }
       return;
     }
+    this.onMouseUp();
     this._dragging = true;
     this._lastDrag.x = lx;
     this._lastDrag.y = ly;
-    // Disable auto-pan when the user grabs the map.
-    this._autoPan = false;
+    // UIManager deliberately does not dispatch mousemove to held controls.
+    // Track a press even outside the viewport and stop on blur/disposal.
+    if (!event) return;
+    const scale = (this._uiManager?.scale || 1) * (this.contentScale || 1);
+    const pan = () => {
+      this._panFrame = null;
+      this.onMouseMove(this._panX, this._panY);
+    };
+    this._panMove = (e) => {
+      if (!(e.buttons & 1)) { this.onMouseUp(); return; }
+      this._panX = lx + (e.clientX - event.clientX) / scale;
+      this._panY = ly + (e.clientY - event.clientY) / scale;
+      // On a high-polling mouse, one frame can receive several moves.
+      // Paint only the latest position, never multiple 600×400 buffers.
+      this._panFrame ??= requestAnimationFrame(pan);
+    };
+    this._panStop = () => this.onMouseUp();
+    window.addEventListener('mousemove', this._panMove);
+    window.addEventListener('mouseup', this._panStop);
+    window.addEventListener('blur', this._panStop);
   }
-  onMouseUp() { this._dragging = false; }
 
-  /** Audit rev.9 P2 #6 — Combobox-driven facet swap. */
-  async _setFacet(f) {
+  onMouseUp(flush = true) {
+    if (this._panFrame != null) {
+      cancelAnimationFrame(this._panFrame);
+      this._panFrame = null;
+      if (flush) this.onMouseMove(this._panX, this._panY);
+    }
+    this._dragging = false;
+    if (!this._panMove) return;
+    window.removeEventListener('mousemove', this._panMove);
+    window.removeEventListener('mouseup', this._panStop);
+    window.removeEventListener('blur', this._panStop);
+    this._panMove = this._panStop = null;
+  }
+
+  async _setFacet(f, follow = false) {
     const facet = f | 0;
-    if (facet < 0 || facet > 5) return;
+    if (facet < 0 || facet >= FACETS.length) return;
+    if (facet === this._mapFacet && !this._facetFailed) return;
+    this.onMouseUp();
+    this._autoPan = follow;
     this._mapFacet = facet;
+    this._facetButtons.forEach((button, i) => {
+      button.backgroundColor = i === facet ? 0x205245 : INK;
+      button.selected = i === facet;
+    });
     this._route = this._savedRouteForFacet(facet);
     await this._ensureFacet(facet);
   }
 
   async _ensureFacet(facet) {
     const token = (this._facetLoadToken = ((this._facetLoadToken | 0) + 1) >>> 0);
+    this._terrainToken++;
+    this._terrainPendingKey = '';
+    this._staticRadarToken = (this._staticRadarToken | 0) + 1;
+    this._staticRadarPendingKey = '';
     this._facetReady = false;
+    this._hidePin();
+    this._facetFailed = false;
+    this._sprite.visible = false;
+    this._updatePlayerOverlay(true);
     let ready = false;
     try { ready = await assets.ensureFacetLoaded?.(facet); }
     catch { ready = false; }
     if (token !== this._facetLoadToken || (this._mapFacet | 0) !== (facet | 0)) return;
     this._facetReady = !!ready;
+    this._facetFailed = !ready;
+    this._sprite.visible = !!ready;
     this._lastTerrainFacet = -1;
     this._render(true);
     this._updatePlayerOverlay(true);
   }
 
   _facetName(f) {
-    return ['Felucca', 'Trammel', 'Ilshenar', 'Malas', 'Tokuno', 'TerMur'][f] ?? `Facet ${f}`;
+    return FACETS[f] ?? `Facet ${f}`;
   }
 
   /** Audit rev.9 P2 #6 — toggle Plot Route mode. */
@@ -340,9 +389,12 @@ export class WorldmapGump extends WindowGump {
       this._persistRoute();
     }
     this._plotBtn.setLabel?.(this._plotMode ? 'Save route' : 'Start route');
-    this._helpLabel?.setText?.(this._plotMode
-      ? 'Route editing: left-click waypoints · Save route finishes · Clear removes all points'
-      : 'Explore: drag to pan · wheel to zoom · routes are visual guides (no auto-walk)');
+    this._plotBtn.backgroundColor = this._plotMode ? 0x205245 : null;
+    this._plotBtn.selected = this._plotMode;
+    this._helpLabel.setText(this._plotMode
+      ? 'Click the map to add waypoints   ·   Save route to finish   ·   Clear route removes every point'
+      : HELP);
+    fitHudLabel(this._helpLabel, 14, 481, 590, 16, 'left');
     this._updatePlayerOverlay(true);
   }
 
@@ -365,11 +417,27 @@ export class WorldmapGump extends WindowGump {
     this._updatePlayerOverlay(true);
   }
 
+  async showLocation({ x, y, map }) {
+    if (![x, y, map].every(Number.isInteger) || map < 0 || map >= FACETS.length) return;
+    this._autoPan = false;
+    await this._setFacet(map);
+    if (this.disposed || this._mapFacet !== map || this._facetFailed) return;
+    this._cx = x;
+    this._cy = y;
+    this._render(true);
+    this._updatePlayerOverlay(true);
+  }
+
   _centerOnPlayer() {
-    if (!world.player || (world.player.map ?? world.mapId ?? 0) !== this._mapFacet) return;
+    if (!world.player) return;
+    const facet = world.player.map ?? world.mapId ?? 0;
     this._cx = world.player.x | 0;
     this._cy = world.player.y | 0;
     this._autoPan = true;
+    if (facet !== this._mapFacet || this._facetFailed) {
+      void this._setFacet(facet, true);
+      return;
+    }
     this._render(true);
     this._updatePlayerOverlay(true);
   }
@@ -408,14 +476,16 @@ export class WorldmapGump extends WindowGump {
     }
     const next = [...cur, { x: tx, y: ty, label: trimmed, color, facet: this._mapFacet }];
     profile.set('worldmap.markers', next);
+    this._updatePlayerOverlay(true);
   }
 
-  /** Drag-to-pan — UIManager dispatches when the held button is moved. */
+  /** Drag distances are logical pixels in the map viewport. */
   onMouseMove(lx, ly) {
     if (!this._dragging) return;
     const ddx = lx - this._lastDrag.x;
     const ddy = ly - this._lastDrag.y;
     if (ddx === 0 && ddy === 0) return;
+    this._autoPan = false;
     this._cx -= ddx / this._zoom;
     this._cy -= ddy / this._zoom;
     this._lastDrag.x = lx;
@@ -424,11 +494,32 @@ export class WorldmapGump extends WindowGump {
     this._updatePlayerOverlay(true);
   }
 
-  /** Mouse-wheel zoom — clamp 1..8 px/tile. */
-  onMouseWheel(dir) {
+  _drawScale() {
+    this._zoomIn.enabled = this._zoom < 8;
+    this._zoomOut.enabled = this._zoom > 1;
+    this._zoomLabel.setText(`${this._zoom}×`);
+    fitHudLabel(this._zoomLabel, 515, 456, 64, 20);
+    const tiles = this._zoom >= 5 ? 10 : this._zoom >= 3 ? 20 : 50;
+    const w = tiles * this._zoom;
+    this._ruler.clear().roundRect(16, 399, w + 62, 22, 3).fill({ color: INK, alpha: .88 })
+      .moveTo(23, 406).lineTo(23, 413).lineTo(23 + w, 413).lineTo(23 + w, 406)
+      .moveTo(23 + w / 2, 409).lineTo(23 + w / 2, 413).stroke({ width: 1.5, color: IVORY });
+    this._scaleLabel.setText(`${tiles} tiles`);
+    fitHudLabel(this._scaleLabel, 26 + w, 403, 47, 14);
+  }
+
+  /** Zoom around the hovered tile, or around the player in follow mode. */
+  onMouseWheel(dir, lx = VIEWPORT_W / 2, ly = VIEWPORT_H / 2) {
+    if (!dir) return;
     const next = Math.max(1, Math.min(8, this._zoom + (dir > 0 ? 1 : -1)));
     if (next === this._zoom) return;
+    if (!this._autoPan) {
+      const shift = 1 / this._zoom - 1 / next;
+      this._cx += (lx - VIEWPORT_W / 2) * shift;
+      this._cy += (ly - VIEWPORT_H / 2) * shift;
+    }
     this._zoom = next;
+    this._drawScale();
     profile.set?.('worldmap.zoom', next);
     this._render(true);
     this._updatePlayerOverlay(true);
@@ -438,8 +529,14 @@ export class WorldmapGump extends WindowGump {
   tick(dt) {
     this._lastRedraw += dt;
     if (this._autoPan && world.player) {
-      this._cx = world.player.x;
-      this._cy = world.player.y;
+      const facet = world.player.map ?? world.mapId ?? 0;
+      if (facet !== this._mapFacet) { this._centerOnPlayer(); return; }
+      // Move the marker over the existing texture until the next terrain
+      // refresh. Moving the center alone misregisters all blips while walking.
+      if (this._lastRedraw >= .5) {
+        this._cx = world.player.x;
+        this._cy = world.player.y;
+      }
     }
     if (this._lastRedraw < 0.5) {
       this._updatePlayerOverlay(false);
@@ -454,20 +551,34 @@ export class WorldmapGump extends WindowGump {
     if (!world.player) { this._playerDot.visible = false; return; }
     const playerFacet = (world.player.map ?? world.mapId ?? 0) | 0;
     const sameFacet = playerFacet === (this._mapFacet | 0);
-    this._playerDot.visible = sameFacet;
+    this._playerDot.visible = this._facetReady && sameFacet;
+    this._overlay.visible = this._facetReady;
     const dx = (world.player.x - this._cx) * this._zoom;
     const dy = (world.player.y - this._cy) * this._zoom;
     this._playerDot.position.set(10 + VIEWPORT_W / 2 + dx, 28 + VIEWPORT_H / 2 + dy);
 
-    // Coord read-out under the canvas.
-    const cx = (this._cx | 0), cy = (this._cy | 0);
-    this._coordLabel.node.visible = this._showCoordinates;
+    const cx = Math.round(this._cx), cy = Math.round(this._cy);
+    this._coordLabel.node.visible = !this._facetReady || this._showCoordinates;
+    const name = this._facetName(this._mapFacet);
     const coordText = this._facetReady
-      ? `Center ${cx}, ${cy} · zoom ${this._zoom}× · ${sameFacet ? `you ${world.player.x | 0}, ${world.player.y | 0}` : `you are on ${this._facetName(playerFacet)}`}`
-      : `Loading ${this._facetName(this._mapFacet)} map…`;
+      ? `Center  ${cx}, ${cy}     ·     ${sameFacet ? `You  ${world.player.x | 0}, ${world.player.y | 0}` : `You are on ${this._facetName(playerFacet)}`}`
+      : this._facetFailed ? `${name} unavailable. Select it to retry.` : `Loading ${name}…`;
     if (this._coordText !== coordText) {
       this._coordText = coordText;
-      this._coordLabel.setText?.(coordText);
+      this._coordLabel.setText(coordText);
+      fitHudLabel(this._coordLabel, 12, 432, 403, 18, 'left');
+    }
+    if (this._centerBtn.selected !== this._autoPan) {
+      this._centerBtn.backgroundColor = this._autoPan ? 0x205245 : null;
+      this._centerBtn.selected = this._autoPan;
+      this._centerBtn.setLabel(this._autoPan ? 'Following' : 'Follow me');
+    }
+    if (this._displayedRouteCount !== this._route.length) {
+      this._displayedRouteCount = this._route.length;
+      this._clearRouteBtn.enabled = !!this._route.length;
+      this._routeLabel.setText(this._route.length === 0 ? '' :
+        `${this._route.length} waypoint${this._route.length === 1 ? '' : 's'}`);
+      fitHudLabel(this._routeLabel, 416, 432, 191, 18, 'right');
     }
 
     if (!repaintOverlay) return;
@@ -545,6 +656,8 @@ export class WorldmapGump extends WindowGump {
 
     // Repaint blip overlay (party + guild + user markers).
     this._overlay.clear();
+    this._hidePin();
+    this._pinHints.length = 0;
     const showParty = this._showParty;
     const showGuild = this._showGuild;
     const showMarkers = this._showMarkers;
@@ -689,6 +802,7 @@ export class WorldmapGump extends WindowGump {
         const color = annotation.color || (annotation.scope === 'guild' ? 0x55e890
           : annotation.scope === 'party' ? 0x60c0ff : 0xffd06a);
         const radius = markerRadius + (annotation.kind === 'danger' ? 2 : 0);
+        if (annotation.label) this._pinHints.push({ x, y, label: annotation.label });
         this._overlay.poly([x, y - radius, x + radius, y, x, y + radius, x - radius, y])
           .fill({ color, alpha: 0.88 })
           .stroke({ width: 1, color: 0x20180c, alpha: 0.9 });
@@ -696,7 +810,8 @@ export class WorldmapGump extends WindowGump {
       }
     }
 
-    // User markers (pinpinks).
+    // Local map pins. Store label hit areas at the same positions as the
+    // rendered pins, including the centers of low-zoom clusters.
     const markers = profile.get?.('worldmap.markers') ?? profile.settings?.worldmap?.markers;
     if (showMarkers && Array.isArray(markers)) {
       const clusterMarkers = this._zoom <= 2;
@@ -709,15 +824,17 @@ export class WorldmapGump extends WindowGump {
         const color = m.color ?? 0xffd06a;
         this.worldMapStats.markerPins++;
         if (clusterMarkers) {
-          this._addOverlayCluster(this._markerClusterBuckets, x, y, color, 28);
+          const cluster = this._addOverlayCluster(this._markerClusterBuckets, x, y, color, 28);
+          cluster.label ||= m.label;
           continue;
         }
+        if (m.label) this._pinHints.push({ x, y, label: m.label });
         this._overlay.poly([
           x, y - markerRadius,
           x + markerRadius, y,
           x, y + markerRadius,
           x - markerRadius, y,
-        ]).fill({ color });
+        ]).fill({ color }).stroke({ width: 1, color: INK });
       }
       if (clusterMarkers) {
         this.worldMapStats.markerClusters = this._drawOverlayClusters(
@@ -728,11 +845,9 @@ export class WorldmapGump extends WindowGump {
       }
     }
 
-    // Audit rev.9 P2 #6 — Plot Route polyline + waypoint dots.
-    // Re-render in two passes: (a) yellow polyline for the route
-    // segments, (b) yellow dots at each waypoint, plus an index label.
-    // Saved routes are also walked from the profile so a finalised
-    // route keeps rendering after the user toggles plot mode off.
+    if (this._pointerX != null) this._showPin(this._pointerX, this._pointerY);
+
+    // Keep saved routes visible when editing ends.
     if (this._plotMode || this._route?.length) {
       this._drawRoute(this._route, this._plotMode ? 0xffe080 : 0x80c0ff);
     }
@@ -802,6 +917,7 @@ export class WorldmapGump extends WindowGump {
     bucket.x += x;
     bucket.y += y;
     bucket.count++;
+    return bucket;
   }
 
   _drawOverlayClusters(buckets, baseRadius, shape = 'circle') {
@@ -814,12 +930,13 @@ export class WorldmapGump extends WindowGump {
       const radius = count === 1 ? baseRadius : Math.min(baseRadius + 6, baseRadius + Math.ceil(Math.sqrt(count)));
       const alpha = count === 1 ? 0.82 : 0.92;
       if (shape === 'diamond') {
+        if (bucket.label) this._pinHints.push({ x, y, label: count > 1 ? `${count} pins` : bucket.label });
         this._overlay.poly([
           x, y - radius,
           x + radius, y,
           x, y + radius,
           x - radius, y,
-        ]).fill({ color: bucket.color, alpha });
+        ]).fill({ color: bucket.color, alpha }).stroke({ width: 1, color: INK });
       } else {
         this._overlay.circle(x, y, radius).fill({ color: bucket.color, alpha });
       }
@@ -833,38 +950,40 @@ export class WorldmapGump extends WindowGump {
 
   _drawRoute(route, hue = 0xffe080) {
     if (!route || route.length < 1) return;
-    let prevX = 0;
-    let prevY = 0;
-    let hasPrev = false;
-    for (let i = 0; i < route.length; i++) {
-      const x = this._screenX(route[i].x);
-      const y = this._screenY(route[i].y);
-      if (hasPrev) {
-        this._overlay.moveTo(prevX, prevY).lineTo(x, y)
-          .stroke({ width: 2, color: hue, alpha: 0.85 });
-      }
+    if (route.length > 1) {
+      // A dark casing keeps the route visible on pale ground and roofs.
+      const line = route.flatMap(point => [this._screenX(point.x), this._screenY(point.y)]);
+      this._overlay.poly(line, false).stroke({ width: 4, color: INK, alpha: .8 })
+        .poly(line, false).stroke({ width: 2, color: hue });
+    }
+    for (const point of route) {
+      const x = this._screenX(point.x);
+      const y = this._screenY(point.y);
       if (this._inWindow(x, y)) {
-        this._overlay.circle(x, y, 4).fill({ color: hue });
+        this._overlay.circle(x, y, 4).fill(hue).stroke({ width: 1.5, color: INK });
       }
-      prevX = x;
-      prevY = y;
-      hasPrev = true;
     }
   }
 
   _render(force = false) {
-    if (!this._ctx) return;
+    if (!this._ctx || !this._facetReady) return;
     const zoom = Math.max(1, this._zoom | 0);
     const halfW = VIEWPORT_W / 2 / zoom;
     const halfH = VIEWPORT_H / 2 / zoom;
-    const x0 = Math.floor(this._cx - halfW);
-    const y0 = Math.floor(this._cy - halfH);
+    // Tile coordinates refer to centers. Keep partially visible edge
+    // tiles registered with the blips at every zoom, including odd scales.
+    const x0 = Math.round(this._cx - halfW);
+    const y0 = Math.round(this._cy - halfH);
+    const offsetX = Math.round((x0 - this._cx + halfW - .5) * zoom);
+    const offsetY = Math.round((y0 - this._cy + halfH - .5) * zoom);
     const radarRev = assets.radarcol?.land?.length ?? 0;
     const facet = this._mapFacet | 0;
     if (!force
         && facet === this._lastTerrainFacet
         && zoom === this._lastTerrainZoom
         && radarRev === this._lastTerrainRadarRev
+        && offsetX === this._lastOffsetX
+        && offsetY === this._lastOffsetY
         && x0 === this._lastTerrainX0
         && y0 === this._lastTerrainY0) return false;
     this._lastTerrainFacet = facet;
@@ -872,8 +991,10 @@ export class WorldmapGump extends WindowGump {
     this._lastTerrainRadarRev = radarRev;
     this._lastTerrainX0 = x0;
     this._lastTerrainY0 = y0;
-    const w  = Math.ceil(VIEWPORT_W / zoom);
-    const h  = Math.ceil(VIEWPORT_H / zoom);
+    this._lastOffsetX = offsetX;
+    this._lastOffsetY = offsetY;
+    const w = Math.ceil((VIEWPORT_W - offsetX) / zoom);
+    const h = Math.ceil((VIEWPORT_H - offsetY) / zoom);
     const cx0 = Math.floor(x0 / 8), cy0 = Math.floor(y0 / 8);
     const cx1 = Math.floor((x0 + w - 1) / 8), cy1 = Math.floor((y0 + h - 1) / 8);
     const terrainKey = `${facet}|${cx0}|${cy0}|${cx1}|${cy1}`;
@@ -886,7 +1007,16 @@ export class WorldmapGump extends WindowGump {
     // Hot loop. Two specialisations:
     //   zoom == 1 → one pixel per tile, single Uint32 store per iter.
     //   zoom >  1 → block fill of `zoom × zoom` pixels per tile.
-    if (zoom === 1) {
+    const paintBlock = (dx, dy, color) => {
+      const left = dx * zoom + offsetX, top = dy * zoom + offsetY;
+      const start = Math.max(0, left), end = Math.min(VIEWPORT_W, left + zoom);
+      const bottom = Math.min(VIEWPORT_H, top + zoom);
+      for (let py = Math.max(0, top); py < bottom; py++) {
+        const row = py * VIEWPORT_W;
+        px32.fill(color, row + start, row + end);
+      }
+    };
+    if (zoom === 1 && offsetX === 0 && offsetY === 0) {
       for (let dy = 0; dy < h; dy++) {
         const row = dy * VIEWPORT_W;
         const ty = y0 + dy;
@@ -901,34 +1031,20 @@ export class WorldmapGump extends WindowGump {
         for (let dx = 0; dx < w; dx++) {
           const land = assets.landAt(x0 + dx, ty, facet);
           const packed = land ? packedLandRadarColor(land.id) : 0xff000000;
-          const baseY = dy * zoom;
-          const baseX = dx * zoom;
-          const span = Math.min(zoom, VIEWPORT_W - baseX);
-          if (span <= 0) continue;
-          for (let py = 0; py < zoom; py++) {
-            const row = (baseY + py) * VIEWPORT_W + baseX;
-            if (row < 0 || row >= px32.length) continue;
-            px32.fill(packed, row, row + span);
-          }
+          paintBlock(dx, dy, packed);
         }
       }
     }
     const staticKey = `${facet}|${x0}|${y0}|${w}|${h}`;
-    if (this._staticRadarKey === staticKey && this._staticRadar.size) {
+    // A completed empty region (e.g. open ocean) is also a cache hit.
+    if (this._staticRadarKey === staticKey) {
       // Statics are what make streets, roofs, bridges and buildings readable
       // on a radar map. Land-only rendering showed large black/grey blocks
       // wherever architecture sits on otherwise empty foundation tiles.
       for (const [tileIndex, color] of this._staticRadar) {
         const dx = tileIndex % w;
         const dy = Math.floor(tileIndex / w);
-        const baseY = dy * zoom;
-        const baseX = dx * zoom;
-        const span = Math.min(zoom, VIEWPORT_W - baseX);
-        if (span <= 0) continue;
-        for (let py = 0; py < zoom; py++) {
-          const row = (baseY + py) * VIEWPORT_W + baseX;
-          if (row >= 0 && row < px32.length) px32.fill(color, row, row + span);
-        }
+        paintBlock(dx, dy, color);
       }
     } else {
       this._prepareStaticRadar(staticKey, facet, x0, y0, w, h);
@@ -957,45 +1073,44 @@ export class WorldmapGump extends WindowGump {
     const token = (this._staticRadarToken = ((this._staticRadarToken | 0) + 1) >>> 0);
     const cx0 = Math.floor(x0 / 8), cy0 = Math.floor(y0 / 8);
     const cx1 = Math.floor((x0 + w - 1) / 8), cy1 = Math.floor((y0 + h - 1) / 8);
-    const blocks = [];
-    let batch = 0;
-    for (let cx = cx0; cx <= cx1; cx++) {
-      for (let cy = cy0; cy <= cy1; cy++) {
-        const items = await assets.fetchStatics(cx, cy, facet);
-        if (token !== this._staticRadarToken || key !== this._staticRadarPendingKey) return;
-        blocks.push({ cx, cy, items });
-        // Parsing thousands of 8×8 blocks synchronously made opening the
-        // map steal a full frame. Yield every small batch; land colours are
-        // already visible and static detail fills in shortly afterwards.
-        if ((++batch & 63) === 0) {
-          await new Promise((resolve) => {
-            if (typeof requestAnimationFrame === 'function') requestAnimationFrame(resolve);
-            else setTimeout(resolve, 0);
-          });
-        }
-      }
-    }
-    if (token !== this._staticRadarToken || key !== this._staticRadarPendingKey) return;
     const top = new Map();
     const palette = assets.radarcol?.statics;
-    for (const { cx, cy, items } of blocks) {
-      if (!Array.isArray(items)) continue;
-      for (const it of items) {
-        const wx = cx * 8 + (it.x | 0), wy = cy * 8 + (it.y | 0);
-        const dx = wx - x0, dy = wy - y0;
-        if (dx < 0 || dy < 0 || dx >= w || dy >= h) continue;
-        const idx = dy * w + dx;
-        const prev = top.get(idx);
-        if (prev && prev.z > (it.z | 0)) continue;
-        const rgb = palette?.[it.id | 0];
-        if (rgb == null) continue;
-        top.set(idx, { z: it.z | 0, color: packCanvasColor(rgb) });
+    const pending = [];
+    // Queue neighbouring blocks together so AssetManager can combine
+    // their byte ranges. Retain only the topmost non-empty static per tile.
+    if (palette?.length) for (let cx = cx0; cx <= cx1; cx++) {
+      for (let cy = cy0; cy <= cy1; cy++) {
+        pending.push(assets.fetchStatics(cx, cy, facet).then(items => {
+          if (!Array.isArray(items) || token !== this._staticRadarToken) return;
+          for (const it of items) {
+            const dx = cx * 8 + (it.x | 0) - x0, dy = cy * 8 + (it.y | 0) - y0;
+            if (dx < 0 || dy < 0 || dx >= w || dy >= h) continue;
+            const idx = dy * w + dx;
+            const prev = top.get(idx);
+            if (prev && prev.z > (it.z | 0)) continue;
+            const rgb = palette[it.id | 0];
+            if (rgb == null) continue;
+            top.set(idx, { z: it.z | 0, color: packCanvasColor(rgb) });
+          }
+        }));
+        if (pending.length < 64) continue;
+        await Promise.allSettled(pending);
+        pending.length = 0;
+        if (token !== this._staticRadarToken) return;
+        await new Promise(resolve => {
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(resolve);
+          else setTimeout(resolve, 0);
+        });
+        if (token !== this._staticRadarToken) return;
       }
     }
+    await Promise.allSettled(pending);
+    if (token !== this._staticRadarToken || key !== this._staticRadarPendingKey) return;
     this._staticRadar = new Map();
     for (const [idx, value] of top) this._staticRadar.set(idx, value.color);
     this._staticRadarKey = key;
     this._staticRadarPendingKey = '';
+    if (!top.size) return;
     this._lastTerrainFacet = -1;
     this._render(true);
   }

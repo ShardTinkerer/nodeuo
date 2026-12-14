@@ -6,6 +6,9 @@ import fs from 'node:fs';
 import path from 'node:path';
 import url from 'node:url';
 import { questsSystem } from './_quests.js';
+import { destroyItemBySerial } from './_items.js';
+import { gatherProgress, handInGathered } from './quests/_gather.js';
+import { giveQuestReward, rewardAmount } from './quests/_reward.js';
 
 const HERE = path.dirname(url.fileURLToPath(import.meta.url));
 
@@ -16,26 +19,31 @@ function readJsonFallback() {
   catch { return null; }
 }
 
-function deliverQuestReward(api, mob, reward = {}) {
-  if (!api.game?.inventory?.findBackpack?.(mob)) return false;
+function deliverQuestReward(api, mob, reward = {}, takes) {
+  if (!api.game?.inventory?.findBackpack?.(mob) || !api.game?.mobile?.giveItem) return false;
+  const outputs = [];
   if ((reward.gold ?? 0) > 0) {
-    api.game?.mobile?.giveItem?.(mob, {
-      itemId: 0x0EED,
-      amount: reward.gold,
-      name: 'gold',
-    }, { randomGrid: true });
+    outputs.push({ itemId: 0x0EED, amount: reward.gold, definitionId: 'gold', name: 'gold', stackable: true });
   }
-  if (Array.isArray(reward.items)) {
-    for (const r of reward.items) {
-      const tpl = api.templates?.get?.(r.template);
-      if (!tpl) continue;
-      api.game?.mobile?.giveItem?.(mob, {
-        itemId: tpl.itemId,
-        amount: r.amount ?? 1,
-        name: tpl.label ?? r.template,
-      }, { randomGrid: true });
+  for (const r of reward.items ?? []) {
+    const tpl = api.templates?.get?.(r.template) ?? api.itemTypes?.resolve?.(r.template);
+    if (!tpl) return false;
+    outputs.push({
+      definitionId: tpl.definitionId ?? r.template, itemId: tpl.itemId ?? tpl.artId, contentDef: tpl,
+      amount: r.amount ?? 1, name: tpl.label ?? tpl.name ?? r.template, script: tpl.script,
+    });
+  }
+  const delivered = [];
+  try {
+    for (const output of outputs) giveQuestReward(api, mob, output, delivered);
+  } catch {
+    for (const item of delivered.reverse()) {
+      destroyItemBySerial(api, item);
+      if (api.protocol?.removeEntity) mob.client?.send?.(api.protocol.removeEntity(item.serial));
     }
+    return false;
   }
+  handInGathered(api, mob, takes);
   return true;
 }
 
@@ -393,6 +401,7 @@ function fromExtractedEntry(e) {
   if (!e.objectives?.length) return null;
   const objectives = e.objectives.map((o) => ({
     kind: objKindFromCsName(o.kind),
+    ...(o.kind === 'ObtainObjective' && o.type ? { definitionId: o.type } : {}),
     target: (o.label ?? o.type ?? '').toString().toLowerCase().replace(/\s+/g, '-'),
     count: o.qty ?? 1,
     description: o.label ? o.label : `${objKindFromCsName(o.kind)} ${o.qty ?? 1} ${o.type}`,
@@ -403,7 +412,7 @@ function fromExtractedEntry(e) {
     giver: e.base?.replace(/Quest$/, '') || 'NPC',
     description: e.description ? `Cliloc #${e.description}` : 'A task awaits.',
     objectives,
-    reward: { items: e.rewards?.map((r) => ({ template: r.type.toLowerCase(), amount: r.qty })) ?? [] },
+    reward: { items: e.rewards?.map(r => ({ template: r.type.toLowerCase(), amount: rewardAmount(r.qty) })) ?? [] },
     extracted: true,        // marker so the runtime can prefer authored
   };
 }
@@ -490,6 +499,7 @@ export default function register(api) {
       const lines = list.flatMap((q) => {
         const def = quests.allQuests().find((d) => d.id === q.id);
         if (!def) return [`  ${q.id} (unknown)`];
+        gatherProgress(api, ctx.sender, q, def);
         return [
           `  ${def.name}:`,
           ...def.objectives.map((obj, i) =>
@@ -511,15 +521,15 @@ export default function register(api) {
       const q = list.find((a) => a.id === id);
       const def = q && quests.allQuests().find((d) => d.id === id);
       if (!q || !def) { ctx.state.sendSystemMessage('Quest not active.'); return; }
-      const done = def.objectives.every((obj, i) => (q.progress[i] ?? 0) >= obj.count);
+      const takes = gatherProgress(api, ctx.sender, q, def);
+      const done = def.objectives.every((obj, i) => (q.progress[i] ?? 0) >= (obj.count ?? 1));
       if (!done) { ctx.state.sendSystemMessage('Objectives are not yet complete.'); return; }
       if (!api.game?.inventory?.findBackpack?.(ctx.sender)) {
         ctx.state.sendSystemMessage('You have no backpack for the quest reward.');
         return;
       }
-      const reward = quests.completeQuest(ctx.sender, id);
-      if (!reward) return;
-      deliverQuestReward(api, ctx.sender, reward);
+      const reward = quests.completeQuest(ctx.sender, id, r => deliverQuestReward(api, ctx.sender, r, takes));
+      if (!reward) return ctx.state.sendSystemMessage('Reward delivery failed. Your quest is still active.');
       ctx.state.sendSystemMessage(`Quest complete: ${def.name}. Reward delivered.`);
     },
   });
@@ -529,7 +539,7 @@ export default function register(api) {
   // `api.corpse.killMobile = wrapper` but ES module exports are
   // read-only — the assignment threw at script init and dropped the
   // ENTIRE quests module. Hook chain mirror of templates.addUseItemHook.
-  api.corpse?.addKillHook?.((world, victim, killer) => {
+  const removeKillHook = api.corpse?.addKillHook?.((world, victim, killer) => {
     // BUGFIX #3 (PHASE AH): killing another player makes `victim.kind ===
     // undefined`, which used to slip through and produce empty progress
     // notices on PvE quests. Require victim to be a non-client mobile
@@ -583,7 +593,10 @@ export default function register(api) {
       const idx = parseInt(ctx.args[1], 10) - 1;
       const dlg = ctx.sender._questDialog;
       const nodeId = (dlg?.questId === id) ? dlg.nodeId : 'intro';
-      const result = quests.chooseDialogOption(ctx.sender, id, nodeId, idx);
+      const active = ctx.sender.activeQuests?.find(q => q.id === id);
+      const takes = active && gatherProgress(api, ctx.sender, active, quests.getQuest(id));
+      const result = quests.chooseDialogOption(ctx.sender, id, nodeId, idx,
+        reward => deliverQuestReward(api, ctx.sender, reward, takes));
       if (!result) { ctx.state.sendSystemMessage('No such option.'); return; }
       if (result.action === 'exit') {
         ctx.sender._questDialog = null;
@@ -599,11 +612,12 @@ export default function register(api) {
       if (result.action === 'incomplete') {
         ctx.state.sendSystemMessage('You haven\'t finished the work yet.');
       }
+      if (result.action === 'delivery-failed') {
+        ctx.state.sendSystemMessage('Reward delivery failed. Check your backpack and try again.');
+        return;
+      }
       if (result.action === 'complete') {
         ctx.state.sendSystemMessage(`Quest complete! Reward: ${result.reward?.gold ?? 0} gold.`);
-        if (!deliverQuestReward(api, ctx.sender, result.reward)) {
-          ctx.state.sendSystemMessage('You have no backpack for the quest reward.');
-        }
       }
       const def = quests.getQuest(id);
       const next = result.next ? def?.dialog?.[result.next] : null;
@@ -624,10 +638,6 @@ export default function register(api) {
     api.commands.unregister('questturn');
     api.commands.unregister('questtalk');
     api.commands.unregister('questchoose');
-    // No kill-hook unregister; corpse.clearKillHooks would nuke OTHER
-    // scripts' hooks too. The hook is idempotent on hot reload — old
-    // closure becomes garbage when register() returns; new closure is
-    // pushed by the next register() call. Reload with care; restart
-    // the server if you need a clean kill-hook chain.
+    removeKillHook?.();
   };
 }

@@ -11,7 +11,7 @@
 // table) and dispatch each packet to a registered handler keyed by opcode.
 // Unhandled opcodes are surfaced as 'net:unhandled' bus events for debug.
 
-import { huffmanDecompress, UOHuffmanStreamDecoder } from '@uo/protocol';
+import { huffmanDecompress, isPrivateClassicOpcode, UOHuffmanStreamDecoder } from '@uo/protocol';
 import {
   advertisedFeatureList,
   buildNodeUOManifest,
@@ -45,6 +45,20 @@ import { SessionEpoch } from '../shared/runtime-governor.js';
  *  a frame. Anything else is garbage from a wrong-mode decompression. */
 function _isKnownServerOpcode(byte) {
   return !!SERVER_OPCODES[byte];
+}
+
+// A raw version request (BD) decodes to a plausible movement opcode; a
+// compressed character list (A9) starts with 81, also a valid opcode.
+// Prefer raw for typical game-login replies and Huffman for other prefixes.
+const GAME_LOGIN_REPLIES = new Set([
+  0x1B, 0x53, 0x55, 0x73, 0x82, 0x85, 0x86, 0xA9, 0xB9, 0xBD, 0xBE, 0xBF, 0xF0, 0xFD,
+]);
+
+function emitPacketMeta(direction, bytes, opcode = bytes[0]) {
+  const redacted = isPrivateClassicOpcode(opcode);
+  bus.emit('net:packet-meta', { direction, redacted,
+    bytes: redacted ? Uint8Array.of(opcode, bytes.length >>> 8, bytes.length & 0xff) : bytes });
+  return redacted;
 }
 
 export class NodeUORequestError extends Error {
@@ -89,6 +103,7 @@ export class NetClient {
      *  parse as a valid UO opcode (0xA8 ServerList etc.). */
     this.serverHuffman = true;
     this._huffmanProbed = false;
+    this._gameLoginProbe = false;
     this._huffmanDecoder = new UOHuffmanStreamDecoder();
     this._huffmanProbeBytes = new Uint8Array(0);
     /** @type {string} '' = idle / 'connecting' / 'open' / 'closed' / 'error' */
@@ -173,7 +188,7 @@ export class NetClient {
   }
 
   /** Connect to a `ws://host:port/path` URL. Resolves on open, rejects on error/close-before-open. */
-  connect(url) {
+  connect(url, { bridge = false } = {}) {
     return new Promise((resolve, reject) => {
       const epoch = this.sessionEpoch.advance();
       bus.emit('net:session-reset', { epoch });
@@ -192,10 +207,8 @@ export class NetClient {
       this._rxLen = 0;
       clearTimeout(this._decoderWatchdogTimer);
       this._decoderWatchdogTimer = null;
-      this._huffmanProbed = false;
-      this._huffmanDecoder.reset();
-      this._huffmanProbeBytes = new Uint8Array(0);
-      this.serverHuffman = true;
+      // Bridge login servers send uncompressed replies before relay.
+      this.setServerHuffman(!bridge);
       this.nodeUOJsonTransport = false;
       this.nodeUOTransportVersion = '';
       this.nodeUONegotiated = false;
@@ -271,7 +284,9 @@ export class NetClient {
           if (this.sessionEpoch.valid(epoch) && this.ws === ws) this._onMessage(ev.data, epoch);
         };
       };
-      open(true);
+      // Explicit bridge mode carries only classic UO. Do not spend a
+      // failed WebSocket handshake on a private protocol for either leg.
+      open(!bridge);
     });
   }
 
@@ -284,9 +299,7 @@ export class NetClient {
     this._decoderWatchdogTimer = null;
     // Reset the Huffman probe so a fresh connection (e.g. switching
     // from our shard to a ServUO bridge) re-detects the mode.
-    this._huffmanProbed = false;
-    this._huffmanDecoder.reset();
-    this._huffmanProbeBytes = new Uint8Array(0);
+    this.setServerHuffman(this.serverHuffman);
     this.nodeUOJsonTransport = false;
     this.nodeUOTransportVersion = '';
     this.nodeUONegotiated = false;
@@ -696,11 +709,16 @@ export class NetClient {
     // on slow uplinks and force the browser to drop the WebSocket.
     const SOFT_WATER = 1 << 19;
     const HIGH_WATER = 1 << 20;
-    const opcode = bytes[0];
+    // The bridge's first game frame includes a four-byte bare auth key.
+    // Its high byte can coincide with any opcode, including a droppable one.
+    const fusedLogin = bytes.length === 69 && bytes[4] === 0x91
+      && bytes[0] === bytes[5] && bytes[1] === bytes[6]
+      && bytes[2] === bytes[7] && bytes[3] === bytes[8];
+    const opcode = fusedLogin ? 0x91 : bytes[0];
     if (this.ws.bufferedAmount > SOFT_WATER) {
-      // 0x09 LookReq, 0xBF (sub 0x10) QueryProperties, 0x34 StatusReq,
-      // 0x73 Ping — all OK to drop when the link is congested.
-      if (opcode === 0x09 || opcode === 0xBF || opcode === 0x34 || opcode === 0x73) {
+      // Other 0xBF commands include casts, party replies, and menu choices.
+      const propertyQuery = opcode === 0xBF && bytes[3] === 0 && bytes[4] === 0x10;
+      if (opcode === 0x09 || propertyQuery || opcode === 0x34 || opcode === 0x73) {
         return false;
       }
     }
@@ -723,21 +741,19 @@ export class NetClient {
     // shards start compressing. Bridges may keep sending raw bytes, so
     // probe once again on the first reply instead of guessing per frame.
     if (opcode === 0x91) {
-      this.serverHuffman = true;
-      this._huffmanProbed = false;
-      this._huffmanDecoder.reset();
-      this._huffmanProbeBytes = new Uint8Array(0);
+      this.setServerHuffman(true);
+      this._gameLoginProbe = true;
     }
-    bus.emit('net:packet-meta', { direction: 'tx', bytes: frame });
+    const sensitive = emitPacketMeta('tx', frame, opcode);
     this.stats.bytesSent += frame.byteLength;
     this.stats.packetsSent += 1;
     this.stats.lastSendAt = performance.now();
-    this._bumpTx(frame[0]);
+    this._bumpTx(opcode);
     // Diagnostic: trace every outgoing opcode + size + first 8 bytes hex.
     // Set `net.tracePackets = true` or reload with localStorage.uoTrace = '1'.
     if (this.tracePackets) {
-      let head = '';
-      const headLen = Math.min(8, frame.length);
+      let head = sensitive ? '[redacted]' : '';
+      const headLen = sensitive ? 0 : Math.min(8, frame.length);
       for (let i = 0; i < headLen; i++) {
         if (i) head += ' ';
         head += frame[i].toString(16).padStart(2, '0');
@@ -857,6 +873,7 @@ export class NetClient {
         raw = combined;
         this._huffmanProbeBytes = new Uint8Array(0);
       }
+      if (this._gameLoginProbe) this.serverHuffman = !GAME_LOGIN_REPLIES.has(raw[0]);
       const preferred = this._tryDecode(raw, this.serverHuffman);
       if (!preferred?.length && raw.length < 2) {
         this._huffmanProbeBytes = raw.slice();
@@ -874,6 +891,7 @@ export class NetClient {
         }
       }
       this._huffmanProbed = true;
+      this._gameLoginProbe = false;
     }
     if (!this.serverHuffman) return raw;
     try { return this._huffmanDecoder.push(raw); }
@@ -889,7 +907,7 @@ export class NetClient {
   }
 
   _dispatch(pkt) {
-    bus.emit('net:packet-meta', { direction: 'rx', bytes: pkt });
+    emitPacketMeta('rx', pkt);
     const opcode = pkt[0];
     this._bumpRx(opcode);
     const handler = this._handlers.get(opcode);
@@ -915,6 +933,7 @@ export class NetClient {
   setServerHuffman(on) {
     this.serverHuffman = !!on;
     this._huffmanProbed = false;
+    this._gameLoginProbe = false;
     this._huffmanDecoder.reset();
     this._huffmanProbeBytes = new Uint8Array(0);
   }

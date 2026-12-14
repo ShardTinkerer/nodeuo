@@ -12,6 +12,29 @@ function openSpellbookPacket(type) {
   return new Uint8Array([0x12, 0x00, 0x05, 0x43, type & 0xff]);
 }
 
+describe('classic cast request layouts', () => {
+  it.each([
+    [0xBF, [0xBF, 0, 9, 0, 0x1C, 0, 2, 0xF0, 0x01]],
+    [0xBF, [0xBF, 0, 13, 0, 0x1C, 0, 1, 0x40, 0, 1, 2, 0xF0, 0x01]],
+    [0x12, [0x12, 0, 9, 0x56, ...Buffer.from('61441')]],
+    [0x12, [0x12, 0, 12, 0x27, ...Buffer.from('61441 17')]],
+  ])('passes the spell number, not the book selector, from opcode %i to the registry', (op, bytes) => {
+    const messages = [];
+    const state = { stage: Stage.InWorld, mobile: {}, sendSystemMessage: (msg) => messages.push(msg) };
+    buildHandlers()[op](state, Uint8Array.from(bytes));
+    expect(messages).toEqual(['Unknown spell (61441).']);
+  });
+
+  it('ignores a truncated book selector without casting a different spell', () => {
+    const mobile = {};
+    const messages = [];
+    const state = { stage: Stage.InWorld, mobile, sendSystemMessage: (msg) => messages.push(msg) };
+    buildHandlers()[0xBF](state, Uint8Array.of(0xBF, 0, 9, 0, 0x1C, 0, 1, 0, 4));
+    expect(messages).toEqual([]);
+    expect(mobile._castReadyAt).toBeUndefined();
+  });
+});
+
 describe('0x12 OpenSpellBook', () => {
   it('opens the matching owned spellbook via 0xBF 0x1B content', () => {
     const handlers = buildHandlers();

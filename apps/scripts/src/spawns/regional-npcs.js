@@ -66,8 +66,8 @@ const REGION_ANCHOR = {
   termur:         { x:  769, y: 3469, map: 5 },
   ter_mur:        { x:  769, y: 3469, map: 5 },
   'ter-mur':      { x:  769, y: 3469, map: 5 },
-  tokuno:         { x:  802, y:  478, map: 4 },                   // Zento (Tokuno facet)
-  zento:          { x:  802, y:  478, map: 4 },
+  tokuno:         { x:  735, y: 1255, map: 4 },                   // Zento (Tokuno facet)
+  zento:          { x:  735, y: 1255, map: 4 },
   eodon:          { x:  725, y: 1838, map: 5 },                   // Eodon shares TerMur facet id
 };
 

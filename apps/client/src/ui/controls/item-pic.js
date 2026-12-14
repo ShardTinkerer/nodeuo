@@ -10,10 +10,12 @@
 
 import { Control } from '../control.js';
 import { assets } from '../../assets/asset-manager.js';
-import { applyHueTo } from '../../renderer/hue-filter.js';
+import { applyHueTo, artworkHueMode } from '../../renderer/hue-filter.js';
 import { createShimmer } from '../loading-shimmer.js';
 import { acquireUiSprite, releaseUiSprite } from '../../renderer/sprite-pool.js';
 import { displayItemIdForAmount } from '../../shared/stack-graphics.js';
+import { staticFlags } from '../../shared/tiledata.js';
+import { FLAG_PARTIAL_HUE } from '../../shared/tiledata-flags.js';
 
 export class ItemPic extends Control {
   constructor(itemId, {
@@ -47,8 +49,15 @@ export class ItemPic extends Control {
 
   setHue(h) {
     this.hue = h | 0;
+    this._applyHue();
+  }
+
+  _applyHue() {
     if (this._sprite && assets.huesTexture && assets.huesMeta) {
-      applyHueTo(this._sprite, this.hue, this.hue ? 1 : 0, assets.huesTexture, assets.huesMeta.count);
+      const { texture } = this._sprite;
+      const partialHue = texture._uoGfxV2 && Boolean(staticFlags(assets.tiledata, this._displayItemId) & FLAG_PARTIAL_HUE);
+      applyHueTo(this._sprite, this.hue, artworkHueMode(this.hue, texture, partialHue), assets.huesTexture, assets.huesMeta.count,
+        { premultiplied: Boolean(texture._uoGfxV2) });
     }
   }
 
@@ -100,9 +109,7 @@ export class ItemPic extends Control {
       this._sprite.width  = this.width;
       this._sprite.height = this.height;
     }
-    if (this.hue && assets.huesTexture && assets.huesMeta) {
-      applyHueTo(this._sprite, this.hue, 1, assets.huesTexture, assets.huesMeta.count);
-    }
+    if (this.hue) this._applyHue();
     this.node.addChild(this._sprite);
     this._shimmer?.dispose();
     this._shimmer = null;

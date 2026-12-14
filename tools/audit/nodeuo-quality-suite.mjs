@@ -12,6 +12,37 @@ const node = (label, script, args = []) => ({ label, bin: process.execPath, args
 const serverTests = (label, files) => cmd(label, ['--filter', '@uo/server', 'test', '--', ...files]);
 
 const categories = [
+  // Explicit category to avoid starting extra Chromium sessions in existing
+  // audit jobs. --full adds the two temporary-shard connection modes.
+  ...(selected?.has('voyage') ? [{
+    id: 'voyage', title: 'Seven Ports, Arcane Codex and Director',
+    commands: [
+      node('quest prerequisites', 'tools/audit/quest-chain-integrity.mjs'),
+      node('scripting reference', 'tools/audit/scripting-reference.mjs', ['--check']),
+      cmd('client logic', ['--filter','@uo/client','exec','vitest','run','voyage.test.js']),
+      node('character profile migration', 'apps/client/scripts/smoke-profile-options.mjs'),
+      cmd('server gameplay and persistence', ['--filter','@uo/server','exec','vitest','run','--maxWorkers=3',
+        'civic-council.test.js','coastal-legacy.test.js','commission-board.test.js','port-news.test.js',
+        'city-loyalty.test.js','harbour-families.test.js','vesper-watch.test.js','director.test.js',
+        'arcane-schema-codex.test.js','house-ward-visibility.test.js','letters-and-plans.test.js',
+        'spell-composer.test.js','spellcraft-knowledge.test.js','schema-scroll-market.test.js',
+        'house-customization.test.js','house-customization-wire.test.js','quest-debugger.test.js',
+        'script-studio.test.js','spell-schema-pedestal.test.js']),
+      node('Folio, cinematic, compressed gump and replay', 'apps/client/scripts/smoke-voyage.mjs'),
+      node('Arcane Codex and house plans', 'apps/client/scripts/smoke-arcane-book.mjs'),
+      node('Director and landscape tools', 'tools/audit/admin-director-browser.mjs'),
+      ...(full ? [
+        node('XML spawns and object factories','tools/audit/xml-live-catalog.mjs',['--require-full','--probe-kinds']),
+        node('world data integrity','tools/audit/createworld-integrity.mjs'),
+        node('roster and delayed entry', 'apps/client/scripts/smoke-character-roster.mjs'),
+        node('HUD margins and interaction', 'apps/client/scripts/smoke-hud.mjs'),
+        cmd('client production build', ['--filter','@uo/client','run','build']),
+        node('production assets', 'apps/client/scripts/smoke-dist.mjs'),
+        node('standard sessions', 'tools/audit/client-server-browser-e2e.mjs', ['--travel']),
+        node('negotiated sessions', 'tools/audit/client-server-browser-e2e.mjs', ['--wards','--travel']),
+      ] : []),
+    ],
+  }] : []),
   {
     id: 'visual', title: 'Playwright visual regression',
     commands: [

@@ -14,7 +14,7 @@
 //   0x02 = Female
 //   0x04 = Poisoned
 //   0x08 = YellowHits (invulnerable / yellow bar)
-//   0x10 = IgnoreMobiles
+//   0x10 = IgnoreMobiles (Flying on Gargoyle bodies)
 //   0x20 = WarMode (hostile)
 //   0x40 = Hidden / running (context-sensitive)
 //   0x80 = WarModeAlt
@@ -31,7 +31,7 @@ export const FLAG_HIDDEN     = 0x80;
 // all index the same set. Reused via the `isDeadBody()` predicate
 // below — keeping the local DEAD_BODIES name as a re-export so any
 // downstream tooling that imports it from world.js keeps working.
-import { DEAD_BODIES, isDeadBody } from '../shared/bodies.js';
+import { BODY_GARGOYLE_FEMALE, BODY_GARGOYLE_MALE, DEAD_BODIES, isDeadBody } from '../shared/bodies.js';
 export { DEAD_BODIES };
 
 const EQUIPMENT_PRESENTATION_KEYS = Object.freeze([
@@ -70,6 +70,7 @@ class Mobile {
     this.yellowHits = false;
     this.hidden   = false;
     this.warMode  = false;
+    this.isFlying = false;
     this.dead     = false;
     /** @type {Map<number, { itemId:number, hue:number }>} layer → equipped item info */
     this.equipment = new Map();
@@ -124,6 +125,8 @@ class Mobile {
     this.yellowHits = (f & FLAG_YELLOW)   !== 0;
     this.warMode    = (f & FLAG_WARMODE)  !== 0;
     this.hidden     = (f & FLAG_HIDDEN)   !== 0;
+    this.isFlying   = (this.body === BODY_GARGOYLE_MALE || this.body === BODY_GARGOYLE_FEMALE)
+      && (f & FLAG_IGN_MOBS) !== 0;
   }
 
   /** True when this mobile's body indicates a death-ghost form. */
@@ -439,6 +442,9 @@ export class World {
       player: null,
       lightLevel: 0,
       lastLightPacketAt: 0,
+      localWeather: null,
+      skyClock: null,
+      sun: null,
       season: 1,
       playerIndoors: false,
       lastRegionKind: null,

@@ -22,6 +22,7 @@
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
+import { rewardAmount } from './_reward.js';
 
 const __dirname_ = dirname(fileURLToPath(import.meta.url));
 const CATALOG = resolve(__dirname_, '..', 'data', 'world', 'quests-extracted.json');
@@ -74,6 +75,7 @@ function buildQuestFromEntry(entry) {
         return {
           id: `${id}-obj${i}`,
           type: 'collect',
+          ...(o.kind === 'ObtainObjective' && o.type ? { definitionId: o.type } : {}),
           itemType: type,
           count,
           label: o.label ?? `Obtain ${o.qty | 0}× ${o.type ?? ''}`,
@@ -90,6 +92,8 @@ function buildQuestFromEntry(entry) {
   });
   const rewards = (entry.rewards ?? []).map((r) => ({
     type: 'item',
+    definitionId: r.type,
+    amount: rewardAmount(r.qty),
     itemType: String(r.type ?? 'unknown')
       .replace(/([a-z0-9])([A-Z])/g, '$1-$2')
       .replace(/\s+/g, '-')

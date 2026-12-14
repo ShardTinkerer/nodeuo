@@ -18,6 +18,7 @@
 
 import { PacketWriter } from '@uo/protocol';
 import { NodeUOFeature, NodeUOHouseToolsMessage, NodeUOJsonKind } from '@uo/nodeuo-protocol';
+import { assets } from '../assets/asset-manager.js';
 import { net } from '../net/net-client.js';
 import { buildCustomHouseDataRequest } from '../net/outgoing.js';
 import { world } from '../world/world.js';
@@ -43,7 +44,7 @@ function _close(w) {
   w.writeU8(0x0A);
   const len = w.length;
   // Patch the u16 length field at byte 1.
-  w.setU16At?.(1, len);
+  w.setU16At(1, len);
   return w.bytes();
 }
 
@@ -104,118 +105,201 @@ function buildHouseRevert()         { return _close(_open(0x1A)); }
 
 // ---------- Manager ----------------------------------------------------
 
+const TOOL_NAMES = new Map([
+  [NodeUOHouseToolsMessage.Undo, 'undo'], [NodeUOHouseToolsMessage.Redo, 'redo'],
+  [NodeUOHouseToolsMessage.Validate, 'validate'], [NodeUOHouseToolsMessage.Copy, 'copy'],
+  [NodeUOHouseToolsMessage.Paste, 'paste'], [NodeUOHouseToolsMessage.SaveTemplate, 'save-template'],
+  [NodeUOHouseToolsMessage.ApplyTemplate, 'apply-template'],
+]);
+
+function emptyTools() {
+  return { history: null, templates: [], validation: null, message: '' };
+}
+
+function foundationFloors(foundation) {
+  const tiles = foundation?.multiId != null && assets.multiTiles(foundation.multiId);
+  let minX = 0, minY = 0, maxX = 0, maxY = 0;
+  for (const tile of tiles || []) {
+    minX = Math.min(minX, tile.x); maxX = Math.max(maxX, tile.x);
+    minY = Math.min(minY, tile.y); maxY = Math.max(maxY, tile.y);
+  }
+  return maxX - minX >= 13 || maxY - minY >= 13 ? 4 : 3;
+}
+
 class HouseCustomizationManager {
   constructor() {
     this.state = HouseCustomState.Idle;
     this.targetSerial = 0;
-    this.currentFloor = 1;
-    /** active brush graphic (wall/floor/door/roof/stair) */
-    this.brush = 0;
-    this.brushKind = 'item';   // 'item' | 'roof' | 'stair' | 'eraser'
-    this.previewX = null;
-    this.previewY = null;
-    this.previewZ = 0;
     this._installed = false;
     this._requestId = 0;
-    this.toolState = { history: null, templates: [], validation: null };
+    this._session = 0;
+    this._reset();
+  }
+
+  _reset() {
+    this._session++;
+    this.currentFloor = 1;
+    this.maxFloors = 3;
+    this.soloFloor = false;
+    this.roofOffset = 0;
+    this.brush = 0;
+    this.brushKind = 'item';
+    this.target = null;
+    this.clipboardFloor = null;
+    this.clearPreviewTile();
+    this.toolState = emptyTools();
     this.draftTiles = [];
-    this._draftBackup = [];
     this._lastCollaborationCursorAt = 0;
     this._commitPending = false;
+    clearTimeout(this._commitTimer);
   }
+
+  get enhanced() { return net.supportsNodeUO?.(NodeUOFeature.HouseTools) === true; }
+  get foundation() { return world.items.get(this.targetSerial); }
+  get floorZ() { return (this.foundation?.z | 0) + 7 + (this.currentFloor - 1) * 20; }
+  get planeZ() {
+    return this.floorZ + (this.state === HouseCustomState.Editing
+      && this.brushKind === 'roof' && !this.target ? this.roofOffset : 0);
+  }
+  get commitPending() { return this._commitPending; }
+
   install() {
     if (this._installed) return;
     this._installed = true;
     bus.on('net:close', () => this._finishLocal());
     bus.on('house:custom-start', ({ serial }) => this.beginEdit(serial));
-    bus.on('house:custom-end',   () => this._finishLocal());
+    bus.on('house:custom-end', ({ serial }) => {
+      if ((serial >>> 0) === this.targetSerial) this._finishLocal();
+    });
     bus.on('house:design', ({ serial, tiles }) => {
       if (this.state === HouseCustomState.Idle || (serial >>> 0) !== this.targetSerial) return;
-      const foundation = world.items.get(this.targetSerial);
+      const foundation = this.foundation;
       if (!foundation || !Array.isArray(tiles)) return;
       this.draftTiles = tiles.map((tile) => ({
         graphic: tile.graphic >>> 0,
-        kind: tile.kind ?? 'item',
+        kind: tile.kind ?? assets.houseRole(tile.graphic) ?? 'item',
         x: (foundation.x | 0) + (tile.x | 0),
         y: (foundation.y | 0) + (tile.y | 0),
         z: (foundation.z | 0) + (tile.z | 0),
       }));
-      bus.emit('house:draft-changed', { tiles: this.draftTiles });
+      this._draftChanged();
     });
+    // 0xD7 authoring can also produce a negotiated Event. Explicit tool
+    // requests are handled by their own promise, including timeout/errors.
     bus.on('nodeuo:house-tools', ({ payload }) => {
-      this.toolState = {
-        operation: payload?.operation ?? null,
-        history: payload?.history ?? this.toolState.history,
-        templates: payload?.templates ?? this.toolState.templates,
-        validation: payload?.validation ?? null,
-        message: payload?.message ?? '',
-        ok: payload?.ok,
-      };
-      bus.emit('house:tools-result', this.toolState);
-      if (payload?.operation === 'commit') {
-        this._commitPending = false;
-        if (payload.ok) this._finishLocal();
+      if (payload?.operation && ![...TOOL_NAMES.values()].includes(payload.operation)) {
+        this._receive(payload);
       }
     });
   }
 
-  // High-level state transitions ------------------------------------------
-  beginEdit(serial) {
-    this.state = HouseCustomState.Editing;
-    this.targetSerial = serial >>> 0;
-    this.currentFloor = 1;
-    this.draftTiles = [];
-    this._draftBackup = [];
-    this._commitPending = false;
-    bus.emit('house:draft-changed', { tiles: [] });
-    bus.emit('house:custom-state', { state: this.state });
-    this._collaborate('join');
-    // Request the editable state even when its revision matches our cached
-    // committed design. Standard shards can freeze fixtures only for the
-    // customizing client, so the cached non-editing payload is insufficient.
-    try { net.send(buildCustomHouseDataRequest(this.targetSerial)); } catch { /* socket */ }
+  _receive(payload) {
+    if (this.state === HouseCustomState.Idle || !this.enhanced) return;
+    if (payload.houseSerial != null && (payload.houseSerial >>> 0) !== this.targetSerial) return;
+    const history = payload.history;
+    if (history?.maxFloors === 3 || history?.maxFloors === 4) this.maxFloors = history.maxFloors;
+    // ACKs for earlier edits may arrive after a local floor switch.
+    if (payload.operation === 'floor' && history?.floor >= 1 && history.floor <= this.maxFloors
+        && (history.floor !== this.currentFloor || this.currentFloor > this.maxFloors)) {
+      this.currentFloor = history.floor | 0;
+      if (this.soloFloor) this._draftChanged();
+    }
+    if (payload.operation === 'commit') {
+      this._commitPending = false;
+      clearTimeout(this._commitTimer);
+    }
+    this.toolState = {
+      operation: payload.operation,
+      history: history ?? this.toolState.history,
+      templates: Array.isArray(payload.templates) ? payload.templates : this.toolState.templates,
+      validation: payload.validation ?? null,
+      message: payload.message || payload.error || '',
+      ok: payload.ok,
+    };
+    bus.emit('house:tools-result', this.toolState);
+    if (payload.operation === 'commit' && payload.ok) this._finishLocal();
   }
+
+  onCurrentFloor(tile) {
+    const z = this.floorZ;
+    return tile.z >= z - 3 && tile.z < z + 17;
+  }
+  toggleSoloFloor() {
+    this.soloFloor = !this.soloFloor;
+    this._draftChanged();
+    this._publishState();
+  }
+  _draftChanged() {
+    const tiles = this.soloFloor ? this.draftTiles.filter(tile => this.onCurrentFloor(tile)) : this.draftTiles;
+    bus.emit('house:draft-changed', { tiles });
+  }
+  _publishState() { bus.emit('house:custom-state', { state: this.state, target: this.target }); }
+  _notify(message, ok = true) { bus.emit('house:tool-hint', { message, ok }); }
+
+  beginEdit(serial) {
+    // BF/20 and the lazy window constructor can both reach us.
+    if (!serial || this.targetSerial === (serial >>> 0)) return;
+    if (this.targetSerial) this._finishLocal();
+    this._reset();
+    this.targetSerial = serial >>> 0;
+    this.state = HouseCustomState.Editing;
+    this.maxFloors = foundationFloors(this.foundation);
+    this._draftChanged();
+    this._publishState();
+    this._collaborate('join');
+    // Editing designs may have different fixtures even at the same revision.
+    this._send(buildCustomHouseDataRequest(this.targetSerial));
+  }
+
+  _send(bytes) {
+    if (this.state === HouseCustomState.Idle || this._commitPending) return false;
+    try { if (net.send(bytes) !== false) return true; } catch { /* socket */ }
+    this._notify('Could not send this change. Check your connection.', false);
+    return false;
+  }
+
   exit() {
     if (this.state === HouseCustomState.Idle) return;
-    try { net.send(buildHouseExit()); } catch { /* socket */ }
+    this._send(buildHouseExit());
     this._finishLocal();
   }
+
   _finishLocal() {
+    if (this.state === HouseCustomState.Idle) return;
     this._collaborate('leave');
     this.state = HouseCustomState.Idle;
     this.targetSerial = 0;
-    this.clearPreviewTile();
-    this.draftTiles = [];
-    this._draftBackup = [];
-    bus.emit('house:draft-changed', { tiles: [] });
-    bus.emit('house:custom-state', { state: this.state });
+    this._reset();
+    this._draftChanged();
+    this._publishState();
     bus.emit('house:brush-changed', null);
   }
 
-  setBrush(graphic, kind = 'item') {
-    this.brush = graphic | 0; this.brushKind = kind;
-    // Audit rev.4 P3 — surface preview state on the bus so the tile
-    // renderer can paint a half-transparent ghost of the active
-    // brush at the cursor tile during edit. The renderer subscribes
-    // and reads the latest `brush`, `brushKind`, and the cursor
-    // world tile to draw the preview.
-    bus.emit('house:brush-changed', { graphic: this.brush, kind: this.brushKind });
+  setBrush(graphic, kind = 'item', preview = graphic) {
+    if (this.state === HouseCustomState.Idle) return;
+    this.brush = graphic | 0;
+    this.brushKind = kind;
+    this.target = null;
+    this.state = HouseCustomState.Editing;
+    bus.emit('house:brush-changed', this.brush ? { graphic: preview, kind } : null);
+    this._publishState();
   }
 
-  /** Audit rev.4 P3 — preview-tile coordinates updated by the
-   *  game-scene mouse-move handler whenever the cursor moves over
-   *  a tile during edit. Reading this from the tile renderer lets
-   *  the preview ghost track the cursor at the user's frame rate
-   *  without a bus event per pixel. */
-  setPreviewTile(x, y, z = 0) {
+  setRoofOffset(z) {
+    if (!Number.isInteger(z) || z < -3 || z > 12 || z % 3 !== 0) return;
+    this.roofOffset = z;
+    this._publishState();
+  }
+
+  setPreviewTile(x, y) {
     this.previewX = x | 0;
     this.previewY = y | 0;
-    this.previewZ = (z | 0) + 7 + (Math.max(1, this.currentFloor | 0) - 1) * 20;
+    this.previewZ = this.planeZ;
     const now = performance.now();
     if (now - this._lastCollaborationCursorAt >= 100) {
       this._lastCollaborationCursorAt = now;
       this._collaborate('cursor', { x: this.previewX, y: this.previewY, z: this.previewZ,
-        tool: this.brushKind });
+        tool: this.target?.mode ?? this.brushKind });
     }
   }
 
@@ -226,71 +310,84 @@ class HouseCustomizationManager {
   }
 
   isPreviewActive() {
-    return this.state === HouseCustomState.Editing
-      && this.brush !== 0
-      && this.previewX != null
-      && this.previewY != null;
-  }
-  toggleEraser() {
-    this.state = this.state === HouseCustomState.Erasing
-      ? HouseCustomState.Editing
-      : HouseCustomState.Erasing;
-    bus.emit('house:custom-state', { state: this.state });
-  }
-  goToFloor(floor) {
-    this.currentFloor = floor | 0;
-    try { net.send(buildHouseGoToFloor(this.currentFloor)); } catch { /* socket */ }
-  }
-  backup()  {
-    this._draftBackup = this.draftTiles.map((tile) => ({ ...tile }));
-    try { net.send(buildHouseBackup()); } catch { /* socket */ }
-  }
-  restore() {
-    this.draftTiles = this._draftBackup.map((tile) => ({ ...tile }));
-    bus.emit('house:draft-changed', { tiles: this.draftTiles });
-    try { net.send(buildHouseRestore()); } catch { /* socket */ }
-  }
-  commit()  {
-    if (this._commitPending) return false;
-    const waitsForResult = net.supportsNodeUO?.(NodeUOFeature.HouseTools) === true;
-    this._commitPending = waitsForResult;
-    try { net.send(buildHouseCommit()); } catch { /* socket */ }
-    if (!waitsForResult) this._finishLocal();
-    return !waitsForResult;
-  }
-  sync()    { try { net.send(buildHouseSync());    } catch { /* socket */ } }
-  clear()   {
-    this.draftTiles = [];
-    bus.emit('house:draft-changed', { tiles: [] });
-    try { net.send(buildHouseClear()); } catch { /* socket */ }
-  }
-  revert()  {
-    this.draftTiles = [];
-    bus.emit('house:draft-changed', { tiles: [] });
-    try { net.send(buildHouseRevert()); } catch { /* socket */ }
+    return this.state === HouseCustomState.Editing && !this.target && this.brush !== 0
+      && this.previewX != null && this.previewY != null;
   }
 
-  _tool(kind, payload = {}) {
-    if (!net.supportsNodeUO?.(NodeUOFeature.HouseTools)) return false;
-    try {
-      const requestId = ++this._requestId;
-      return net.sendNodeUOMessage({
-        kind: NodeUOJsonKind.Event, feature: 'housing.tools',
-        payload: { eventKind: kind, requestId, data: payload },
-        idempotencyKey: `house:${requestId}`,
-      });
-    } catch { return false; }
+  toggleEraser() {
+    if (this.state === HouseCustomState.Idle) return;
+    this.target = null;
+    this.state = this.state === HouseCustomState.Erasing
+      ? HouseCustomState.Editing : HouseCustomState.Erasing;
+    this._publishState();
   }
+
+  goToFloor(floor) {
+    if (!Number.isInteger(floor) || floor < 1 || floor > this.maxFloors) return;
+    if (!this._send(buildHouseGoToFloor(floor))) return;
+    this.currentFloor = floor;
+    this.target = null;
+    this.clearPreviewTile();
+    if (this.soloFloor) this._draftChanged();
+    this._publishState();
+  }
+
+  // Restore, clear and revert receive authoritative D8 designs. Never empty
+  // a local draft optimistically when the server can reject the command.
+  backup()  { return this._send(buildHouseBackup()); }
+  restore() { return this._send(buildHouseRestore()); }
+  sync()    { return this._send(buildHouseSync()); }
+  clear()   { return this._send(buildHouseClear()); }
+  revert()  { return this._send(buildHouseRevert()); }
+  commit() {
+    if (!this._send(buildHouseCommit())) return false;
+    // ServUO opens ConfirmCommitGump and keeps editing on cancellation.
+    // Wait for BF/20 end or a successful negotiated commit response.
+    if (this.enhanced) {
+      this._commitPending = true;
+      this._commitTimer = setTimeout(() => {
+        this._commitPending = false;
+        this._publishState();
+        this._notify('No commit receipt. Sync before trying again.', false);
+      }, 10000);
+      this._publishState();
+    }
+    return true;
+  }
+
+  _tool(eventKind, data = {}) {
+    if (!this.enhanced || this.state === HouseCustomState.Idle || this._commitPending) return false;
+    const session = this._session;
+    const requestId = ++this._requestId;
+    const operation = TOOL_NAMES.get(eventKind);
+    const floor = this.currentFloor;
+    // The feature dispatcher replies only to Request. Sending Event here
+    // silently discarded validation, history and template results.
+    net.sendNodeUORequest({
+      capability: NodeUOFeature.HouseTools,
+      payload: { eventKind, requestId, data: { ...data, houseSerial: this.targetSerial } },
+      idempotencyKey: `house:${this.targetSerial}:${requestId}`,
+    }).then(result => {
+      if (session !== this._session) return;
+      if (eventKind === NodeUOHouseToolsMessage.Copy) this.clipboardFloor = result.ok ? floor : null;
+      this._receive({ ...result, operation });
+    }).catch(error => {
+      if (session === this._session) this._receive({ operation, ok: false, message: error.message });
+    });
+    return true;
+  }
+
   _collaborate(operation, payload = {}) {
-    if (!net.nodeUOJsonTransport || !net.supportsNodeUO?.('housing.collaboration')) return false;
+    if (!net.supportsNodeUO?.('housing.collaboration')) return false;
     return net.sendNodeUOMessage({ kind: NodeUOJsonKind.Event, feature: 'housing.collaboration',
       delivery: operation === 'cursor' ? 'latest' : 'reliable',
       replace: operation === 'cursor' ? 'house-cursor' : undefined,
       ttlMs: operation === 'cursor' ? 1000 : undefined,
-      payload: { operation, data: { ...payload, houseSerial: this.targetSerial >>> 0 } },
+      payload: { operation, data: { ...payload, houseSerial: this.targetSerial } },
     });
   }
-  undo() { return this._tool(NodeUOHouseToolsMessage.Undo) || (this.restore(), false); }
+
+  undo() { return this._tool(NodeUOHouseToolsMessage.Undo); }
   redo() { return this._tool(NodeUOHouseToolsMessage.Redo); }
   validate() { return this._tool(NodeUOHouseToolsMessage.Validate); }
   copyArea(x1, y1, x2, y2, zMin = -20, zMax = 100) {
@@ -306,50 +403,85 @@ class HouseCustomizationManager {
     return this._tool(NodeUOHouseToolsMessage.ApplyTemplate, { name, x, y, zOffset, replace });
   }
 
-  // Per-tile authoring -----------------------------------------------------
+  toggleTarget(mode, name = '') {
+    if (!this.enhanced || this.state === HouseCustomState.Idle) return;
+    this.state = HouseCustomState.Editing;
+    this.target = this.target?.mode === mode ? null : { mode, name };
+    this._publishState();
+  }
+
+  _placeTarget(x, y) {
+    const { mode, name, start } = this.target;
+    if (mode === 'copy' && !start) {
+      this.target.start = { x, y };
+      this._publishState();
+      return;
+    }
+    const base = this.floorZ;
+    this.target = null;
+    this._publishState();
+    if (mode === 'copy') {
+      // Include lowered roofs without capturing the floor below.
+      this.copyArea(start.x, start.y, x, y, base - 3, base + 16);
+    } else if (mode === 'paste' && this.clipboardFloor) {
+      this.pasteAt(x, y, (this.currentFloor - this.clipboardFloor) * 20);
+    } else if (mode === 'template' && name) {
+      this.applyTemplate(name, x, y);
+    }
+  }
 
   _relativeToFoundation(x, y, z = 0) {
-    const foundation = world.items.get(this.targetSerial);
-    return foundation
-      ? { x: (x | 0) - (foundation.x | 0), y: (y | 0) - (foundation.y | 0), z: (z | 0) - (foundation.z | 0) }
-      : { x: x | 0, y: y | 0, z: z | 0 };
+    const foundation = this.foundation;
+    return {
+      x: (x | 0) - (foundation?.x | 0), y: (y | 0) - (foundation?.y | 0),
+      z: (z | 0) - (foundation?.z | 0),
+    };
   }
 
-  /** Place / erase based on current brush kind at (x, y, z). */
-  place(x, y, z) {
-    if (this.state !== HouseCustomState.Editing) return;
+  place(x, y) {
+    if (this.state !== HouseCustomState.Editing || this._commitPending) return;
+    if (this.target) return this._placeTarget(x, y);
     if (!this.brush) return;
-    const floorZ = (z | 0) + 7 + (Math.max(1, this.currentFloor | 0) - 1) * 20;
-    const relative = this._relativeToFoundation(x, y, floorZ);
-    if (this.brushKind === 'roof') {
-      try { net.send(buildHouseAddRoof(this.brush, relative.x, relative.y, relative.z)); } catch { /* socket */ }
-    } else if (this.brushKind === 'stair') {
-      try { net.send(buildHouseAddStair(this.brush, relative.x, relative.y)); } catch { /* socket */ }
-    } else {
-      try { net.send(buildHouseAddItem(this.brush, relative.x, relative.y)); } catch { /* socket */ }
+    const relative = this._relativeToFoundation(x, y);
+    // ServUO adds GetLevelZ itself. Only AddRoof takes a floor-relative
+    // offset, both delete commands use foundation-relative elevation.
+    if (this.brushKind === 'stair') {
+      if (this._send(buildHouseAddStair(this.brush, relative.x, relative.y)) && this.foundation && !this.enhanced) {
+        this.sync(); // The server expands a stair multi into individual tiles.
+      }
+      return;
     }
-    this.draftTiles.push({
-      graphic: this.brush | 0, kind: this.brushKind,
-      x: x | 0, y: y | 0, z: floorZ,
-    });
-    bus.emit('house:draft-changed', { tiles: this.draftTiles });
+    const z = this.planeZ;
+    if (this.draftTiles.some(t => t.x === x && t.y === y && t.z === z && t.graphic === this.brush)) return;
+    const packet = this.brushKind === 'roof'
+      ? buildHouseAddRoof(this.brush, relative.x, relative.y, this.roofOffset)
+      : buildHouseAddItem(this.brush, relative.x, relative.y);
+    if (!this._send(packet)) return;
+    this.draftTiles.push({ graphic: this.brush, kind: this.brushKind, x, y, z });
+    this._draftChanged();
   }
+
   erase(graphic, x, y, z) {
     if (this.state === HouseCustomState.Idle) return;
-    const relative = this._relativeToFoundation(x, y, z);
-    if (this.brushKind === 'roof') {
-      try { net.send(buildHouseDeleteRoof(graphic, relative.x, relative.y, relative.z)); } catch { /* socket */ }
-    } else {
-      try { net.send(buildHouseDeleteItem(graphic, relative.x, relative.y, relative.z)); } catch { /* socket */ }
-    }
+    let index = -1;
     for (let i = this.draftTiles.length - 1; i >= 0; i--) {
-      const tile = this.draftTiles[i];
-      if (tile.x === (x | 0) && tile.y === (y | 0)) {
-        this.draftTiles.splice(i, 1);
-        break;
-      }
+      const t = this.draftTiles[i];
+      if (t.x !== x || t.y !== y || (graphic && graphic !== t.graphic)) continue;
+      if (!this.onCurrentFloor(t)) continue;
+      if (index < 0 || t.z > this.draftTiles[index].z) index = i;
     }
-    bus.emit('house:draft-changed', { tiles: this.draftTiles });
+    const tile = this.draftTiles[index];
+    if (!tile && !graphic) {
+      this._notify('No component here on this floor.', false);
+      return;
+    }
+    const relative = this._relativeToFoundation(x, y, tile?.z ?? z);
+    const remove = (tile?.kind ?? this.brushKind) === 'roof' ? buildHouseDeleteRoof : buildHouseDeleteItem;
+    if (!this._send(remove(tile?.graphic ?? graphic, relative.x, relative.y, relative.z))) return;
+    if (tile) {
+      this.draftTiles.splice(index, 1);
+      this._draftChanged();
+    }
   }
 }
 

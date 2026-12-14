@@ -1,7 +1,7 @@
 // TipNoticeGump — daily tip / system notice popup. Mirrors ClassicUO
 // `Game/UI/Gumps/TipNoticeGump.cs`.
 //
-// Server pushes 0x99 (newcomer tip) or a `tip:show` bus event on login
+// Server pushes 0xA6 or a local `tip:show` bus event on login
 // or when the player triggers a help interaction. The gump shows:
 //   - title strip
 //   - body text (multi-line)
@@ -14,6 +14,10 @@ import { WindowGump } from './window-gump.js';
 import { Label } from '../controls/label.js';
 import { Button, ButtonAction } from '../controls/button.js';
 import { Control } from '../control.js';
+import { ScrollArea } from '../controls/scroll-area.js';
+import { uiManagerInstance } from '../ui-manager-singleton.js';
+import { net } from '../../net/net-client.js';
+import { buildTipRequest } from '../../net/outgoing.js';
 import { bus } from '../../core/event-bus.js';
 import { profile } from '../../managers/profile-manager.js';
 
@@ -60,8 +64,14 @@ class WrappedText extends Control {
 }
 
 export class TipNoticeGump extends WindowGump {
-  constructor(tips = DEFAULT_TIPS) {
-    super({ title: 'Notice', width: 360, height: 220, x: 240, y: 120 });
+  constructor(tips = DEFAULT_TIPS, serverTip = null) {
+    super({ title: serverTip?.flag === 0 ? 'Player tips' : 'Notice', width: 360, height: 220, x: 240, y: 120, originalsChrome: true });
+    if (serverTip) {
+      this._skipCloseHistory = true;
+      this._serverTip = serverTip;
+      this._renderServerTip(serverTip);
+      return;
+    }
     this._tips = tips.filter((t) => !isSuppressed(t.id));
     this._idx = 0;
     if (this._tips.length === 0) {
@@ -69,6 +79,22 @@ export class TipNoticeGump extends WindowGump {
       return;
     }
     this._renderCurrent();
+  }
+
+  _renderServerTip({ flag, tipId, text }) {
+    const scroll = new ScrollArea({ width: 332, height: flag === 0 ? 138 : 173, autoHideScrollbar: true });
+    this.addContent(scroll, 14, 30);
+    const body = new Label(text, { fontSize: 14, hue: 0xfff0cc, serverText: true, maxWidth: 308 });
+    scroll.add(body);
+    if (flag !== 0) return;
+    for (const [direction, label] of ['Previous', 'Next'].entries()) {
+      const button = new Button({ width: 98, height: 25, label, action: ButtonAction.Activate });
+      button.onClick = () => {
+        this.close();
+        net.send(buildTipRequest(tipId, direction));
+      };
+      this.addContent(button, direction ? 248 : 14, 179);
+    }
   }
 
   _renderCurrent() {
@@ -134,12 +160,25 @@ export class TipNoticeGump extends WindowGump {
 }
 
 export function installTipNoticeListener(uiManager) {
-  bus.on('tip:show', (info) => {
+  const current = () => uiManager ?? uiManagerInstance.get();
+  const closeCurrent = () => current()?.gumps.find(g => g instanceof TipNoticeGump && g._serverTip)?.close();
+  const cancel = bus.on('tip:cancel', closeCurrent);
+  const open = bus.on('tip:window', tip => {
+    const ui = current();
+    if (!ui) return;
+    closeCurrent();
+    ui.addGump(new TipNoticeGump(undefined, tip));
+  });
+  const local = bus.on('tip:show', (info) => {
+    const ui = current();
+    if (!ui) return;
     if (info?.tipId && isSuppressed(info.tipId)) return;
     const tips = info?.tips ?? (info?.tipId
       ? DEFAULT_TIPS.filter((t) => t.id === info.tipId)
       : DEFAULT_TIPS);
     const g = new TipNoticeGump(tips);
-    uiManager.add(g);
+    if (g._tips.length) ui.addGump(g);
+    else g.dispose();
   });
+  return () => { cancel(); open(); local(); };
 }

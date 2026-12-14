@@ -30,7 +30,10 @@ function allRecipes() {
 describe('complete crafting catalog audit', () => {
   it('keeps every recipe structurally executable and globally addressable', () => {
     const rows = allRecipes();
-    expect(rows).toHaveLength(411);
+    expect(rows).toHaveLength(413);
+    expect(rows.find(row => row.id === 36007)).toMatchObject({
+      name: 'Vesper beacon prism', toolKind: 'tinker', outputItemId: 0x1F19,
+    });
     expect(new Set(rows.map((row) => row.id)).size).toBe(rows.length);
     for (const row of rows) {
       expect(row.skillId, row.name).toBeGreaterThanOrEqual(1);

@@ -1,6 +1,7 @@
 // Character-creation professions, validation rules, and race-specific appearance catalogs.
 
 import { SKILL_NAMES_BY_ID } from '../shared/skill-ids.js';
+import { FEMALE_GARGOYLE_HORN_STYLES } from '../shared/gargoyle-horn-styles.js';
 
 const ADVANCED_PROFESSION_ID = 0;
 const CREATE_SKILL_COUNT = 4;
@@ -226,24 +227,12 @@ const GARGOYLE_HAIR_STYLES_M = [
   { id: 0x425E, label: 'Crowned' },
   { id: 0x425F, label: 'Ridge' },
 ];
-const GARGOYLE_HAIR_STYLES_F = [
-  { id: 0x0000, label: 'None' },
-  { id: 0x4261, label: 'Short horns' },
-  { id: 0x4262, label: 'Long horns' },
-  { id: 0x4273, label: 'Curved' },
-  { id: 0x4274, label: 'Twisted' },
-  { id: 0x4275, label: 'Tall' },
-  { id: 0x42B0, label: 'Crown' },
-  { id: 0x42B1, label: 'Swept crown' },
-  { id: 0x42AA, label: 'Frill' },
-  { id: 0x42AB, label: 'Tall frill' },
-];
 const HUMAN_BEARD_STYLES = [
   { id: 0x0000, label: 'None' },
-  { id: 0x203E, label: 'Mustache' },
+  { id: 0x203E, label: 'Long beard' },
   { id: 0x203F, label: 'Short beard' },
   { id: 0x2040, label: 'Goatee' },
-  { id: 0x2041, label: 'Long beard' },
+  { id: 0x2041, label: 'Mustache' },
   { id: 0x204B, label: 'Mustache and beard' },
   { id: 0x204C, label: 'Full beard' },
   { id: 0x204D, label: 'Vandyke' },
@@ -277,7 +266,7 @@ function creationHairStyles(race, sex) {
       return s.id !== 0x2FCC && s.id !== 0x2FD0;
     });
   }
-  if (r === 2) return female ? GARGOYLE_HAIR_STYLES_F : GARGOYLE_HAIR_STYLES_M;
+  if (r === 2) return female ? FEMALE_GARGOYLE_HORN_STYLES : GARGOYLE_HAIR_STYLES_M;
   return HUMAN_HAIR_STYLES.filter((s) => {
     if (female) return s.id !== 0x2048;
     return s.id !== 0x2046;

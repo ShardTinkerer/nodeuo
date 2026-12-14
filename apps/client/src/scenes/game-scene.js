@@ -12,7 +12,9 @@
 
 import { Container } from 'pixi.js';
 import { Scene } from '../core/scene.js';
+import { ownsDomInput } from '../ui/dom-input.js';
 import { clientPerfStats } from '../core/game-controller.js';
+import { usesGfxV2 } from '../assets/gfxv2.js';
 import { world } from '../world/world.js';
 import { resolveLocalStandingZ, isLocallyBlocked } from '../world/walkability.js';
 import { pathfindAsync, pathfindStats } from '../world/pathfinder.js';
@@ -20,6 +22,7 @@ import { net } from '../net/net-client.js';
 import { bus } from '../core/event-bus.js';
 import { camera } from '../renderer/camera.js';
 import { commandManager } from '../managers/command-manager.js';
+import { chatManager } from '../managers/chat-manager.js';
 import { CommandPanel } from '../managers/command-panel.js';
 import { installAdminPanelLink } from '../managers/admin-panel-link.js';
 import { TileRenderer } from '../renderer/tile-renderer.js';
@@ -43,6 +46,7 @@ import {
   buildOpenSpellBook,
   buildPartyMessage,
   buildPopupMenuRequest,
+  buildShowPublicHouseContent,
   buildToggleGargoyleFlying,
   buildUnicodeSpeech,
   buildUseReq,
@@ -51,6 +55,8 @@ import {
 import { UIManager } from '../ui/ui-manager.js';
 import { uiManagerInstance } from '../ui/ui-manager-singleton.js';
 import { parseGumpLayout } from '../ui/gump-layout.js';
+import { VoyageService } from '../ui/voyage-service.js';
+import { decorateChronicle } from '../ui/chronicle-frame.js';
 import { collectSwitches, collectTextEntries } from '../ui/gump-responses.js';
 // Eager imports — frequently used (every session, often within first
 // minute of play). Keep them in the main bundle to avoid an async hop on
@@ -70,7 +76,7 @@ import { TextEntryDialogGump } from '../ui/gumps/text-entry-dialog-gump.js';
 import { HealthBarGump }       from '../ui/gumps/health-bar-gump.js';
 import { BuffGump }            from '../ui/gumps/buff-gump.js';
 import { TradingGump }         from '../ui/gumps/trading-gump.js';
-import { TopBarGump }          from '../ui/gumps/top-bar-gump.js';
+import { TopBarGump, TOP_INSET, ZOOM_STRIP } from '../ui/gumps/top-bar-gump.js';
 import { ActionBarGump }       from '../ui/gumps/action-bar-gump.js';
 import { restoreSavedHotbar }  from '../ui/gumps/use-spell-button-gump.js';
 import { questArrow }          from '../ui/gumps/quest-arrow-gump.js';
@@ -81,7 +87,7 @@ const lazyWorldmap         = () => import('../ui/gumps/worldmap-gump.js').then((
 const lazyOptions          = () => import('../ui/gumps/options-gump.js').then((m) => m.OptionsGump);
 const lazyBulletinBoard    = () => import('../ui/gumps/bulletin-board-gump.js').then((m) => m.BulletinBoardGump);
 const lazyMarkersManager   = () => import('../ui/gumps/markers-manager-gump.js').then((m) => m.MarkersManagerGump);
-const lazyMahjong          = () => import('../ui/gumps/mahjong-gump.js').then((m) => m.MahjongGump);
+import { MahjongGump } from '../ui/gumps/mahjong-gump.js';
 const lazyHouseCustom      = () => import('../ui/gumps/house-customization-gump.js').then((m) => m.HouseCustomizationGump);
 const lazyBook             = () => import('../ui/gumps/book-gump.js').then((m) => m.BookGump);
 const lazyGridLoot         = () => import('../ui/gumps/grid-loot-gump.js').then((m) => m.GridLootGump);
@@ -143,6 +149,7 @@ import { HealthLinesManager } from '../managers/health-lines-manager.js';
 import { nameOverheadManager } from '../managers/name-overhead-manager.js';
 import { worldTextManager } from '../managers/world-text-manager.js';
 import { Weather } from '../renderer/weather.js';
+import { TerrainAtmosphere } from '../renderer/terrain-atmosphere.js';
 import { DeathScreen } from '../renderer/death-screen.js';
 import { HouseCustomState, houseCustomization } from '../managers/house-customization-manager.js';
 import { spellbookTypeFromKind } from '../shared/spellbook-types.js';
@@ -152,10 +159,12 @@ import { installNpcDialogUi } from './npc-dialog-ui.js';
 import { armedMobileForDoubleClick } from './double-click-target.js';
 import { installStructuredUi } from './structured-ui.js';
 import { installGameSystemsUi } from './game-systems-ui.js';
+import { mergeBookPages } from '../ui/gumps/book-page-data.js';
 
 export class GameScene extends Scene {
-  constructor(gc) {
+  constructor(gc, identity = null) {
     super(gc);
+    this._identity = identity;
     // Local/lazy gumps use this transport for their `[command` actions.
     // The scene imports the singleton directly, but historically never
     // assigned `_net`, so buttons appeared to work and then silently timed
@@ -173,6 +182,7 @@ export class GameScene extends Scene {
     this._journalLines = [];
     /** outstanding 0x02 sequences awaiting 0x22 ack */
     this._pendingMoves = new Map();
+    this._openingBooks = new Map();
     this._worldPicker = new GameWorldPicker({
       world,
       camera,
@@ -196,12 +206,16 @@ export class GameScene extends Scene {
   }
 
   async load() {
+    // LoginComplete can already have arrived by the time assets finish loading.
+    // Bind before constructing HUD and local journals on either path.
+    if (this._identity) profile.bindCharacter(this._identity.server, this._identity.character);
     const Pixi = await import('pixi.js');
     this._Pixi = Pixi;
     // The character/map packet can arrive while LoginScene is still active.
     // Bind the streamed terrain to the authoritative world facet before any
     // ChunkVisual starts requesting blocks.
     await assets.setFacet(world.mapId | 0);
+    this.gc.setOriginalsRendering?.(assets.graphicsVersion === 'originals');
     // Establish the centered workspace before constructing persistent gumps.
     // GameController calls resize again after load, but waiting until then
     // made the top bar restore relative to the obsolete (8,8) viewport.
@@ -365,7 +379,9 @@ export class GameScene extends Scene {
     // Weather (rain/snow particles) — same world-overlay layer as
     // the dim rect so storms wash over the viewport but never drift
     // across an open gump.
+    this._terrainAtmosphere = new TerrainAtmosphere(this.gc.worldOverlay, (x, y, z) => this._worldScreenPoint(x,y,z));
     this._weather = new Weather(this.gc.worldOverlay);
+    if (world.localWeather) this._weather.set(world.localWeather);
     this._deathScreen = new DeathScreen({ stage: this.gc.ui });
     /** local toggle synced from 0x72. */
     this._warMode = false;
@@ -373,7 +389,18 @@ export class GameScene extends Scene {
     // UI manager mounts under the scene's UI overlay container.
     this._ui = new UIManager(this.gc.ui);
     uiManagerInstance.set(this._ui);
+    this._voyage = new VoyageService(this.gc, this._ui, async point => {
+      const current = this._ui;
+      const WorldMap = await lazyWorldmap();
+      if (!current || current !== this._ui) return;
+      const map = current.findGump(g => g.type === 'worldmap') ?? current.addGump(new WorldMap());
+      current.bringToFront(map);
+      await map.showLocation(point);
+    });
+    const syncHouseContent = () => net.send(buildShowPublicHouseContent(profile.get('gameplay.showHouseContent') !== false));
+    syncHouseContent();
     this._unsubs.push(bus.on('profile:changed', ({ path }) => {
+      if (path === 'gameplay.showHouseContent') syncHouseContent();
       if (path !== 'ui.compactSidePanels' && path !== 'ui.autoHideEmptyPanels') return;
       camera.setSidePanelMode(profile.get('ui.compactSidePanels'));
       camera.setViewport(window.innerWidth, window.innerHeight);
@@ -511,8 +538,7 @@ export class GameScene extends Scene {
     const _ensureTopBar = () => {
       if (!this._ui) return;
       if (this._ui.findGump((g) => g._toggleKey === 'topbar')) return;
-      const uiScale = this._ui.scale || 1;
-      const g = new TopBarGump((camera.viewX + 4) / uiScale, (camera.viewY + 4) / uiScale);
+      const g = new TopBarGump();
       g._toggleKey = 'topbar';
       this._ui.addGump(g);
     };
@@ -533,7 +559,7 @@ export class GameScene extends Scene {
       try {
         const charName = world.player?.name;
         const serverName = window?.__lastServerName ?? 'default';
-        if (charName) profile.bindCharacter(serverName, charName);
+        if (!this._identity && charName) profile.bindCharacter(serverName, charName);
       } catch { /* profile binding best-effort */ }
       // Open the persistent TopBar toolbar on first login. Player can
       // close it; we don't reopen automatically.
@@ -624,9 +650,9 @@ export class GameScene extends Scene {
         return;
       }
       if (existing) this._ui.removeGump(existing);
-      const gump = new PaperdollGump(serial);
+      const gump = new PaperdollGump(serial, { renderer: this.gc.app.renderer });
       gump._toggleKey = 'paperdoll';
-      gump._reopenFactory = () => new PaperdollGump(serial);
+      gump._reopenFactory = () => new PaperdollGump(serial, { renderer: this.gc.app.renderer });
       this._ui?.addGump(gump);
     });
     // Client audit #4 D1 — gate the standard ContainerGump on corpses
@@ -743,7 +769,9 @@ export class GameScene extends Scene {
         return;
       }
       switch (kind) {
-        case 'paperdoll': this._toggleGump('paperdoll', () => new PaperdollGump(world.player?.serial ?? 0)); break;
+        case 'paperdoll':
+          this._toggleGump('paperdoll', () => new PaperdollGump(world.player?.serial ?? 0, { renderer: this.gc.app.renderer }));
+          break;
         case 'journal':   this._toggleGump('journal',   () => new JournalGump());   break;
         case 'skills':    this._toggleGump('skills', () => profile.get('experimental.useStandardSkillsGump')
           ? new SkillsGump() : new SkillGumpAdvanced()); break;
@@ -1205,9 +1233,28 @@ export class GameScene extends Scene {
       }
       dragDrop.dropToGround(tile.x, tile.y, tile.z);
     });
-    // Book opens via 0xD4 (decodeOpenBook) → 'book:open' bus event.
+    // A book header can be followed immediately by its pages while the reader loads.
     this._sub('book:open', (info) => {
-      this._toggleGump(`book:${info.serial}`, async () => new (await lazyBook())(info));
+      const serial = info.serial;
+      if (this._openingBooks.has(serial)) return;
+      this._toggleGump(`book:${serial}`, async () => {
+        this._openingBooks.set(serial, info);
+        try {
+          const Book = await lazyBook();
+          if (this._openingBooks.get(serial) !== info) return null;
+          return new Book(info);
+        } finally {
+          if (this._openingBooks.get(serial) === info) this._openingBooks.delete(serial);
+        }
+      });
+    });
+    this._sub('book:data', ({ serial, pages }) => {
+      const reader = this._ui?.findGump(gump => gump.type === `book:${serial}`);
+      if (reader) reader.applyPages(pages);
+      else {
+        const opening = this._openingBooks.get(serial);
+        if (opening) mergeBookPages(opening, pages);
+      }
     });
     // Bulletin-board: server can push 'bbs:open' explicitly, but the
     // first 'bbs:posts' arriving for a board also auto-opens the gump
@@ -1217,11 +1264,15 @@ export class GameScene extends Scene {
       if (this._ui.gumps.find((g) => g.type === key)) return;
       this._toggleGump(key, async () => new (await lazyBulletinBoard())(info.boardSerial));
     });
-    // Mahjong: open on any inbound mahjong:state if no gump exists yet.
+    // Join and the first table snapshot may arrive in the same frame.
     this._sub('mahjong:state', (info) => {
       const key = `mahjong:${info.gameSerial >>> 0}`;
-      if (this._ui.gumps.find((g) => g.type === key)) return;
-      this._toggleGump(key, async () => new (await lazyMahjong())(info.gameSerial));
+      const panel = this._ui.gumps.find(g => g.type === key);
+      if (info.sub === 0x1A) {
+        if (panel) this._ui.removeGump(panel);
+      } else if (info.sub === 0x19) {
+        if (!panel) this._ui.addGump(new MahjongGump(info.gameSerial));
+      } else panel?.updateTable(info);
     });
     // Only BF/20 type 4 enters customization. 0xD8 is also sent for ordinary
     // nearby custom houses and must never open the editor by itself.
@@ -1759,6 +1810,8 @@ export class GameScene extends Scene {
   }
 
   unload() {
+    this._voyage?.destroy();
+    this._voyage = null;
     super.unload();
     camera.resetPan?.();
     if (this._onBlur) window.removeEventListener('blur', this._onBlur);
@@ -1791,6 +1844,7 @@ export class GameScene extends Scene {
     }
     for (const u of this._unsubs) u();
     this._unsubs.length = 0;
+    this._openingBooks.clear();
     this._popupImportGeneration = (this._popupImportGeneration ?? 0) + 1;
     uiManagerInstance.set(null);
     this._ui?.destroy();
@@ -1807,6 +1861,7 @@ export class GameScene extends Scene {
     this._cmdPanel?.destroy();
     this._adminPanelLink?.destroy?.();
     this._adminPanelLink = null;
+    this._terrainAtmosphere?.destroy();
     this._weather?.destroy();
     this._deathScreen?.destroy();
     questArrow.clear();
@@ -1907,9 +1962,12 @@ export class GameScene extends Scene {
       this._resizeHandle.hitArea = new this._Pixi.Rectangle(x + w - 22, y + h - 22, 24, 24);
     }
     if (this._zoomInBtn) {
-      this._zoomInBtn.position.set(x + w - 32, y + 6);
-      this._zoomOutBtn.position.set(x + w - 64, y + 6);
+      this._zoomInBtn.position.set(x + w - 26 - TOP_INSET, y + TOP_INSET);
+      this._zoomOutBtn.position.set(x + w - ZOOM_STRIP, y + TOP_INSET);
     }
+    // The browser's UI resize event fires before camera.setViewport().
+    // Re-anchor to the frame that was actually painted.
+    this._ui?.findGump(gump => gump.type === 'topbar')?.fitGameFrame();
   }
 
   update(dt, now = performance.now()) {
@@ -1958,6 +2016,7 @@ export class GameScene extends Scene {
     // beside / below the canvas, and so it always sits inside the
     // visible game rect even when the user drag-resizes it.
     lightPoints.tick(now);
+    this._terrainAtmosphere?.tick(now, this._weather?.precipitation);
     this._light?.tick(
       camera.viewX | 0, camera.viewY | 0,
       camera.viewW | 0, camera.viewH | 0,
@@ -2276,6 +2335,10 @@ export class GameScene extends Scene {
   /** Resolve the active mode for one input line and dispatch the right
    *  outgoing packet. */
   _dispatchChat(raw, modes) {
+    if (/^\/c\s+/i.test(raw)) {
+      chatManager.sendToCurrent(raw.slice(3).trim());
+      return;
+    }
     // Local slash commands intercept before any speech routing. Bug-hunt
     // #6 audit B#8 — was using CommonJS `require()` which throws in the
     // Vite browser bundle every time, then falling through to an async
@@ -2368,6 +2431,7 @@ export class GameScene extends Scene {
     const bodyId = `0x${(p?.body ?? 0).toString(16).padStart(4, '0')}`;
     const pos = `${p?.x ?? '-'}, ${p?.y ?? '-'}, ${p?.z ?? '-'}`;
     const path = `${pathfindStats.lastResult} ${pathfindStats.lastMs.toFixed(2)}ms v=${pathfindStats.lastVisited} z=${pathfindStats.lastCacheHits}/${pathfindStats.lastCacheMisses} b=${pathfindStats.lastBlockCacheHits}/${pathfindStats.lastBlockCacheMisses}`;
+    const textureCounts = `${assets.gfxV2Stats.liveTextures} sprites / ${Math.round(assets.gfxV2Stats.liveBytes / 1024 ** 2)} MiB`;
     body.innerHTML = `
       ${section('Performance')}
       ${row('fps', `${fmt(fps, 0)} (${fmt(clientPerfStats.frameMs)}ms)`)}
@@ -2377,7 +2441,7 @@ export class GameScene extends Scene {
       ${row('tick/lag', `${fmt(clientPerfStats.tickMs)}/${fmt(clientPerfStats.eventLoopLagMs)}ms`)}
       ${row('long tasks', `${clientPerfStats.longTaskCount} last=${fmt(clientPerfStats.lastLongTaskMs)} max=${fmt(clientPerfStats.maxLongTaskMs)}ms ${latestLongTask?.subsystem ?? ''}`)}
       ${row('renderer', `${rendererType} x${renderer?.resolution ?? 1}`)}
-      ${row('graphics', assets.graphicsVersion === 'gfxv2' ? `GFX v2 · ${assets.gfxV2Stats.liveTextures} sprites / ${Math.round(assets.gfxV2Stats.liveBytes / 1024 ** 2)} MiB` : 'Classic atlases')}
+      ${row('graphics', usesGfxV2(assets.graphicsVersion) ? `NodeUO Originals · ${textureCounts}` : 'Classic atlases')}
       ${row('memory', mem)}
       ${row('sprites/meshes', `${spriteStats.active}/${tileDiagnostics.landMeshes?.active ?? 0}`)}
       ${row('draw objects', this._worldLayer?.children?.length ?? 0)}
@@ -2432,6 +2496,7 @@ export class GameScene extends Scene {
   // releasing stops sending packets. Run mode (shift held) doubles speed.
 
   _onMouseMove = (e) => {
+    if (ownsDomInput(e) && !this._mouseHeld && !this._dragSelectActive && !this._peekPanActive) return;
     // Audit #46 P1 — DragSelect marquee growth. While the user drags
     // with the modifier-key+LMB held, paint a yellow dashed rectangle.
     if (this._dragSelectActive && this._dragSelectStart) {
@@ -2492,11 +2557,11 @@ export class GameScene extends Scene {
     this._mouseDy = steerY - playerScreenY;
     const overUi = !!this._ui?.pickAtScreen(e.clientX, e.clientY);
     this._mouseInside = this._mouseHeld || (insideViewport && !overUi);
-    if (houseCustomization.state === HouseCustomState.Editing) {
-      const tile = this._pickWorldTile(e.clientX, e.clientY);
+    if (houseCustomization.state === HouseCustomState.Editing && insideViewport && !overUi) {
+      const tile = this._worldPicker.pickTile(e.clientX, e.clientY, houseCustomization.planeZ);
       if (tile) houseCustomization.setPreviewTile(tile.x, tile.y, tile.z);
       else houseCustomization.clearPreviewTile();
-    } else if (houseCustomization.state === HouseCustomState.Idle) {
+    } else {
       houseCustomization.clearPreviewTile();
     }
     // CUO drag-from-mobile gesture — when the user mouse-pressed on a
@@ -2586,7 +2651,7 @@ export class GameScene extends Scene {
   _touchLongPressTimer = null;
   _onTouchStart = (e) => {
     // DOM-panel check — let HTML inputs receive touches normally.
-    if (e.target instanceof HTMLElement && e.target.closest('.uo-panel')) return;
+    if (ownsDomInput(e)) return;
     if (e.touches.length === 1) {
       const t = e.touches[0];
       this._touchState = { x: t.clientX, y: t.clientY, t: performance.now(), moved: false };
@@ -2614,7 +2679,7 @@ export class GameScene extends Scene {
     }
   };
   _onTouchMove = (e) => {
-    if (e.target instanceof HTMLElement && e.target.closest('.uo-panel')) return;
+    if (ownsDomInput(e)) return;
     if (e.touches.length === 1 && this._touchState) {
       const t = e.touches[0];
       const dx = t.clientX - this._touchState.x;
@@ -2660,7 +2725,7 @@ export class GameScene extends Scene {
   };
   _onMouseDown = (e) => {
     // Don't consume clicks landing on DOM panels (HUD/journal/chat input).
-    if (e.target instanceof HTMLElement && e.target.closest('.uo-panel')) return;
+    if (ownsDomInput(e)) return;
     // MMB (middle-mouse) handling. CUO's extra-mouse path can bind
     // LookAtMouse; by default we make it a hold-to-peek camera pan and
     // still emit `input:mmb` for macros/tooling.
@@ -2696,7 +2761,7 @@ export class GameScene extends Scene {
   // different alpha bounds.
   _onDoubleClick = (e) => {
     if (e.button !== 0 || targetManager.active || dragDrop.isHolding()) return;
-    if (e.target instanceof HTMLElement && e.target.closest('.uo-panel')) return;
+    if (ownsDomInput(e)) return;
     if (this._ui?.pickAtScreen(e.clientX, e.clientY)) return;
     if (!this._isInsideGameViewport(e.clientX, e.clientY)) return;
     const hit = this._pickWorldEntity(e.clientX, e.clientY)
@@ -2840,7 +2905,7 @@ export class GameScene extends Scene {
     }
   }
   _onContextMenu = (e) => {
-    if (e.target instanceof HTMLElement && e.target.closest('.uo-panel')) return;
+    if (ownsDomInput(e)) return;
     e.preventDefault();
   };
 
@@ -2867,12 +2932,10 @@ export class GameScene extends Scene {
     // gated on `houseCustomization.state` so non-editing clicks fall
     // through unchanged.
     if (houseCustomization?.state && houseCustomization.state !== HouseCustomState.Idle) {
-      const tile = this._pickWorldTile(e.clientX, e.clientY);
+      const tile = this._worldPicker.pickTile(e.clientX, e.clientY, houseCustomization.planeZ);
       if (tile) {
         if (houseCustomization.state === HouseCustomState.Erasing) {
-          // Eraser mode — pull whatever item is on the tile (we don't
-          // know its graphic from a tile-only pick, so erase by graphic
-          // 0 lets the server resolve "topmost at tile").
+          // Resolve the topmost component on the selected floor locally.
           houseCustomization.erase(0, tile.x, tile.y, tile.z);
         } else {
           houseCustomization.place(tile.x, tile.y, tile.z);
@@ -3277,6 +3340,12 @@ export class GameScene extends Scene {
     if (e.__uoUiHandled) return;
     if (document.activeElement instanceof HTMLInputElement) return;
 
+    if (e.altKey && e.shiftKey && e.code === 'KeyF' && !e.ctrlKey && !e.metaKey && !e.repeat) {
+      e.preventDefault();
+      void this._voyage?.toggle();
+      return;
+    }
+
     if (e.key === 'F1' && !e.altKey && !e.ctrlKey && !e.metaKey) {
       e.preventDefault();
       this._net.send(buildHelpRequest());
@@ -3347,7 +3416,7 @@ export class GameScene extends Scene {
           // and the avatar would show as `0x{serial}` instead of the
           // character's actual name.
           if (world.player) net.send(buildUseReq(world.player.serial));
-          else this._toggleGump('paperdoll', () => new PaperdollGump(world.player?.serial ?? 0));
+          else this._toggleGump('paperdoll', () => new PaperdollGump(world.player?.serial ?? 0, { renderer: this.gc.app.renderer }));
           e.preventDefault(); return;
         case 'j': this._toggleGump('journal',   () => new JournalGump());                          e.preventDefault(); return;
         case 'k': this._toggleGump('skills', () => profile.get('experimental.useStandardSkillsGump')
@@ -3735,13 +3804,50 @@ export class GameScene extends Scene {
     this._ui.addGump(g);
   }
 
+  // Chat and the compact journal live in the DOM above the Pixi stage.
+  // Keep the server origin whenever possible, then choose the nearest
+  // clear placement in logical UI pixels. Never move a nomove layout.
+  _placeServerGump(gump) {
+    if (!gump.canMove) return;
+    const scale = this._ui.scale || 1;
+    const w = gump.width, h = gump.height;
+    const maxX = Math.max(0, Math.floor(window.innerWidth / scale - w));
+    const maxY = Math.max(0, Math.floor(window.innerHeight / scale - h));
+    const x = Math.max(0, Math.min(gump.x, maxX));
+    const y = Math.max(0, Math.min(gump.y, maxY));
+    const xs = [x], ys = [y], panels = [];
+    for (const panel of [this._chatInput?.parentElement, this._journal]) {
+      const rect = panel?.getBoundingClientRect();
+      if (!rect?.width || !rect.height) continue;
+      const left = Math.floor((rect.left - 6) / scale), right = Math.ceil((rect.right + 6) / scale);
+      const top = Math.floor((rect.top - 6) / scale), bottom = Math.ceil((rect.bottom + 6) / scale);
+      panels.push({ left, right, top, bottom });
+      xs.push(left - w, right);
+      ys.push(top - h, bottom);
+    }
+    let bestX = x, bestY = y, bestOverlap = Infinity, bestDistance = Infinity;
+    for (const px of xs) for (const py of ys) {
+      if (px < 0 || px > maxX || py < 0 || py > maxY) continue;
+      let overlap = 0;
+      for (const r of panels) {
+        overlap += Math.max(0, Math.min(px + w, r.right) - Math.max(px, r.left))
+          * Math.max(0, Math.min(py + h, r.bottom) - Math.max(py, r.top));
+      }
+      const distance = (px - x) ** 2 + (py - y) ** 2;
+      if (overlap < bestOverlap || (overlap === bestOverlap && distance < bestDistance)) {
+        bestOverlap = overlap; bestDistance = distance; bestX = px; bestY = py;
+      }
+    }
+    gump.setPosition(bestX, bestY);
+  }
+
   _onGumpOpen(info) {
     if (!this._ui) return;
     // If a gump with the same gumpSerial is already open, replace it
     // BUT preserve its current screen position so re-opens (e.g. page-
     // flip on [items / [mobs which both use stable gumpIds) do not snap
     // the gump back to the server-supplied origin.
-    const existing = this._ui.findGump((g) => g.gumpSerial === info.gumpSerial);
+    const existing = this._ui.findGump((g) => g.isServerLayout && g.gumpSerial === info.gumpSerial);
     let preserved = null;
     if (existing) {
       preserved = { x: existing.x | 0, y: existing.y | 0 };
@@ -3754,7 +3860,9 @@ export class GameScene extends Scene {
       console.error('[gump] parse failed', e, info.layout);
       return;
     }
-    if (preserved) gump.setPosition(preserved.x, preserved.y);
+    if (net.nodeUONegotiated) decorateChronicle(gump,info);
+    if (preserved && gump.canMove) gump.setPosition(preserved.x, preserved.y);
+    else this._placeServerGump(gump);
     this._ui.addGump(gump);
   }
 }

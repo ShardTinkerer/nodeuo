@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { mountInfoForItem } from '../../../apps/client/src/shared/mount-data.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..', '..');
 const items = JSON.parse(readFileSync(join(ROOT, 'apps/scripts/src/data/config/item-types.json'), 'utf8'));
@@ -26,4 +27,13 @@ test('contains complete NPC/monster fallbacks with canonical graphics', () => {
     assert.partialDeepStrictEqual(byClass.get('VorpalBunny'), { body: 0xCD, kind: 'vorpal-bunny' });
     assert.partialDeepStrictEqual(byClass.get('IceSnake'), { body: 0x34, kind: 'ice-snake' });
     assert.equal(new Set(mobiles.map((row) => row.kind)).size, mobiles.length);
+});
+
+test('keeps VvV catalogue and rider graphics on the two steed bodies', () => {
+    assert.partialDeepStrictEqual(mobiles.find(row => row.servuoClass === 'VvVMount'), {
+      body: 0xE2,
+      servuoBaseClass: 'BaseMount',
+    });
+    assert.deepEqual(mountInfoForItem(0x3EA0), { itemId: 0x3EA0, body: 0xE2, riderOffsetY: 0 });
+    assert.deepEqual(mountInfoForItem(0x3EA4), { itemId: 0x3EA4, body: 0xDA, riderOffsetY: 0 });
 });

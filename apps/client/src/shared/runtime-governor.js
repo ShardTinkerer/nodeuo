@@ -57,6 +57,17 @@ export function createClientRuntimeProfile(env = globalThis) {
 
 export const clientRuntimeProfile = createClientRuntimeProfile();
 
+const ORIGINALS_BACKBUFFER_PIXELS = 6 * MIB;
+
+export function clientRenderResolution({ originals, scale, dpr, width, height, tier }) {
+  if (!originals || scale < 1 || tier === 'low' || width <= 0 || height <= 0) return scale;
+  const display = Math.min(2, Math.max(1, Number(dpr) || 1));
+  const budget = Math.sqrt(ORIGINALS_BACKBUFFER_PIXELS / (width * height));
+  // Isometric half-tiles are snapped to logical pixels at each zoom stop.
+  // Integral backing scales keep those edges on the same physical grid.
+  return display >= 2 && budget >= 2 ? 2 : 1;
+}
+
 export class FrameTaskScheduler {
   constructor({ now = () => performance.now(), budgetMs = clientRuntimeProfile.frameBudgetMs } = {}) {
     this._now = now;

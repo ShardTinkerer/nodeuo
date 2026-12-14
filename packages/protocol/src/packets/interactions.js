@@ -5,6 +5,26 @@
 
 import { PacketWriter } from '../buffer.js';
 
+/** ServUO MobileName uses the full fixed-width 30-byte field. */
+export function mobileName(serial, name) {
+  const w = new PacketWriter(37);
+  w.writeU8(0x98);
+  w.writeU16(37);
+  w.writeU32(serial);
+  w.writeAsciiFixed(String(name ?? ''), 30);
+  return w.bytes();
+}
+
+/** TripTime / UTripTime preserve the sequence and report server ticks. */
+export function tripTimeResponse(opcode, sequence, ticks) {
+  if (opcode !== 0xC9 && opcode !== 0xCA) throw new Error('invalid trip time opcode');
+  const w = new PacketWriter(6);
+  w.writeU8(opcode);
+  w.writeU8(sequence);
+  w.writeU32(ticks);
+  return w.bytes();
+}
+
 // ---- 0x6C Target --------------------------------------------------------
 
 export const TargetKind = Object.freeze({
@@ -156,40 +176,30 @@ export function playSound({ soundId, mode = 0, volume = 0, x = 0, y = 0, z = 0 }
 /**
  * Send one or more skills to the client. Variable-length.
  *
- * Format per skill entry (8 bytes):
- *   u16 id     (1-based)
+ * Format per skill entry (7 or 9 bytes):
+ *   u16 id     (one-based for types 0x00 and 0x02, zero-based otherwise)
  *   u16 value  (current × 10)
  *   u16 base   (base × 10)
  *   u8  lock   (0 up, 1 down, 2 locked)
- *   u16 cap    (× 10)
+ *   u16 cap    (× 10, optional)
  *
- * A terminator of u16 0x0000 closes the list. `type` in the header byte
- * after length controls whether cap is included (0xDF = full, 0xFF =
- * per-skill update, 0x00 = legacy no-cap).
+ * As in ServUO SkillUpdate / SkillChange, only full 0x00 and 0x02
+ * snapshots end with u16 zero. The public builder accepts one-based ids.
  *
  * @param {Object} p
  * @param {Array<{id:number, value:number, base?:number, lock?:number, cap?:number}>} p.skills
- * @param {number} [p.type]   0xDF = full list with caps (default)
+ * @param {number} [p.type]   0xDF/0xFF for a single change, 0x02/0x00 for a list
  */
-export function sendSkills({ skills, type = 0xDF }) {
+export function sendSkills({ skills, type = skills.length === 1 ? 0xDF : 0x02 }) {
   const w = new PacketWriter(8 + skills.length * 9);
   w.writeU8(0x3A);
   const lenPos = w.length;
   w.writeU16(0);
   w.writeU8(type & 0xff);
-  // UO 0x3A type semantics:
-  //   0x00 = full snapshot, no caps
-  //   0x02 = full snapshot, with caps     (post-AOS)
-  //   0xDF = single skill, with caps      (terminator-bearing)
-  //   0xFF = single skill, no caps
-  // Cap byte present iff `withCaps` (matches the client decoder which
-  // sets entrySize 9 for 0x02/0xDF, 7 for 0x00/0xFF). The original
-  // gate only checked 0xDF/0xFF so server-side `type:0x02` wrote 7
-  // bytes/entry while the client decoded 9 → misaligned skill values
-  // + truncated tail. Fix: send caps for 0x02 + 0xDF, NOT for 0xFF.
-  const withCaps = type === 0x02 || type === 0xDF;
+  const oneBased = type === 0x00 || type === 0x02;
+  const withCaps = (type >= 1 && type <= 3) || type === 0xDF;
   for (const s of skills) {
-    w.writeU16(s.id & 0xFFFF);
+    w.writeU16(oneBased ? s.id : s.id - 1);
     w.writeU16(Math.round(s.value * 10) & 0xFFFF);
     w.writeU16(Math.round((s.base ?? s.value) * 10) & 0xFFFF);
     w.writeU8((s.lock ?? 0) & 0xff);
@@ -197,7 +207,7 @@ export function sendSkills({ skills, type = 0xDF }) {
       w.writeU16(Math.round((s.cap ?? 100) * 10) & 0xFFFF);
     }
   }
-  w.writeU16(0); // terminator
+  if (oneBased) w.writeU16(0);
   w.setU16At(lenPos, w.length);
   return w.bytes();
 }

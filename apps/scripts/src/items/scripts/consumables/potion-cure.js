@@ -33,7 +33,7 @@ export default function buildPotionCureScript(api) {
   return {
     name: 'potion-cure',
     onCreate(_world, item) {
-      item.cureTier ??= 'normal';
+      item.cureTier ??= item.definitionId === 'potion-lesser-cure' ? 'lesser' : 'normal';
       item.cureLevelInfo ??= CureLevelInfo[item.cureTier] ?? CureLevelInfo.normal;
       item.servuoClasses ??= ['BaseCurePotion', 'CureLevelInfo'];
     },

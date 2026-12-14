@@ -36,22 +36,8 @@ export function startTcpListener({ host, port, sharedCtx, log = console.log }) {
     socket.setKeepAlive(true, 30_000);
     log(`[tcp#${id}] connected from ${remoteAddress}:${socket.remotePort}`);
 
-    // First-byte diagnostics — log what the client SENDS as soon as the
-    // initial chunk arrives. Without this the server log is silent
-    // between "connected" and the first parsed packet, which makes
-    // "ClassicUO doesn't connect" hard to triage when the terminal has no
-    // connection evidence. This one-shot listener is removed
-    // after the first chunk so we don't log every byte forever.
-    const onFirstChunk = (chunk) => {
-      socket.removeListener('data', onFirstChunk);
-      const bytes = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-      const head = bytes.subarray(0, Math.min(16, bytes.length));
-      const hex = Array.from(head).map((b) => b.toString(16).padStart(2, '0')).join(' ');
-      log(`[tcp#${id}] first chunk ${bytes.length}B: ${hex}${bytes.length > 16 ? ' …' : ''}`);
-    };
-    // 'data' listeners are fired in registration order; this one runs
-    // BEFORE TcpAdapter's, peeks at the bytes, then bows out.
-    socket.on('data', onFirstChunk);
+    // The first read may contain a relay key and part of the account.
+    socket.once('data', (chunk) => log(`[tcp#${id}] first chunk ${chunk.length}B`));
 
     // 5-second silent-client watchdog. Some firewalls / proxies open the
     // TCP connection but never forward client bytes (commonly the case
@@ -65,7 +51,7 @@ export function startTcpListener({ host, port, sharedCtx, log = console.log }) {
       : setTimeout(silentTick, 5_000);
     const cancelSilent = () => typeof silentTimer?.cancel === 'function'
       ? silentTimer.cancel() : clearTimeout(silentTimer);
-    socket.on('data', cancelSilent);
+    socket.once('data', cancelSilent);
     socket.on('close', cancelSilent);
 
     socket.on('close', (hadError) => {

@@ -11,11 +11,13 @@
 import { WindowGump } from './window-gump.js';
 import { Label } from '../controls/label.js';
 import { Button, ButtonAction } from '../controls/button.js';
+import { GumpPic } from '../controls/gump-pic.js';
 import { Control } from '../control.js';
 import { Graphics } from 'pixi.js';
 import { bus } from '../../core/event-bus.js';
 import { net } from '../../net/net-client.js';
 import { buildVirtueGumpResponse } from '../../net/outgoing.js';
+import { assets } from '../../assets/asset-manager.js';
 
 // Map virtue id strings to the ClassicUO `VirtueId` enum (1..8) used by
 // 0xB1 VirtueGumpResponse. Order matches CUO `VirtueGump.cs`.
@@ -25,14 +27,14 @@ const VIRTUE_NUMERIC_ID = {
 };
 
 const VIRTUES = Object.freeze([
-  { id: 'honesty',      name: 'Honesty',      hue: 0x40 },
-  { id: 'compassion',   name: 'Compassion',   hue: 0x2D },
-  { id: 'valor',        name: 'Valor',        hue: 0x35 },
-  { id: 'justice',      name: 'Justice',      hue: 0x21 },
-  { id: 'sacrifice',    name: 'Sacrifice',    hue: 0x59 },
-  { id: 'honor',        name: 'Honor',        hue: 0xFB },
-  { id: 'spirituality', name: 'Spirituality', hue: 0x4F },
-  { id: 'humility',     name: 'Humility',     hue: 0x1A },
+  { id: 'honesty',      name: 'Honesty',      hue: 0x40, emblem: 0x006e },
+  { id: 'compassion',   name: 'Compassion',   hue: 0x2D, emblem: 0x0069 },
+  { id: 'valor',        name: 'Valor',        hue: 0x35, emblem: 0x0070 },
+  { id: 'justice',      name: 'Justice',      hue: 0x21, emblem: 0x006d },
+  { id: 'sacrifice',    name: 'Sacrifice',    hue: 0x59, emblem: 0x006a },
+  { id: 'honor',        name: 'Honor',        hue: 0xFB, emblem: 0x006b },
+  { id: 'spirituality', name: 'Spirituality', hue: 0x4F, emblem: 0x006f },
+  { id: 'humility',     name: 'Humility',     hue: 0x1A, emblem: 0x006c },
 ]);
 
 const RANK_NAMES = ['—', 'Seeker', 'Follower', 'Knight', 'Avatar'];
@@ -46,21 +48,30 @@ class VirtueRow extends Control {
     g.rect(0, 0, 220, 32).fill({ color: 0x000000, alpha: 0.4 });
     this.node.addChild(g);
 
+    const hasEmblem = assets.graphicsVersion === 'originals';
+    const progressX = hasEmblem ? 102 : 80;
+    const progressW = 160 - progressX;
+    if (hasEmblem) {
+      const emblem = new GumpPic(virtue.emblem, { width: 23, height: 23 });
+      emblem.setPosition(5, 4);
+      this.add(emblem);
+    }
+
     this._lbl = new Label(virtue.name, { fontSize: 12, hue: virtue.hue });
-    this._lbl.setPosition(8, 4);
+    this._lbl.setPosition(hasEmblem ? 30 : 8, 4);
     this.add(this._lbl);
 
     const rank = state?.rank ?? 0;
     this._rank = new Label(RANK_NAMES[rank] ?? '—',
                             { fontSize: 11, hue: 0xfff0c0 });
-    this._rank.setPosition(80, 4);
+    this._rank.setPosition(progressX, 4);
     this.add(this._rank);
 
     // Progress bar.
     this._pb = new Graphics();
     const pct = Math.max(0, Math.min(1, (state?.progress ?? 0) / 100));
-    this._pb.rect(80, 20, 80, 6).fill({ color: 0x404040 });
-    this._pb.rect(80, 20, 80 * pct, 6).fill({ color: virtue.hue, alpha: 0.85 });
+    this._pb.rect(progressX, 20, progressW, 6).fill({ color: 0x404040 });
+    this._pb.rect(progressX, 20, progressW * pct, 6).fill({ color: virtue.hue, alpha: 0.85 });
     this.node.addChild(this._pb);
 
     this._charges = new Label(`${state?.charges ?? 0}c`,

@@ -54,18 +54,22 @@ function selectAddon(api, item, user, cb) {
     return;
   }
 
+  const visibleChoices = choices.slice(0, 8);
+  const firstRow = 46;
+  const rowHeight = 24;
+  const cancelY = firstRow + visibleChoices.length * rowHeight + 2;
   const layout = [
-    '{ resizepic 0 0 5054 220 120 }',
+    `{ resizepic 0 0 5054 220 ${cancelY + rowHeight} }`,
     '{ text 24 18 1152 0 }',
   ];
   const texts = ['Choose a facing:'];
-  choices.slice(0, 8).forEach((choice, i) => {
-    const y = 46 + i * 24;
+  visibleChoices.forEach((choice, i) => {
+    const y = firstRow + i * rowHeight;
     layout.push(`{ button 24 ${y} 4005 4007 1 0 ${i + 1} }`);
     layout.push(`{ text 56 ${y - 2} 1152 ${texts.length} }`);
     texts.push(labelText(choice.label));
   });
-  layout.push('{ button 24 96 4017 4018 1 0 0 }');
+  layout.push(`{ button 24 ${cancelY} 4017 4018 1 0 0 }`);
   try {
     api.gumps.send(user.client, {
       gumpId: 0xAD0DED,

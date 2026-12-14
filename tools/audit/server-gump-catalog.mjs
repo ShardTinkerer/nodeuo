@@ -5,7 +5,7 @@
 // without changing the standard UO gump packet.
 
 import { existsSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, extname, join, relative } from 'node:path';
+import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = dirname(dirname(dirname(fileURLToPath(import.meta.url))));
@@ -89,13 +89,21 @@ for (const sourceRoot of [
 records.sort((a, b) => a.source.localeCompare(b.source) || a.sourceLine - b.sourceLine);
 if (new Set(records.map((record) => record.definitionId)).size !== records.length) throw new Error('duplicate generated server gump IDs');
 
-if (process.argv.includes('--write')) {
-  let previous = [];
-  try { previous = existsSync(output) ? JSON.parse(readFileSync(output, 'utf8')) : []; } catch { previous = []; }
-  const byId = new Map((Array.isArray(previous) ? previous : []).map((entry) => [entry?.definitionId, entry]));
-  const merged = records.map((record) => {
+const authoredOptions = ['noClose', 'noMove', 'noDispose', 'noResize', 'override'];
+
+// Refresh only the inventory metadata. Even disabled edits must survive a
+// rebuild so an author can switch back to them later.
+export function mergeServerGumpCatalog(generated, previous) {
+  if (!Array.isArray(previous)) throw new Error('Expected an array in the existing server gump catalogue');
+  const byId = new Map();
+  for (const entry of previous) {
+    if (!entry?.definitionId || byId.has(entry.definitionId)) throw new Error(`Missing or duplicate server gump ID: ${entry?.definitionId}`);
+    byId.set(entry.definitionId, entry);
+  }
+  const merged = generated.map((record) => {
     const authored = byId.get(record.definitionId);
     if (!authored) return record;
+    byId.delete(record.definitionId);
     return {
       ...record,
       name: authored.name ?? record.name,
@@ -105,12 +113,31 @@ if (process.argv.includes('--write')) {
       width: Number.isFinite(Number(authored.width)) ? Number(authored.width) : record.width,
       height: Number.isFinite(Number(authored.height)) ? Number(authored.height) : record.height,
       controls: Array.isArray(authored.controls) ? authored.controls : [],
+      ...Object.fromEntries(authoredOptions.filter(key => Object.hasOwn(authored, key)).map(key => [key, authored[key]])),
     };
   });
-  writeFileSync(output, `${JSON.stringify(merged, null, 2)}\n`);
-  console.log(`[server-gump-catalog] wrote ${relative(root, output)} (${records.length} send sites)`);
-} else {
-  console.log(`[server-gump-catalog] ok — ${records.length} send sites`);
+  for (const entry of byId.values()) {
+    if (entry.enabled || entry.controls?.length || authoredOptions.some(key => Object.hasOwn(entry, key))) {
+      throw new Error(`Cannot discard authored server gump ${entry.definitionId}: send site removed or renamed`);
+    }
+  }
+  return merged;
+}
+
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // Refuse to overwrite malformed JSON. A parse failure is not an empty catalogue.
+  const previous = existsSync(output) ? JSON.parse(readFileSync(output, 'utf8')) : [];
+  const merged = mergeServerGumpCatalog(records, previous);
+  if (process.argv.includes('--write')) {
+    writeFileSync(output, `${JSON.stringify(merged, null, 2)}\n`);
+    console.log(`[server-gump-catalog] wrote ${relative(root, output)} (${records.length} send sites)`);
+  } else {
+    const stored = new Set(previous.map(entry => entry.definitionId));
+    const generated = new Set(records.map(entry => entry.definitionId));
+    for (const id of generated) if (!stored.has(id)) console.warn(`[server-gump-catalog] missing: ${id}`);
+    for (const id of stored) if (!generated.has(id)) console.warn(`[server-gump-catalog] obsolete: ${id}`);
+    console.log(`[server-gump-catalog] ${records.length} send sites, ${previous.length} catalogued`);
+  }
 }
 
 export { records };

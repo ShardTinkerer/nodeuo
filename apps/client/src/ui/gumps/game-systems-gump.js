@@ -7,6 +7,7 @@ import { TextInput } from '../controls/text-input.js';
 import { requestNodeUOGameSystems } from '../../net/nodeuo-services.js';
 import { net } from '../../net/net-client.js';
 import { world } from '../../world/world.js';
+import { clientGumpDefinitions } from '../../managers/client-gump-definitions.js';
 
 const WIDTH = 850;
 const HEIGHT = 520;
@@ -110,6 +111,7 @@ export class GameSystemsGump extends WindowGump {
       this._catalog.add(button); this._systemControls.push(button); y += ROW_HEIGHT;
     }
     this._catalog.endBulkUpdate?.(); this._catalog.setContentHeight(y); this._catalog.scrollTo?.(0);
+    if (this._clientGumpDefinition) clientGumpDefinitions.applyControls(this);
   }
 
   _clearDetailButtons() {
@@ -117,9 +119,10 @@ export class GameSystemsGump extends WindowGump {
     this._detailControls.length = 0;
   }
 
-  _detailButton(label, x, action, y = 405, width = 135) {
+  _detailButton(role, label, x, action, y = 405, width = 135) {
     const button = new Button({ normalGumpId: 0, pressedGumpId: 0, flat: true,
       width, height: 28, label, action: ButtonAction.Activate });
+    button.setLayoutId('detail-' + role);
     button.setPosition(x, y); button.onClick = action; this.add(button); this._detailControls.push(button);
     return button;
   }
@@ -154,7 +157,7 @@ export class GameSystemsGump extends WindowGump {
       : `No live instance · party ${system.party.min}-${system.party.max} · reward ${system.reward.gold} gold + ${system.reward.tokens} tokens`);
     const joined = (instance?.participants ?? []).some((entry) => entry.serial === worldPlayerSerial());
     if (!instance || !joined) {
-      this._detailButton('Join / start', 348, () => this._request('join', { systemId: system.id }));
+      this._detailButton('primary', 'Join / start', 348, () => this._request('join', { systemId: system.id }));
     } else {
       if (instance.status === 'active' && system.specializedCommands?.length) {
         const commandIndex = Math.min(this._specialCommandIndex ?? 0, system.specializedCommands.length - 1);
@@ -162,8 +165,8 @@ export class GameSystemsGump extends WindowGump {
         this._specialHelp.setText(`Enhanced engine · ${commandIndex + 1}/${system.specializedCommands.length} · ${command} · blank input uses safe suggested values`);
         this._specialHelp.node.visible = true; this._specialData.node.visible = true;
         this._specialData.placeholder = specialPlaceholder(command);
-        this._detailButton(`Run ${command}`, 348, () => this._specialRequest(instance, command), 405, 210);
-        this._detailButton('Next command', 568, () => {
+        this._detailButton('primary', `Run ${command}`, 348, () => this._specialRequest(instance, command), 405, 210);
+        this._detailButton('next', 'Next command', 568, () => {
           this._specialCommandIndex = (commandIndex + 1) % system.specializedCommands.length;
           this._specialData.setValue('', { silent: true }); this._renderDetail();
         }, 405, 110);
@@ -175,9 +178,9 @@ export class GameSystemsGump extends WindowGump {
           : actionIndex === 1 ? 'support: builds team momentum' : 'prepare: half stamina, builds focus';
         this._specialHelp.setText(`Stage action · ${actionIndex + 1}/${actions.length} · ${action} · ${tactic}`);
         this._specialHelp.node.visible = true;
-        this._detailButton(`Run ${action}`, 348,
+        this._detailButton('primary', `Run ${action}`, 348,
           () => this._request('action', { instanceId: instance.id, actionId: action }), 405, 210);
-        if (actions.length > 1) this._detailButton('Next action', 568, () => {
+        if (actions.length > 1) this._detailButton('next', 'Next action', 568, () => {
           this._actionIndex = (actionIndex + 1) % actions.length; this._renderDetail();
         }, 405, 110);
       } else if (instance.status === 'active') {
@@ -185,10 +188,10 @@ export class GameSystemsGump extends WindowGump {
       } else {
         this._status.setText(`Waiting for ${Math.max(0, system.party.min - participantRows.length)} more player(s).`);
       }
-      if (!system.specializedCommands?.length) this._detailButton('Leave', 688, () => this._request('leave', { instanceId: instance.id }), 405, 110);
-      else this._detailButton('Leave', 688, () => this._request('leave', { instanceId: instance.id }), 405, 110);
+      this._detailButton('leave', 'Leave', 688, () => this._request('leave', { instanceId: instance.id }), 405, 110);
     }
-    if (!joined) this._detailButton('Leaderboard', 638, () => this._request('leaderboard', { systemId: system.id, limit: 12 }));
+    if (!joined) this._detailButton('leaderboard', 'Leaderboard', 638, () => this._request('leaderboard', { systemId: system.id, limit: 12 }));
+    if (this._clientGumpDefinition) clientGumpDefinitions.applyControls(this);
   }
 
   async _request(operation, options) {

@@ -1,7 +1,7 @@
 {
   "_comment": "Doom Gauntlet — altar coords + 10 gauntlet boss keys + 12 doom artifacts.",
-  "darkAltar":   { "x": 2351, "y": 1255, "z": 0, "map": 1 },
-  "darkFather":  { "x": 2350, "y": 1240, "z": 0, "map": 1 },
+  "darkAltar":   { "x": 425, "y": 430, "z": -1, "map": 3 },
+  "darkFather":  { "x": 423, "y": 430, "z": -1, "map": 3 },
   "gauntletKeys": [
     { "keyId": 1,  "bossKind": "arch-daemon",     "name": "Brain of the Patriarch", "hue": 71,   "itemId": 7408 },
     { "keyId": 2,  "bossKind": "balron",          "name": "Daemon Blood",           "hue": 33,   "itemId": 5420 },

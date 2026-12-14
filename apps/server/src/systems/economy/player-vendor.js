@@ -1,5 +1,6 @@
-import { setItemParent } from '../../world/items.js';
+import { containsAccountBoundItem, setItemParent } from '../../world/items.js';
 import { runtimeGovernor } from '../runtime-governor.js';
+import { creditGold, notifyInventory, resolveBackpack } from './market-delivery.js';
 
 // Player Vendor system — players hire NPC vendors to sell their goods
 // while they are offline. Mirrors ServUO `Mobiles/Vendors/PlayerVendor.cs`
@@ -69,7 +70,8 @@ export function placeVendor(world, owner, opts = {}) {
     ownerName: owner.name ?? 'unknown',
     shopName: opts.shopName ?? `${owner.name}'s shop`,
     items: new Map(),
-    bankBalance: opts.deposit ?? 1000,
+    // Only deposits and sales are spendable. Hiring a vendor is free.
+    bankBalance: opts.deposit ?? 0,
     chargesPaid: 7,
     lastChargeAt: Date.now(),
     placedAt: Date.now(),
@@ -87,8 +89,8 @@ export function placeVendor(world, owner, opts = {}) {
  *  Bug-hunt #6 P1 #6: takes optional `world` so we can keep the
  *  reverse parent→children index consistent with setItemParent. */
 export function addStock(vendor, item, price, description = '', world = null) {
-  if (!vendor?.playerVendor || !item) return false;
-  if ((price | 0) <= 0) return false;
+  if (!vendor?.playerVendor || !item || containsAccountBoundItem(world, item)) return false;
+  if (!Number.isInteger(price) || price <= 0 || price > 0x7fffffff) return false;
   vendor.playerVendor.items.set(item.serial, {
     serial: item.serial,
     itemId: item.itemId,
@@ -131,12 +133,14 @@ export function buyItem(world, vendor, buyer, itemSerial) {
   // Gold check is the caller's job (player command verifies + debits
   // the buyer's pack). We just pull the item off the vendor and credit.
   const item = world.items.get(itemSerial);
-  if (!item) {
+  if (!item || item.parent !== vendor.serial) {
     vendor.playerVendor.items.delete(itemSerial);
     return fail('item-vanished');
   }
+  if (containsAccountBoundItem(world, item)) return fail('not-tradeable');
   vendor.playerVendor.items.delete(itemSerial);
   vendor.playerVendor.bankBalance += entry.price;
+  if (vendor.playerVendor.bankBalance > 0) vendor.playerVendor.abandonAt = null;
   runtimeGovernor.transactions.item(tx, item.serial, 'transfer', { vendor: vendor.serial, buyer: buyer.serial, price: entry.price });
   runtimeGovernor.transactions.commit(tx);
   // Caller will reparent the item to buyer's pack.
@@ -159,6 +163,7 @@ export function rollbackPurchase(world, vendor, result) {
 export function deposit(vendor, amount) {
   if (!vendor?.playerVendor) return 0;
   vendor.playerVendor.bankBalance += Math.max(0, amount | 0);
+  if (vendor.playerVendor.bankBalance > 0) vendor.playerVendor.abandonAt = null;
   return vendor.playerVendor.bankBalance;
 }
 
@@ -215,19 +220,38 @@ export function pullStock(world, vendor, owner, itemSerial) {
   if (!entry) return null;
   vendor.playerVendor.items.delete(itemSerial);
   const item = world.items.get(itemSerial);
-  if (item) setItemParent(world, item, owner.serial);
+  if (!item || item.parent !== vendor.serial) return null;
+  setItemParent(world, item, owner.serial);
   return item;
 }
 
-/** Owner reclaims (removes) the vendor — return all stock + bank. */
-export function reclaim(world, vendor) {
+/** Return the actual items, not copies reconstructed from display rows. */
+export function reclaim(world, vendor, { abandoned = false } = {}) {
   if (!vendor?.playerVendor) return null;
-  const refund = vendor.playerVendor.bankBalance;
-  const items = [...vendor.playerVendor.items.values()];
-  vendor.playerVendor.items.clear();
-  vendor.playerVendor.bankBalance = 0;
+  const pv = vendor.playerVendor;
+  const owner = world.mobiles.get(pv.ownerSerial);
+  const pack = resolveBackpack(world, owner);
+  const refund = Math.max(0, Math.trunc(pv.bankBalance));
+  if (!abandoned && !pack && (pv.items.size || refund > 0)) return null;
+  if (refund > 0 && !creditGold(world, owner, refund)) return null;
+  const items = [];
+  for (const entry of pv.items.values()) {
+    const item = world.items.get(entry.serial);
+    if (!item || item.parent !== vendor.serial) continue;
+    item.layer = 0;
+    if (abandoned) {
+      Object.assign(item, { x: pv.homeX, y: pv.homeY, z: pv.homeZ, map: pv.homeMap });
+      setItemParent(world, item, null);
+    } else {
+      item.gridX = 60; item.gridY = 60; item.gridLocation = 0;
+      setItemParent(world, item, pack.serial);
+      notifyInventory(owner, item);
+    }
+    items.push(entry);
+  }
+  pv.items.clear();
+  pv.bankBalance = 0;
   _vendors.delete(vendor);
-  // Caller delivers `items` + `refund` to the owner's bank.
   if (typeof world?.removeMobile === 'function') {
     try { world.removeMobile(vendor.serial); }
     catch { /* ignore */ }
@@ -264,22 +288,12 @@ export function tickPlayerVendors(world, dt = 1) {
         pv.lastChargeAt = now;
       }
     }
-    if (pv.bankBalance <= 0 && !pv.abandonAt) {
+    if (pv.bankBalance > 0) pv.abandonAt = null;
+    else if (!pv.abandonAt) {
       pv.abandonAt = now + ABANDON_GRACE_MS;
     }
     if (pv.abandonAt && now >= pv.abandonAt) {
-      const refund = reclaim(world, vendor);
-      // Owner-reclaim window expired → contents drop to ground around home.
-      if (refund?.items?.length && world?.createItem) {
-        for (const e of refund.items) {
-          try {
-            world.createItem({
-              itemId: e.itemId, name: e.name, amount: e.amount,
-              x: pv.homeX, y: pv.homeY, z: pv.homeZ, map: pv.homeMap,
-            });
-          } catch { /* ignore */ }
-        }
-      }
+      reclaim(world, vendor, { abandoned: true });
     }
   }
   void dt;

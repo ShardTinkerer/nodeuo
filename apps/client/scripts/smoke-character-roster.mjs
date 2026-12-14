@@ -75,6 +75,9 @@ try {
     assert.equal(await page.locator('.uo-char-slot').count(), 7);
     await page.locator('[data-slot="6"]').click();
     await page.locator('#cs-play').click();
+    await page.evaluate(()=>{globalThis.__rosterAudit.scene._loadingStartedAt-=16000;});
+    await page.waitForSelector('#uo-entry-cancel',{state:'visible',timeout:3000});
+    assert.equal(await page.evaluate(()=>globalThis.__rosterAudit.sends.length),1,'a delayed shard must not trigger resubmission');
     const selected = await page.evaluate(() => {
       const packet = globalThis.__rosterAudit.sends.at(-1);
       return (packet[65] * 0x1000000) + (packet[66] << 16) + (packet[67] << 8) + packet[68];

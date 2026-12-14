@@ -1,5 +1,12 @@
 import { allMobiles } from '../../_spatial.js';
 import { mobileBySerial } from '../../_entities.js';
+import { releasePet } from '../../_mobiles.js';
+import { packItems } from '../../_inventory.js';
+import { destroyItemBySerial } from '../../_items.js';
+
+const near = (a, b, distance) => a && b && a.map === b.map
+  && Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y)) <= distance;
+const followerCost = (pet) => Math.max(0, (pet._followerCost ?? pet.controlSlots ?? 1) | 0);
 // `[pet <command>` — issue an order to all pets controlled by the sender.
 //
 // Subcommands:
@@ -53,8 +60,8 @@ export default function register(api) {
     access: 'Player',
     run(ctx) {
       const sub = String(ctx.args[0] ?? '').toLowerCase();
-      const pets = ownedPets(ctx.sender.serial);
-      if (pets.length === 0) {
+      const pets = sub === 'accept' ? [] : ownedPets(ctx.sender.serial);
+      if (sub !== 'accept' && pets.length === 0) {
         ctx.state.sendSystemMessage('You have no pets to command.');
         return;
       }
@@ -86,20 +93,17 @@ export default function register(api) {
               ctx.state.sendSystemMessage('Order cancelled.');
               return;
             }
-            for (const p of pets) setCommand(p, 'attack', picked.serial >>> 0);
+            for (const p of pets) {
+              if (p.controlMaster === ctx.sender.serial) setCommand(p, 'attack', picked.serial >>> 0);
+            }
             ctx.state.sendSystemMessage(`Pets attack target.`);
           }, { kind: 0 });
           break;
         case 'release':
           for (const p of pets) {
-            p.controlMaster = 0;
-            p.notoriety = 3; // back to neutral wilderness
-            delete p.petCommand;
-            delete p._listensToSpeech;
-            delete p._speechKeywords;
+            if (!releasePet(api, p, ctx.sender)) continue;
             // Clear pet training so a re-tame doesn't inherit prior xp.
-            delete p.petXp; delete p.petLevel; delete p.bonded;
-            api.ai?.attach?.(p, 'wander');
+            delete p.petXp; delete p.petLevel;
           }
           ctx.state.sendSystemMessage(`Released ${pets.length} pet${pets.length === 1 ? '' : 's'}.`);
           break;
@@ -191,7 +195,7 @@ export default function register(api) {
           // we skipped both — a player could dump unlimited pets onto
           // a victim, overflowing their follower slots and breaking
           // their pet accounting permanently.
-          const targetName = (ctx.args[1] ?? '').toLowerCase();
+          const targetName = ctx.args.slice(1).join(' ').trim().toLowerCase();
           if (!targetName) { ctx.state.sendSystemMessage('Usage: [pet transfer <name>'); return; }
           let target = null;
           for (const m of allMobiles(api)) {
@@ -199,22 +203,20 @@ export default function register(api) {
             if (m.name?.toLowerCase() === targetName) { target = m; break; }
           }
           if (!target) { ctx.state.sendSystemMessage('That player is not online.'); return; }
-          const adj = Math.max(Math.abs(target.x - ctx.sender.x), Math.abs(target.y - ctx.sender.y));
-          if (adj > 2 || target.map !== ctx.sender.map) {
+          if (target === ctx.sender || !near(target, ctx.sender, 2)) {
             ctx.state.sendSystemMessage('Stand next to the recipient first.');
             return;
           }
           // Pre-filter pets that are actually in range; the cap check
           // and accept-prompt only consider these.
-          const within = pets.filter((p) =>
-            Math.max(Math.abs(p.x - ctx.sender.x), Math.abs(p.y - ctx.sender.y)) <= 5);
+          const within = pets.filter((p) => near(p, ctx.sender, 5));
           if (within.length === 0) {
             ctx.state.sendSystemMessage('No adjacent pets to transfer.');
             return;
           }
           // FollowersMax cap on recipient. ServUO `BaseCreature.OnDragDrop`
           // rejects when `Followers + ControlSlots > FollowersMax`.
-          const slots = within.reduce((s, p) => s + (p._followerCost ?? 1), 0);
+          const slots = within.reduce((s, p) => s + followerCost(p), 0);
           const max = target.followersMax ?? 5;
           if (((target.followers | 0) + slots) > max) {
             ctx.state.sendSystemMessage(`${target.name} cannot accept that many followers.`);
@@ -243,30 +245,34 @@ export default function register(api) {
             ctx.sender._petTransferOffer = null;
             return;
           }
-          // Re-validate cap at accept time (recipient may have tamed
-          // a pet between offer and accept).
-          const max = ctx.sender.followersMax ?? 5;
-          if (((ctx.sender.followers | 0) + offer.slots) > max) {
-            ctx.state.sendSystemMessage('You have too many followers to accept those pets.');
-            ctx.sender._petTransferOffer = null;
+          // Either party may have moved or the pet may have been released,
+          // stabled, killed or transferred since this offer was made.
+          ctx.sender._petTransferOffer = null;
+          const oldMaster = mobileBySerial(api, offer.from);
+          const offered = offer.pets.map((serial) => mobileBySerial(api, serial));
+          if (!oldMaster?.client || !near(oldMaster, ctx.sender, 2)
+              || !offered.every((pet) => pet?.controlMaster === offer.from && near(pet, oldMaster, 5))) {
+            ctx.state.sendSystemMessage('This pet transfer is no longer available.');
             return;
           }
-          let n = 0;
-          for (const s of offer.pets) {
-            const p = mobileBySerial(api, s >>> 0);
-            if (!p) continue;
+          const slots = offered.reduce((s, pet) => s + followerCost(pet), 0);
+          const max = ctx.sender.followersMax ?? 5;
+          if (((ctx.sender.followers | 0) + slots) > max) {
+            ctx.state.sendSystemMessage('You have too many followers to accept those pets.');
+            return;
+          }
+          for (const p of offered) {
+            p._followerCost = followerCost(p);
             p.controlMaster = ctx.sender.serial >>> 0;
-            n += 1;
+            p.controlled = true;
+            p.controlTarget = ctx.sender.serial;
+            p.team = ctx.sender.serial;
+            setCommand(p, 'follow');
           }
-          ctx.sender.followers = (ctx.sender.followers | 0) + offer.slots;
-          // Decrement old master's follower count too if they're online.
-          const oldMaster = mobileBySerial(api, offer.from);
-          if (oldMaster) {
-            oldMaster.followers = Math.max(0, (oldMaster.followers | 0) - offer.slots);
-            oldMaster.client?.sendSystemMessage?.(`${ctx.sender.name} accepted ${n} pet(s).`);
-          }
-          ctx.sender._petTransferOffer = null;
-          ctx.state.sendSystemMessage(`You take ownership of ${n} pet(s).`);
+          ctx.sender.followers = (ctx.sender.followers | 0) + slots;
+          oldMaster.followers = Math.max(0, (oldMaster.followers | 0) - slots);
+          oldMaster.client.sendSystemMessage?.(`${ctx.sender.name} accepted ${offered.length} pet(s).`);
+          ctx.state.sendSystemMessage(`You take ownership of ${offered.length} pet(s).`);
           return;
         }
         case 'abandon': {
@@ -276,30 +282,54 @@ export default function register(api) {
           // for our model + extra cleanup.
           let n = 0;
           for (const p of pets) {
-            const d = Math.max(Math.abs(p.x - ctx.sender.x), Math.abs(p.y - ctx.sender.y));
-            if (d > 5) continue;
-            p.controlMaster = 0; p.notoriety = 3;
-            delete p.petCommand; delete p.bonded; delete p.petLevel; delete p.petXp;
-            api.ai?.attach?.(p, 'wander');
+            if (!near(p, ctx.sender, 5) || !releasePet(api, p, ctx.sender)) continue;
+            delete p.petLevel; delete p.petXp;
             n += 1;
           }
           ctx.state.sendSystemMessage(`Abandoned ${n} pet(s).`);
           return;
         }
+        case 'pedigree': {
+          for (const pet of pets) {
+            const family = pet.lineage;
+            ctx.state.sendSystemMessage(family
+              ? pet.name + ' | generation ' + family.generation + ' | ' + family.parents.map(p => p.name).join(' + ')
+                + ' | bred by ' + family.breeder
+              : pet.name + ' | no recorded lineage.');
+          }
+          break;
+        }
         case 'feed': {
           // [pet feed — top up hunger from any matching food in your
           // pack. Pet-hunger system reads `pet.hunger` 0..20.
           let fed = 0;
+          const foods = new Set([0x0C78, 0x0C6A, 0x0C6D, 0x0C7B, 0x09D0, 0x09B5, 0x097B, 0x103B]);
+          const meals = [...packItems(api, ctx.sender)].filter(it =>
+            (foods.has(it.itemId) || (it.itemId === 0x1EBD && it.name === 'wheat'))
+            && !it.blessed && !it.insured && !it.accountBound && !it.gumpId && !it._artifact
+            && it.movable !== false && it.amount > 0);
           for (const p of pets) {
-            if (Math.max(Math.abs(p.x - ctx.sender.x), Math.abs(p.y - ctx.sender.y)) > 2) continue;
+            if (!near(p, ctx.sender, 2) || p.ghost || p.dead || p.hp <= 0) continue;
             const wasHungry = (p.hunger ?? 0) < 18;
             if (wasHungry) {
+              const meal = meals.at(-1);
+              if (!meal) break;
+              if (meal.amount > 1) {
+                meal.amount--;
+                api.world.markEntityProperties?.(meal, 'item');
+                if (api.protocol.containerContentUpdate) ctx.state.send?.(api.protocol.containerContentUpdate(meal, meal.parent));
+              } else {
+                if (!destroyItemBySerial(api, meal.serial)) break;
+                meals.pop();
+                if (api.protocol.removeEntity) ctx.state.send?.(api.protocol.removeEntity(meal.serial));
+              }
               p.hunger = 20;
               p.lastFedAt = Date.now();
+              api.world.markEntityProperties?.(p, 'mobile');
               fed += 1;
             }
           }
-          ctx.state.sendSystemMessage(fed > 0 ? `Fed ${fed} pet(s).` : 'No hungry pets adjacent.');
+          ctx.state.sendSystemMessage(fed > 0 ? `Fed ${fed} pet(s).` : 'Bring food and stand near a hungry pet.');
           return;
         }
         case 'coat':
@@ -424,7 +454,7 @@ export default function register(api) {
           return;
         }
         default:
-          ctx.state.sendSystemMessage('Usage: [pet <follow|stay|guard|attack|release|rename|bond|transfer|abandon|feed|loyalty>');
+          ctx.state.sendSystemMessage('Usage: [pet <follow|stay|guard|attack|release|rename|bond|transfer|abandon|feed|loyalty|pedigree>');
       }
     },
   });

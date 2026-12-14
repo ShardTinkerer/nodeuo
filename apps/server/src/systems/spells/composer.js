@@ -9,6 +9,8 @@ import { sendNodeUOEvent } from '../../net/handlers/nodeuo-modern.js';
 import { getSpell, registerSpell, unregisterSpell } from './registry.js';
 import { containerChildrenRecursive, destroyItem } from '../../world/items.js';
 
+import { getItemScript } from '../../world/item-scripts.js';
+
 const MAX_DRAFTS = 2048;
 const MAX_NODES = 64;
 const MAX_EDGES = 128;
@@ -20,6 +22,17 @@ const CUSTOM_SPELL_ID_MAX = 19_999;
 const INSCRIPTION_SKILL_ID = 24;
 const PRACTICE_XP_COOLDOWN_MS = 60_000;
 const AUTHORING_SESSION_MS = 30 * 60_000;
+
+// Coordinates are fixed by the shard. A client chooses an arrangement,
+// never arbitrary effect positions or a repeat count.
+const VISUAL_FORMS = {
+  aura: [[0,0]],
+  cross: [[-1,0],[1,0],[0,-1],[0,1]],
+  diamond: [[-1,-1],[1,-1],[1,1],[-1,1]],
+  halo: [[-2,0],[-1,-1],[0,-2],[1,-1],[2,0],[1,1],[0,2],[-1,1]],
+};
+const VISUAL_BLENDS = { natural:0, glow:3, mist:4 };
+const MAX_ADDITIONAL_CUES = 21;
 
 const NODE_TYPES = Object.freeze([
   { id: 'start', label: 'Start', category: 'flow', inputs: [], outputs: ['flow'], requiredRank: 1 },
@@ -33,6 +46,9 @@ const NODE_TYPES = Object.freeze([
   { id: 'cleanse', label: 'Cleanse', category: 'effect', inputs: ['flow'], outputs: ['flow'], requiredRank: 3, unlock: 'node:cleanse' },
   { id: 'time-gate', label: 'Time gate', category: 'logic', inputs: ['flow'], outputs: ['flow'], requiredRank: 4, unlock: 'node:time-gate' },
   { id: 'chance-gate', label: 'Chance gate', category: 'logic', inputs: ['flow'], outputs: ['flow'], requiredRank: 4, unlock: 'node:chance-gate' },
+  { id: 'health-gate', label: 'Health %', category: 'logic', inputs: ['flow'], outputs: ['flow'], requiredRank: 4, unlock: 'node:chance-gate' },
+  { id: 'mana-gate', label: 'Mana %', category: 'logic', inputs: ['flow'], outputs: ['flow'], requiredRank: 4, unlock: 'node:chance-gate' },
+  { id: 'relation-gate', label: 'Relation', category: 'logic', inputs: ['flow'], outputs: ['flow'], requiredRank: 4, unlock: 'node:chance-gate' },
   { id: 'transform', label: 'Transform item', category: 'world', inputs: ['flow'], outputs: ['flow'], requiredRank: 5, unlock: 'node:transform' },
   { id: 'visual', label: 'Visual effect', category: 'presentation', inputs: ['flow'], outputs: ['flow'], requiredRank: 1 },
   { id: 'sound', label: 'Sound', category: 'presentation', inputs: ['flow'], outputs: ['flow'], requiredRank: 1 },
@@ -94,6 +110,7 @@ export const SPELL_COMPOSER_CATALOG = Object.freeze({
   schools: ['magery', 'necromancy', 'chivalry', 'mysticism', 'spellweaving', 'custom'],
   targets: ['self', 'mobile', 'location'],
   areaShapes: ['single', 'circle', 'cone', 'line'],
+  visualDesign: { forms:VISUAL_FORMS, blends:Object.keys(VISUAL_BLENDS) },
   nodeTypes: NODE_TYPES,
   scopes: ['target', 'caster', 'area'],
   elements: ['physical', 'fire', 'cold', 'poison', 'energy'],
@@ -331,15 +348,41 @@ function sanitizeNode(raw, index, errors) {
     phase: ['day', 'night', 'dawn', 'dusk'].includes(String(cfg.phase)) ? String(cfg.phase) : 'night',
   };
   if (type === 'chance-gate') config = { chance: clampInt(cfg.chance ?? cfg.amount, 1, 100) };
+  if (type === 'health-gate' || type === 'mana-gate') {
+    if (!['target', 'caster'].includes(cfg.scope)) errors.push(`Node ${id} must check the caster or target.`);
+    if (!['below', 'at-least', 'above', 'at-most'].includes(cfg.comparison)) errors.push(`Node ${id} needs a valid comparison.`);
+    if (!Number.isInteger(cfg.threshold) || cfg.threshold < 0 || cfg.threshold > 100) {
+      errors.push(`Node ${id} needs a whole percentage from 0 to 100.`);
+    }
+    config = { scope, comparison: cfg.comparison, threshold: cfg.threshold };
+  }
+  if (type === 'relation-gate') {
+    if (!['self', 'guild', 'other'].includes(cfg.relation)) errors.push(`Node ${id} needs a valid target relation.`);
+    if (cfg.invert !== undefined && typeof cfg.invert !== 'boolean') errors.push(`Node ${id} must use a boolean inversion.`);
+    config = { relation: cfg.relation, invert: cfg.invert === true };
+  }
   if (type === 'transform') config = {
     artId: clampInt(cfg.artId ?? cfg.graphic, 0, 0xffff),
     hue: clampInt(cfg.hue, 0, 0xffff),
   };
-  if (type === 'visual') config = {
-    scope,
-    graphic: clampInt(cfg.graphic, 0, 0xffff),
-    hue: clampInt(cfg.hue, 0, 0xffff),
-  };
+  if (type === 'visual') {
+    const form = cfg.form ?? 'aura', blend = cfg.blend ?? 'natural';
+    const duration = cfg.duration ?? 15;
+    if (typeof form !== 'string' || !Object.hasOwn(VISUAL_FORMS, form)
+        || typeof blend !== 'string' || !Object.hasOwn(VISUAL_BLENDS, blend)
+        || !Number.isInteger(duration) || duration < 4 || duration > 40) {
+      errors.push(`Node ${id} needs a supported visual pattern, blend and duration of 4–40 ticks.`);
+    }
+    if (scope === 'area' && form !== 'aura') errors.push('Use target or caster scope for patterned effects.');
+    config = {
+      scope,
+      graphic: clampInt(cfg.graphic, 0, 0xffff),
+      hue: clampInt(cfg.hue, 0, 0xffff),
+      ...(form !== 'aura' ? { form } : {}),
+      ...(blend !== 'natural' ? { blend } : {}),
+      ...(duration !== 15 ? { duration } : {}),
+    };
+  }
   if (type === 'sound') config = { scope, sound: clampInt(cfg.sound, 0, 0xffff) };
   if (type === 'delay') config = { ms: clampInt(cfg.ms, 0, 24 * 60 * 60_000) };
   return {
@@ -436,6 +479,9 @@ export function validateSpellDraft(raw) {
   }
   const graph = sanitizeGraph(raw?.graph ?? legacyGraph(raw), errors);
   if (errors.length) return { ok: false, errors: [...new Set(errors)] };
+  const additional = graph.nodes.reduce((sum,node) => node.type === 'visual' && node.config.form
+    ? sum + VISUAL_FORMS[node.config.form].length - 1 : sum, 0);
+  if (additional > MAX_ADDITIONAL_CUES) return { ok:false, errors:['Too many visual patterns in one spell. Use up to three halos.'] };
   return {
     ok: true,
     draft: {
@@ -758,7 +804,8 @@ function runGraphNode(draft, node, ctx) {
     const item = ctx.target?.serial
       ? ctx.world?.items?.get?.(ctx.target.serial >>> 0)
       : (ctx.target?.itemId != null ? ctx.target : null);
-    if (item && item.parent == null) {
+    if (item && item.parent == null && (isSpellcraftAdmin({ accessLevel: ctx.accessLevel })
+        || ctx.deps?.canTransform?.(ctx.caster, item))) {
       item.artId = node.config.artId;
       item.itemId = node.config.artId;
       item.hue = node.config.hue;
@@ -767,20 +814,31 @@ function runGraphNode(draft, node, ctx) {
         x: item.x, y: item.y, z: item.z, hue: item.hue,
         flags: (item.movable ?? true) ? 0x20 : 0,
       });
-      sendNear(ctx.world, item, packet);
+      for (const mob of mobilesNear(ctx.world, item, 18)) {
+        if (mob.client?.sendItem) mob.client.sendItem(item);
+        else mob.client?.send?.(packet);
+      }
     }
   } else if (node.type === 'visual') {
     const visualTargets = targets.length ? targets : [pointOf(ctx.target, ctx.caster)];
     for (const target of visualTargets) {
       const point = pointOf(target, ctx.caster);
-      sendNear(ctx.world, point, huedEffect({
-        kind: target?.serial ? EffectKind.FromSource : EffectKind.Stationary,
-        from: target?.serial ?? 0, to: target?.serial ?? 0,
-        itemId: node.config.graphic,
-        fromX: point.x, fromY: point.y, fromZ: point.z,
-        toX: point.x, toY: point.y, toZ: point.z,
-        speed: 10, duration: 15, hue: node.config.hue,
-      }));
+      const { graphic, form = 'aura', blend = 'natural', duration = 15, hue } = node.config;
+      const source = form === 'aura' ? target?.serial ?? 0 : 0;
+      const observers = mobilesNear(ctx.world, point, 18).filter(mob => mob.client);
+      if (!observers.length) continue;
+      for (const [dx,dy] of VISUAL_FORMS[form]) {
+        const x = point.x + dx, y = point.y + dy;
+        if (x < 0 || y < 0 || x > 0xffff || y > 0xffff) continue;
+        const packet = huedEffect({
+          kind: source ? EffectKind.FromSource : EffectKind.Stationary,
+          from: source, to: source, itemId:graphic,
+          fromX:x, fromY:y, fromZ:point.z,
+          toX:x, toY:y, toZ:point.z,
+          speed:10, duration, hue, renderMode:VISUAL_BLENDS[blend],
+        });
+        for (const observer of observers) observer.client?.send?.(packet);
+      }
     }
   } else if (node.type === 'sound') {
     const centers = targets.length ? targets : [pointOf(ctx.target, ctx.caster)];
@@ -790,8 +848,40 @@ function runGraphNode(draft, node, ctx) {
   }
 }
 
+// Read authoritative mobiles before any graph effects run. Complementary
+// branches (below 50 / at least 50) must agree even if one restores health.
+function mobileCondition(node, draft, ctx) {
+  const { config } = node;
+  const caster = ctx.world?.mobiles?.get(ctx.caster?.serial);
+  const target = draft.target === 'self' ? caster : ctx.world?.mobiles?.get(ctx.target?.serial);
+  if (node.type === 'relation-gate') {
+    // Neither a location nor an item counts as an outsider, even on an
+    // inverted test. Only two actual guild memberships can match.
+    if (!caster || !target) return false;
+    const sameGuild = caster._guild && caster._guild === target._guild;
+    const relation = target === caster ? 'self' : sameGuild ? 'guild' : 'other';
+    return (relation === config.relation) !== config.invert;
+  }
+  const subject = config.scope === 'caster' ? caster : target;
+  const key = node.type === 'health-gate' ? 'hp' : 'mana';
+  const value = subject?.[key], maximum = subject?.[key + 'Max'];
+  if (!Number.isFinite(value) || !Number.isFinite(maximum) || maximum <= 0) return false;
+  const current = value * 100, limit = config.threshold * maximum;
+  switch (config.comparison) {
+    case 'below': return current < limit;
+    case 'at-least': return current >= limit;
+    case 'above': return current > limit;
+    case 'at-most': return current <= limit;
+    default: return false;
+  }
+}
+
 /** Execute an already validated acyclic graph with bounded, unref'd timers. */
 export function executeSpellGraph(draft, ctx) {
+  const resolveTarget = () => ctx.target?.serial
+    ? ctx.world.mobiles.get(ctx.target.serial >>> 0) ?? ctx.world.items?.get?.(ctx.target.serial >>> 0)
+    : ctx.target;
+  const originalTarget = resolveTarget();
   const nodes = new Map(draft.graph.nodes.map((node) => [node.id, node]));
   const incoming = new Map(draft.graph.nodes.map((node) => [node.id, []]));
   const outgoing = new Map(draft.graph.nodes.map((node) => [node.id, []]));
@@ -802,6 +892,12 @@ export function executeSpellGraph(draft, ctx) {
   const queue = draft.graph.nodes.filter((node) => incoming.get(node.id).length === 0).map((node) => node.id);
   const at = new Map(queue.map((id) => [id, 0]));
   const enabled = new Map(queue.map((id) => [id, true]));
+  const conditions = new Map();
+  for (const node of draft.graph.nodes) {
+    if (node.type === 'health-gate' || node.type === 'mana-gate' || node.type === 'relation-gate') {
+      conditions.set(node.id, mobileCondition(node, draft, ctx));
+    }
+  }
   while (queue.length) {
     const id = queue.shift();
     const node = nodes.get(id);
@@ -809,7 +905,9 @@ export function executeSpellGraph(draft, ctx) {
     const after = ownAt + (node.type === 'delay' ? node.config.ms : 0);
     const active = enabled.get(id) !== false;
     let branchOpen = active;
-    if (active && node.type === 'time-gate') {
+    if (conditions.has(id)) {
+      branchOpen = active && conditions.get(id);
+    } else if (active && node.type === 'time-gate') {
       const hour = Number(ctx.gameHour ?? ctx.deps?.gameHour?.()
         ?? ctx.world?.gameTime?.hour ?? new Date().getUTCHours()) | 0;
       const phase = node.config.phase;
@@ -820,13 +918,20 @@ export function executeSpellGraph(draft, ctx) {
     } else if (active && node.type === 'chance-gate') {
       branchOpen = Math.random() * 100 < node.config.chance;
     }
-    if (active && !['start', 'delay', 'time-gate', 'chance-gate'].includes(node.type)) {
+    if (active && node.type !== 'start' && node.type !== 'delay' && !node.type.endsWith('-gate')) {
       const invoke = () => {
         const caster = ctx.world?.mobiles?.get?.(ctx.caster.serial >>> 0);
         if (!caster || (caster.hp ?? 0) <= 0) return;
-        const target = ctx.target?.serial
-          ? ctx.world.mobiles.get(ctx.target.serial >>> 0) ?? ctx.world.items?.get?.(ctx.target.serial >>> 0)
-          : ctx.target;
+        const target = resolveTarget();
+        if (ctx.target?.serial && (!target || target !== originalTarget)) return;
+        // A delayed effect must not follow a moved decoration or a target
+        // through a gate. Pedestals measure distance from their own tile.
+        if (ownAt>0 && ctx.validateTarget) {
+          if (!ctx.validateTarget(caster, target)) return;
+        } else if (ownAt>0 && target && target!==caster) {
+          if (target.parent!=null || target.map!==caster.map
+              || Math.max(Math.abs(target.x-caster.x),Math.abs(target.y-caster.y))>draft.range) return;
+        }
         runGraphNode(draft, node, { ...ctx, caster, target });
       };
       if (ownAt > 0) {
@@ -880,6 +985,23 @@ function accountKey(state) {
   return String(raw).trim().toLowerCase();
 }
 
+// Standard item fields preserve the binding across world saves. No arbitrary
+// UO hues or free-form titles are accepted from the client.
+const CODEX_COVERS = new Map([['moonstone',1153],['jade',89],['ember',37],['amethyst',1150]]);
+const CODEX_SEALS = new Map([['star','Star'],['change','Moon'],['eye','Watcher'],['awaken','Sentinel']]);
+function codexBinding(item) {
+  const cover = [...CODEX_COVERS].find(([,hue]) => hue === item.hue)?.[0] ?? 'moonstone';
+  const seal = [...CODEX_SEALS].find(([,name]) => item.title === 'Codex of the ' + name)?.[0] ?? 'star';
+  return { cover, seal };
+}
+
+function parentCredit(draft) {
+  return { spellId:draft.spellId, name:draft.name, creatorName:draft.creatorName ?? 'Unknown',
+    rootSpellId:draft.origin?.rootSpellId ?? draft.spellId,
+    rootCreator:draft.origin?.rootCreator ?? draft.creatorName ?? 'Unknown',
+    generation:(draft.origin?.generation ?? 0) + 1 };
+}
+
 function playerDraftId(owner, name) {
   const ownerText = String(owner);
   const ownerSlug = ownerText.replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 10) || 'player';
@@ -894,6 +1016,8 @@ export class SpellComposerService {
   constructor(saveDir) {
     this.file = path.join(saveDir, 'custom-spells.json');
     this.drafts = new Map();
+    this.editions = new Map();
+    this._bySpellId = new Map();
     this._registered = new Map();
     this._sessions = new Map();
     this._nextRequestId = 1;
@@ -901,28 +1025,33 @@ export class SpellComposerService {
   }
 
   _allocateSpellId(preferred = null) {
-    if (preferred >= CUSTOM_SPELL_ID_MIN && preferred <= CUSTOM_SPELL_ID_MAX
-        && ![...this.drafts.values()].some((draft) => draft.spellId === preferred)
-        && !getSpell(preferred)) return preferred;
+    const free = id => !this._bySpellId.has(id) && !getSpell(id);
+    if (Number.isInteger(preferred) && preferred >= CUSTOM_SPELL_ID_MIN
+        && preferred <= CUSTOM_SPELL_ID_MAX && free(preferred)) return preferred;
     for (let id = CUSTOM_SPELL_ID_MIN; id <= CUSTOM_SPELL_ID_MAX; id++) {
-      if (![...this.drafts.values()].some((draft) => draft.spellId === id) && !getSpell(id)) return id;
+      if (free(id)) return id;
     }
     throw new Error('The custom spell id range is exhausted.');
   }
 
   _register(draft) {
-    const previous = this._registered.get(draft.id);
+    this._bySpellId.set(draft.spellId, draft);
+    const previous = this._registered.get(draft.spellId);
     if (previous) unregisterSpell(previous.id, previous);
-    if (!draft.published || !draft.spellId) { this._registered.delete(draft.id); return; }
+    if (!draft.published || !draft.spellId) { this._registered.delete(draft.spellId); return; }
     const definition = spellDefinition(draft);
     registerSpell(definition);
-    this._registered.set(draft.id, definition);
+    this._registered.set(draft.spellId, definition);
   }
 
   load() {
     try {
       const parsed = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      for (const raw of (parsed?.spells ?? []).slice(0, MAX_DRAFTS)) {
+      const active = (parsed?.spells ?? []).slice(0, MAX_DRAFTS);
+      const older = Array.isArray(parsed?.editions) ? parsed.editions : [];
+      for (const [index, raw] of [...active, ...older].entries()) {
+        const archived = index >= active.length;
+        if (archived && !raw?.published) continue;
         const result = validateSpellDraft(raw);
         if (!result.ok) continue;
         // Treat persisted ids as preferences, not authority.  A hand-edited or
@@ -938,13 +1067,23 @@ export class SpellComposerService {
           updatedAt: raw.updatedAt ?? result.draft.updatedAt,
           ownerAccount: raw.ownerAccount ?? null,
           creatorName: raw.creatorName ?? null,
+          studyAllowed:raw.studyAllowed === true,
+          origin: Number.isSafeInteger(raw.origin?.spellId) ? {
+            spellId:raw.origin.spellId, name:String(raw.origin.name ?? '').slice(0,40),
+            creatorName:String(raw.origin.creatorName ?? '').slice(0,60),
+            rootCreator:String(raw.origin.rootCreator ?? '').slice(0,60),
+            rootSpellId: Number.isSafeInteger(raw.origin.rootSpellId) ? raw.origin.rootSpellId : raw.origin.spellId,
+            generation:clampInt(raw.origin.generation,1,CUSTOM_SPELL_ID_MAX),
+          } : null,
           researchAwarded: raw.researchAwarded === true,
           requiredRank,
           minScribeSkill: clampInt(
             raw.minScribeSkill ?? SPELLCRAFT_RANKS[requiredRank - 1].inscription, 0, 120,
           ),
         };
-        this.drafts.set(draft.id, draft);
+        draft.scribingRequirements = schemaScribingRequirements(draft);
+        if (archived) this.editions.set(spellId, draft);
+        else this.drafts.set(draft.id, draft);
         this._register(draft);
       }
     } catch (error) {
@@ -955,17 +1094,32 @@ export class SpellComposerService {
   save() {
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     const temporary = `${this.file}.${process.pid}.tmp`;
-    fs.writeFileSync(temporary, JSON.stringify({ schemaVersion: 3, spells: [...this.drafts.values()] }, null, 2));
+    fs.writeFileSync(temporary, JSON.stringify({
+      schemaVersion: 4, spells: [...this.drafts.values()], editions: [...this.editions.values()],
+    }, null, 2));
     fs.renameSync(temporary, this.file);
   }
 
   _commit(draft) {
     const previous = this.drafts.get(draft.id);
     if (!previous && this.drafts.size >= MAX_DRAFTS) throw new Error(`At most ${MAX_DRAFTS} custom spells may be stored.`);
-    if (!draft.spellId) draft.spellId = previous?.spellId ?? this._allocateSpellId();
+    // A scroll, a learned page and a pedestal all refer to the numeric
+    // edition. An author's next edit must never rewrite someone else's copy.
+    const changed = previous?.published && (!draft.published || [
+      'name', 'school', 'target', 'mana', 'range', 'castTimeMs', 'cooldownMs', 'area', 'graph',
+    ].some(key => JSON.stringify(previous[key]) !== JSON.stringify(draft[key])));
+    // Sharing is an explicit grant for one edition. A future graph edit
+    // starts private, while existing scrolls retain their original terms.
+    if (changed) draft.studyAllowed = false;
+    const fork = changed || (previous?.published && draft.studyAllowed !== previous.studyAllowed);
+    if (fork) {
+      draft.spellId = this._allocateSpellId();
+      this.editions.set(previous.spellId, previous);
+    } else if (!draft.spellId) draft.spellId = previous?.spellId ?? this._allocateSpellId();
     this.drafts.set(draft.id, draft);
     try { this.save(); }
     catch (error) {
+      if (fork) this.editions.delete(previous.spellId);
       if (previous) this.drafts.set(draft.id, previous); else this.drafts.delete(draft.id);
       throw error;
     }
@@ -989,6 +1143,14 @@ export class SpellComposerService {
     }
   }
 
+  _carriedCodex(state, serial) {
+    const item = state.ctx?.world?.items?.get?.(serial >>> 0);
+    if (!state.mobile || item?.script !== 'spell-schema-codex'
+        || (item.boundAccount && String(item.boundAccount).toLowerCase() !== accountKey(state))
+        || !state.ctx?.game?.inventory?.isInPack?.(item, state.mobile)) return null;
+    return item;
+  }
+
   _authoringContext(state, requestId) {
     const admin = isSpellcraftAdmin(state);
     const mobile = state?.mobile;
@@ -1000,9 +1162,7 @@ export class SpellComposerService {
     if (!mobile || !session || session.state !== state || session.owner !== owner) {
       return { ok: false, errors: ['Open your Arcane Schema Codex before editing spells.'] };
     }
-    const source = state.ctx?.world?.items?.get?.(session.sourceSerial);
-    if (!source || source.script !== 'spell-schema-codex'
-        || !state.ctx?.game?.inventory?.isInPack?.(source, mobile)) {
+    if (!this._carriedCodex(state, session.sourceSerial)) {
       return { ok: false, errors: ['Keep the Arcane Schema Codex in your backpack while editing.'] };
     }
     session.expiresAt = Date.now() + AUTHORING_SESSION_MS;
@@ -1037,6 +1197,8 @@ export class SpellComposerService {
       spellId: existing?.spellId ?? result.draft.spellId,
       ownerAccount: existing?.ownerAccount ?? auth.owner,
       creatorName: existing?.creatorName ?? auth.mobile?.name ?? state?.account?.username ?? auth.owner,
+      studyAllowed: existing?.studyAllowed === true,
+      origin: existing?.origin ?? null,
       researchAwarded: existing?.researchAwarded === true,
       requiredRank: requiredRankForDraft(result.draft),
       minScribeSkill: SPELLCRAFT_RANKS[requiredRankForDraft(result.draft) - 1].inscription,
@@ -1049,13 +1211,10 @@ export class SpellComposerService {
     if (!state?.supportsNodeUO?.(NodeUOFeature.SpellComposer)) return false;
     const admin = isSpellcraftAdmin(state);
     const sourceSerial = options.sourceSerial >>> 0;
-    if (!admin) {
-      const source = state.ctx?.world?.items?.get?.(sourceSerial);
-      if (!state.mobile || !source || source.script !== 'spell-schema-codex'
-          || !state.ctx?.game?.inventory?.isInPack?.(source, state.mobile)) {
-        state.sendSystemMessage?.('You must carry an Arcane Schema Codex to research spells.');
-        return false;
-      }
+    const source = this._carriedCodex(state, sourceSerial);
+    if ((!admin || sourceSerial) && !source) {
+      state.sendSystemMessage?.('You must carry your Arcane Schema Codex to research spells.');
+      return false;
     }
     this._pruneSessions();
     for (const [id, session] of this._sessions) {
@@ -1073,14 +1232,28 @@ export class SpellComposerService {
     const visibleDrafts = [...this.drafts.values()]
       .filter((draft) => admin || draft.ownerAccount === owner)
       .sort((a, b) => String(b.updatedAt).localeCompare(String(a.updatedAt)));
+    let remaining = 128 * 1024;
     for (const draft of visibleDrafts) {
-      const candidate = [...drafts, draft];
-      const bytes = new TextEncoder().encode(JSON.stringify({ catalog: composerCatalog(profile), drafts: candidate })).length;
-      if (bytes > 30 * 1024) { truncated = true; break; }
+      remaining -= Buffer.byteLength(JSON.stringify(draft)) + 1;
+      if (remaining < 0) { truncated = true; break; }
       drafts.push(draft);
+    }
+    const spells = [];
+    for (const id of new Set(source?.schemaSpells ?? [])) {
+      const draft = this.getPublished(id);
+      if (!draft) continue;
+      const { spellId, name, creatorName, mana, range, school, requiredRank, minScribeSkill,
+        cooldownMs, castTimeMs, target, scribingRequirements } = draft;
+      const page = { spellId, name, creatorName, mana, range, school, requiredRank, minScribeSkill,
+        studyAllowed:draft.studyAllowed, origin:draft.origin,
+        cooldownMs, castTimeMs, target, scribingRequirements, canScribe:admin || draft.ownerAccount === owner,
+        effects:[...new Set(draft.graph.nodes.slice(1).map(node => node.type))] };
+      spells.push(page);
     }
     const payload = {
       catalog: composerCatalog(profile), drafts, truncated, progression: profile,
+      codex: { spells, ...(source ? { binding:codexBinding(source) } : {}) },
+      ...(state.ctx?.wards && state.mobile ? { wardBook: state.ctx.wards.inspect(state.mobile) } : {}),
       permissions: { edit: true, publish: true, scribe: admin || !!sourceSerial },
       sourceSerial,
     };
@@ -1091,7 +1264,111 @@ export class SpellComposerService {
     return true;
   }
 
+  _invokePage(state, source, spellId) {
+    if (!Number.isInteger(spellId) || !source?.schemaSpells?.includes(spellId) || !this.getPublished(spellId)) {
+      return { ok:false, error:'Learn this spell in a carried Arcane Schema Codex first.' };
+    }
+    return getItemScript('spell-schema-codex')?.castLearned?.(state.ctx.world, source, state.mobile, spellId)
+      ?? { ok:false, error:'The Codex is unavailable.' };
+  }
+
+  castFromBook(state, spellId) {
+    const mobile = state.mobile;
+    const root = mobile?.backpack?.serial ?? mobile?.equipment?.get?.(21)?.serial ?? mobile?.serial;
+    if (root && state.ctx?.world?.items) {
+      for (const item of containerChildrenRecursive(state.ctx.world, root)) {
+        if (item.schemaSpells?.includes(spellId) && this._carriedCodex(state, item.serial)) {
+          return this._invokePage(state, item, spellId);
+        }
+      }
+    }
+    return { ok:false, error:'Learn this spell in a carried Arcane Schema Codex first.' };
+  }
+
+  castLearned(state, requestId, payload) {
+    if (!state?.supportsNodeUO?.(NodeUOFeature.SpellComposer)) return false;
+    this._pruneSessions();
+    const session = this._sessions.get(requestId >>> 0);
+    const source = session?.state === state && session.owner === accountKey(state)
+      && this._carriedCodex(state, session.sourceSerial);
+    const result = source ? this._invokePage(state, source, payload?.spellId)
+      : { ok:false, error:'Reopen your Codex from your backpack.' };
+    this._sendResult(state, requestId, { operation:'codex-cast', ok:result.ok,
+      targeting:!!result.targeting, errors:result.ok ? [] : [result.error] });
+    return result;
+  }
+
+  houseMagic(state, requestId, operation, payload) {
+    if (!state?.supportsNodeUO?.(NodeUOFeature.SpellComposer)) return false;
+    const reply = result => this._sendResult(state, requestId, { ...result, operation });
+    const auth = this._authoringContext(state, requestId);
+    if (!auth.ok) return reply(auth);
+    const wards = state.ctx?.wards;
+    if (!wards || !auth.mobile) return reply({ ok:false, errors:['House enchantments are unavailable.'] });
+    try {
+      const wardBook = operation === 'ward-bind'
+        ? wards.edit(auth.mobile, payload) : wards.inspect(auth.mobile, payload.houseId);
+      return reply({ ok:true, wardBook });
+    } catch (error) {
+      return reply({ ok:false, errors:[error.message] });
+    }
+  }
+
+  _codexAction(state, requestId, payload) {
+    const reply = result => {
+      this._sendResult(state,requestId,{ ...result, operation:'codex-save' });
+      return result;
+    };
+    const fail = message => reply({ok:false,errors:[message]});
+    this._pruneSessions();
+    const session = this._sessions.get(requestId >>> 0);
+    const source = session?.state === state && session.owner === accountKey(state)
+      && this._carriedCodex(state, session.sourceSerial);
+    if (!source) return fail('Reopen your Codex from your backpack.');
+    const { codexAction, spellId, cover, seal } = payload;
+    if (codexAction === 'binding') {
+      if (!CODEX_COVERS.has(cover) || !CODEX_SEALS.has(seal)) return fail('Choose an available cover and seal.');
+      source.hue = CODEX_COVERS.get(cover);
+      source.title = 'Codex of the ' + CODEX_SEALS.get(seal);
+      state.ctx.world.markEntityProperties?.(source,'item');
+      state.send?.(containerContentUpdate(source,source.parent));
+      return reply({ok:true,binding:codexBinding(source)});
+    }
+    const parent = Number.isSafeInteger(spellId) && this.getPublished(spellId);
+    if (!parent) return fail('Choose a published edition.');
+    try {
+      if (codexAction === 'edition') {
+        if (parent.ownerAccount !== session.owner || this.drafts.get(parent.id) !== parent
+            || typeof payload.allow !== 'boolean' || parent.studyAllowed === payload.allow) {
+          return fail('Only the author may change study rights on the current edition.');
+        }
+        const now = new Date().toISOString();
+        const draft = { ...parent, studyAllowed:payload.allow, publishedAt:now, updatedAt:now };
+        this._commit(draft);
+        return reply({ ok:true,draft,published:true });
+      }
+      if (codexAction !== 'study' || !parent.studyAllowed || !source.schemaSpells?.includes(spellId)) {
+        return fail('Learn a study edition in this Codex first.');
+      }
+      // Reconstruct from the actual learned edition. Ignore all submitted
+      // graph, credit, owner and permission fields. Normal rank limits apply.
+      const name = String(payload.name ?? '').trim().replace(/\s+/g,' ');
+      if (name.toLowerCase() === parent.name.toLowerCase()) return fail('Choose a new name for your variation.');
+      const id = playerDraftId(session.owner,name);
+      if (this.drafts.has(id)) return fail('That draft name is already in use.');
+      const prepared = this._prepareDraft(state,requestId,{ ...parent,id,name });
+      if (!prepared.ok) return reply({ok:false,errors:prepared.errors});
+      const draft = { ...prepared.draft, spellId:this._allocateSpellId(), published:false, publishedAt:null,
+        origin:parentCredit(parent), studyAllowed:false, researchAwarded:true };
+      this._commit(draft);
+      return reply({ok:true,draft,published:false});
+    } catch (error) {
+      return fail(error.message);
+    }
+  }
+
   acceptDraft(state, requestId, payload) {
+    if (payload?.codexAction != null) return this._codexAction(state,requestId,payload);
     const result = this._prepareDraft(state, requestId, payload);
     try {
       if (result.ok) {
@@ -1139,7 +1416,8 @@ export class SpellComposerService {
   getPublished(id) {
     const byDraft = this.drafts.get(String(id));
     if (byDraft?.published) return byDraft;
-    return [...this.drafts.values()].find((draft) => draft.published && draft.spellId === (id | 0)) ?? null;
+    const edition = this._bySpellId.get(Number(id));
+    return edition?.published ? edition : null;
   }
 
   /** Execute a published graph from an external mana source such as an
@@ -1157,16 +1435,15 @@ export class SpellComposerService {
     const mobile = state?.mobile;
     const world = state?.ctx?.world;
     const game = state?.ctx?.game;
-    const source = world?.items?.get?.((payload?.sourceSerial ?? 0) >>> 0);
-    const draft = this.getPublished(payload?.id ?? payload?.spellId);
-    const inPack = (item) => !!game?.inventory?.isInPack?.(item, mobile);
-    if (!mobile || (!admin && (!source || source.script !== 'spell-schema-codex' || !inPack(source)))) {
+    const source = this._carriedCodex(state, payload?.sourceSerial);
+    const draft = this.getPublished(payload?.spellId ?? payload?.id);
+    if (!mobile || (!admin && !source)) {
       const result = { ok: false, errors: ['You must carry the Arcane Schema Codex.'] };
       this._sendResult(state, requestId, result);
       return result;
     }
-    if (!draft) {
-      const result = { ok: false, errors: ['That spell has not been published.'] };
+    if (!draft || (!admin && draft.ownerAccount !== accountKey(state))) {
+      const result = { ok: false, errors: ['You may only scribe your own published spells.'] };
       this._sendResult(state, requestId, result);
       return result;
     }
@@ -1185,9 +1462,16 @@ export class SpellComposerService {
     const packSerial = mobile.backpack?.serial ?? mobile.equipment?.get?.(21)?.serial
       ?? source?.parent ?? mobile.serial;
     const carried = [...containerChildrenRecursive(world, packSerial)];
-    const matches = (item, material) => item.definitionId === material.definitionId
-      || (item.itemId | 0) === (material.artId | 0)
-      || (material.definitionId === 'blank-scroll' && item.category === 'blank-scroll');
+    const matches = (item, material) => {
+      if (item.definitionId === material.definitionId) return true;
+      if (material.definitionId === 'blank-scroll') {
+        // Introduction letters and other written scrolls share the art.
+        return item.category === 'blank-scroll' || item.definitionId === 'scroll-blank'
+          || (!item.definitionId && !item.script && (item.itemId|0) === material.artId
+            && (!item.name || /^(a )?blank scrolls?$/i.test(item.name)));
+      }
+      return (item.itemId|0) === material.artId && !item.script;
+    };
     if (!admin) {
       const missing = requirements.filter((material) => carried
         .filter((item) => matches(item, material))
@@ -1202,7 +1486,8 @@ export class SpellComposerService {
     }
     const scroll = game?.mobile?.giveItem?.(mobile, {
       definitionId: 'custom-spell-scroll', artId: 0x1F2D,
-      name: `Schema Scroll: ${draft.name}`, hue: 0x0481,
+      name: `Schema Scroll: ${draft.name} · ${draft.creatorName ?? 'Unknown'} #${draft.spellId}${draft.studyAllowed ? ' [Study]' : ''}`,
+      author:draft.creatorName, hue: 0x0481,
       script: 'custom-spell-scroll', customSpellId: draft.spellId,
       stackable: false, weight: 1,
     });

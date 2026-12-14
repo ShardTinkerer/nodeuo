@@ -38,7 +38,10 @@ function openMessage(api, state, row, page) {
   text(layout, texts, 55, 296, 'Inbox');
   layout.push('{ button 380 294 4017 4019 1 0 2 }');
   text(layout, texts, 413, 296, 'Delete');
-  api.gumps.send(state, { gumpId: GUMP_ID, layout: layout.join(' '), texts }, (response) => {
+  api.gumps.send(state, {
+    definitionId: 'server:commands-mail:open-message-1',
+    gumpId: GUMP_ID, layout: layout.join(' '), texts,
+  }, (response) => {
     if (response?.buttonId === 2) {
       const removed = api.ctx.playerMail.remove(account, message.id);
       state.sendSystemMessage(removed.ok ? 'Mail deleted.' : `Mail: ${removed.error}.`);
@@ -77,7 +80,10 @@ function openInbox(api, state, page = 0) {
     layout.push('{ button 435 350 4005 4007 1 0 11 }');
     text(layout, texts, 468, 352, 'Next');
   }
-  api.gumps.send(state, { gumpId: GUMP_ID, layout: layout.join(' '), texts }, (response) => {
+  api.gumps.send(state, {
+    definitionId: 'server:commands-mail:open-inbox-2',
+    gumpId: GUMP_ID, layout: layout.join(' '), texts,
+  }, (response) => {
     if (response?.buttonId === 10) return openInbox(api, state, selected - 1);
     if (response?.buttonId === 11) return openInbox(api, state, selected + 1);
     const row = visible[(response?.buttonId | 0) - 100];

@@ -11,8 +11,10 @@ import {
   serializeWorldMeta,
 } from '../src/world/persistence.js';
 import { createWorldMutationJournal } from '../src/world/mutation-journal.js';
+import { commissionAction } from '../src/systems/economy/commissions.js';
 import {
   createWorldDatabaseBackup,
+  loadWorldSnapshotSync,
   sqliteDiagnosticsSync,
   verifyWorldDatabaseSync,
 } from '../src/world/sqlite-store.js';
@@ -29,6 +31,43 @@ afterEach(() => {
 });
 
 describe('SQLite world persistence', () => {
+  it('keeps escrow, partial gold piles and balances together even with an unrelated WAL backlog', async () => {
+    const dir = tempDir();
+    const world = new World();
+    loadWorldSync(world, dir);
+    const journal = createWorldMutationJournal(dir, {
+      flushIntervalMs: 60_000, serializeMobile, serializeItem, serializeMeta: serializeWorldMeta,
+    }).attach(world);
+    try {
+      const owner = world.createMobile({ name: 'Merchant' });
+      owner.isPlayer = true;
+      owner.accountName = 'merchant';
+      const pack = world.createItem({ itemId: 0x0E75, parent: owner.serial, layer: 21 });
+      for (const amount of [25, 100]) world.createItem({ itemId: 0x0EED, amount, parent: pack.serial });
+      await journal.flushAllAsync();
+      const verify = (balance, locked, credit) => {
+        const data = loadWorldSnapshotSync(dir).snapshot;
+        const total = data.items.filter(item => item.itemId === 0x0EED).reduce((sum, item) => sum + item.amount, 0);
+        expect(total).toBe(balance);
+        expect(data.worldMeta.commissions.orders.reduce((sum, entry) => sum + entry.reward, 0)).toBe(locked);
+        expect(data.mobiles.find(m => m.serial === owner.serial).commissionBook.credit).toBe(credit);
+      };
+      for (let i = 0; i < 10; i++) world.createMobile({ name: 'Unrelated' });
+      commissionAction(world, owner, { action: 'mark', clue: 'A new beginning.' });
+      commissionAction(world, owner, { action: 'publish', reward: 60, title: 'Expedition' });
+      await journal.flushAsync(1);
+      verify(65, 60, 0);
+      commissionAction(world, owner, { action: 'cancel', id: 1 });
+      await journal.flushAsync(1);
+      verify(65, 0, 60);
+      commissionAction(world, owner, { action: 'claim' });
+      world.markEntityProperties(owner, 'mobile');
+      await journal.flushAsync(1);
+      verify(125, 0, 0);
+      expect(journal.pending.size).toBeGreaterThan(0);
+    } finally { await journal.closeAsync(); }
+  });
+
   it('imports only characters and their item chains from the retired JSON world', () => {
     const dir = tempDir();
     const legacy = new World();

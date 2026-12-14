@@ -10,10 +10,8 @@
 //   Roleplay  IC chat
 //   Off-topic out-of-character banter
 //
-// We don't reproduce the full 0xB3 ChatMessage opcode — most modern UO
-// clients send chat as 0xAD UnicodeSpeech with the channel name as a
-// command prefix (`/general hello`). The dispatcher in handlers.js
-// detects this prefix and forwards through `chat-channels.send()`.
+// The 0xB3 conference and 0xAD slash command handlers share membership,
+// passwords, moderation and delivery.
 
 const _channels = new Map();
 const _bans = new Map();            // chName -> Set<accountId>
@@ -40,6 +38,12 @@ ensureDefaults();
 export function list() {
   return [..._channels.values()].map((c) => ({
     name: c.name, members: c.members.size,
+  }));
+}
+
+export function conferences() {
+  return Array.from(_channels, ([key, channel]) => ({
+    name: channel.name, protected: _password.has(key),
   }));
 }
 
@@ -76,6 +80,7 @@ export function createChannel(name, mob, opts = {}) {
     members: new Map(),
     moderators: new Set([mob.serial]),
     custom: true,
+    temporary: opts.temporary === true,
   };
   _channels.set(key, ch);
   _ownerships.set(key, mob.serial);
@@ -93,6 +98,10 @@ export function deleteChannel(name, requester) {
   const owner = _ownerships.get(key);
   const isStaff = (requester?.accessLevel | 0) >= 2;
   if (!isStaff && owner !== requester?.serial) return false;
+  return removeChannel(key);
+}
+
+function removeChannel(key) {
   _channels.delete(key);
   _bans.delete(key);
   _mutes.delete(key);
@@ -166,13 +175,15 @@ export function isMuted(name, mob) {
 export function leave(name, mob) {
   const ch = _channels.get(name.toLowerCase());
   if (!ch || !mob) return false;
-  return ch.members.delete(mob.serial);
+  if (!ch.members.delete(mob.serial)) return false;
+  if (ch.temporary && !ch.members.size) removeChannel(name.toLowerCase());
+  return true;
 }
 
 /** Drop `mob` from every channel — used at logout. */
 export function leaveAll(mob) {
   if (!mob) return;
-  for (const ch of _channels.values()) ch.members.delete(mob.serial);
+  for (const ch of _channels.values()) leave(ch.name, mob);
 }
 
 /**

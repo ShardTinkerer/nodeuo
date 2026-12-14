@@ -1,10 +1,12 @@
 import { Graphics } from 'pixi.js';
+import { ArcaneBook } from '../arcane-book.js';
 import { WindowGump } from './window-gump.js';
 import { Label } from '../controls/label.js';
 import { Button, ButtonAction } from '../controls/button.js';
 import { TextInput } from '../controls/text-input.js';
 import { Combobox } from '../controls/combobox.js';
 import { ScrollArea } from '../controls/scroll-area.js';
+import { ArcaneRehearsal } from '../controls/arcane-rehearsal.js';
 import { net } from '../../net/net-client.js';
 import { bus } from '../../core/event-bus.js';
 import { uiManagerInstance } from '../ui-manager-singleton.js';
@@ -20,6 +22,7 @@ const NODE_COLORS = {
   start: 0xe6c85c, damage: 0xef735f, heal: 0x62cf85, modifier: 0xc48aff,
   mana: 0x5c8cff, stamina: 0xe9c45d, shield: 0x80aaff, poison: 0x5faf63,
   cleanse: 0xc8fff0, 'time-gate': 0xc890ff, 'chance-gate': 0xff9ed8,
+  'health-gate': 0xfa9b88, 'mana-gate': 0x82c9ff, 'relation-gate': 0x8ee3bf,
   transform: 0xffb85c,
   visual: 0x6db7ff, sound: 0x75d3d0, delay: 0xc1a58d,
 };
@@ -57,6 +60,11 @@ function nodeSummary(node) {
   if (node.type === 'cleanse') return 'remove poison';
   if (node.type === 'time-gate') return cfg.phase ?? 'night';
   if (node.type === 'chance-gate') return `${cfg.chance ?? 50}%`;
+  if (node.type === 'health-gate' || node.type === 'mana-gate') {
+    const sign = { below: '<', 'at-least': '≥', above: '>', 'at-most': '≤' }[cfg.comparison];
+    return `${cfg.scope} ${sign} ${cfg.threshold}%`;
+  }
+  if (node.type === 'relation-gate') return (cfg.invert ? 'not ' : '') + (cfg.relation === 'guild' ? 'guildmate' : cfg.relation);
   if (node.type === 'transform') return `item 0x${(cfg.artId ?? 0).toString(16)} hue ${cfg.hue ?? 0}`;
   if (node.type === 'modifier') return `${cfg.attribute ?? 'str'} ${cfg.amount >= 0 ? '+' : ''}${cfg.amount ?? 0}`;
   if (node.type === 'visual') return `gfx 0x${(cfg.graphic ?? 0).toString(16)}`;
@@ -99,13 +107,26 @@ export class SpellComposerGump extends WindowGump {
     this._nodeControls = [];
     this._edgeGraphic = null;
     this._nextNode = 2;
+    this._submission = 0;
 
+    // The title and empty body remain drag handles. Draw the codex on
+    // their existing hit regions, independent of atlas loading order.
+    this._bg.node.alpha = 0;
+    const binding = new Graphics();
+    binding.eventMode = 'none';
+    binding.roundRect(0,0,820,680,10).fill(0x0b141f).stroke({color:0xb69256,width:2})
+      .roundRect(5,5,810,670,8).stroke({color:0x414349,width:1})
+      .moveTo(220,16).lineTo(801,16).stroke({color:0x86724f,width:1,alpha:.6});
+    this.node.addChildAt(binding,0);
+    this._title.setPosition(18,6);
+    this._title.setTypography(14,600);
     this._section(12, 28, 796, 42);
-    this._status = this._label(
+    this._status = new Label('', {fontSize:12, maxWidth:770, hue:0xefd291, stroke:true});
+    this.add(this._status);
+    this._message(
       payload.truncated
         ? `Showing newest schemas only. ${progressionSummary(this.progression)}`
         : progressionSummary(this.progression),
-      22, 42, 0xcbb77a,
     );
 
     this._draftPicker = this._combo(
@@ -125,21 +146,27 @@ export class SpellComposerGump extends WindowGump {
     this._castTime = this._input('Cast ms', '750', 724, 74, 76, 5);
 
     this._section(12, 124, 562, 482);
-    this._label('Graph canvas', 22, 132, 0xffdf88);
-    this._label('Drag blocks. Drag ● output → ● input to wire; repeat to disconnect.', 122, 133, 0xa99f8b);
-    this._canvas = new ScrollArea({ width: 542, height: 438, contentHeight: 420 });
+    this._label('Spell graph', 22, 132, 0xffdf88);
+    this._label('Drag gold to blue to connect. Repeat to disconnect.', 122, 133, 0xb9cbd4);
+    this._canvas = new ScrollArea({ width: 542, height: 438, contentHeight: 420, autoHideScrollbar: true });
+    const grid = new Graphics();
+    grid.eventMode = 'none';
+    grid.roundRect(22,158,542,438,5).fill(0x0a141f).stroke({width:1,color:0x344956});
+    for (let x=34;x<560;x+=18) for(let y=170;y<595;y+=18) grid.circle(x,y,.8);
+    grid.fill({color:0x6da799,alpha:.28});
+    this.node.addChild(grid);
     this.addContent(this._canvas, 22, 158);
 
     this._section(584, 124, 224, 482);
     this._label('Block palette', 596, 132, 0xffdf88);
     const nodeKinds = (this.catalog.nodeTypes ?? []).filter((entry) => entry.id !== 'start');
-    this._palette = new ScrollArea({ width: 202, height: 82,
+    this._palette = new ScrollArea({ width: 204, height: 82, autoHideScrollbar: true,
       contentHeight: Math.max(82, Math.ceil(nodeKinds.length / 2) * 27) });
     this.addContent(this._palette, 594, 154);
     nodeKinds.forEach((entry, index) => {
       const label = entry.unlocked ? `+ ${entry.label ?? entry.id}` : `🔒 ${entry.id} R${entry.requiredRank}`;
-      const add = new Button({ ...BUTTON, label, width: 96, height: 22 });
-      add.setPosition((index % 2) * 100, Math.floor(index / 2) * 27);
+      const add = new Button({ ...BUTTON, label, width: 91, height: 24 });
+      add.setPosition((index % 2) * 95, Math.floor(index / 2) * 27);
       add.onClick = () => this._addNode(entry.id);
       add.enabled = !!this.permissions.edit && entry.unlocked !== false;
       this._palette.add(add);
@@ -159,6 +186,8 @@ export class SpellComposerGump extends WindowGump {
     this._asset = this._input('Graphic / sound', '0x36BD', 694, 332, 98, 8);
     this._duration = this._input('Duration / delay ms', '10000', 596, 378, 116, 9);
     this._hue = this._input('Hue', '0', 724, 378, 68, 8);
+    this._designButton = this._button('Design effect', 596, 391, 116, 25, () => this._rehearse());
+    this._designButton.enabled = !!this.permissions.edit;
 
     const apply = this._button('Apply block', 596, 430, 94, 23, () => this._applyInspector());
     const connect = this._button('Connect', 698, 430, 94, 23, () => this._beginConnect());
@@ -190,26 +219,65 @@ export class SpellComposerGump extends WindowGump {
     publish.enabled = !!this.permissions.publish;
     scribe.enabled = !!this.permissions.scribe;
 
+    if ((payload.codex || payload.wardBook?.version === 1) && typeof document !== 'undefined') {
+      const houses=payload.wardBook??{houses:[],decorations:[],friends:[],rules:[],hour:12};
+      this._book = new ArcaneBook(houses, {
+        library: { codex:payload.codex, progression:this.progression, drafts:this.drafts,
+          sourceSerial:this.sourceSerial, catalog:this.catalog, permissions:this.permissions, truncated:payload.truncated },
+        send: (operation, data) => net.sendNodeUOMessage({
+          kind: NodeUOJsonKind.Event, feature: 'spell.composer',
+          payload: { operation, requestId: this.requestId, data },
+          idempotencyKey: `book:${this.requestId}:${++this._submission}`,
+        }),
+        graph: draft => {
+          if (draft!==undefined) {
+            this._draftPicker.setValue(draft?.id?draft.name:'New spell',{silent:true});
+            if (draft) this._loadDraft(draft);
+            else this._clear();
+          }
+          this.node.visible = true; this._fitGraph();
+        },
+        close: () => this.close(),
+      });
+      this._button('Arcane Codex', 542, 632, 154, 25, () => this._showBook()).setLayoutId('house-magic');
+    }
     this._unsub = bus.on('nodeuo:spell-composer', (message) => {
       if (message?.kind !== NodeUOSpellComposerMessage.Result
           || (message.requestId >>> 0) !== this.requestId) return;
+      if (message.payload?.operation === 'codex-save') {
+        this._book?.result(message.payload);
+        this._draftPicker.setValues(['New spell', ...this.drafts.map(draft => draft.name)]);
+        return;
+      }
+      if (message.payload?.operation?.startsWith('ward-') || message.payload?.operation==='codex-cast'
+          || (this._book?.pending==='scribe' && (message.payload.scribed || !message.payload.ok))) {
+        this._book?.result(message.payload);
+        return;
+      }
       if (!message.payload?.ok) {
-        this._status.setText(`Rejected: ${(message.payload?.errors ?? ['invalid schema']).join(' ')}`);
+        this._message(`Rejected: ${(message.payload?.errors ?? ['invalid schema']).join(' ')}`);
         return;
       }
       if (message.payload.scribed) {
-        this._status.setText(`Scribed ${message.payload.draft?.name ?? 'spell'} onto a new scroll.`);
+        this._message(`Scribed ${message.payload.draft?.name ?? 'spell'} onto a new scroll.`);
         return;
       }
       if (message.payload.progression) this.progression = message.payload.progression;
       const saved = message.payload.draft;
+      if (!saved) return;
       const index = this.drafts.findIndex((draft) => draft.id === saved.id);
       if (index >= 0) this.drafts[index] = saved; else this.drafts.push(saved);
+      if (this._book) {
+        this._book.selected=saved.spellId;
+        this._book.library.progression=this.progression;
+        this._book.notice=message.payload.published?'Published. Scribe a scroll to learn or sell it.':'Draft saved.';
+        this._book.error=false;
+      }
       this._draftId = saved.id;
       this._spellId = saved.spellId;
       this._draftPicker.setValues(['New spell', ...this.drafts.map((draft) => draft.name)]);
       this._draftPicker.setValue(saved.name, { silent: true });
-      this._status.setText(message.payload.published
+      this._message(message.payload.published
         ? `Published ${saved.name} as spell #${saved.spellId}. +${message.payload.xpGained ?? 0} research. ${progressionSummary(this.progression)}${scribingSummary(saved)}`
         : `Saved ${saved.name}. Publish it before scribing.`);
     });
@@ -217,6 +285,25 @@ export class SpellComposerGump extends WindowGump {
     this._rebuildGraph();
     this._selectNode('start');
     this._drawAreaPreview();
+    if (this._book) this._showBook();
+  }
+
+  _showBook() {
+    this._endRehearsal();
+    this.node.visible=false;
+    bus.emit('spell-composer:range-preview',null);
+    this._previewSignature=null;
+    this._book.open();
+  }
+
+  _fitGraph() {
+    const scale = this._uiManager?.scale || 1;
+    const w = globalThis.innerWidth / scale, h = globalThis.innerHeight / scale;
+    if (!w || !h) return;
+    this.contentScale = Math.min(1, (w - 12) / this.width, (h - 12) / this.height);
+    this.node.scale.set(this.contentScale);
+    this.setPosition(Math.max(0, Math.min(this.x, w - this.width * this.contentScale - 6)),
+      Math.max(0, Math.min(this.y, h - this.height * this.contentScale - 6)));
   }
 
   get type() { return 'spell-composer'; }
@@ -229,14 +316,32 @@ export class SpellComposerGump extends WindowGump {
     this.node.addChild(graphic);
   }
 
+  _message(text) {
+    // At large UI font sizes a single reply can cover the entire toolbar.
+    // Keep the most actionable part on screen. Full costs are in the book.
+    const label=this._status;
+    label.setText(text);
+    if (label.height>37 || label.width>775) {
+      let lo=0, hi=text.length;
+      while (hi-lo>1) {
+        const mid=Math.floor((lo+hi)/2);
+        label.setText(text.slice(0,mid)+'…');
+        if (label.height>37 || label.width>775) hi=mid; else lo=mid;
+      }
+      label.setText(text.slice(0,lo).trimEnd()+'…');
+    }
+    label.setPosition(22,Math.round(49-label.height/2));
+  }
+
   _label(text, x, y, hue = 0xc0b090) {
-    const label = new Label(text, { fontSize: 11, hue, stroke: true });
+    const label = new Label(text, { fontSize: 12, hue, stroke: true });
     label.setPosition(x, y); this.add(label); return label;
   }
 
   _input(label, value, x, y, width, maxLength) {
-    this._label(label, x, y);
+    const caption = this._label(label, x, y);
     const input = new TextInput({ width, height: 22, text: value, maxLength });
+    input.caption = caption;
     input.setPosition(x, y + 16); this.add(input); return input;
   }
 
@@ -247,7 +352,8 @@ export class SpellComposerGump extends WindowGump {
   }
 
   _button(label, x, y, width, height, onClick) {
-    const button = new Button({ ...BUTTON, label, width, height });
+    const color = ({ 'House magic':0x23413f, 'Validate & publish':0x37534c, 'Apply block':0x304b49 })[label];
+    const button = new Button({ ...BUTTON, label, width, height, backgroundColor:color });
     button.setPosition(x, y); button.onClick = onClick; this.add(button); return button;
   }
 
@@ -259,11 +365,13 @@ export class SpellComposerGump extends WindowGump {
     if (!this.permissions.edit || this._graph.nodes.length >= (this.catalog.limits?.nodes ?? 32)) return;
     const entry = (this.catalog.nodeTypes ?? []).find((candidate) => candidate.id === type);
     if (entry?.unlocked === false) {
-      this._status.setText(`${entry.label ?? type} is locked. Find its schema fragment and meet rank R${entry.requiredRank}.`);
+      this._message(`${entry.label ?? type} is locked. Find its schema fragment and meet rank R${entry.requiredRank}.`);
       return;
     }
     const id = `${type}-${this._nextNode++}`;
-    const config = type === 'damage' ? { scope: 'target', amount: 10, element: 'physical' }
+    const config = type === 'health-gate' || type === 'mana-gate' ? { scope: 'target', comparison: 'below', threshold: 50 }
+      : type === 'relation-gate' ? { relation: 'guild', invert: false }
+      : type === 'damage' ? { scope: 'target', amount: 10, element: 'physical' }
       : type === 'heal' ? { scope: 'target', amount: 10 }
         : type === 'mana' || type === 'stamina' ? { scope: 'target', amount: 10 }
         : type === 'modifier' ? { scope: 'target', attribute: 'str', amount: 5, durationMs: 10000 }
@@ -281,16 +389,56 @@ export class SpellComposerGump extends WindowGump {
     this._graph.nodes.push(node);
     this._selectedId = id;
     this._rebuildGraph(); this._selectNode(id);
+    if (type === 'health-gate' || type === 'mana-gate') {
+      this._message('Pair “below” with “at least” at the same threshold for two branches.');
+    } else if (type === 'relation-gate') {
+      this._message('Self, guildmate and other are separate groups. Pair “target is” with “target is not” for two branches.');
+    }
   }
 
   _selectNode(id) {
+    this._endRehearsal();
     const node = this._node(id);
     if (!node) return;
     this._selectedId = id;
-    this._selectedTitle.setText(`Selected: ${node.type} (${node.id})`);
     const cfg = node.config ?? {};
-    this._scope.setValue(cfg.scope ?? 'target', { silent: true });
-    if (node.type === 'damage') {
+    const percentage = node.type === 'health-gate' || node.type === 'mana-gate';
+    const relation = node.type === 'relation-gate';
+    this._selectedTitle.setText(percentage ? (node.type === 'health-gate' ? 'Health test' : 'Mana test')
+      : relation ? 'Target relation' : 'Selected · ' + node.type);
+    // Keep a field and its caption together. Hidden controls also leave the
+    // tab order and mouse hit test when switching between block types.
+    const field = (control, show, title) => {
+      control.visible = show;
+      control._applyPageVisibility();
+      if (control.caption) {
+        control.caption.visible = show;
+        control.caption._applyPageVisibility();
+        if (title) control.caption.setText(title);
+      }
+    };
+    const type = node.type;
+    field(this._scope, !['start', 'delay', 'time-gate', 'chance-gate', 'transform'].includes(type));
+    field(this._variant, percentage || relation || ['damage', 'modifier', 'time-gate'].includes(type));
+    field(this._amount, percentage || ['damage', 'heal', 'mana', 'stamina', 'modifier', 'shield', 'poison', 'chance-gate'].includes(type),
+      percentage ? 'Threshold %' : type === 'chance-gate' ? 'Chance %' : type === 'poison' ? 'Level 1–5' : 'Amount');
+    field(this._asset, ['visual', 'sound', 'transform'].includes(type),
+      type === 'sound' ? 'Sound ID' : type === 'transform' ? 'Art ID' : 'Effect ID');
+    field(this._duration, ['delay', 'modifier', 'shield', 'poison'].includes(type),
+      type === 'delay' ? 'Delay (ms)' : 'Duration (ms)');
+    field(this._hue, type === 'visual' || type === 'transform');
+    field(this._designButton, type === 'visual' && !!this.catalog.visualDesign);
+    const scopes = this.catalog.availableScopes ?? this.catalog.scopes ?? ['target', 'caster'];
+    this._scope.setValues(relation ? ['target is', 'target is not'] : percentage ? ['target', 'caster'] : scopes);
+    this._scope.setValue(relation ? (cfg.invert ? 'target is not' : 'target is') : cfg.scope ?? 'target', { silent: true });
+    let variant = cfg.element ?? cfg.attribute ?? cfg.phase ?? 'physical';
+    if (percentage) {
+      this._variant.setValues(['below', 'at least', 'above', 'at most']);
+      variant = cfg.comparison.replace('-', ' ');
+    } else if (relation) {
+      this._variant.setValues(['self', 'guildmate', 'other']);
+      variant = cfg.relation === 'guild' ? 'guildmate' : cfg.relation;
+    } else if (node.type === 'damage') {
       this._variant.setValues(this.catalog.availableElements ?? this.catalog.elements ?? ['physical']);
     } else if (node.type === 'modifier') {
       this._variant.setValues(this.catalog.modifierAttributes ?? ['str', 'dex', 'int']);
@@ -299,15 +447,45 @@ export class SpellComposerGump extends WindowGump {
     } else {
       this._variant.setValues(['physical']);
     }
-    this._variant.setValue(cfg.element ?? cfg.attribute ?? cfg.phase ?? 'physical', { silent: true });
-    this._amount.setValue(String(cfg.chance ?? cfg.amount ?? 0));
-    this._asset.setValue(`0x${(cfg.graphic ?? cfg.sound ?? 0).toString(16)}`);
+    this._variant.setValue(variant, { silent: true });
+    this._amount.setValue(String(cfg.threshold ?? cfg.chance ?? cfg.amount ?? 0));
+    this._asset.setValue(`0x${(cfg.graphic ?? cfg.sound ?? cfg.artId ?? 0).toString(16)}`);
     this._duration.setValue(String(cfg.durationMs ?? cfg.ms ?? 0));
     this._hue.setValue(`0x${(cfg.hue ?? 0).toString(16)}`);
     this._rebuildGraph();
   }
 
+  _rehearse() {
+    const node=this._node(this._selectedId);
+    if (!this.catalog.visualDesign || !this.permissions.edit || node?.type!=='visual' || this._rehearsal) return;
+    const initial={...node.config,graphic:this._number(this._asset),hue:this._number(this._hue),scope:this._scope._value};
+    this._canvas.visible=false;
+    this._canvas._applyPageVisibility();
+    this._rehearsal=new ArcaneRehearsal(this.catalog.visualDesign,initial,config=>{
+      this._endRehearsal();
+      if (!config) return;
+      if (config.scope==='area'&&config.form!=='aura') {
+        this._message('Choose target or caster instead of area for a pattern.');
+        return;
+      }
+      node.config=config;
+      this._selectNode(node.id);
+      this._message('Visual block updated. Save or publish the graph to keep your changes.');
+    });
+    this._rehearsal.setPosition(22,158);
+    this.add(this._rehearsal);
+  }
+
+  _endRehearsal() {
+    if (!this._rehearsal) return;
+    this._rehearsal.dispose();
+    this._rehearsal=null;
+    this._canvas.visible=true;
+    this._canvas._applyPageVisibility();
+  }
+
   _applyInspector() {
+    this._endRehearsal();
     if (!this.permissions.edit) return;
     const node = this._node(this._selectedId);
     if (!node || node.type === 'start') return;
@@ -322,7 +500,7 @@ export class SpellComposerGump extends WindowGump {
       durationMs: this._number(this._duration),
     };
     if (node.type === 'visual') node.config = {
-      scope, graphic: this._number(this._asset), hue: this._number(this._hue),
+      ...node.config, scope, graphic: this._number(this._asset), hue: this._number(this._hue),
     };
     if (node.type === 'sound') node.config = { scope, sound: this._number(this._asset) };
     if (node.type === 'delay') node.config = { ms: this._number(this._duration) };
@@ -332,17 +510,29 @@ export class SpellComposerGump extends WindowGump {
     if (node.type === 'cleanse') node.config = { scope };
     if (node.type === 'time-gate') node.config = { phase: this._variant._value };
     if (node.type === 'chance-gate') node.config = { chance: this._number(this._amount) };
+    if (node.type === 'health-gate' || node.type === 'mana-gate') {
+      const value = this._amount.value.trim();
+      if (!/^\d{1,3}$/.test(value) || Number(value) > 100) {
+        this._message('Enter a whole percentage from 0 to 100 in Threshold.');
+        return;
+      }
+      node.config = { scope, comparison: this._variant._value.replace(' ', '-'), threshold: Number(value) };
+    }
+    if (node.type === 'relation-gate') {
+      const relation = this._variant._value;
+      node.config = { relation: relation === 'guildmate' ? 'guild' : relation, invert: scope === 'target is not' };
+    }
     if (node.type === 'transform') node.config = {
       artId: this._number(this._asset), hue: this._number(this._hue),
     };
-    this._status.setText(`Updated ${node.id}.`);
+    this._message(`Updated ${node.id}.`);
     this._rebuildGraph();
   }
 
   _beginConnect() {
     if (!this.permissions.edit || !this._selectedId) return;
     this._connectFrom = this._selectedId;
-    this._status.setText(`Wiring ${this._selectedId}: click or drag to a block's left input port.`);
+    this._message(`Wiring ${this._selectedId}: click or drag to a block's left input port.`);
   }
 
   _toggleConnection(from, to) {
@@ -350,12 +540,12 @@ export class SpellComposerGump extends WindowGump {
     const duplicate = this._graph.edges.some((edge) => edge.from === from && edge.to === to);
     if (duplicate) {
       this._graph.edges = this._graph.edges.filter((edge) => edge.from !== from || edge.to !== to);
-      this._status.setText(`Disconnected ${from} → ${to}.`);
+      this._message(`Disconnected ${from} → ${to}.`);
     } else if (this._graph.edges.length < (this.catalog.limits?.edges ?? 64)) {
       this._graph.edges.push({ from, fromPort: 'flow', to, toPort: 'flow' });
-      this._status.setText(`Connected ${from}.flow → ${to}.flow.`);
+      this._message(`Connected ${from}.flow → ${to}.flow.`);
     } else {
-      this._status.setText('This schema has reached its connection limit.');
+      this._message('This schema has reached its connection limit.');
       return false;
     }
     this._connectFrom = null;
@@ -367,8 +557,8 @@ export class SpellComposerGump extends WindowGump {
     const ui = uiManagerInstance.get();
     const point = ui?.screenToLogical?.(screenX, screenY) ?? { x: screenX, y: screenY };
     return {
-      x: point.x - this.x - this._canvas.x,
-      y: point.y - this.y - this._canvas.y + this._canvas.scrollY,
+      x: (point.x - this.x) / (this.contentScale || 1) - this._canvas.x,
+      y: (point.y - this.y) / (this.contentScale || 1) - this._canvas.y + this._canvas.scrollY,
     };
   }
 
@@ -382,7 +572,7 @@ export class SpellComposerGump extends WindowGump {
     const wire = localX >= NODE_W - 18;
     if (wire) {
       this._connectFrom = node.id;
-      this._status.setText(`Drag ${node.id}.flow to a left input port.`);
+      this._message(`Drag ${node.id}.flow to a left input port.`);
     }
     const onMove = (event) => {
       const point = this._contentPoint(event.clientX, event.clientY);
@@ -390,7 +580,7 @@ export class SpellComposerGump extends WindowGump {
         this._drawEdges(point);
         return;
       }
-      node.x = Math.max(0, Math.min(4000, Math.round(x0 + point.x - start.x)));
+      node.x = Math.max(0, Math.min(this._canvas.contentWidth - NODE_W, Math.round(x0 + point.x - start.x)));
       node.y = Math.max(0, Math.min(4000, Math.round(y0 + point.y - start.y)));
       button.setPosition(node.x, node.y);
       this._drawEdges();
@@ -410,7 +600,7 @@ export class SpellComposerGump extends WindowGump {
           return;
         }
         this._connectFrom = null;
-        this._status.setText('Wire cancelled: release over a left input port.');
+        this._message('Wire cancelled: release over a left input port.');
       }
       this._rebuildGraph();
     };
@@ -469,7 +659,7 @@ export class SpellComposerGump extends WindowGump {
     for (const node of this._graph.nodes) {
       const selected = node.id === this._selectedId ? '◆ ' : '';
       const button = new Button({
-        ...BUTTON, width: NODE_W, height: NODE_H,
+        ...BUTTON, width: NODE_W, height: NODE_H, backgroundColor:selected ? 0x21413f : 0x192c3a,
         label: `${selected}${node.type}\n${nodeSummary(node)}`,
       });
       button._schemaNodeId = node.id;
@@ -494,6 +684,13 @@ export class SpellComposerGump extends WindowGump {
     this._canvas.setContentHeight(height);
   }
 
+  _previewArea() {
+    return {
+      shape:this._shape._value,
+      radius:this._number(this._radius), angle:this._number(this._angle),
+    };
+  }
+
   _draft() {
     return {
       id: this._draftId,
@@ -503,45 +700,43 @@ export class SpellComposerGump extends WindowGump {
       target: this._target._value,
       mana: this._number(this._mana), range: this._number(this._range),
       castTimeMs: this._number(this._castTime), cooldownMs: this._number(this._cooldown),
-      area: {
-        shape: this._shape._value,
-        radius: this._number(this._radius), angle: this._number(this._angle),
-      },
+      area:this._previewArea(),
       graph: cloneGraph(this._graph),
     };
   }
 
   _send(kind, payload = this._draft()) {
+    if (this._rehearsal) { this._message('Choose Use this effect or Cancel before sending the graph.'); return; }
     try {
       net.sendNodeUOMessage({
         kind: NodeUOJsonKind.Event, feature: 'spell.composer',
         payload: { operation: kind === NodeUOSpellComposerMessage.Publish ? 'publish'
           : kind === NodeUOSpellComposerMessage.Scribe ? 'scribe' : 'save',
           eventKind: kind, requestId: this.requestId, data: payload },
-        idempotencyKey: `spell:${this.requestId}:${kind}:${payload?.id ?? payload?.name ?? ''}`,
+        idempotencyKey: `spell:${this.requestId}:${kind}:${++this._submission}`,
       });
     }
-    catch (error) { this._status.setText(`Send failed: ${error?.message ?? error}`); }
+    catch (error) { this._message(`Send failed: ${error?.message ?? error}`); }
   }
 
   _save() {
     if (!this.permissions.edit) return;
-    this._status.setText('Validating graph on the server…');
+    this._message('Validating graph on the server…');
     this._send(NodeUOSpellComposerMessage.Save);
   }
 
   _publish() {
     if (!this.permissions.publish) return;
-    this._status.setText('Running graph, cost and cooldown checks…');
+    this._message('Running graph, cost and cooldown checks…');
     this._send(NodeUOSpellComposerMessage.Publish);
   }
 
   _scribe() {
     if (!this.permissions.scribe || !this._draftId) {
-      this._status.setText('Select a published spell before scribing.');
+      this._message('Select a published spell before scribing.');
       return;
     }
-    this._status.setText('Scribing onto a blank scroll…');
+    this._message('Scribing onto a blank scroll…');
     this._send(NodeUOSpellComposerMessage.Scribe, { id: this._draftId, sourceSerial: this.sourceSerial });
   }
 
@@ -558,17 +753,16 @@ export class SpellComposerGump extends WindowGump {
     this._selectedId = this._graph.nodes[0]?.id ?? 'start';
     this._connectFrom = null;
     this._rebuildGraph(); this._selectNode(this._selectedId); this._drawAreaPreview();
-    this._status.setText(draft.published
+    this._message(draft.published
       ? `Published spell #${draft.spellId}.${scribingSummary(draft)}`
       : 'Draft loaded.');
   }
 
   _clear() {
     if (!this.permissions.edit) return;
-    this._draftId = null; this._spellId = null; this._name.setValue('');
-    this._graph = initialGraph(); this._selectedId = 'start'; this._connectFrom = null;
-    this._rebuildGraph(); this._selectNode('start');
-    this._status.setText('New schema. Add and connect blocks, then validate it.');
+    this._draftPicker.setValue('New spell',{silent:true});
+    this._loadDraft({name:'',school:'custom',target:'mobile',mana:20,range:8,castTimeMs:750,cooldownMs:2500});
+    this._message('New schema. Add and connect blocks, then validate it.');
   }
 
   _drawAreaPreview() {
@@ -588,14 +782,19 @@ export class SpellComposerGump extends WindowGump {
   }
 
   tick() {
-    const draft = this._draft();
-    const signature = JSON.stringify({ range: draft.range, target: draft.target, area: draft.area });
+    if (this._book?.root.open) return;
+    this._rehearsal?.tick();
+    // The preview depends on five fields. Avoid copying and serialising a
+    // potentially 64-node graph on every frame.
+    const area=this._previewArea(), target=this._target._value, range=this._number(this._range);
+    const signature = `${range}/${target}/${area.shape}/${area.radius}/${area.angle}`;
     if (signature === this._previewSignature) return;
     this._previewSignature = signature;
-    bus.emit('spell-composer:range-preview', { range: draft.range, target: draft.target, area: draft.area });
+    bus.emit('spell-composer:range-preview', { range,target,area });
   }
 
   dispose() {
+    this._book?.dispose();
     bus.emit('spell-composer:range-preview', null);
     this._nodeDragCleanup?.();
     this._unsub?.();

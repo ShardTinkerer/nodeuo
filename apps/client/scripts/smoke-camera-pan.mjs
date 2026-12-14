@@ -4,6 +4,7 @@ const {
   camera, MIN_VIEW_W, MIN_VIEW_H, GAME_VIEW_ASPECT, calculateResponsiveViewport,
 } = await import('../src/renderer/camera.js');
 const { assets } = await import('../src/assets/asset-manager.js');
+const { TILE_HALF_W } = await import('../src/renderer/iso.js');
 
 function makeWorldContainer() {
   return {
@@ -34,6 +35,13 @@ const compactDesktop = calculateResponsiveViewport(2048, 1200, { compactSidePane
 assert.ok(compactDesktop.w > normalDesktop.w && compactDesktop.x < normalDesktop.x,
   'compact side-panel mode must reclaim horizontal space for the world');
 
+camera.setZoom(0.75);
+assert.equal(camera.zoom * TILE_HALF_W, 17, 'the intermediate zoom-out stop aligns tile edges');
+camera.setZoom(1);
+camera.zoomIn();
+assert.equal(camera.zoom * TILE_HALF_W, 28, 'the intermediate zoom-in stop aligns tile edges');
+camera.zoomOut();
+assert.equal(camera.zoom, 1, 'wheel zoom returns to the default scale');
 camera.setZoom(2);
 camera.userSizedW = MIN_VIEW_W;
 camera.userSizedH = MIN_VIEW_H;
