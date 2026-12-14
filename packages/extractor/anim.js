@@ -208,7 +208,7 @@ export async function extractAnim(srcDir, outDir) {
                 entriesScanned++;
                 const buf = Buffer.alloc(size);
                 await fh.mulFd.read(buf, 0, size, pos);
-                frames = decodeFrames(buf);
+                frames = decodeMulAnimationEntry(buf);
                 mulFrames[dir] = frames;
               }
             }
@@ -599,7 +599,7 @@ function registerFrame(bodies, sp, page, u, v) {
 }
 
 /** Decode every frame of an anim.mul entry. */
-function decodeFrames(buf) {
+export function decodeMulAnimationEntry(buf) {
   if (buf.length < 512 + 4) return null;
   // 256-entry u16 ARGB1555 palette.
   const palette = new Array(256);

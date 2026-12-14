@@ -56,10 +56,9 @@ function knownClaimFiles(identity) {
   return ['owner.json', 'ticket.json', 'owner-' + identity.nonce + '.next', 'ticket-' + identity.nonce + '.next'];
 }
 
-// Windows readers can briefly prevent deletion. Retry only the exact known claim
-// operation, only EPERM/EBUSY, and never turn a live or old claim into a stale lease.
-async function retryClaimIo(operation) {
-  const deadline = performance.now() + 5000;
+// Windows readers can briefly prevent an atomic rename or a claim deletion.
+export async function retryImagegenFileIo(operation, timeout = 5_000) {
+  const deadline = performance.now() + timeout;
   for (;;) {
     try { return await operation(); }
     catch (error) {
@@ -83,10 +82,10 @@ async function pruneDead(pool, observed) {
   catch (error) { if (error.code === 'ENOENT') return true; throw error; }
   if (entries.some(entry => !entry.isFile() || !knownClaimFiles(identity).includes(entry.name))) return false;
   for (const entry of entries) {
-    try { await retryClaimIo(() => unlink(join(identity.directory, entry.name))); }
+    try { await retryImagegenFileIo(() => unlink(join(identity.directory, entry.name))); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
-  try { await retryClaimIo(() => rmdir(identity.directory)); }
+  try { await retryImagegenFileIo(() => rmdir(identity.directory)); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   return true;
 }
@@ -118,7 +117,7 @@ async function publishOwn(identity, state) {
   try { await readFile(destination); throw new Error('Imagegen CLI lock: immutable state already exists'); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   await writeFile(next, JSON.stringify(state) + '\n', { flag: 'wx' });
-  await retryClaimIo(() => rename(next, destination));
+  await retryImagegenFileIo(() => rename(next, destination));
 }
 
 async function releaseOwn(pool, identity) {
@@ -135,10 +134,10 @@ async function releaseOwn(pool, identity) {
   if (entries.some(entry => !entry.isFile() || !knownClaimFiles(identity).includes(entry.name)))
     throw new Error('Imagegen CLI lock: refusing unexpected files during own cleanup');
   for (const entry of entries) {
-    try { await retryClaimIo(() => unlink(join(identity.directory, entry.name))); }
+    try { await retryImagegenFileIo(() => unlink(join(identity.directory, entry.name))); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
-  try { await retryClaimIo(() => rmdir(identity.directory)); }
+  try { await retryImagegenFileIo(() => rmdir(identity.directory)); }
   catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 

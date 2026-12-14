@@ -245,6 +245,9 @@ The `art/` directory
 groups terrain into `lands/` and `texmaps/`, scenery into `statics/`, and
 interface art into `gumps/`. `mobs/` groups creatures by body, animation group,
 and direction. `mobiles/` groups players, equipment, and fitted animations.
+Preview changes to a sharded library with
+`node packages/extractor/nodeuo-originals.mjs --organize-plan`. Run
+`node packages/extractor/nodeuo-originals.mjs --organize` to apply the layout.
 Local builds link the published PNGs and support data. Set
 `GFXV2_DIST_COPY=1` to copy those assets into a portable build.
 
@@ -252,6 +255,52 @@ The optional `.sources/` subdirectory of `nodeuo-originals/` holds working
 images, prompts, recipes and the archive of the previous layout. Leave it
 out of player downloads. The Vite development server blocks access to these
 files and the production build excludes them.
+
+#### Maintaining a private art library
+
+Run these tools from the repository root with your own source artwork.
+Some import and audit modes also read legacy metadata from
+`apps/client/public/assets/nodeuo-originals-support/index.json`.
+The web client can load a published library without that metadata.
+
+Import a recipe with
+`node packages/extractor/nodeuo-originals.mjs <recipe.json>`. The importer
+publishes runtime images and writes the coverage counts to
+`apps/client/public/custom/nodeuo-originals/index.json`. Multiple IDs may share
+a design, and a single design may produce several PNGs at different sizes.
+The counts distinguish source cells, PNG files, and client targets.
+
+Publish verified wearer-specific animation and paperdoll bundles with
+`node packages/extractor/nodeuo-originals.mjs --fits <bundle.json>`.
+An `items` array of equipped art IDs on a bundle descriptor scopes the fit to
+that exact outfit. A fit can specify `dyeMix` between 0 and 1 to blend dyes
+with the painted material. Publish the cursor and light atlases with
+`node packages/extractor/nodeuo-originals.mjs --auxiliary <index.json>`.
+
+Canonical Originals paperdolls use one body per wearer and independent item
+layers at the shared paperdoll origin. Paint each item on a transparent
+260×237 logical canvas at 4×. The layer order and the item's hue are applied
+when the client draws it. Frontal fits have separate anatomical landmarks for
+each race and body. If a frontal layer is unavailable, the client loads the
+entire figure in the compatible Classic layout. World animation uses the
+wearer and outfit fits described above.
+
+Publish a prepared paperdoll bundle with
+`node packages/extractor/nodeuo-originals.mjs --canonical-paperdolls <bundle.json>`.
+The art recipes and production scripts specific to an individual collection stay local.
+
+Run the following checks from the repository root.
+
+| Check | Command |
+| --- | --- |
+| Importer tests using temporary fixtures | `node --test "packages/extractor/test/nodeuo-originals*.test.mjs"` |
+| Client with the pack installed and removed | `node apps/client/scripts/smoke-originals-folder.mjs` |
+| Installed art coverage | `node tools/content/audit-nodeuo-originals-coverage.mjs --require-complete` |
+| Paperdoll alignment | `node tools/audit/originals-paperdolls.mjs --strict --json artifacts/originals-paperdolls.json` |
+| In-game equipment previews | `node tools/audit/live-paperdoll-contacts.mjs --out artifacts/contacts --presets` |
+
+The first two checks run without the private library. The other checks need
+the corresponding local game assets and published artwork.
 
 ## Runtime Modes
 

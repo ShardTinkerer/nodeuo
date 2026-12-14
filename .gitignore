@@ -79,4 +79,6 @@ apps/client/art/custom/gfxv2/
 apps/client/public/custom/gfxv2/
 # Optional NodeUO Originals. NPC dialogue assets alongside it ship with the client.
 /apps/client/public/custom/nodeuo-originals/
+# Local browser probes generated alongside individual art batches.
+/apps/client/.pipeline-*-public-smoke.mjs
 __pycache__/
