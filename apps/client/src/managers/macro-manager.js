@@ -19,6 +19,7 @@
 
 import { net } from '../net/net-client.js';
 import { bus } from '../core/event-bus.js';
+import { ownsGumpKey } from '../ui/ui-manager-singleton.js';
 import {
   buildUnicodeSpeech, buildTextCommand, buildAttackReq, buildClearAttack,
   buildUseReq, buildWarMode, buildLogoutRequest, buildUseSkill,
@@ -624,6 +625,7 @@ class MacroManager {
   }
 
   _onKey = (e) => {
+    if (ownsGumpKey(e)) return;
     // Audit #41 client P2 #26 — was: only blocked `HTMLInputElement`.
     // Pixi TextInput, HTMLTextArea, and contenteditable divs all
     // bypassed the gate → typing Tab in a chat input fired the

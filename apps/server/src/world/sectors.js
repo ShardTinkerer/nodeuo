@@ -314,6 +314,29 @@ export class SectorIndex {
 
   sectorKeysNear(map, x, y, range) { return [...this._sectorKeysInRange(map, x, y, range)]; }
 
+  /** Visibility needs an immutable membership snapshot. A synchronous
+   * collection pass can copy directly from Sets without creating a generator
+   * result for each candidate. Keep the public live iterators below for AI
+   * and scripts that mutate the index between yields. */
+  candidateSerialsNear(kind, map, x, y, range) {
+    const started = this._beginQuery(kind === 'item' ? 'itemCalls' : 'mobileCalls');
+    const result = [];
+    const sx0 = Math.max(0, (x - range) | 0) >> SECTOR_BITS;
+    const sy0 = Math.max(0, (y - range) | 0) >> SECTOR_BITS;
+    const sx1 = Math.min(7167, (x + range) | 0) >> SECTOR_BITS;
+    const sy1 = Math.min(4095, (y + range) | 0) >> SECTOR_BITS;
+    for (let sx = sx0; sx <= sx1; sx++) {
+      for (let sy = sy0; sy <= sy1; sy++) {
+        const bucket = this._buckets.get(key(map, sx, sy));
+        if (!bucket) continue;
+        const set = kind === 'item' ? bucket.items : kind === 'client' ? bucket.players : bucket.mobiles;
+        for (const serial of set) result.push(serial);
+      }
+    }
+    this._finishQuery(started, result.length);
+    return result;
+  }
+
   /** Yield every mobile serial whose home sector overlaps the range. */
   *mobileSerialsNear(map, x, y, range) {
     const started = this._beginQuery('mobileCalls');
@@ -473,16 +496,27 @@ export class SectorIndex {
     this._queryStats.timedSamples++;
   }
 
-  revisionForRange(map, x, y, range) {
+  _rangeRevision(revisions, map, x, y, range) {
+    const sx0 = Math.max(0, (x - range) | 0) >> SECTOR_BITS;
+    const sy0 = Math.max(0, (y - range) | 0) >> SECTOR_BITS;
+    const sx1 = Math.min(7167, (x + range) | 0) >> SECTOR_BITS;
+    const sy1 = Math.min(4095, (y + range) | 0) >> SECTOR_BITS;
     let revision = 0;
-    for (const k of this._sectorKeysInRange(map, x, y, range)) revision = Math.max(revision, this._revisions.get(k) ?? 0);
+    for (let sx = sx0; sx <= sx1; sx++) {
+      for (let sy = sy0; sy <= sy1; sy++) {
+        const changed = revisions.get(key(map, sx, sy));
+        if (changed > revision) revision = changed;
+      }
+    }
     return revision;
   }
 
+  revisionForRange(map, x, y, range) {
+    return this._rangeRevision(this._revisions, map, x, y, range);
+  }
+
   collisionRevisionForRange(map, x, y, range) {
-    let revision = 0;
-    for (const k of this._sectorKeysInRange(map, x, y, range)) revision = Math.max(revision, this._collisionRevisions.get(k) ?? 0);
-    return revision;
+    return this._rangeRevision(this._collisionRevisions, map, x, y, range);
   }
 
   get revision() { return this._globalRevision; }

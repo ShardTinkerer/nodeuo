@@ -44,11 +44,11 @@ const NODE_TYPES = Object.freeze([
   { id: 'shield', label: 'Arcane shield', category: 'effect', inputs: ['flow'], outputs: ['flow'], requiredRank: 3, unlock: 'node:shield' },
   { id: 'poison', label: 'Poison', category: 'effect', inputs: ['flow'], outputs: ['flow'], requiredRank: 3, unlock: 'node:poison' },
   { id: 'cleanse', label: 'Cleanse', category: 'effect', inputs: ['flow'], outputs: ['flow'], requiredRank: 3, unlock: 'node:cleanse' },
-  { id: 'time-gate', label: 'Time gate', category: 'logic', inputs: ['flow'], outputs: ['flow'], requiredRank: 4, unlock: 'node:time-gate' },
-  { id: 'chance-gate', label: 'Chance gate', category: 'logic', inputs: ['flow'], outputs: ['flow'], requiredRank: 4, unlock: 'node:chance-gate' },
-  { id: 'health-gate', label: 'Health %', category: 'logic', inputs: ['flow'], outputs: ['flow'], requiredRank: 4, unlock: 'node:chance-gate' },
-  { id: 'mana-gate', label: 'Mana %', category: 'logic', inputs: ['flow'], outputs: ['flow'], requiredRank: 4, unlock: 'node:chance-gate' },
-  { id: 'relation-gate', label: 'Relation', category: 'logic', inputs: ['flow'], outputs: ['flow'], requiredRank: 4, unlock: 'node:chance-gate' },
+  { id: 'time-gate', label: 'Time gate', category: 'logic', inputs: ['flow'], outputs: ['flow', 'no'], requiredRank: 4, unlock: 'node:time-gate' },
+  { id: 'chance-gate', label: 'Chance gate', category: 'logic', inputs: ['flow'], outputs: ['flow', 'no'], requiredRank: 4, unlock: 'node:chance-gate' },
+  { id: 'health-gate', label: 'Health %', category: 'logic', inputs: ['flow'], outputs: ['flow', 'no'], requiredRank: 4, unlock: 'node:chance-gate' },
+  { id: 'mana-gate', label: 'Mana %', category: 'logic', inputs: ['flow'], outputs: ['flow', 'no'], requiredRank: 4, unlock: 'node:chance-gate' },
+  { id: 'relation-gate', label: 'Relation', category: 'logic', inputs: ['flow'], outputs: ['flow', 'no'], requiredRank: 4, unlock: 'node:chance-gate' },
   { id: 'transform', label: 'Transform item', category: 'world', inputs: ['flow'], outputs: ['flow'], requiredRank: 5, unlock: 'node:transform' },
   { id: 'visual', label: 'Visual effect', category: 'presentation', inputs: ['flow'], outputs: ['flow'], requiredRank: 1 },
   { id: 'sound', label: 'Sound', category: 'presentation', inputs: ['flow'], outputs: ['flow'], requiredRank: 1 },
@@ -417,7 +417,7 @@ function sanitizeGraph(rawGraph, errors) {
     const to = String(raw?.to ?? '');
     const fromPort = String(raw?.fromPort ?? 'flow');
     const toPort = String(raw?.toPort ?? 'flow');
-    const key = `${from}.${fromPort}>${to}.${toPort}`;
+    const key = `${from}>${to}`;
     if (!ids.has(from) || !ids.has(to)) errors.push(`Connection ${key} references a missing node.`);
     else if (from === to) errors.push(`Node ${from} cannot connect to itself.`);
     else if (edgeKeys.has(key)) errors.push(`Duplicate connection: ${key}.`);
@@ -887,7 +887,7 @@ export function executeSpellGraph(draft, ctx) {
   const outgoing = new Map(draft.graph.nodes.map((node) => [node.id, []]));
   for (const edge of draft.graph.edges) {
     incoming.get(edge.to).push(edge.from);
-    outgoing.get(edge.from).push(edge.to);
+    outgoing.get(edge.from).push(edge);
   }
   const queue = draft.graph.nodes.filter((node) => incoming.get(node.id).length === 0).map((node) => node.id);
   const at = new Map(queue.map((id) => [id, 0]));
@@ -939,9 +939,12 @@ export function executeSpellGraph(draft, ctx) {
         timer.unref?.();
       } else invoke();
     }
-    for (const next of outgoing.get(id)) {
-      at.set(next, Math.max(at.get(next) ?? 0, after));
-      enabled.set(next, (enabled.get(next) ?? false) || branchOpen);
+    for (const {to:next,fromPort} of outgoing.get(id)) {
+      // An unreachable gate fires neither port. An inactive delayed path
+      // must not postpone the other branch at a later merge.
+      const fired = active && (fromPort === 'no' ? !branchOpen : branchOpen);
+      if (fired) at.set(next, Math.max(at.get(next) ?? 0, after));
+      enabled.set(next, (enabled.get(next) ?? false) || fired);
       incoming.set(next, incoming.get(next).filter((source) => source !== id));
       if (incoming.get(next).length === 0) queue.push(next);
     }
@@ -971,6 +974,9 @@ function spellDefinition(draft) {
     },
     effect: (ctx) => {
       executeSpellGraph(draft, ctx);
+      // Only a resolved cast counts for a class. Pedestals and previews
+      // call executeSpellGraph directly and cannot complete an exam.
+      ctx.world?.events?.emit?.('schema:cast', { player: ctx.caster, spellId: draft.spellId });
       const progress = awardPracticeXp(ctx.caster);
       if (progress?.leveledUp) {
         ctx.caster?.client?.sendSystemMessage?.(`Your arcane research advances to ${progress.profile.rank}.`);

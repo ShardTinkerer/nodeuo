@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { normalizeAccountCharacters } from './account-characters.js';
+import { isLabStaffLogin, isReservedLabLogin } from './lab-identities.js';
 import {
   getSchemaValueSync,
   loadAccountsSync,
@@ -157,7 +158,9 @@ export class AccountDB {
     const key = username.toLowerCase();
     let acc = this.accounts.get(key);
     if (!acc) {
-      if (!opts.autoCreate) return { ok: false, reason: 'no such account' };
+      // Entering GM Land credentials on a dev shard must never register a
+      // local account, especially when the first login would become Admin.
+      if (!opts.autoCreate || isReservedLabLogin(key)) return { ok: false, reason: 'no such account' };
       // First ever user becomes Admin. Beyond that, any username listed in
       // the UO_ADMINS env var (comma-separated) also auto-promotes — handy
       // for solo dev shards where the operator keeps re-creating the same
@@ -180,6 +183,8 @@ export class AccountDB {
       this.saveSync();
     } else {
       if (acc.banned) return { ok: false, reason: 'banned' };
+      // Delegated staff must redeem a ticket via the GM Land login handler.
+      if (process.env.UO_LAB_CHILD === '1' && isLabStaffLogin(key)) return { ok: false, reason: 'bad password' };
       if (!verifyPassword(password, acc.hash)) return { ok: false, reason: 'bad password' };
       // Idempotent re-promote: existing accounts created BEFORE the
       // auto-promote rule (or after the UO_ADMINS env was widened)

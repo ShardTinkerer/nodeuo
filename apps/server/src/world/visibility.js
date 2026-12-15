@@ -45,6 +45,7 @@ export function inRange(a, b, range = UPDATE_RANGE) {
 /** Server-side phase filtering also protects classic clients: they simply
  * never receive entities from another layer and require no new packet. */
 export function inWorldLayer(observer, entity) {
+  if (entity?._lodgeOrder != null && observer?._annals?.order?.id !== entity._lodgeOrder) return false;
   const observerLayer = String(observer?.nodeUOWorldLayer || 'base');
   const entityLayer = String(entity?.nodeUOWorldLayer || 'base');
   return observerLayer === '*' || entityLayer === '*' || observerLayer === entityLayer;
@@ -85,17 +86,23 @@ function _sectorCandidates(world, kind, center, range) {
   // in the same sector no longer allocate identical serial arrays separately.
   const anchorX = ((center.x | 0) >> 3) * 8 + 3;
   const anchorY = ((center.y | 0) >> 3) * 8 + 3;
-  const candidateRange = (range | 0) + 8;
-  const revision = world.sectors.revisionForRange?.(center.map | 0, anchorX, anchorY, candidateRange)
+  // The anchor is at offset (3,3), at most four tiles from any center.
+  const candidateRange = (range | 0) + 4;
+  // All changes to grounded item membership also update the collision
+  // revision. Walking past a display should not rebuild its item snapshot.
+  const revision = (kind === 'item'
+    ? world.sectors.collisionRevisionForRange?.(center.map | 0, anchorX, anchorY, candidateRange) : undefined)
+    ?? world.sectors.revisionForRange?.(center.map | 0, anchorX, anchorY, candidateRange)
     ?? world.sectors.revision ?? 0;
   // The governor cache is process-wide, therefore the world identity must be
   // part of the key (tests and staged world reloads may share revisions).
   const key = `${_worldCacheId(world)}:${kind}:${center.map | 0}:${anchorX >> 3}:${anchorY >> 3}:${range | 0}`;
   let serials = runtimeGovernor.visibilityCache.get(key, revision);
   if (serials) return serials;
-  serials = [...(kind === 'mobile'
-    ? world.sectors.mobileSerialsNear(center.map | 0, anchorX, anchorY, candidateRange)
-    : world.sectors.itemSerialsNear(center.map | 0, anchorX, anchorY, candidateRange))];
+  serials = world.sectors.candidateSerialsNear?.(kind, center.map | 0, anchorX, anchorY, candidateRange)
+    ?? [...(kind === 'mobile'
+      ? world.sectors.mobileSerialsNear(center.map | 0, anchorX, anchorY, candidateRange)
+      : world.sectors.itemSerialsNear(center.map | 0, anchorX, anchorY, candidateRange))];
   return runtimeGovernor.visibilityCache.set(key, revision, serials);
 }
 
@@ -106,7 +113,8 @@ function _sectorCandidates(world, kind, center, range) {
  */
 export function* nearbyClients(world, center, self = null, range = UPDATE_RANGE) {
   if (_mobilesSectorsUsable(world)) {
-    for (const serial of _sectorCandidates(world, 'mobile', center, range)) {
+    const kind = world._onlineMobilesAuthoritative && world.sectors.candidateSerialsNear ? 'client' : 'mobile';
+    for (const serial of _sectorCandidates(world, kind, center, range)) {
       const m = world.mobiles.get(serial);
       if (!m || m === self || !m.client || !inWorldLayer(center, m)) continue;
       if (inRange(center, m, range)) yield m;

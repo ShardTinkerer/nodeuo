@@ -76,7 +76,7 @@ function gcCustomerHistory(vendor, now = Date.now()) {
   const m = vendor._customerHistory;
   if (!(m instanceof Map) || m.size === 0) return;
   for (const [key, h] of m) {
-    if ((h?.lastSeen | 0) > 0 && (now - h.lastSeen) > CUSTOMER_RETENTION_MS) {
+    if (h?.lastSeen > 0 && (now - h.lastSeen) > CUSTOMER_RETENTION_MS) {
       m.delete(key);
     } else {
       // Live — Map iter order means everything after is fresher.
@@ -105,6 +105,7 @@ function bumpCustomerHistory(vendor, playerSerial, field, delta = 1, deps = null
   // so the gcCustomerHistory early-break heuristic stays correct.
   vendor._customerHistory.delete(playerSerial);
   vendor._customerHistory.set(playerSerial, h);
+  while (vendor._customerHistory.size > 256) vendor._customerHistory.delete(vendor._customerHistory.keys().next().value);
   // Wave 14: honorific titles. We bump a global lifetime sales counter
   // and recompute the prestige tier; the runtime renders `name + title`
   // when present (paperdoll header + tooltip).
@@ -539,7 +540,7 @@ export const VENDOR_KINDS = {
     stock: [
       { itemId: 0x1EB8, name: 'tinker tools',        price: 35 },
       { itemId: 0x1054, name: 'iron ingot',          price: 4, amount: 50 },
-      { itemId: 0x1BDD, name: 'iron wire',           price: 3 },
+      { itemId: 0x1876, definitionId: 'IronWire', name: 'iron wire', price: 3, stackable: true },
       { itemId: 0x1086, name: 'gold ring',           price: 65 },
       { itemId: 0x108A, name: 'silver ring',         price: 52 },
       { itemId: 0x1F14, name: 'lockpick',            price: 20, amount: 5 },
@@ -613,7 +614,7 @@ export const VENDOR_KINDS = {
     body: 0x0191, hue: 0x0410,
     stock: [
       { itemId: 0x1BD7, name: 'board',           price: 4 },
-      { itemId: 0x1034, name: 'log',             price: 3 },
+      { itemId: 0x1BDD, definitionId: 'Log', name: 'log', price: 3, stackable: true },
       { itemId: 0x1030, name: 'small crate',     price: 12 },
       { itemId: 0x1102, name: 'hammer',          price: 8 },
     ],
@@ -1270,7 +1271,8 @@ export default function (api) {
               const personal = member?.renown >= 7 || (member?.contributed && member.vote < 0)
                 ? civicGreeting(api, mob, player)
                 : player.vesperRenown?.marks ? harbourGreeting(ctx.world._vesper, mob, player, hour) : null;
-              if (personal) player.client?.sendSystemMessage?.(personal);
+              const memory = api.systems?.livingWorld?.greeting?.(mob, player, ctx.now);
+              if (memory ?? personal) player.client?.sendSystemMessage?.(memory ?? personal);
               const line = portHeadline(api, mob)
                 ?? harbourGreeting(ctx.world._vesper, mob, null, hour)
                 ?? greetingForHistory(hist);
@@ -1290,6 +1292,24 @@ export default function (api) {
         if (ctx.now < state.nextStepAt) return;
         state.nextStepAt = ctx.now + STEP_MIN_MS + Math.random() * STEP_JITTER_MS;
         if (!api.ai.stepMobile) return;
+
+        const plan = api.systems?.livingWorld?.routine?.(mob, ctx.now);
+        if (plan) {
+          // Use the scheduler's bounded pathfinder and normal movement. No
+          // teleport through a shop wall if a landmark cannot be reached.
+          const target = plan.destination;
+          if (state.activity !== plan.activity) {
+            if (state.activity) ctx.broadcastSpeech(mob, plan.reason, 0x03B2);
+            state.activity = plan.activity;
+          }
+          if (Math.max(Math.abs(mob.x - target.x), Math.abs(mob.y - target.y)) <= 1) return;
+          const route = api.ai.findPath?.(mob, target.x, target.y, { maxNodes: 48, goalRadius: 1 });
+          if (route?.length && api.ai.stepMobile(mob, route[0])) {
+            ctx.broadcastMove(mob);
+            state.nextStepAt = ctx.now + 1500;
+          }
+          return;
+        }
 
         const dx = mob.x - state.home.x;
         const dy = mob.y - state.home.y;
@@ -1423,10 +1443,14 @@ export default function (api) {
       }
       return byId;
     };
+    const quote = (buyer, rows) => {
+      const imported = quoteImports(world._vesper, mob, rows);
+      return api.systems?.livingWorld?.quote?.(mob, buyer, imported) ?? imported;
+    };
     vendors.register({
       vendorSerial: mob.serial,
       listStock: () => stockItems,
-      quoteStock: () => quoteImports(world._vesper, mob, stockItems),
+      quoteStock: buyer => quote(buyer, stockItems),
       listSellable: () => Array.from(sellPrices(), ([itemId, price]) => ({ itemId, price })),
       onBuy: (buyerState, picks, sessionPrices) => {
         const buyer = buyerState.mobile;
@@ -1466,7 +1490,7 @@ export default function (api) {
           // after the customer opens the shop. Only the server session
           // supplies a quote. Script callers receive the current tariff.
           const unitPrice = sessionPrices?.get(p.serial >>> 0)
-            ?? quoteImports(world._vesper, mob, [def])[0].price;
+            ?? quote(buyer, [def])[0].price;
           totalCost += unitPrice * p.amount;
         }
         if (!adjustedPicks.some(p => p.amount > 0)) {
@@ -1589,6 +1613,9 @@ export default function (api) {
         // Wave 13: track customer history so greetings + haggle responses
         // adapt over time.
         bumpCustomerHistory(mob, buyer.serial, 'buys', 1, { protocol, world });
+        if (!isStaff && totalCost > 0) {
+          api.systems?.livingWorld?.purchase?.(mob, buyer, created.reduce((sum, row) => sum + row.amount, 0), Date.now(), totalCost);
+        }
         if (!isStaff && totalCost >= 100 && localTown(api,mob)
             && api.systems.maginciaPlants.district(mob) === api.systems.maginciaPlants.district(buyer)) {
           serveTown(api,buyer,0);
@@ -1974,7 +2001,8 @@ export default function (api) {
       // firing at once.
       const nowMs = Date.now();
       const market = api.systems?.maginciaPlants?.regionalMarket?.(world, mob, nowMs);
-      const civicRate = portRestockRate(localTown(api, mob, nowMs), market, api.dayNight?.hourOfDay?.(nowMs) ?? 12);
+      const civicRate = portRestockRate(localTown(api, mob, nowMs), market, api.dayNight?.hourOfDay?.(nowMs) ?? 12)
+        * (api.systems?.livingWorld?.restock?.(mob) ?? 1);
       const PER_LINE_COOLDOWN_MS = 8 * 60_000;     // 8 min minimum between restocks per line
       for (const it of list) {
         const baseline = it._basePrice ?? (it._basePrice = it.price);
@@ -1982,6 +2010,7 @@ export default function (api) {
         it.price = Math.max(1, Math.floor(baseline * jitter));
         // Restock depleted finite stocks. Infinity caps stay Infinity.
         if (!Number.isFinite(it.maxStock)) continue;
+        if (civicRate <= 0) continue;
         const gap = it.maxStock - it.currentStock;
         if (gap <= 0) continue;
         // Per-line cooldown — only refill if at least one cycle has passed.
@@ -1994,7 +2023,9 @@ export default function (api) {
         // 3× faster than a dust-gathering decoration.
         const popularity = Math.min(3, 1 + (it._salesCount ?? 0) / 10);
         const wasZero = it.currentStock === 0;
-        const refillSize = Math.ceil((gap / 2) * popularity * civicRate);
+        const needed = Math.min(gap, Math.ceil((gap / 2) * popularity * civicRate));
+        const refillSize = api.systems?.livingWorld?.provision?.(mob, needed, nowMs) ?? needed;
+        if (!refillSize) continue;
         it.currentStock = Math.min(it.maxStock, it.currentStock + refillSize);
         it.amount = it.currentStock;
         // Decay the sales counter so a once-popular item that fell out

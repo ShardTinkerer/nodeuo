@@ -2,15 +2,35 @@
 // 0x8C PlayServerAck and consumed by 0x91 GameLogin.
 
 import { randomInt } from 'node:crypto';
+import { applyClientVersion } from './client-version.js';
+
+// 0x91 may arrive on a new TCP socket or on the same WebSocket. Both
+// transports must prove the original 0x80 login, including in development.
+export function bindGameRelay(state, authKey, username) {
+  const entry = state.ctx.authKeys.consumeSession(authKey);
+  if (!entry?.account || !username) return false;
+  const key = entry.account.toLowerCase();
+  if (key !== username.toLowerCase() || (state.accountName && state.accountName.toLowerCase() !== key))
+    return false;
+  if (entry.labGrant && !state.ctx.laboratory?.access?.valid(entry.labGrant, key)) return false;
+
+  state.accountName = entry.account;
+  if (entry.labGrant) state.labGrant = entry.labGrant;
+  if (entry.clientVersion) applyClientVersion(state, entry.clientVersion, entry.clientVersionString);
+  // A fresh socket has no account yet. The caller still checks its ban flag.
+  state.account ??= state.ctx.accounts?.accounts?.get(key) ?? null;
+  return true;
+}
 
 export class AuthKeyRegistry {
   constructor(ttlMs = 30_000) {
-    /** @type {Map<number, { account: string, expires: number, clientVersion: object | null, clientVersionString: string | null }>} */
+    /** @type {Map<number, { account: string, expires: number, clientVersion: object | null,
+     * clientVersionString: string | null, labGrant?: string }>} */
     this.byKey = new Map();
     this.ttlMs = ttlMs;
   }
 
-  issue(account, { clientVersion = null, clientVersionString = null } = {}) {
+  issue(account, { clientVersion = null, clientVersionString = null, labGrant } = {}) {
     // The relay key is a temporary bearer credential, so it must be
     // unpredictable and must not overwrite a still-live key on collision.
     let key;
@@ -19,7 +39,8 @@ export class AuthKeyRegistry {
     // 0xEF is reserved as the modern seed-packet discriminator by UO servers.
     while ((key >>> 24) === 0xEF || this.byKey.has(key));
     this.byKey.set(key, { account, expires: Date.now() + this.ttlMs,
-      clientVersion: clientVersion ? { ...clientVersion } : null, clientVersionString });
+      clientVersion: clientVersion ? { ...clientVersion } : null, clientVersionString,
+      ...(labGrant ? { labGrant } : {}) });
     return key;
   }
 

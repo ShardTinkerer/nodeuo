@@ -5,7 +5,7 @@
 Nowa postać otrzymuje księgę w plecaku. Kolejny egzemplarz sprzedają Mira the Mage i Thomas the Scribe za 250 sztuk złota. Thomas sprzedaje też puste zwoje po 5 sztuk złota.
 
 1. Kliknij dwukrotnie **Arcane Schema Codex** w plecaku. Otwórz **Grimoire** i wybierz **Signal flare**.
-2. W **Spell graph** sprawdź połączenia. Wyjście po prawej stronie bloku jest złote, a wejście po lewej jest niebieskie. Przeciągnięcie ponownie między tą samą parą usuwa połączenie. Po zmianie parametrów kliknij **Apply block**.
+2. W **Spell graph** sprawdź połączenia. Wyjście po prawej stronie bloku jest złote, a wejście po lewej jest niebieskie. W blokach warunkowych górny punkt ze znakiem ✓ oznacza **TAK**, dolny czerwony ze znakiem − oznacza **NIE**. Przeciągnięcie z drugiego punktu do tego samego bloku zmienia warunek. Powtórzenie istniejącego połączenia usuwa je. Po zmianie parametrów kliknij **Apply block**.
 3. Nadaj czarowi nazwę. **Save draft** przechowuje niedokończoną wersję. **Validate & publish** sprawdza koszty, mechanikę, odkrycia i poziom postaci na serwerze.
 4. Wróć do **Arcane Codex**. Wybierz czar i użyj **Scribe scroll**. Prosty czar wymaga jednego pustego zwoju. Księga wyświetla materiały dla konkretnego zaklęcia. Skrypt rozróżnia pergamin i list powitalny, mimo że mają tę samą grafikę.
 5. Przeciągnij zapisany zwój na księgę w plecaku. To zużywa jeden zwój i zapisuje zaklęcie w tym egzemplarzu. Otwórz księgę ponownie i kliknij **Cast spell**. Możesz również użyć zwoju jednorazowo przez dwuklik.
@@ -81,6 +81,60 @@ W **Spell graph** wybierz blok **Visual effect → Design effect**. Podgląd odt
 Serwer wysyła standardowe efekty UO 0xC0. **Aura** śledzi cel, a **Cross**, **Diamond** i **Halo** pojawiają się w stałych punktach przy celu. Wzory wielopunktowe działają dla zakresu **target** lub **caster** i dodają maksymalnie 21 błysków na graf. Limit dotyczy prezentacji. Liczba wywołań mechaniki zaklęcia pozostaje bez zmian.
 
 O handlu planami i wspólnym przeglądzie projektu przeczytasz w [poradniku architektów i skrybów](letters-and-plans.md).
+
+## Reakcje domu na gości
+
+W **House magic → Activation** wybierz zamocowany przedmiot jako czujnik, rodzaj zdarzenia i czas działania od 5 do 120 sekund. Działanie jest osobne dla każdej postaci. Gracz musi widzieć czujnik i spełniać warunki reguły wewnątrz domu. **Reload → Recent activations** pokazuje do 12 ostatnich aktywacji bieżącego zestawu. Zapis zdarzeń pomija treść rozmów i dane graczy.
+
+| Zdarzenie | Jak uruchomić |
+|---|---|
+| Approach | Podejdź do czujnika na dwa pola. Aby powtórzyć, oddal się i wróć po wygaśnięciu. |
+| Pressure plate | Stań bezpośrednio na polu czujnika. |
+| Spoken words | W odległości do dwóch pól wypowiedz lokalnie frazę zapisaną w regule. Każdy w pobliżu może ją usłyszeć. |
+| Play a melody | Zagraj w pobliżu czujnika, np. `[playinstrument CEG`. Liczy się udane wykonanie całej melodii. |
+| Gather a circle | Zbierz przy czujniku od dwóch do czterech postaci z różnych kont. Każda musi mieć dostęp do reguły. |
+
+Przykładową galerię utworzysz przez **Transfigure → Living painting**. Wybierz dekorację jako obraz i osobno wskaż od jednego do dwunastu zamocowanych eksponatów. Dwuklik obrazu otwiera klasyczny gump z wyglądem obiektów. Oglądanie działa również na standardowym kliencie i nie daje gościom dostępu do zawartości pojemników.
+
+## Okno na inny pokój i portret wspomnień
+
+W **Transfigure** wybierz ramę oraz jeden z trzech trybów. Zaznacz od jednego do dwunastu innych zamocowanych eksponatów. Jeden z nich będzie środkiem kadru. Wszystkie muszą mieścić się na tej samej kondygnacji w kwadracie 3 × 3, 5 × 5 lub 7 × 7. Na planie można wskazać eksponaty, środek, czujnik i cel.
+
+| Tryb | Widok po dwukliku |
+|---|---|
+| **Window to a room** | Izometryczny obraz wybranego obszaru domu z obecnym wyglądem eksponatów dla danego widza. |
+| **Enchanted mirror** | Lustrzane rozmieszczenie obiektów w tym samym widoku. |
+| **Memory portrait** | Wygląd i położenie przedmiotów z chwili związania. **Recapture on bind** zastępuje wspomnienie przy następnym zapisie. |
+
+Okna i lustra mogą pokazywać również zatwierdzoną posadzkę i tylne ściany. Włącz tę opcję tylko dla pokoju, który chcesz ujawnić. Domyślne tło to kamienna posadzka. Widok pomija inne obiekty, drzwi, postacie, pojemniki i rozmowy. Zwolnienie eksponatu usuwa go z kadru. Zwolnienie środka lub odejście od ramy na więcej niż dwa pola zamyka okno. Przez 30 sekund serwer sprawdza widok przy każdym cyklu reguł i wysyła nowy gump tylko po zmianie. **Refresh** otwiera kolejny podgląd.
+
+## Przykładowe instalacje
+
+- **Awaken → Ghost steward** rozpoznaje członków gildii właściciela. Dwuklik i **Announce my arrival** pozwalają widocznemu gościowi powiadomić obecnego w grze gospodarza raz na minutę. Pozostaw próbę i przejście wyłączone, aby steward mógł przyjmować gości.
+- **Seasonal garden** zmienia dekorację wraz z sezonem serwera. Wybierz oryginalną barwę, jeśli chcesz widzieć naturalne kolory roślin.
+- **Sliding bookcase** zamienia zamknięte drzwi domu w regał. Ustaw **Spoken words** i wskaż zamocowany czujnik obok przejścia, wewnątrz domu. Wypowiedz frazę w odległości do dwóch pól od czujnika i drzwi. Zwykła lokalna mowa jest publiczna.
+- **Enchanted door** może reagować na melodię z instrumentu albo na zgromadzenie od dwóch do czterech uprawnionych osób z odrębnych kont. Jeden aktywny mechanizm obsługuje jedne drzwi. Przy podwójnych drzwiach zabezpiecz oba skrzydła.
+- **Full moon gate** działa w pełnię księżyca Trammel. Sprawdź fazę przez `[sky`. Wskaż dwie dekoracje według zasad przejścia z pieczęcią. Sama pełnia wystarcza zamiast zagadki. Po dwukliku bramy właściciel, współwłaściciel lub przyjaciel musi potwierdzić podróż przed końcem pełni.
+
+Mechanizm drzwi uruchamia zwykłe otwarcie. Obowiązują zasady domu i klucze. Po otwarciu przez drzwi mogą przejść inni. Pozostaw dostępne drugie wyjście. W razie potrzeby właściciel może wyłączyć regułę. Odbudowa zachowuje mechanizm przy drzwiach w tym samym miejscu, a usunięcie drzwi wyłącza przypisaną regułę.
+
+Na poligonie diagnostyka `wards.debug(houseId, serial)` sprawdza reguły dla połączonej postaci. Pomiń numer domu, podając `null`, aby użyć domu pod postacią. Wynik zawiera stan zegara, sezon i fazę, warunki TAK/NIE, pierwszy niespełniony warunek i 12 ostatnich aktywacji. Pomija treść wypowiedzi i melodii.
+
+## Orkiestra i uczelnie graczy
+
+Wpisz `[orchestra` w zwykłym kliencie UO lub w NodeUO. Każdy muzyk potrzebuje instrumentu w plecaku. Próbę otwiera np. `[orchestra lead CEG.CEG. 120`. Druga osoba dołącza przez `[orchestra join .E.G.E.G`, dyrygent rozpoczyna utwór przez `[orchestra play`. Kropka oznacza pauzę. Utwór mieści 2–16 znaków A–G lub pauz przy tempie 60–160 uderzeń na minutę. Od dwóch do pięciu osób z różnych kont stoi do pięciu pól od dyrygenta. Każda partia zużywa jedno użycie instrumentu i wymaga testu Musicianship. Publiczność w promieniu 12 pól słyszy dźwięki standardowych instrumentów. Do wyjścia służy `[orchestra leave`.
+
+W domu gracza, poza trybem budowania, otwórz `[university`. Właściciel ustala nazwę uczelni, czesne od 0 do 10 000 sztuk złota i jeden egzamin. Ma do wyboru trzy rodzaje zajęć.
+
+| Przykład polecenia mistrza | Pokaz i egzamin |
+|---|---|
+| `[university teach CEG 25 Akademia Lutni` | Zagraj `[playinstrument CEG`. Można użyć własnej melodii złożonej z 2–8 nut. |
+| `[university teach +1001 0 Cech` | Wykonaj `[craft 1001`. Zastąp numer identyfikatorem istniejącej receptury. |
+| `[university teach #19021 50 Lyceum` | Podaj numer własnego wydania **Study**. Rzuć je, przekaż uczniowi odpowiedni zwój, a uczeń zapisze go we własnym Kodeksie i rzuci zaklęcie. |
+
+Mistrz jako pierwszy demonstruje zadanie. Uczeń z innego konta wybiera **Enrol for free** albo wpisuje `[university enroll` i wykonuje to samo zadanie w obecności mistrza. Obie osoby muszą być żywe, widoczne i w odległości do ośmiu pól. Po zaliczeniu uczeń otwiera ponownie gump i potwierdza opłatę lub wpisuje np. `[university graduate 25`. Gracz otrzymuje imienny dyplom na jednym pustym zwoju, a mistrz dostaje ustalone czesne. Egzamin nie nadaje dodatkowych punktów umiejętności.
+
+W domu działa jeden kurs dla maksymalnie 64 postaci. Rejestr jest zapisywany wraz z domem. Zmiana kursu, jego zamknięcie lub przekazanie nieruchomości kasuje rejestr. Wydane wcześniej dyplomy pozostają w świecie.
 
 ## Zgodność i sprawdzanie
 

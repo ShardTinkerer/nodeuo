@@ -1,7 +1,18 @@
 // Editable examples, never published spells. Each copy is loaded into the
 // normal graph editor and follows the shard's usual discovery and cost checks.
 const block = (id, type, x, y, config = {}) => ({ id, type, x, y, config });
-const wire = (from, to) => ({ from, fromPort: 'flow', to, toPort: 'flow' });
+const wire = (from, to, fromPort='flow') => ({ from, fromPort, to, toPort: 'flow' });
+
+export function templateForShard(index,catalog) {
+  const pattern=arcaneTemplates[index];
+  if (pattern?.name!=='Field aid'||catalog?.nodeTypes?.some(t=>t.id==='health-gate'&&t.outputs?.includes('no'))) return pattern;
+  // Early NodeUO shards supported only single-output tests.
+  const legacy=structuredClone(pattern);
+  legacy.graph.nodes[1].y=78;
+  legacy.graph.nodes.push(block('healthy','health-gate',200,204,{scope:'target',comparison:'at-least',threshold:50}));
+  legacy.graph.edges=[wire('start','wounded'),wire('wounded','mend'),wire('start','healthy'),wire('healthy','refresh')];
+  return legacy;
+}
 
 function template(name, requiredRank, hint, target, mana, nodes, edges) {
   return {
@@ -26,11 +37,10 @@ export const arcaneTemplates = [
 
   template('Field aid', 4, 'Heal 15 HP below half health. Otherwise restore 15 stamina.', 'mobile', 15, [
     block('start', 'start', 16, 141),
-    block('wounded', 'health-gate', 200, 78, { scope: 'target', comparison: 'below', threshold: 50 }),
-    block('healthy', 'health-gate', 200, 204, { scope: 'target', comparison: 'at-least', threshold: 50 }),
+    block('wounded', 'health-gate', 200, 141, { scope: 'target', comparison: 'below', threshold: 50 }),
     block('mend', 'heal', 382, 78, { scope: 'target', amount: 15 }),
     block('refresh', 'stamina', 382, 204, { scope: 'target', amount: 15 }),
-  ], [wire('start', 'wounded'), wire('wounded', 'mend'), wire('start', 'healthy'), wire('healthy', 'refresh')]),
+  ], [wire('start', 'wounded'), wire('wounded', 'mend'), wire('wounded', 'refresh', 'no')]),
 
   template('Guild well', 4, 'Restore 12 mana to a guildmate below half mana.', 'mobile', 14, [
     block('start', 'start', 4, 141),

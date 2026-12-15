@@ -49,7 +49,7 @@ export function registerFixtureLight(sprite, id, x, y, z, dynamic = false) {
     ?? (dynamic ? originalsFreshGreenLadybugLight(id, version, tex, flags, true) : null)
     ?? originalsStaticFixtureLight(id, version, tex, flags)
     ?? staticLightSpec(id);
-  if (spec) sprite._lightId = lightPoints.add({ x, y, z, ...spec, sprite });
+  if (spec) sprite._lightId = lightPoints.add({ x, y, z, ...spec, sprite, fixtureId: id });
 }
 
 const poolPaverKey = (x, y, z) => (z * CHUNK_SIZE + y) * CHUNK_SIZE + x;
@@ -148,6 +148,35 @@ export const CHUNK_DIRECTION_VECTORS = Object.freeze([
   [0, 1], [-1, 1], [-1, 0], [-1, -1],
 ]);
 
+// A roof, tower or tree can still be on screen after all 64 ground tiles
+// have left it. Cache its projected extent with the decoded static block.
+// Evicting a block or switching facets also releases the measurements.
+const staticBounds = new WeakMap();
+const emptyBounds = () => ({ left: Infinity, right: -Infinity, top: Infinity, bottom: -Infinity });
+
+function includeStatic(bounds, wx, wy, z, width, height) {
+  const x = worldToScreenX(wx, wy);
+  const bottom = worldToScreenY(wx, wy, z) + TILE_HALF_H;
+  bounds.left = Math.min(bounds.left, x - width / 2);
+  bounds.right = Math.max(bounds.right, x + width / 2);
+  bounds.top = Math.min(bounds.top, bottom - height);
+  bounds.bottom = Math.max(bounds.bottom, bottom);
+}
+
+function staticExtent(rows, cx, cy) {
+  let bounds = staticBounds.get(rows);
+  if (bounds) return bounds;
+  bounds = emptyBounds();
+  const tiles = assets.staticAtlas?.tiles;
+  for (const tile of rows) {
+    const meta = tiles?.[tile.id] ?? tiles?.[tile.id + 0x4000];
+    includeStatic(bounds, cx * CHUNK_SIZE + tile.x, cy * CHUNK_SIZE + tile.y, tile.z,
+      meta?.w || TILE_W, meta?.h || TILE_W);
+  }
+  staticBounds.set(rows, bounds);
+  return bounds;
+}
+
 /** Fast conservative screen intersection for an 8×8 isometric block.
  * `tileRadius` gives a square in world coordinates and consequently queues
  * roughly twice as many chunks as the rectangular viewport can show. This
@@ -159,21 +188,34 @@ export function _chunkIntersectsViewport(cx, cy, centerX, centerY, viewport, pad
   const wx = cx * CHUNK_SIZE + CHUNK_SIZE / 2;
   const wy = cy * CHUNK_SIZE + CHUNK_SIZE / 2;
   const fallbackZ = Number(viewport.centerZ) || 0;
-  const wz = assets.landAt(wx | 0, wy | 0)?.z ?? fallbackZ;
-  const sx = worldToScreenX(wx, wy) - worldToScreenX(centerX, centerY);
+  const centerXOnScreen = worldToScreenX(centerX, centerY);
   const centerYOnScreen = worldToScreenY(centerX, centerY, fallbackZ);
-  const terrainY = worldToScreenY(wx, wy, wz) - centerYOnScreen;
-  const cameraLevelY = worldToScreenY(wx, wy, fallbackZ) - centerYOnScreen;
-  const chunkHalf = CHUNK_SIZE * TILE_HALF_W;
-  const halfW = viewport.viewW / (2 * zoom);
-  const halfH = viewport.viewH / (2 * zoom);
-  const elevationAndTallArtPad = 96;
-  const verticalLimit = halfH + chunkHalf + elevationAndTallArtPad + padPx;
-  // Bridges and platforms can sit well above the land sample. Keep chunks
-  // that intersect the view at any elevation between the land and camera.
-  return Math.abs(sx) <= halfW + chunkHalf + padPx
-    && Math.min(terrainY, cameraLevelY) <= verticalLimit
-    && Math.max(terrainY, cameraLevelY) >= -verticalLimit;
+  const sx = worldToScreenX(wx, wy) - centerXOnScreen;
+  const halfW = viewport.viewW / (2 * zoom) + padPx;
+  const halfH = viewport.viewH / (2 * zoom) + padPx;
+  const dx = Math.abs(sx) - halfW - CHUNK_SIZE * TILE_HALF_W;
+  let coldMargin = false;
+  if (dx <= 64) {
+    const sy = worldToScreenY(wx, wy, fallbackZ) - centerYOnScreen;
+    const groundLimit = halfH + CHUNK_SIZE * TILE_HALF_H + 96;
+    if (dx <= 0 && Math.abs(sy) <= groundLimit) return true;
+    // A bridge or platform can sit well above the sampled terrain.
+    const wz = assets.landAt(wx | 0, wy | 0)?.z ?? fallbackZ;
+    const terrainY = worldToScreenY(wx, wy, wz) - centerYOnScreen;
+    const top = Math.min(sy, terrainY);
+    if (Math.max(sy, terrainY) >= -groundLimit) {
+      if (dx <= 0 && top <= groundLimit) return true;
+      coldMargin = top <= groundLimit + 128;
+    }
+  }
+  const rows = assets.staticsAt(cx, cy);
+  // Allow extra overhang until actual art dimensions arrive. Once loaded,
+  // empty terrain and small props don't keep an entire extra ring active.
+  if (coldMargin && (!rows || (rows.length && !staticBounds.get(rows)?.measured))) return true;
+  if (!rows?.length) return false;
+  const bounds = staticExtent(rows, cx, cy);
+  return bounds.left <= centerXOnScreen + halfW && bounds.right >= centerXOnScreen - halfW
+    && bounds.top <= centerYOnScreen + halfH && bounds.bottom >= centerYOnScreen - halfH;
 }
 
 export function _isFieldGraphic(id) {
@@ -271,6 +313,8 @@ export class ChunkVisual {
     this._animated = [];
     /** Wet static art rendered twice like CUO AnimatedWaterEffect. */
     this._water = [];
+    this._wind = [];
+    this.floorTiles = new Map();
     this.shorelineBackBlocks = null;
     this.lavaBackBlocks = null;
     /** Tall statics (potential roofs / upper walls) tracked for cut-off
@@ -613,8 +657,11 @@ export class ChunkVisual {
       return;
     }
     const mountedStatics = [];
+    const extent = statics?.length ? emptyBounds() : null;
     for (const { sp, it, wx, wy } of staticResults) {
       if (!sp) continue;
+      // Include custom artwork whose footprint can exceed the classic atlas.
+      if (extent) includeStatic(extent, wx, wy, it.z, sp.texture?.width || TILE_W, sp.texture?.height || TILE_W);
       // CUO uses raw tileId for tiledata lookups (Art.cs:34 only adds
       // 0x4000 for the ART side, not for behavioural metadata).
       const tdEntry = staticEntry(assets.tiledata, it.id);
@@ -645,6 +692,12 @@ export class ChunkVisual {
       // `height >= 5` and disappeared whenever the player walked
       // anywhere with a roof above them.
       const isBridge      = (flags & FLAG_BRIDGE) !== 0 || role === 'stair';
+      if (isBridge || isSurface || flags & FLAG_WET) {
+        const key = (wy & 7) * 8 + (wx & 7);
+        let stack = this.floorTiles.get(key);
+        if (!stack) this.floorTiles.set(key, stack = []);
+        stack.push({ id:it.id, z:it.z, height:isBridge ? height*.5 : height });
+      }
       // Port CUO Chunk.cs:247-269 priorityZ adjustments. Without these
       // a flat (X+Y, Z) sort treats every static at the same tile as
       // equal priority and lets adjacent decorations cover mobiles or
@@ -676,6 +729,7 @@ export class ChunkVisual {
       if (!isBridge && !(isWall && it.z < 5 && (it.z < 0 || height < 8)) && (it.z >= 5 || isRoof || isWall || height >= 5)) {
         this._tallStatics.push({
           sprite: sp,
+          id: it.id,
           z: it.z,
           height,
           isRoof,
@@ -694,6 +748,15 @@ export class ChunkVisual {
       if (isFoliage && it.z >= 0) {
         this._foliage.push({ sprite: sp, x: wx, y: wy, z: it.z });
       }
+      // Flex leaves and cloth from the base. Trunks may be tagged
+      // impassable and share a tile with the foliage, so leave those fixed.
+      if (sp.anchor && (flags & FLAG_FOLIAGE || /\b(?:leaves|foliage|banner|pennant|flag|smoke)\b/i.test(tdEntry?.name ?? ''))) {
+        this._wind.push({ sprite:sp, phase:(wx + wy * .6) * .32, strength:isFoliage ? .021 : .064 });
+      }
+    }
+    if (extent) {
+      extent.measured = true;
+      staticBounds.set(statics, extent);
     }
     this._addChunkSprites(mountedStatics);
     assignTallStructureBounds(this._tallStatics, this._tallStructureScratch);
@@ -949,7 +1012,7 @@ export class ChunkVisual {
       if (mode && assets.huesTexture && assets.huesMeta) applyHueTo(overlay, hue, mode, assets.huesTexture, assets.huesMeta.count,
         { premultiplied: Boolean(tex._uoGfxV2) });
       sp._uoWaterOverlay = overlay;
-      this._water.push({ sprite: sp, overlay, phase: ((wx * 17 + wy * 31) & 63) / 63,
+      this._water.push({ sprite: sp, overlay, id, x:wx, y:wy, z, phase: ((wx * 17 + wy * 31) & 63) / 63,
         clipUVs: clip ? new Float32Array(clip.uvs) : null, lastUVUpdate: -Infinity });
     }
     // Register a point light for known emitters (torches, fireplaces,
@@ -961,11 +1024,17 @@ export class ChunkVisual {
   /** Per-frame: re-resolve animated static textures. Cheap sync lookup
    *  when atlas pages are warm; async fallback is scheduled at most once
    *  per pending frame id. */
-  tick(nowMs) {
+  tick(nowMs, wind = 0) {
+    if (this._wind?.length && (wind || this._hadWind)) {
+      for (const w of this._wind) {
+        w.sprite.skew.x = wind * w.strength * (Math.sin(nowMs*.0017+w.phase) + .25*Math.sin(nowMs*.0041+w.phase));
+      }
+      this._hadWind = !!wind;
+    }
     if (!this._animated.length && !this._water.length) return;
     if (this._water.length) {
       const t = nowMs / 1000;
-      const intensity = Math.max(0, Math.min(2, Number(profileManager?.get?.('graphics.waterIntensity')) || 1));
+      const intensity = Math.max(0, Math.min(2, Number(profileManager?.get?.('graphics.waterIntensity') ?? 1)));
       for (const w of this._water) {
         if (!w.overlay || w.overlay.destroyed) continue;
         const phase = t + w.phase * 0.7;
@@ -1021,6 +1090,8 @@ export class ChunkVisual {
     this._disposeChunkShimmer(true);
     this._animated.length = 0;
     this._water.length = 0;
+    this._wind.length = 0;
+    this.floorTiles.clear();
     this._tallStatics.length = 0;
     this._tallStaticsByTile.clear();
     this._foliage.length = 0;

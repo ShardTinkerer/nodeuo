@@ -52,6 +52,168 @@
     return `<div class="visual-field">${field}<button type="button" class="visual-pick" data-visual-picker="${kind}" data-visual-path="${esc(path)}" data-visual-scope="${scope}" title="Choose ${esc(label)} visually" aria-label="Choose ${esc(label)} visually">${preview}</button></div>`;
   }
 
+  // Match MobileAnimation.setDirection. The extractor stores just five
+  // views; north through east mirror the corresponding west through south.
+  const facings = [
+    ['North', 3, true], ['North-east', 2, true], ['East', 1, true],
+    ['South-east', 0], ['South', 1], ['South-west', 2], ['West', 3], ['North-west', 4],
+  ];
+
+  function mobileHero(value, statValue) {
+    const body = num(value.bodyId ?? value.body, 400);
+    const name = esc(value.name ?? value.definitionId ?? 'Unnamed mobile');
+    return `<div class="definition-hero mobile-definition-hero" data-motion="${body}">
+      <div class="definition-visual motion-stage">
+        <span data-still-missing hidden>No body art</span>
+        <img data-still src="/api/studio/body-art/${body}" alt="${name} body">
+        <canvas data-motion-screen width="448" height="416" hidden role="img" aria-label="${name} animation"></canvas>
+      </div>
+      <div class="motion-panel">
+        <span class="definition-kicker">Mobile definition</span><h3>${name}</h3>
+        <code>${esc(value.definitionId ?? value.kind ?? 'missing-definition-id')}</code>
+        <p>Body <b>${body}</b> · hue <b>${num(value.hue)}</b> · AI <b>${esc(value.ai ?? value.behavior ?? 'unassigned')}</b></p>
+        <div class="stat-ribbon"><span>STR ${esc(statValue('str'))}</span><span>DEX ${esc(statValue('dex'))}</span><span>INT ${esc(statValue('int'))}</span><span>HP ${esc(statValue('hp') || value.hp || '—')}</span></div>
+        <div class="motion-controls">
+          <label>Action<select data-motion-action disabled></select></label>
+          <label>Facing<select data-motion-facing disabled>${facings.map(([label], i) => `<option value="${i}" ${i === 3 ? 'selected' : ''}>${label}</option>`).join('')}</select></label>
+          <label>Speed<select data-motion-speed disabled><option value="0.5">½×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label>
+        </div>
+        <div class="motion-track">
+          <button type="button" data-motion-toggle disabled>Play</button>
+          <input type="range" min="1" max="1" value="1" step="1" aria-label="Animation frame" data-motion-seek disabled>
+          <span data-motion-count>—</span>
+        </div>
+        <small data-motion-status role="status">Loading body animations…</small>
+      </div>
+    </div>`;
+  }
+
+  async function wireMotion(ctx) {
+    const root = ctx.root.querySelector('[data-motion]');
+    if (!root) return;
+    const body = Number(root.dataset.motion);
+    const find = name => root.querySelector(`[data-motion-${name}]`);
+    const action = find('action'), facing = find('facing'), speed = find('speed');
+    const toggle = find('toggle'), seek = find('seek'), count = find('count');
+    const canvas = find('screen'), status = find('status');
+    const still = root.querySelector('[data-still]'), missing = root.querySelector('[data-still-missing]');
+    let snapshot, actions, frames = [], timer, index = 0, version = 0, scale = 1, mirror = false;
+    let playing = !global.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    const gfx = canvas.getContext('2d');
+    const showStill = message => {
+      canvas.hidden = true;
+      missing.hidden = !still.complete || !!still.naturalWidth;
+      still.hidden = !missing.hidden;
+      toggle.disabled = seek.disabled = speed.disabled = true;
+      seek.value = seek.max = 1;
+      count.textContent = '—';
+      status.textContent = message;
+    };
+    still.onerror = () => { if (canvas.hidden) { still.hidden = true; missing.hidden = false; } };
+    if (!gfx || !Number.isInteger(body) || body < 0 || body > 65535) return showStill('Animation unavailable.');
+    try {
+      snapshot = await ctx.request('GET', `/api/animations/body/${body}`);
+    } catch {
+      return showStill('Cannot load animation data. Check the asset export or connection.');
+    }
+    if (!root.isConnected) return;
+    actions = snapshot.actions?.filter(row => Number.isInteger(row.action) && row.directions?.some(dir => dir.frames > 0));
+    if (!actions?.length) return showStill('No animation frames for this body. Choose another body or export its atlas.');
+    const resolved = snapshot.resolvedActions ?? {};
+    for (const row of actions) {
+      const labels = Object.entries(resolved).filter(([, id]) => id === row.action)
+        .map(([text]) => text[0].toUpperCase() + text.slice(1));
+      action.add(new global.Option((labels.join(' / ') || 'Group') + ' · ' + row.action, row.action));
+    }
+    if (actions.some(row => row.action === resolved.walk)) action.value = String(resolved.walk);
+    action.disabled = facing.disabled = false;
+
+    function draw() {
+      const frame = frames[index];
+      const width = Math.round(frame.naturalWidth * scale), height = Math.round(frame.naturalHeight * scale);
+      gfx.setTransform(1, 0, 0, 1, 0, 0);
+      gfx.clearRect(0, 0, canvas.width, canvas.height);
+      gfx.imageSmoothingEnabled = false;
+      // The PNG endpoint includes an eight-pixel transparent gutter.
+      gfx.setTransform(mirror ? -1 : 1, 0, 0, 1, canvas.width / 2, canvas.height - 44);
+      gfx.drawImage(frame, -Math.round(width / 2), Math.round(8 * scale) - height, width, height);
+      seek.value = index + 1;
+      count.textContent = `${index + 1} / ${frames.length}`;
+    }
+    function schedule() {
+      global.clearTimeout(timer);
+      toggle.textContent = playing && frames.length > 1 ? 'Pause' : 'Play';
+      if (!playing || frames.length < 2 || !root.isConnected) return;
+      timer = global.setTimeout(() => {
+        if (!root.isConnected) return;
+        if (!document.hidden && canvas.getClientRects().length) {
+          index = (index + 1) % frames.length;
+          draw();
+        }
+        schedule();
+      }, 110 / Number(speed.value));
+    }
+    async function load() {
+      const ticket = ++version;
+      const active = () => ticket === version && root.isConnected;
+      global.clearTimeout(timer);
+      frames = [];
+      const row = actions.find(item => item.action === Number(action.value));
+      const [, requested, flip] = facings[Number(facing.value)];
+      const available = row.directions.filter(d => d.frames > 0);
+      const dir = available.find(d => d.direction === requested) ?? available[0];
+      const length = Math.min(64, dir.frames);
+      showStill('Loading frames…');
+      // Keep requests bounded. A new selection or leaving the editor stops
+      // both workers before they can fetch or display another stale frame.
+      const images = new Array(length);
+      let cursor = 0;
+      const loadNext = async () => {
+        while (active() && cursor < length) {
+          const i = cursor++;
+          const image = new global.Image();
+          image.src = `/api/animations/frame/${body}/${row.action}/${dir.direction}/${i}`;
+          try {
+            await image.decode();
+            if (image.naturalWidth && image.naturalHeight) images[i] = image;
+          } catch { /* Sparse exports can omit individual frames. */ }
+        }
+      };
+      await Promise.all([loadNext(), loadNext()]);
+      if (!active()) return;
+      frames = images.filter(Boolean);
+      if (!frames.length) return showStill('No usable PNGs for this cycle. Try another action or direction.');
+      const w = Math.max(...frames.map(img => img.naturalWidth));
+      const h = Math.max(...frames.map(img => img.naturalHeight));
+      scale = Math.min(5, (canvas.width - 16) / w, (canvas.height - 54) / h);
+      mirror = !!flip;
+      index = 0;
+      canvas.hidden = false;
+      still.hidden = missing.hidden = true;
+      seek.max = frames.length;
+      toggle.disabled = seek.disabled = speed.disabled = frames.length < 2;
+      const details = [snapshot.info?.custom ? 'Custom art' : 'Atlas · base colours'];
+      if (snapshot.resolved !== body) details.push(`body ${snapshot.resolved} fallback`);
+      if (dir.direction !== requested) details.push(`view ${dir.direction} fallback`);
+      if (mirror) details.push('mirrored');
+      if (length < dir.frames) details.push('first 64 frames');
+      if (frames.length < length) details.push(`${length - frames.length} missing`);
+      status.textContent = details.join(' · ');
+      draw();
+      schedule();
+    }
+    action.onchange = facing.onchange = load;
+    toggle.onclick = () => { playing = !playing; schedule(); };
+    speed.onchange = schedule;
+    seek.oninput = () => {
+      playing = false;
+      index = Number(seek.value) - 1;
+      draw();
+      schedule();
+    };
+    await load();
+  }
+
   function renderMobile(value) {
     const statsRoot = value.stats && typeof value.stats === 'object' ? 'stats.' : '';
     const stat = (name) => getPath(value, `${statsRoot}${name}`);
@@ -59,7 +221,7 @@
     const resists = value.resists ?? value.resistances ?? {};
     const statValue = (name) => Array.isArray(stat(name)) ? stat(name).join('–') : stat(name) ?? 0;
     return `<div class="domain-workbench special-editor" data-special-editor="mobile">
-      <div class="definition-hero mobile-definition-hero"><div class="definition-visual"><img src="/api/studio/body-art/${num(value.bodyId ?? value.body, 400)}" alt="${esc(value.name ?? value.definitionId ?? 'mobile')} body"></div><div><span class="definition-kicker">Mobile definition</span><h3>${esc(value.name ?? value.definitionId ?? 'Unnamed mobile')}</h3><code>${esc(value.definitionId ?? value.kind ?? 'missing-definition-id')}</code><p>Body <b>${num(value.bodyId ?? value.body)}</b> · hue <b>${num(value.hue)}</b> · AI <b>${esc(value.ai ?? value.behavior ?? 'unassigned')}</b></p><div class="stat-ribbon"><span>STR ${esc(statValue('str'))}</span><span>DEX ${esc(statValue('dex'))}</span><span>INT ${esc(statValue('int'))}</span><span>HP ${esc(statValue('hp') || value.hp || '—')}</span></div></div></div>
+      ${mobileHero(value, statValue)}
       <div class="special-section"><h5>Identity and body</h5><div class="quick-grid">
         ${quickField('Definition ID', 'definitionId', value.definitionId ?? value.kind)}${quickField('Display name', 'name', value.name)}
         ${visualField('Body ID', 'bodyId', value.bodyId ?? value.body, 'body')}${visualField('Hue', 'hue', value.hue ?? 0, 'hue')}
@@ -137,25 +299,123 @@
     return `<div class="domain-workbench special-editor" data-special-editor="vendor"><div class="definition-hero"><div class="definition-visual housing-icon">¤</div><div><span class="definition-kicker">Vendor inventory</span><h3>${esc(value.name ?? value.definitionId ?? 'Stock profile')}</h3><p>${buy.length} buy offers · ${sell.length} sell rules</p></div></div><div class="vendor-columns"><section class="special-section"><h5>Player buys</h5><div class="vendor-table"><table><thead><tr><th></th><th>Definition/type</th><th>Price</th><th>Stock</th></tr></thead><tbody>${rows(buy, 'This vendor sells nothing.')}</tbody></table></div></section><section class="special-section"><h5>Vendor buys</h5><div class="vendor-table"><table><thead><tr><th></th><th>Definition/type</th><th>Price</th><th>Stock</th></tr></thead><tbody>${rows(sell, 'No buyback rules.')}</tbody></table></div></section></div></div>`;
   }
 
+  function renderReagent(value, key) {
+    return `<div class="domain-workbench special-editor" data-special-editor="reagent">
+      <section class="special-section"><h5>Reagent definition</h5>
+      <code class="reagent-key">${esc(key)}</code>
+      <p class="muted">Spells refer to this tag. The server resolves it to an item ID before checking the backpack.</p>
+      <div class="quick-grid">${quickField('Ingredient name', 'name', value.name)}
+        ${visualField('Item ID', 'itemId', value.itemId, 'item')}</div></section>
+      <section class="special-section"><h5>Used by saved spells</h5>
+        <div data-reagent-uses>Checking the spell catalogue…</div>
+      </section>
+    </div>`;
+  }
+
+  async function wireReagent(ctx) {
+    const host = ctx.root.querySelector('[data-reagent-uses]');
+    try {
+      const {data} = await ctx.request('GET', '/api/data-tree/file?path=config%2Fspells.json');
+      if (!host.isConnected) return;
+      const spells = Object.values(data).filter(s => Array.isArray(s.reagents) && s.reagents.includes(ctx.recordKey));
+      host.innerHTML = spells.map(s => `<span>${esc(s.name)} · #${esc(s.id)}</span>`).join('') || 'No direct references to this tag.';
+    } catch { host.textContent = 'Saved spells are unavailable.'; }
+  }
+
+  function castPanel(value) {
+    return `<section class="special-section cast-guide" data-cast>
+      <div class="appearance-summary"><h5>Spell Studio · cast preview</h5><button type="button" data-cast-run>Check draft</button></div>
+      <p>Follow the draft with a sample player. This checks dependencies without running scripts or touching the world. Assumes a memorised spell, no equipment modifiers or staff privileges.</p>
+      <div class="cast-inputs">
+        <label>Skill<input type="number" min="0" max="120" data-cast-skill value="${num(value.minSkill)}"></label>
+        <label>Mana<input type="number" min="0" data-cast-mana value="${num(value.mana ?? value.manaCost)}"></label>
+        ${value.school === 'chivalry' || value.tithe || value.tithing ? `<label>Tithing points<input type="number" min="0" data-cast-points value="${num(value.tithe ?? value.tithing,5)}"></label>` : ''}
+        <label>Target<select data-cast-target><option value="object">Object</option><option value="location" ${value.targetKind==='location'?'selected':''}>Point</option><option value="missing" ${!value.requiresTarget?'selected':''}>None</option></select></label>
+        <label>Pack<select data-cast-pack><option value="yes">Stocked</option><option value="no">Empty</option></select></label>
+        <label>Roll %<input type="number" min="0" max="100" step="1" value="25" data-cast-roll></label>
+      </div>
+      <div data-cast-report role="status">Check the draft or adjust a sample value to start.</div>
+      <div data-cast-steps></div>
+      <div data-cast-focus aria-live="polite"></div>
+      <div class="cast-nav" hidden><button type="button" data-cast-back>Previous</button><span data-cast-counter></span><button type="button" data-cast-next>Next</button></div>
+    </section>`;
+  }
+
+  function wireCast(ctx) {
+    const panel = ctx.root.querySelector('[data-cast]');
+    if (!panel) return;
+    const find = id => panel.querySelector(`[data-cast-${id}]`);
+    const report = find('report'), steps = find('steps'), detail = find('focus');
+    const nav = panel.querySelector('.cast-nav');
+    let index = 0, version = 0;
+    async function check() {
+      const ticket = ++version;
+      const active = () => panel.isConnected && ticket === version;
+      report.textContent = 'Checking the draft…';
+      steps.replaceChildren();
+      detail.replaceChildren();
+      nav.hidden = true;
+      const sample = {skill:Number(find('skill').value), mana:Number(find('mana').value), points:find('points') ? Number(find('points').value) : undefined,
+        target:find('target').value, pack:find('pack').value === 'yes', roll:clamp(num(find('roll').value),0,100)};
+      try {
+        const result = await ctx.request('POST','/api/studio/sandbox/spell',{spell:ctx.value,sample});
+        if (!active()) return;
+        const {lifecycle, errors, warnings, ingredients} = result;
+        if (!Array.isArray(lifecycle) || !lifecycle.length) throw Error(result.error || 'No preview returned.');
+        const stop = lifecycle.find(s => s.state === 'stop');
+        report.innerHTML = `<strong>${errors.length ? 'Review the draft' : stop ? 'Sample stops at ' + esc(stop.title) : 'Sample reaches the effect'}</strong>` +
+          errors.map(e => `<div class="error">${esc(e.field)} · ${esc(e.message)}</div>`).join('') +
+          warnings.map(w => `<div class="muted">${esc(w)}</div>`).join('');
+        steps.innerHTML = lifecycle.map((s,i) =>
+          `<button type="button" data-idx="${i}" data-state="${esc(s.state)}">${i+1} · ${esc(s.title)}${s.state === 'stop' ? ' !' : ''}</button>`).join('');
+        function select(i) {
+          index = clamp(i,0,lifecycle.length-1);
+          const s = lifecycle[index];
+          const state = s.state === 'stop' ? 'Sample stops here' : s.state === 'skipped' ? 'Not reached' : 'Preview';
+          steps.querySelectorAll('button').forEach((el,n) => el.setAttribute('aria-pressed',String(n === index)));
+          detail.innerHTML = `<div class="definition-kicker">${state} · ${esc(s.title)}</div><b>${esc(s.detail)}</b><p>${esc(s.note)}</p>`;
+          if (s.stage === 'resource-debit') {
+            detail.innerHTML += `<div class="cast-items">${ingredients.map(item =>
+              `<span><img src="/api/studio/art/${num(item.itemId)}" alt="">${esc(item.name)} · #${num(item.itemId)}</span>`).join('') || 'No listed ingredients'}</div>`;
+          }
+          find('back').disabled = index === 0;
+          find('next').disabled = index === lifecycle.length-1;
+          find('counter').textContent = `${index+1} / ${lifecycle.length}`;
+        }
+        steps.querySelectorAll('button').forEach((button,i) => { button.onclick = () => select(i); });
+        find('back').onclick = () => select(index-1);
+        find('next').onclick = () => select(index+1);
+        nav.hidden = false;
+        select(index);
+      } catch (error) {
+        if (active()) report.textContent = 'Preview unavailable. ' + error.message;
+      }
+    }
+    find('run').onclick = check;
+    panel.querySelector('.cast-inputs').onchange = check;
+  }
+
   function renderSpell(value) {
     const reagents = Array.isArray(value.reagents) ? value.reagents.join(', ') : value.reagents ?? '';
     const script = value.script ?? value.handler ?? '';
     return `<div class="domain-workbench special-editor" data-special-editor="spell">
       <div class="special-section"><h5>Identity and school</h5><div class="quick-grid">
-        ${quickField('Spell ID', 'id', value.id ?? value.spellId, 'number')}${quickField('Name', 'name', value.name)}
+        <label title="Duplicate the record to assign a different spell ID">Spell ID<input type="number" value="${num(value.id ?? value.spellId)}" readonly></label>${quickField('Name', 'name', value.name)}
         ${quickField('School', 'school', value.school ?? 'magery')}${quickField('Circle / tier', 'circle', value.circle ?? value.tier ?? 1, 'number')}
-        ${quickField('Skill ID', 'skillId', value.skillId ?? 26, 'number')}${quickField('Words / mantra', value.words != null ? 'words' : 'mantra', value.words ?? value.mantra ?? '')}
+        ${quickField('Skill ID', 'skillId', value.skillId ?? 26, 'number')}
+        ${value.school === 'chivalry' || value.tithe || value.tithing ? quickField('Tithing cost','tithe',value.tithe ?? value.tithing ?? 5,'number') : ''}
       </div></div>
       <div class="special-section"><h5>Casting lifecycle</h5><div class="quick-grid">
-        ${quickField('Mana', value.mana != null ? 'mana' : 'manaCost', value.mana ?? value.manaCost ?? 0, 'number')}
-        ${quickField('Cast delay ms', value.delayMs != null ? 'delayMs' : 'castTime', value.delayMs ?? value.castTime ?? 0, 'number')}
+        ${quickField('Mana', 'mana', value.mana ?? value.manaCost ?? 0, 'number')}
+        ${quickField('Cast delay ms', 'delayMs', value.delayMs ?? value.castTime ?? 0, 'number')}
         ${quickField('Minimum skill', 'minSkill', value.minSkill ?? 0, 'number')}${quickField('Maximum skill', 'maxSkill', value.maxSkill ?? 100, 'number')}
-        ${quickField('Requires target', 'requiresTarget', value.requiresTarget ?? false, 'boolean')}${quickField('Target kind', 'target', value.target ?? value.targetKind ?? '')}
-        ${quickField('Sound ID', 'soundId', value.soundId ?? 0, 'number')}${quickField('Cooldown ms', 'cooldown', value.cooldown ?? 0, 'number')}
+        ${quickField('Requires target', 'requiresTarget', value.requiresTarget ?? false, 'boolean')}${quickField('Target kind', 'targetKind', value.targetKind ?? value.target ?? 'object','select',['object','location'])}
+        ${quickField('Sound ID', 'soundId', value.soundId ?? 0, 'number')}
       </div></div>
       <div class="special-section"><h5>Implementation and reagents</h5><div class="quick-grid">
-        ${quickField('Spell script', 'script', script)}${quickField('Reagents (comma separated)', 'reagents', reagents, 'csv')}
-      </div><div class="row" style="margin-top:8px"><button data-open-bound-script="spell">Edit bound spell script</button><button data-open-script-picker="spell">Browse spell scripts</button><button data-studio-tool="spell">Run safe cast validation</button></div><div data-script-binding-status class="muted"></div><div data-tool-result></div></div>
+        ${quickField('Spell script', 'script', script)}${quickField('Reagents (comma-separated tags or IDs)', 'reagents', reagents, 'reagents')}
+      </div><div class="row" style="margin-top:8px"><button data-open-bound-script="spell">Edit bound spell script</button><button data-open-script-picker="spell">Browse spell scripts</button></div><div data-script-binding-status class="muted"></div></div>
+      ${castPanel(value)}
     </div>`;
   }
 
@@ -351,14 +611,14 @@
     </div>`;
   }
 
-  function render(domain, value) {
+  function render(domain, value, sourceFile = '', recordKey = '') {
     if (domain === 'gumps') return value?.scope === 'client' ? renderClientGump(value) : renderGump(value);
     if (domain === 'mobiles') return renderMobile(value);
     if (domain === 'items') return renderItem(value);
     if (domain === 'housing') return renderHousing(value);
     if (domain === 'world') return renderWorld(value);
     if (domain === 'vendors') return renderVendor(value);
-    if (domain === 'spells') return renderSpell(value);
+    if (domain === 'spells') return sourceFile === 'config/reagents.json' ? renderReagent(value, recordKey) : renderSpell(value);
     if (domain === 'game-systems') return renderGameSystem(value);
     if (domain === 'create') {
       if (value?.bodyId != null || value?.body != null) return renderMobile(value);
@@ -414,6 +674,8 @@
   }
 
   function parseQuickValue(input) {
+    if (input.dataset.quickType === 'reagents') return input.value.split(',').map(s => s.trim()).filter(Boolean)
+      .map(tag => /^\d+$/.test(tag) ? Number(tag) : tag);
     if (input.dataset.quickType === 'boolean') return input.checked;
     if (input.dataset.quickType === 'number') return num(input.value);
     if (input.dataset.quickType === 'range') return input.value.split(/[,;]+/).map((part) => num(part.trim())).slice(0, 2);
@@ -895,6 +1157,11 @@
   function wire(ctx) {
     wireQuickFields(ctx);
     wireAssetPickers(ctx);
+    if (ctx.domain === 'spells') {
+      if (ctx.root.querySelector('[data-special-editor="reagent"]')) return wireReagent(ctx);
+      wireCast(ctx);
+    }
+    if (ctx.domain === 'mobiles' || ctx.domain === 'create') wireMotion(ctx);
     if (ctx.domain === 'items') wireItemAppearance(ctx);
     if (ctx.domain === 'gumps') {
       if (!ctx.root.querySelector('[data-special-editor]')) return;
@@ -914,6 +1181,10 @@
   }
 
   function newRecord(domain, sourceFile = '') {
+    if (domain === 'spells') return sourceFile === 'config/reagents.json'
+      ? {name:'New reagent',itemId:0}
+      : {name:'New spell',school:'magery',circle:1,skillId:26,minSkill:0,maxSkill:40,mana:4,
+        delayMs:1000,soundId:0,requiresTarget:false,reagents:[],script:''};
     if (domain === 'gumps' && sourceFile === '@client/client-gumps.json') return { definitionId: `client:new-gump-${Date.now().toString(36)}`, scope: 'client', name: 'New client gump', className: '', type: '', source: '', abstract: false, frame: { enabled: false, x: 0, y: 0, width: 320, height: 240, opacity: 1 }, behavior: { enabled: false, canMove: true, canClose: true, canCloseWithEsc: true, canCloseWithRMB: true }, controlOverrides: [] };
     if (domain === 'gumps') return { definitionId: `new-gump-${Date.now().toString(36)}`, name: 'New gump', width: 320, height: 240, x: 100, y: 100, controls: [{ type: 'panel', x: 0, y: 0, width: 320, height: 240, artId: 5054 }] };
     if (domain === 'items') return { definitionId: `new-item-${Date.now().toString(36)}`, artId: 0, name: 'New item', hue: 0, weight: 1, movable: true, script: null };

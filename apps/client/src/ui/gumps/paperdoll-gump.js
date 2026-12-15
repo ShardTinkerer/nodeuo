@@ -17,6 +17,7 @@ import { PaperDollInteractable } from '../controls/paper-doll-interactable.js';
 import { PaperdollGear } from '../controls/paperdoll-gear.js';
 import { PaperdollAction } from '../controls/paperdoll-action.js';
 import { Label } from '../controls/label.js';
+import { fitLabel } from '../fit-label.js';
 import { Button, ButtonAction } from '../controls/button.js';
 import { drawOriginalsPlaque, ORIGINALS_INK, ORIGINALS_SERIF, OriginalsPaperdollFrame,
   paperdollChromeLayout } from '../originals-chrome.js';
@@ -25,6 +26,7 @@ import { world } from '../../world/world.js';
 import { dragDrop } from '../../managers/drag-drop.js';
 import { targetManager } from '../../managers/target-manager.js';
 import { clientGumpDefinitions } from '../../managers/client-gump-definitions.js';
+import { tooltips } from '../../managers/tooltip-manager.js';
 import { assets } from '../../assets/asset-manager.js';
 import { equipmentPaperdollGump } from '../../assets/equipment-art.js';
 import { isCanonicalPaperdollRegistration } from '../../assets/original-art-index.js';
@@ -259,13 +261,31 @@ export class PaperdollGump extends Gump {
     this._frame.onMouseEnter = () => this._showPreview();
     this._frame.onMouseLeave = () => this._hidePreview();
 
-    this._title = new Label(mob?.name || '', chrome
-      ? { fontSize: expanded ? 20 : 14, font: ORIGINALS_SERIF, fontWeight: 600, hue: ORIGINALS_INK, stroke: true }
-      : { fontSize: 12, hue: 0xfff0c0, stroke: true });
+    this._nameBounds = chrome?.name ?? (originals
+      ? { x: 39, y: 267, w: 184, h: 27 }
+      : { x: 31, y: 270, w: player ? 121 : 200, h: 26 });
+    this._title = new Label('', chrome
+      ? { fontSize: expanded ? 20 : 16, font: ORIGINALS_SERIF, fontWeight: 600, hue: ORIGINALS_INK, stroke: true }
+      : { fontSize: 16, fontWeight: 700, hue: ORIGINALS_INK });
+    if (!chrome) {
+      // An inset on top of the original stone plaque keeps the name legible
+      // even when a notoriety colour is close to the texture behind it.
+      const { w, h } = this._nameBounds;
+      this._namePlate = new Graphics().roundRect(.5, .5, w - 1, h - 1, 4)
+        .fill(0x101b20).stroke({ width: 1, color: 0x997946 });
+      this._title.node.addChildAt(this._namePlate, 0);
+    }
     this._title.setLayoutId(prefix + 'window-title');
     this._title.setPosition(70, 280);
-    this._title.acceptMouseInput = !chrome;
+    this._title.acceptMouseInput = true;
     this._title.isDragHandle = true;
+    this._title.onDrop = equipFromHeld;
+    this._title.onMouseEnter = (event) => {
+      if (event && this._title._cachedText !== this._lastTitle) {
+        tooltips.showText(event.clientX, event.clientY, this._lastTitle);
+      }
+    };
+    this._title.onMouseLeave = () => tooltips.scheduleHide(80);
     this.add(this._title);
 
     // Side button strip — CUO PaperDollGump.cs:121-249. Each gump id
@@ -329,7 +349,8 @@ export class PaperdollGump extends Gump {
       }
       this._virtues = this.add(virtueBadge);
       const view = this._viewToggle = this.add(new PaperdollAction({
-        label: expanded ? 'Classic' : 'Gear', width: !expanded && originals ? 64 : 68, height: 24,
+        label: expanded ? 'Classic' : 'Gear', width: !expanded && originals ? 64 : 70, height: 24,
+        captionSize: expanded ? null : 14,
         symbol: expanded ? 'classic' : 'list', quiet: expanded,
         tooltip: expanded ? 'Use the classic paperdoll' : 'Show equipment slots and vitals',
       }));
@@ -338,7 +359,7 @@ export class PaperdollGump extends Gump {
       // frame has room in its much taller name plaque instead.
       if (expanded) view.setPosition(14, 15);
       else if (originals) view.setPosition(185, 15);
-      else view.setPosition(151, 271);
+      else view.setPosition(154, 271);
       view.onClick = (button = 0) => { if (!button) this._switchView(expanded); };
       if (expanded) {
         const close = this.add(new PaperdollAction({
@@ -500,24 +521,15 @@ export class PaperdollGump extends Gump {
       return;
     }
     this._gear?.update(mob);
-    // Title: name + optional ", title" suffix (CUO LookReq parser feeds
-    // both into mob.name as a single string already). Cap at 26 chars so
-    // a long-titled NPC ("Jacob the Provisioner") doesn't overflow into
-    // the side-button column at x=185.
-    let titleText = mob?.name || `0x${this.mobileSerial.toString(16)}`;
-    if (titleText.length > 26) titleText = titleText.slice(0, 26);
-    this._title.setText(titleText);
-    if (this._chrome || this._viewToggle) {
-      const { x, y, w, h } = this._chrome?.name ?? (assets.graphicsVersion === 'originals'
-        ? { x: 39, y: 274, w: 184, h: 13 } : { x: 26, y: 271, w: 125, h: 24 });
-      const scale = Math.min(1, (w - 14) / Math.max(1, this._title.width));
-      this._title.node.scale.set(scale);
-      this._title.setPosition(Math.round(x + (w - this._title.width * scale) / 2),
-        Math.round(y + (h - this._title.height * scale) / 2));
-    } else {
-      this._title.node.scale.set(1);
-      this._title.setPosition(70, 280);
+    const titleText = mob?.name || `0x${this.mobileSerial.toString(16)}`;
+    const { x, y, w, h } = this._nameBounds;
+    if (this._lastTitle !== titleText) {
+      this._lastTitle = titleText;
+      fitLabel(this._title, titleText, w - 10);
     }
+    this._title.setPosition(Math.round(x + (w - this._title.width) / 2),
+      Math.round(y + (h - this._title.height) / 2));
+    this._namePlate?.position.set(x - this._title.x, y - this._title.y);
     // Notoriety hue on the name strip — same table HealthBarGump uses.
     // CUO `PaperDollGump.cs` colours the title with the same noto hue
     // shown on overhead labels, so an enemy NPC's paperdoll reads orange

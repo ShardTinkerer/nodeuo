@@ -170,7 +170,13 @@ export function registerEntityRoutes(routes, {
       const offset = Math.trunc(Math.max(0, Number(query.get('offset') ?? 0) || 0));
       let count = 0;
       const page = [];
-      for (const m of (world?.mobiles?.values?.() ?? [])) {
+      const {x,y,map,range}=Object.fromEntries(['x','y','map','range'].map(k=>[k,query.has(k)?Number(query.get(k)):NaN]));
+      const nearby=[x,y,map,range].every(Number.isInteger)&&range>=0&&range<=256;
+      const candidates=nearby&&world?.sectors?.mobilesIndexed?.()>=world?.mobiles?.size
+        ? Array.from(world.sectors.mobileSerialsNear(map,x,y,range),serial=>world.mobiles.get(serial))
+        : world?.mobiles?.values?.()??[];
+      for (const m of candidates) {
+        if(!m||(nearby&&(m.map!==map||Math.max(Math.abs(m.x-x),Math.abs(m.y-y))>range)))continue;
         const isPlayer = !!m.client || !!m.isPlayer;
         const isVendor = !isPlayer && !!m.vendorKind;
         if (kind === 'players' && !isPlayer) continue;
@@ -414,7 +420,9 @@ export function registerEntityRoutes(routes, {
     run: ({ params }) => {
       const serial = parseSerial(params.serial);
       const result = sharedCtx?.ai?.inspect?.(serial);
-      return result ?? { error: 'mobile has no attached AI behavior' };
+      if (!result) return { error: 'mobile has no attached AI behavior' };
+      const trace = sharedCtx.aiGraphs?.executions?.get(world.mobiles.get(serial));
+      return trace && result.behavior === 'graph:'+trace.graph ? {...result,trace} : result;
     },
   });
 
@@ -449,6 +457,7 @@ export function registerEntityRoutes(routes, {
     run: ({ params, body }) => {
       const mob = world?.mobiles?.get?.(parseSerial(body?.serial));
       if (!mob) return { error: 'mobile not found' };
+      if (mob.isPlayer || mob.client) return { error: 'Choose a non-player mobile.' };
       return sharedCtx?.aiGraphs?.attach?.(mob, params.id)
         ? { ok: true, behavior: mob.aiBehavior } : { error: 'graph not found' };
     },

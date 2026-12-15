@@ -19,10 +19,10 @@ import { world } from '../world/world.js';
 import { resolveLocalStandingZ, isLocallyBlocked } from '../world/walkability.js';
 import { pathfindAsync, pathfindStats } from '../world/pathfinder.js';
 import { net } from '../net/net-client.js';
+import { ViewportReport } from '../net/viewport-report.js';
 import { bus } from '../core/event-bus.js';
 import { camera } from '../renderer/camera.js';
-import { commandManager } from '../managers/command-manager.js';
-import { chatManager } from '../managers/chat-manager.js';
+import { createGameChat } from './game-chat.js';
 import { CommandPanel } from '../managers/command-panel.js';
 import { installAdminPanelLink } from '../managers/admin-panel-link.js';
 import { TileRenderer } from '../renderer/tile-renderer.js';
@@ -44,7 +44,6 @@ import {
   buildLookReq,
   buildMovementReq,
   buildOpenSpellBook,
-  buildPartyMessage,
   buildPopupMenuRequest,
   buildShowPublicHouseContent,
   buildToggleGargoyleFlying,
@@ -53,7 +52,7 @@ import {
   buildWarMode,
 } from '../net/outgoing.js';
 import { UIManager } from '../ui/ui-manager.js';
-import { uiManagerInstance } from '../ui/ui-manager-singleton.js';
+import { ownsGumpKey, uiManagerInstance } from '../ui/ui-manager-singleton.js';
 import { parseGumpLayout } from '../ui/gump-layout.js';
 import { VoyageService } from '../ui/voyage-service.js';
 import { decorateChronicle } from '../ui/chronicle-frame.js';
@@ -309,6 +308,11 @@ export class GameScene extends Scene {
     this._mobilesLayer = this._worldLayer;
 
     this._tiles = new TileRenderer(this._worldLayer);
+    this._viewportReport = new ViewportReport(net);
+    this._unsubs.push(
+      bus.on('nodeuo:capabilities', () => this._viewportReport.reset()),
+      bus.on('net:session-reset', () => this._viewportReport.reset()),
+    );
     this._unsubs.push(bus.on('map:prefetch', ({ chunks, facet } = {}) => {
       this._tiles?.prefetchChunks?.(chunks, facet);
     }));
@@ -380,7 +384,7 @@ export class GameScene extends Scene {
     // Weather (rain/snow particles) — same world-overlay layer as
     // the dim rect so storms wash over the viewport but never drift
     // across an open gump.
-    this._terrainAtmosphere = new TerrainAtmosphere(this.gc.worldOverlay, (x, y, z) => this._worldScreenPoint(x,y,z));
+    this._terrainAtmosphere = new TerrainAtmosphere(this.gc.worldOverlay, (x, y, z) => this._worldScreenPoint(x,y,z), this._tiles, this._mobiles);
     this._weather = new Weather(this.gc.worldOverlay);
     if (world.localWeather) this._weather.set(world.localWeather);
     this._deathScreen = new DeathScreen({ stage: this.gc.ui, layers: [this.gc.world, this.gc.worldOverlay] });
@@ -1623,16 +1627,16 @@ export class GameScene extends Scene {
     });
     // Touching macroManager once ensures its constructor runs.
     void macroManager;
-    this._sub('audio:sfx', ({ sound, x, y, map, ambient, volume = 1 }) => {
+    this._sub('audio:sfx', ({ sound, x, y, z, map, ambient, volume = 1 }) => {
       // Forward positional info so distance attenuation + L/R pan kick
       // in. Earlier code dropped x/y/z and called the non-positional
       // path, which made every sound full-volume centred regardless of
       // source. Falls back to the flat play() when the packet didn't
       // carry coords (rare).
       if (ambient) {
-        audio.play(sound, volume);
+        audio.play(sound, volume * (profile.get('audio.ambient') ?? .3));
       } else if (Number.isFinite(x) && Number.isFinite(y)) {
-        try { audio.playAt?.(sound, x, y, map ?? world.player?.map ?? world.mapId); }
+        try { audio.playAt?.(sound, x, y, map ?? world.player?.map ?? world.mapId, volume, z); }
         catch { audio.play(sound, volume); }
       } else {
         audio.play(sound, volume);
@@ -1785,6 +1789,7 @@ export class GameScene extends Scene {
     this._adminPanelLink?.destroy?.();
     this._adminPanelLink = null;
     this._terrainAtmosphere?.destroy();
+    audio.endEnvironment();
     this._weather?.destroy();
     this._deathScreen?.destroy();
     questArrow.clear();
@@ -1890,7 +1895,10 @@ export class GameScene extends Scene {
     }
     // The browser's UI resize event fires before camera.setViewport().
     // Re-anchor to the frame that was actually painted.
-    this._ui?.findGump(gump => gump.type === 'topbar')?.fitGameFrame();
+    const toolbar = this._ui?.findGump(gump => gump.type === 'topbar');
+    toolbar?.fitGameFrame();
+    const bottom = toolbar ? (toolbar.y + toolbar.height * (toolbar.contentScale || 1)) * this._ui.scale : 0;
+    this._cmdPanel?.fitGameFrame(x + w, Math.max(y + TOP_INSET + 26, bottom));
   }
 
   update(dt, now = performance.now()) {
@@ -1918,6 +1926,7 @@ export class GameScene extends Scene {
     camera.apply(this.gc.world);
 
     const r = camera.visibleTileRadius();
+    this._viewportReport.update(camera, now);
     // `_tiles` / `_mobiles` are constructed inside `load()`. The null
     // window is handled above before movement or rendering is advanced.
     const tileStartedAt = performance.now();
@@ -1926,6 +1935,8 @@ export class GameScene extends Scene {
       viewH: camera.viewH,
       zoom: camera.zoom,
       centerZ: world.player.z,
+      centerScreenX: camera.cx,
+      centerScreenY: camera.cy,
     });
     const mobileStartedAt = performance.now();
     this._lastTileUpdateMs = mobileStartedAt - tileStartedAt;
@@ -1941,6 +1952,7 @@ export class GameScene extends Scene {
     const lightLevel = this._light?.advanceLightLevel(now);
     lightPoints.tick(now, lightLevel);
     this._terrainAtmosphere?.tick(now, this._weather?.precipitation);
+    audio.updateEnvironment(assets, this._tiles, now);
     this._light?.tick(
       camera.viewX | 0, camera.viewY | 0,
       camera.viewW | 0, camera.viewH | 0,
@@ -2006,7 +2018,8 @@ export class GameScene extends Scene {
     const p = world.player;
     if (!p) return;
     const land = assets.landAt?.(p.x, p.y);
-    const stat = assets.staticsAt?.(p.x >> 3, p.y >> 3) ?? [];
+    const resident = assets.staticsAt?.(p.x >> 3, p.y >> 3);
+    const stat = Array.isArray(resident) ? resident : [];
     let kind = null;
     // Cave/dungeon land tiles (CUO `LandData.IsImpassable` + `IsCave`
     // ≈ tile id range 0x0244..0x024A is the canonical cave floor set).
@@ -2016,7 +2029,7 @@ export class GameScene extends Scene {
     if (!kind && lid >= 0x019A && lid <= 0x019F) kind = 'cathedral';
     // Underwater hint — water tiles 0x00A8..0x00AB if player is "in"
     // a body of water (rare via boats but possible w/ swim).
-    if (!kind && lid >= 0xA8 && lid <= 0xAB) kind = 'underwater';
+    if (!kind && lid >= 0xA8 && lid <= 0xAB && p.z < land.z) kind = 'underwater';
     // Statics — dungeon walls / ceiling pieces flag the tile as
     // dungeon even when standing on grass (cave entrance tunnels).
     if (!kind) {
@@ -2066,10 +2079,25 @@ export class GameScene extends Scene {
     // Player accounts never pay the DOM/layout cost of diagnostics. It is
     // revealed only after a non-Player access level is known.
     el.hidden = true;
-    el.innerHTML = '<div class="uo-hud-title"><span>Debug</span></div><div id="uo-hud-body" class="uo-hud-grid"></div>';
+    el.innerHTML = '<div class="uo-hud-title"><button type="button" aria-controls="uo-hud-body">Debug</button></div><div id="uo-hud-body" class="uo-hud-grid"></div>';
     this.gc.domMount(el);
     this._hud = el;
     this._hudBody = el.querySelector('#uo-hud-body');
+    const toggle=el.querySelector('button');
+    const setExpanded=expanded=>{
+      toggle.setAttribute('aria-expanded',String(expanded));
+      toggle.textContent=expanded?'− Debug':'+ Debug';
+      el.classList.toggle('is-folded',!expanded);
+      this._hudBody.hidden=!expanded;
+    };
+    let open=false;
+    try { open=localStorage.getItem('uo.staff.debug')==='1'; } catch { /* private browsing */ }
+    setExpanded(open);
+    toggle.addEventListener('click',()=>{
+      const next=this._hudBody.hidden;
+      setExpanded(next);
+      try { localStorage.setItem('uo.staff.debug',next?'1':'0'); } catch { /* private browsing */ }
+    });
   }
 
   _applyAccountAccess(accessLevel = 'Player') {
@@ -2113,211 +2141,13 @@ export class GameScene extends Scene {
 
   _buildChat() {
     this._ensureDomUiStyles();
-    // Chat modes — mirrors CUO `SystemChatControl.ChatMode` enum.
-    // Prefix-keyed: a leading character on the line picks the mode for
-    // that one message. With a "sticky" mode (set via dropdown) the
-    // user types plain text and we wrap it for them.
-    //
-    // CUO/UO speech `type` byte values (UnicodeSpeech 0xAD):
-    //   0x00 Normal, 0x02 Emote, 0x08 Whisper, 0x09 Yell,
-    //   0x0D Guild, 0x0E Alliance.
-    // Party uses 0xBF subop 0x06 sub 0x03 instead of 0xAD.
-    const MODES = [
-      { id: 'normal',   prefix: '',  hue: 0x03B2, label: 'Normal',  type: 0x00 },
-      { id: 'whisper',  prefix: ';', hue: 0x002D, label: 'Whisper', type: 0x08 },
-      { id: 'emote',    prefix: ':', hue: 0x07B5, label: 'Emote',   type: 0x02 },
-      { id: 'yell',     prefix: '!', hue: 0x002B, label: 'Yell',    type: 0x09 },
-      { id: 'guild',    prefix: '\\', hue: 0x0044, label: 'Guild',  type: 0x0D },
-      { id: 'alliance', prefix: '|', hue: 0x005A, label: 'Alliance', type: 0x0E },
-      { id: 'party',    prefix: '/', hue: 0x0040, label: 'Party',   type: -1   },
-    ];
-    const stickyMode = MODES[0];
-    this._stickyChatMode = stickyMode;
-
-    const wrap = document.createElement('div');
-    wrap.className = 'uo-panel uo-game-panel uo-chatbar';
-    wrap.style.position = 'fixed';
-    wrap.style.bottom = '8px';
-    wrap.style.left = '8px';
-    wrap.style.right = '8px';
-
-    // Mode selector dropdown.
-    const sel = document.createElement('select');
-    sel.className = 'uo-panel uo-chat-mode';
-    for (const m of MODES) {
-      const opt = document.createElement('option');
-      opt.value = m.id;
-      opt.textContent = m.label + (m.prefix ? ` (${m.prefix})` : '');
-      sel.appendChild(opt);
-    }
-    sel.addEventListener('change', () => {
-      this._stickyChatMode = MODES.find((m) => m.id === sel.value) || MODES[0];
-      input.placeholder = this._chatPlaceholder(this._stickyChatMode);
-    });
-
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.placeholder = this._chatPlaceholder(stickyMode);
-    input.className = 'uo-panel uo-chat-input';
-    input.autocomplete = 'off';
-    input.spellcheck = false;
-
-    // History — Up/Down arrows scroll back through prior lines.
-    /** @type {string[]} */
-    this._chatHistory = [];
-    let histIdx = -1;
-    input.addEventListener('keydown', (e) => {
-      if (e.key === 'ArrowUp') {
-        if (this._chatHistory.length === 0) return;
-        e.preventDefault();
-        histIdx = Math.min(this._chatHistory.length - 1, histIdx + 1);
-        input.value = this._chatHistory[this._chatHistory.length - 1 - histIdx] ?? '';
-        return;
-      }
-      if (e.key === 'ArrowDown') {
-        if (histIdx <= 0) { histIdx = -1; input.value = ''; return; }
-        e.preventDefault();
-        histIdx--;
-        input.value = this._chatHistory[this._chatHistory.length - 1 - histIdx] ?? '';
-        return;
-      }
-      if (e.key === 'Escape') {
-        // Esc returns focus to the game viewport without sending.
-        e.preventDefault();
-        input.value = '';
-        try { input.blur(); } catch { /* detached */ }
-        return;
-      }
-      if (e.key === 'Tab') {
-        // Tab completion against the shard command catalogue (pushed
-        // at LoginComplete via 0xBF 0xA0). Only fires when the input
-        // starts with `[` so plain chat tab still bubbles to the
-        // browser. Cycles through matches on repeated Tab.
-        const v = input.value;
-        if (!v.startsWith('[')) return;
-        e.preventDefault();
-        const cmds = this._cmdPanel?._commands ?? [];
-        if (!cmds.length) return;
-        const cursor = v.slice(1).split(' ')[0].toLowerCase();
-        // Cycle through matches across consecutive Tab presses.
-        this._tabIdx = (this._tabIdx ?? -1);
-        if (this._lastTabSeed !== cursor) { this._tabIdx = -1; this._lastTabSeed = cursor; }
-        let matchCount = 0;
-        for (const c of cmds) {
-          if (c.name.startsWith(cursor)) matchCount++;
-        }
-        if (matchCount === 0) return;
-        this._tabIdx = (this._tabIdx + 1) % matchCount;
-        let seen = 0;
-        let matchName = '';
-        for (const c of cmds) {
-          if (!c.name.startsWith(cursor)) continue;
-          if (seen++ === this._tabIdx) { matchName = c.name; break; }
-        }
-        input.value = `[${matchName} `;
-        const end = input.value.length;
-        input.setSelectionRange?.(end, end);
-        return;
-      }
-      // Any non-Tab key resets the tab-cycle so the next Tab starts
-      // fresh against the new prefix.
-      this._tabIdx = -1;
-      this._lastTabSeed = '';
-      if (e.key !== 'Enter') return;
-      const raw = input.value;
-      if (net?.tracePackets) {
-        console.log(`[trace chat] Enter raw=${JSON.stringify(raw)} wsState=${net?.ws?.readyState}`);
-      }
-      if (!raw.trim()) {
-        // Empty enter just blurs back to game (lets the next Enter
-        // re-activate via the viewport-level shortcut).
-        try { input.blur(); } catch { /* detached */ }
-        return;
-      }
-      this._dispatchChat(raw, MODES);
-      this._chatHistory.push(raw);
-      if (this._chatHistory.length > 64) {
-        this._chatHistory.splice(0, this._chatHistory.length - 64);
-      }
-      histIdx = -1;
-      input.value = '';
-      // Blur back to viewport so walk keys / hotkeys work immediately
-      // and the next Enter re-opens the chat (CUO chat cadence).
-      try { input.blur(); } catch { /* detached */ }
-    });
-
-    wrap.appendChild(sel);
-    wrap.appendChild(input);
+    const { wrap, input } = createGameChat(() => this._cmdPanel?._commands ?? []);
     this.gc.domMount(wrap);
     this._chatInput = input;
   }
 
-  _chatPlaceholder(mode) {
-    return `[${mode.label}] Enter to send — prefixes: ; whisper · : emote · ! yell · / party · \\ guild · | alliance`;
-  }
-
-  /** Resolve the active mode for one input line and dispatch the right
-   *  outgoing packet. */
-  _dispatchChat(raw, modes) {
-    if (/^\/c\s+/i.test(raw)) {
-      chatManager.sendToCurrent(raw.slice(3).trim());
-      return;
-    }
-    // Local slash commands intercept before any speech routing. Bug-hunt
-    // #6 audit B#8 — was using CommonJS `require()` which throws in the
-    // Vite browser bundle every time, then falling through to an async
-    // import whose handler ran AFTER this function returned (so the FIRST
-    // /cmd silently became speech). Static import resolves it cleanly.
-    if (raw.startsWith('/')) {
-      if (commandManager?.handle(raw, { world })) return;
-    }
-    // Audit rev.4 P2 — `[ObjectName]` bracket resolver. Look for an
-    // inline mob-name bracket BEFORE the `[` admin-command check (the
-    // [Name] form requires a closing bracket so it won't collide with
-    // a server `[set …` admin command). When matched, pre-select the
-    // mob as target and continue with the cleaned-up speech.
-    if (/\[[^\]]{2,40}\]/.test(raw)) {
-      const cleaned = commandManager?.resolveBracket?.(raw, { world });
-      if (typeof cleaned === 'string') raw = cleaned;
-      if (!raw) return;
-    }
-    // `[` bracket commands — RunUO / ServUO admin command convention
-    // (e.g. `[go`, `[set`, `[where`). The server processes them as a
-    // special-prefixed speech, but we route them as 0xAD type=0
-    // (regular speech, no notoriety tag) regardless of the user's
-    // sticky chat mode so a guild-chat sticky doesn't accidentally
-    // shout `[set` to the guild channel.
-    //
-    // Previously emitted a `chat:send` bus event that no manager ever
-    // subscribed to → every `[command` was silently swallowed and the
-    // user saw NO admin commands work at all. Send the speech packet
-    // directly here, same as the regular path at the bottom of this
-    // method — this is the canonical wire for ServUO bracket commands.
-    if (raw.startsWith('[')) {
-      try { net.send(buildUnicodeSpeech(raw, { type: 0x00, hue: 0x03B2 })); }
-      catch { /* socket transient */ }
-      return;
-    }
-    let mode = this._stickyChatMode || modes[0];
-    let text = raw;
-    // Single-message override prefix: starts with one of the mode chars.
-    const first = raw.charAt(0);
-    const found = modes.find((m) => m.prefix && m.prefix === first);
-    if (found) {
-      mode = found;
-      text = raw.slice(1).trimStart();
-      if (!text) return;
-    }
-    if (mode.id === 'party') {
-      try { net.send(buildPartyMessage(text)); } catch { /* socket */ }
-      return;
-    }
-    try { net.send(buildUnicodeSpeech(text, { type: mode.type, hue: mode.hue })); }
-    catch { /* socket */ }
-  }
-
   _refreshHud(now = performance.now()) {
-    if (!this._hud || this._hud.hidden) return;
+    if (!this._hud || this._hud.hidden || this._hudBody?.hidden) return;
     // Throttle to 4Hz — debug panel doesn't need 60fps redraw, and
     // innerHTML = "..." reflows the whole panel each call. Together
     // with the dropped per-event handlers above this saves ~80
@@ -3285,7 +3115,7 @@ export class GameScene extends Scene {
   // Arrow-key fallback (until we wire targeting/chat properly).
 
   _onKey = (e) => {
-    if (e.__uoUiHandled) return;
+    if (e.__uoUiHandled || ownsGumpKey(e)) return;
     if (document.activeElement instanceof HTMLInputElement) return;
     if (e.key === 'Shift') {
       // Do not wait for an OS key repeat or another right click.

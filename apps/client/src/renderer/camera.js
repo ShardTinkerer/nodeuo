@@ -6,7 +6,7 @@
 // a small margin for the chat strip — when the user enlarges the tab,
 // the playable world grows with it.
 
-import { TILE_HALF_W, worldToScreenX, worldToScreenY } from './iso.js';
+import { TILE_HALF_H, TILE_HALF_W, worldToScreenX, worldToScreenY } from './iso.js';
 import { bus } from '../core/event-bus.js';
 import { assets } from '../assets/asset-manager.js';
 import { world } from '../world/world.js';
@@ -352,8 +352,12 @@ export class Camera {
   }
 
   visibleTileRadius() {
-    const half = (this.viewW + this.viewH) / (2 * 22 * this.zoom);
-    return Math.ceil(half) + 2;
+    // Invert the projected viewport corner. A fixed world-space allowance
+    // covers two extra 8x8 blocks for high roofs and trees even at 4x zoom.
+    // Doubling the entire radius did too little there and quadrupled the
+    // candidate count at the widest zoom.
+    const corner = (this.viewW / TILE_HALF_W + this.viewH / TILE_HALF_H) / (4 * this.zoom);
+    return Math.ceil(corner) + 16;
   }
 }
 

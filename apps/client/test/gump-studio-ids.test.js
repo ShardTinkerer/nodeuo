@@ -8,6 +8,7 @@ import { UIManager } from '../src/ui/ui-manager.js';
 import { GuildGump } from '../src/ui/gumps/guild-gump.js';
 import { TopBarGump } from '../src/ui/gumps/top-bar-gump.js';
 import { PaperdollGump } from '../src/ui/gumps/paperdoll-gump.js';
+import { BuyShopGump, SellShopGump } from '../src/ui/gumps/buy-gump.js';
 import { clientGumpDefinitions, controlByLayoutId } from '../src/managers/client-gump-definitions.js';
 
 let ui;
@@ -44,6 +45,23 @@ afterEach(() => {
 });
 
 describe('stable Gump Studio selectors', () => {
+  it('fits a long classic name beside Gear without scaling down its letters', () => {
+    const player = world.player = Object.assign(world.ensureMobile(0x1234), {
+      body: 400, name: 'Alwen of the Sapphire Isles, Grandmaster',
+    });
+    const doll = ui.addGump(new PaperdollGump(player.serial, { classicView: true }));
+    const title = controlByLayoutId(doll, 'classic-window-title');
+    const gear = controlByLayoutId(doll, 'classic-action-view');
+    expect(title._cachedText).toMatch(/…$/);
+    expect(title._fontSize).toBeGreaterThanOrEqual(15);
+    expect(title.node.scale.x).toBe(1);
+    expect(title.x + title.width).toBeLessThan(gear.x);
+    player.name = 'Alwen';
+    doll._refresh();
+    expect(title._cachedText).toBe('Alwen');
+    expect(gear.y).toBeGreaterThan(doll._sideButtons.at(-1).y);
+  });
+
   it('keeps player controls when a wearable changes the order of the children', () => {
     const player = world.player = Object.assign(world.ensureMobile(0x1234), { body:400, name:'Test' });
     const doll = ui.addGump(new PaperdollGump(player.serial, {classicView:false}));
@@ -88,5 +106,25 @@ describe('stable Gump Studio selectors', () => {
     expect(next).toMatchObject({ _toggleKey:'guild', _mode:'charter', x:20, y:40 });
     controlByLayoutId(next, 'action-set-charter').onClick();
     expect(net.sendCommand).toHaveBeenCalledWith('guild-charter');
+  });
+});
+
+describe('shop text on native artwork', () => {
+  it.each([BuyShopGump, SellShopGump])('keeps prices and full stacks in the row for %s', Shop => {
+    const line = { serial: 123, itemId: 0xf0e, amount: 65535, price: Shop === BuyShopGump ? 0xffffffff : 60000,
+      description: 'Very long description of a handcrafted bottle' };
+    const shop = ui.addGump(new Shop({ vendor: 77, items: [line] }));
+    shop._addToBasket(line, line.amount);
+    const stock = shop._stockRows[0];
+    const basket = [...shop._basketRows.values()][0];
+    for (const row of [stock, basket]) {
+      expect(row._desc._fontSize).toBeGreaterThanOrEqual(14);
+      expect(row._desc._cachedText).toMatch(/…$/);
+      expect(row._quantity._cachedText).toBe('65535');
+      expect(row._price._cachedText).toContain(`${line.price} gp`);
+      expect(row._desc.x + row._desc.width).toBeLessThan(row.width);
+    }
+    expect(stock._desc.x + stock._desc.width).toBeLessThan(stock._quantity.x);
+    expect(shop._totalLabel._cachedText).toBe(String(line.amount * line.price));
   });
 });

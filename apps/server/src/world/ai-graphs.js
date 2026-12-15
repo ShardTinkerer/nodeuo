@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { nearbyClients, inWorldLayer } from './visibility.js';
 
 export const AI_GRAPH_NODE_TYPES = Object.freeze([
   'start', 'target-exists', 'target-in-range', 'acquire-player',
@@ -15,6 +16,7 @@ export function validateAIGraph(raw) {
   const errors = [];
   const graphId = id(raw?.id);
   if (!graphId) errors.push('Graph id is required.');
+  if (raw?.nodes?.length > 64) errors.push('At most 64 nodes per graph.');
   const nodes = Array.isArray(raw?.nodes) ? raw.nodes.slice(0, 64) : [];
   if (nodes.length === 0) errors.push('At least one node is required.');
   const ids = new Set();
@@ -51,12 +53,11 @@ export function validateAIGraph(raw) {
 function nearestPlayer(world, mob, range) {
   let best = null, bestDistance = Infinity;
   const visit = (other) => {
-    if (!other?.client || other.dead || other.map !== mob.map) return;
+    if (!other?.client || other.dead || other.ghost || other.hidden || other.map !== mob.map) return;
     const distance = Math.max(Math.abs(other.x - mob.x), Math.abs(other.y - mob.y));
     if (distance <= range && distance < bestDistance) { best = other; bestDistance = distance; }
   };
-  if (world.forEachMobileNear) world.forEachMobileNear(mob.x, mob.y, mob.map, range, true, visit);
-  else for (const other of world.mobiles.values()) visit(other);
+  for (const other of nearbyClients(world, mob, mob, range)) visit(other);
   return best;
 }
 
@@ -72,6 +73,7 @@ export class AIBehaviorGraphRegistry {
     this.scheduler = scheduler;
     this.file = path.join(saveDir, 'ai-graphs.json');
     this.graphs = new Map();
+    this.executions = new WeakMap();
   }
 
   load() {
@@ -110,13 +112,15 @@ export class AIBehaviorGraphRegistry {
 
   attach(mob, graphId) {
     const graph = this.get(graphId);
-    if (!mob || !graph) return false;
+    if (!mob || !graph || mob.isPlayer || mob.client) return false;
+    this.executions.delete(mob);
     mob.aiBehavior = `graph:${graph.id}`;
     this.scheduler.attach(mob, mob.aiBehavior, { graphNode: graph.start, targetSerial: 0, values: {} });
     return true;
   }
 
   _install(graph) {
+    const executions = this.executions;
     this.graphs.set(graph.id, graph);
     const byId = new Map(graph.nodes.map((node) => [node.id, node]));
     const scheduler = this.scheduler;
@@ -125,11 +129,21 @@ export class AIBehaviorGraphRegistry {
       initState: () => ({ graphNode: graph.start, targetSerial: 0, values: {} }),
       tick(ctx, mob, state) {
         state.values ??= {};
+        const trace = scheduler.tracing ? {graph:graph.id,at:ctx.now,steps:[]} : null;
+        if (trace) executions.set(mob,trace);
         for (let transitions = 0; transitions < 8; transitions++) {
           const current = byId.get(state.graphNode) ?? byId.get(graph.start);
           if (!current) return;
-          const target = ctx.world.mobiles.get(state.targetSerial >>> 0);
-          const advance = (edge = 'next') => { state.graphNode = current[edge] || graph.start; };
+          const candidate = ctx.world.mobiles.get(state.targetSerial >>> 0);
+          const target = candidate && !candidate.dead && !candidate.ghost && !candidate.hidden &&
+            candidate.map === mob.map && inWorldLayer(mob,candidate) ? candidate : null;
+          if (candidate && !target) state.targetSerial = mob.combatant = 0;
+          const step = trace ? {id:current.id,type:current.type,edge:'running'} : null;
+          if (step) trace.steps.push(step);
+          const advance = (edge = 'next') => {
+            if (step) step.edge = edge;
+            state.graphNode = current[edge] || graph.start;
+          };
           switch (current.type) {
             case 'start': advance(); break;
             case 'target-exists': advance(target && !target.dead ? 'yes' : 'no'); break;
@@ -171,7 +185,7 @@ export class AIBehaviorGraphRegistry {
             case 'say': ctx.broadcastSpeech(mob, String(current.params.text ?? '').slice(0, 120)); advance(); break;
             case 'set-state': state.values[String(current.params.key ?? 'value').slice(0, 40)] = current.params.value; advance(); break;
             case 'clear-target': state.targetSerial = 0; mob.combatant = 0; advance(); break;
-            case 'end': state.graphNode = graph.start; return;
+            case 'end': if (step) step.edge = 'end'; state.graphNode = graph.start; return;
             default: return;
           }
         }

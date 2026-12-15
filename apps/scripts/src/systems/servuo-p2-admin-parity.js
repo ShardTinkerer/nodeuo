@@ -267,7 +267,9 @@ function registerCommands(api, disposers) {
     help: '[exportwsc <items|mobiles|all> [file]',
     run(ctx, args = []) {
       const mode = String(args[0] ?? 'all').toLowerCase();
-      const file = path.resolve(process.cwd(), args[1] ?? `artifacts/export-${Date.now()}.json`);
+      const file = process.env.UO_LAB_CHILD === '1'
+        ? path.join(api.persistence.saveDir, 'exports', `export-${Date.now()}.json`)
+        : path.resolve(process.cwd(), args[1] ?? `artifacts/export-${Date.now()}.json`);
       fs.mkdirSync(path.dirname(file), { recursive: true });
       const payload = {};
       if (mode === 'all' || mode === 'items') payload.items = [...allItems(api)];

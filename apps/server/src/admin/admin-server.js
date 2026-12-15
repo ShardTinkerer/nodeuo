@@ -44,6 +44,7 @@ const ADMIN_ASSETS_DIR = HERE;
 // the client uses, without depending on Vite running.
 const CLIENT_ASSETS_DIR = path.resolve(HERE, '..', '..', '..', 'client', 'public', 'assets');
 const DIRECTOR_MEDIA = new Map([
+  ['green-acres.webp','ui'],
   ['vesper-night.webp','ui'], ['vesper-dawn.webp','ui'],
   ['seven-ports.webp','ui'], ['mentor.webp','ui'], ['noticeboard.webp','ui'], ['drawing-room.webp','ui'],
   ['vesper-nocturne.mp3','music'], ['vesper-daybreak.mp3','music'],
@@ -56,7 +57,7 @@ const DIRECTOR_MEDIA = new Map([
 // reusable wherever their data boundary permits it. Path traversal is guarded
 // in the same way as /assets/.
 const SHARED_DIR = path.resolve(HERE, '..', '..', '..', 'client', 'src', 'shared');
-const COOKIE_NAME = 'uo_admin';
+const COOKIE_NAME = process.env.UO_LAB_CHILD === '1' ? 'uo_lab_admin' : 'uo_admin';
 const SESSION_TTL_MS = 8 * 60 * 60 * 1000;       // 8 h
 // Admin audit #3 — per-IP login rate limit bucket. Cleaned by sessions
 // sweeper below. Map<ip, { count, windowStart, until }>.
@@ -79,10 +80,14 @@ function executesCode(method, pathname) {
     || ['/api/script-studio/file', '/api/script-studio/validate', '/api/script-studio/restore'].includes(pathname));
 }
 function requiredRank(method, pathname) {
+  if ((method === 'GET' && pathname === '/api/gm-land/status')
+      || (method === 'POST' && pathname === '/api/gm-land/launch')) return 3;
+  if (pathname.startsWith('/api/gm-land/')) return 4;
   if (pathname === '/api/preferences' || pathname === '/api/operations/client-metrics') return 1;
   // Match the Script Studio page, including source search, backups and drafts.
   // Activation can run the module with the same authority as the server.
   if (pathname.startsWith('/api/script-studio/')) return 4;
+  if (pathname.startsWith('/api/performance-lab/')) return 4;
   if (pathname.startsWith('/api/quests/player/') || pathname==='/api/quests/dialogs') return 4;
   if (executesCode(method, pathname) || pathname.startsWith('/api/accounts')) return 4;
   if (method === 'GET') return 1;
@@ -99,6 +104,8 @@ function requiredRank(method, pathname) {
   return 3;
 }
 function requiresFreshAuth(method, pathname) {
+  if (pathname === '/api/gm-land/launch') return false;
+  if (pathname.startsWith('/api/gm-land/') && method !== 'GET') return true;
   return executesCode(method, pathname) || method !== 'GET' && (pathname.startsWith('/api/accounts')
     || pathname.startsWith('/api/world/cmd') || pathname === '/api/world/shutdown'
     || pathname.startsWith('/api/backups/restore') || pathname.startsWith('/api/migrations/apply')
@@ -254,7 +261,8 @@ export function startAdminServer(opts) {
     console.warn('[admin] panel is bound beyond localhost over plain HTTP; terminate TLS in front of it and set UO_ADMIN_HTTPS_TERMINATED=1');
   }
 
-  /** @type {Map<string, { account: string, source: 'env'|'account', accessLevel:string, expires:number, freshUntil:number }>} */
+  /** @type {Map<string, { account: string, source: 'env'|'account'|'staff', accessLevel:string,
+   * expires:number, freshUntil:number, grantId?:string, created?:string, displayName?:string }>} */
   const sessions = new Map();
   const idempotency = new Map();
   // Cleanup expired tokens every 5 min — cheap, avoids unbounded growth.
@@ -290,6 +298,8 @@ export function startAdminServer(opts) {
     if (envPass && username === envUser && password === envPass) {
       return { ok: true, account: username, accessLevel: 'Admin', source: 'env' };
     }
+    // Staff roles used to rehearse gameplay must never grant the web console.
+    if (process.env.UO_LAB_CHILD === '1') return { ok:false, reason:'Use the GM Land operator login.' };
     if (accountsApi?.authenticate) {
       const r = accountsApi.authenticate(username, password, { autoCreate: false });
       if (!r.ok) return { ok: false, reason: r.reason };
@@ -302,15 +312,32 @@ export function startAdminServer(opts) {
   }
 
   /** Issue a fresh session token + return cookie value. */
-  function makeSession(account, source = 'account', accessLevel = 'Admin') {
+  function makeSession(account, source = 'account', accessLevel = 'Admin', grant = null) {
     const tok = crypto.randomBytes(32).toString('hex');
     const now = Date.now();
     sessions.set(tok, {
       account, source, accessLevel,
       expires: now + SESSION_TTL_MS,
-      freshUntil: now + FRESH_AUTH_MS,
+      freshUntil: Math.min(now + FRESH_AUTH_MS, grant?.freshUntil ?? Infinity),
+      grantId: grant?.id,
+      displayName: grant?.displayName,
+      created: source === 'account' ? accountsApi?.accounts?.get?.(account.toLowerCase())?.created : undefined,
     });
     return tok;
+  }
+
+  // Read-only checks for the child process never extend a parent session.
+  function labAuthority(token) {
+    return () => {
+      const s = sessions.get(token);
+      if (!s || s.expires <= Date.now()) return null;
+      if (s.source === 'env') return 'Admin';
+      if (s.source !== 'account') return null;
+      const account = accountsApi?.accounts?.get?.(s.account.toLowerCase());
+      if (!account || account.banned || account.created !== s.created) return null;
+      const rank = accessRank(account.accessLevel);
+      return rank === 4 ? 'Admin' : rank === 3 ? 'GM' : null;
+    };
   }
 
   /** Resolve cookie → session, or null. Refreshes idle timeout on hit. */
@@ -324,9 +351,16 @@ export function startAdminServer(opts) {
     // Account-backed sessions lose authority immediately after the account is
     // banned, deleted or demoted. Environment credentials remain independent
     // by design so the operator can recover a broken account database.
-    if (s.source !== 'env') {
+    if (s.source === 'staff') {
+      const access = opts.sharedCtx?.laboratory?.access;
+      if (!access?.valid(s.grantId, s.account)) {
+        sessions.delete(m[1]);
+        return null;
+      }
+      s.freshUntil = access.freshUntil(s.grantId) ?? 0;
+    } else if (s.source !== 'env') {
       const account = accountsApi?.accounts?.get?.(String(s.account).toLowerCase());
-      if (!account || account.banned || accessRank(account.accessLevel) < 1) {
+      if (!account || account.banned || account.created !== s.created || accessRank(account.accessLevel) < 1) {
         sessions.delete(m[1]);
         return null;
       }
@@ -335,7 +369,8 @@ export function startAdminServer(opts) {
     s.expires = Date.now() + SESSION_TTL_MS;       // sliding TTL
     return {
       token: m[1], account: s.account, source: s.source,
-      accessLevel: s.accessLevel, freshUntil: s.freshUntil,
+      displayName: s.displayName,
+      accessLevel: s.accessLevel, freshUntil: s.freshUntil, created: s.created,
     };
   }
 
@@ -437,7 +472,9 @@ export function startAdminServer(opts) {
         const name = decodeURIComponent(new URL(req.url, 'http://x').pathname.replace('/admin-assets/', ''));
         if (!DIRECTOR_MEDIA.has(name) && !new Set(['admin.css', 'admin-core.js', 'map-worker.js', 'studio-workbenches.js',
           'director.js', 'director.css', 'director-cast.js', 'director-checks.js', 'director-scenes.js', 'director-player.js',
+          'gm-land.js', 'gm-land.css', 'encounter-studio.js', 'npc-lens.js',
           'movement-core.js', 'quest-playthrough.js', 'dialog-registry.js', 'walk-preview.js', 'walk-preview.css', 'landscape-brush.js',
+          'performance-lab.js', 'performance-lab.css',
           'studio-gumps.js', 'studio-gumps.css', 'studio-gump-samples.json', 'script-studio/workspace.css', 'script-studio/workspace.js']).has(name)) {
           res.writeHead(404); res.end('not found'); return;
         }
@@ -576,6 +613,19 @@ export function startAdminServer(opts) {
       }
 
       // Auth endpoints — handled inline (don't need the route table).
+      if (process.env.UO_LAB_CHILD === '1' && req.url === '/api/auth/lab' && req.method === 'POST') {
+        if (!sameOrigin(req, req.headers.origin)) {
+          json(res, 403, { error: 'same-origin login required' }); return;
+        }
+        const body = await readBody(req);
+        const grant = opts.sharedCtx?.laboratory?.access.exchange(body?.ticket);
+        if (!grant) { json(res, 401, { error: 'Open GM Land again from the main panel.' }); return; }
+        const tok = makeSession(grant.login, 'staff', grant.role, grant);
+        res.setHeader('set-cookie',
+          `${COOKIE_NAME}=${tok}; ${cookieAttributes}; Max-Age=${SESSION_TTL_MS / 1000}`);
+        json(res, 200, { game: grant.game, ws: grant.ws });
+        return;
+      }
       if (req.url === '/api/auth/login' && req.method === 'POST') {
         if (req.headers.origin && !sameOrigin(req, req.headers.origin)) {
           json(res, 403, { error: 'cross-origin login rejected' }); return;
@@ -621,7 +671,10 @@ export function startAdminServer(opts) {
           json(res, 403, { error: 'same-origin logout required' }); return;
         }
         const sess = readSession(req);
-        if (sess) sessions.delete(sess.token);
+        if (sess) {
+          sessions.delete(sess.token);
+          opts.sharedCtx?.gmLand?.revokeSession?.(sess.token);
+        }
         res.setHeader('set-cookie', `${COOKIE_NAME}=; ${cookieAttributes}; Max-Age=0`);
         json(res, 200, { ok: true }); return;
       }
@@ -633,6 +686,7 @@ export function startAdminServer(opts) {
           .map(({ slot, name, mobileSerial, online }) => ({ slot, name, mobileSerial, online }));
         json(res, 200, {
           account: sess.account,
+          displayName: sess.displayName,
           accessLevel: sess.accessLevel ?? acc?.accessLevel ?? 'Admin',
           scopes: scopesFor(sess.accessLevel ?? acc?.accessLevel ?? 'Admin'),
           freshAuthUntil: sess.freshUntil,
@@ -644,17 +698,21 @@ export function startAdminServer(opts) {
       if (req.url === '/api/auth/reauth' && req.method === 'POST') {
         const sess = readSession(req);
         if (!sess) { json(res, 401, { error: 'no session' }); return; }
+        if (sess.source === 'staff') {
+          json(res, 403, { error: 'Use Confirm access in the main GM Land tab.' }); return;
+        }
         const origin = req.headers.origin || req.headers.referer || '';
         if (!sameOrigin(req, origin)) {
           json(res, 403, { error: 'same-origin reauthentication required' }); return;
         }
         const body = await readBody(req);
         const verified = tryLogin(sess.account, String(body?.password ?? ''));
-        if (!verified.ok || verified.account.toLowerCase() !== sess.account.toLowerCase()) {
+        if (!verified.ok || verified.source !== sess.source || verified.account.toLowerCase() !== sess.account.toLowerCase()) {
           json(res, 401, { error: 'reauthentication failed' }); return;
         }
         const stored = sessions.get(sess.token);
         stored.freshUntil = Date.now() + FRESH_AUTH_MS;
+        opts.sharedCtx?.gmLand?.confirmSession?.(sess.token, stored.freshUntil);
         operational.recordAudit('admin.reauth', { actor: sess.account, target: 'admin-panel' });
         json(res, 200, { ok: true, freshAuthUntil: stored.freshUntil });
         return;
@@ -669,6 +727,12 @@ export function startAdminServer(opts) {
         const sess = readSession(req);
         if (!sess) { json(res, 401, { error: 'unauthorized', reason: 'no session — POST /api/auth/login first' }); return; }
         const needed = requiredRank(req.method, u.pathname);
+        if (process.env.UO_LAB_CHILD === '1' && req.method !== 'GET' &&
+            ['/api/assets/', '/api/nodeuo/releases', '/api/studio/server-source',
+             '/api/studio/client-gump','/api/studio/profiles','/api/operations/tests'].some(prefix=>u.pathname.startsWith(prefix))) {
+          json(res, 403, { error: 'Shared assets and releases are read only in GM Land.' });
+          return;
+        }
         if (accessRank(sess.accessLevel) < needed) {
           operational.recordAudit('admin.denied', {
             actor: sess.account, target: u.pathname,
@@ -698,6 +762,10 @@ export function startAdminServer(opts) {
           }
         }
         if (requiresFreshAuth(req.method, u.pathname) && Number(sess.freshUntil) < Date.now()) {
+          if (sess.source === 'staff') {
+            json(res, 403, { error: 'Use Confirm access in the main GM Land tab, then retry.' });
+            return;
+          }
           json(res, 428, { error: 'fresh authentication required', reauth: '/api/auth/reauth' });
           return;
         }
@@ -712,7 +780,9 @@ export function startAdminServer(opts) {
           if (key && !/^[a-zA-Z0-9._:-]{8,160}$/.test(key)) {
             json(res, 400, { error: 'invalid idempotency key' }); return;
           }
-          if (key) {
+          const issuesSecret = u.pathname === '/api/gm-land/launch'
+            || (u.pathname === '/api/gm-land/control' && ['invite', 'credentials'].includes(body?.action));
+          if (key && !issuesSecret) {
             idempotencyEntryKey = `${sess.account}:${key}`;
             idempotencyFingerprint = crypto.createHash('sha256')
               .update(`${req.method}\n${u.pathname}${u.search}\n${JSON.stringify(body, replacerForBigInt)}`)
@@ -745,6 +815,7 @@ export function startAdminServer(opts) {
           const result = await handler.run({
             req, res, params: handler.params, query: u.searchParams, body,
             session: sess,
+            authorizeLab: labAuthority(sess.token),
           });
           operational.recordAdminRequest(route, performance.now() - requestStartedAt, result?.error ? 400 : 200);
           if (result !== undefined && !res.writableEnded) {

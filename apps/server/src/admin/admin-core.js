@@ -469,6 +469,7 @@
       simulators: '<path d="M9 3h6m-5 0v6L4 19a1.3 1.3 0 0 0 1 2h14a1.3 1.3 0 0 0 1-2L14 9V3M7 15h10"/>',
       platform: '<path d="M4 4h16v6H4zM4 14h16v6H4zM8 7h.01M8 17h.01M12 7h5M12 17h5"/>',
       operations: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+      performance: '<path d="M3 19a10 10 0 1 1 18 0H3Zm9-5 5-6M6 14h1m1-5 1 1m3-4v1m5 7h1"/><circle cx="12" cy="14" r="1.5"/>',
       logs: '<path d="M5 3h14v18H5zM8 7h8M8 11h8M8 15h5"/>',
       docs: '<path d="M12 5v16m0-16C9 3 6 3 2 4v15c4-1 7-1 10 2 3-3 6-3 10-2V4c-4-1-7-1-10 1Z"/>',
     };

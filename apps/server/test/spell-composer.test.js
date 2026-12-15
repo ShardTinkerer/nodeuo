@@ -469,6 +469,16 @@ describe('visual spell graph composer', () => {
       caster, target: decoration, world, gameHour: 23, deps: { canTransform: () => true },
     });
     expect(decoration).toMatchObject({ itemId: 0x0EED, artId: 0x0EED, hue: 0x0481 });
+    raw.graph.nodes.push({ id:'sun', type:'transform', config:{ artId:0xc37, hue:0 } });
+    raw.graph.edges.push({ from:'night', fromPort:'no', to:'sun' });
+    const dual=validateSpellDraft(raw);
+    expect(dual.ok).toBe(true);
+    for (const [gameHour,art] of [[15,0xc37],[22,0xeed]]) {
+      executeSpellGraph(dual.draft,{caster,target:decoration,world,gameHour,deps:{canTransform:()=>true}});
+      expect(decoration.itemId).toBe(art);
+    }
+    raw.graph.edges[2].from='start';
+    expect(validateSpellDraft(raw).errors.join(' ')).toContain('ports');
   });
 
   it('requires a carried codex and blank scroll, then creates a transferable signed scroll', () => {

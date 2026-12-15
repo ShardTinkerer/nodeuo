@@ -14,6 +14,7 @@ import { cleanupEditorCollaboration, handleEditorCollaboration } from './nodeuo-
 import { cleanupNodeUORpc } from './nodeuo-rpc.js';
 import { sendNodeUOFeature } from './nodeuo-modern.js';
 import { houseEditError, sendHouseDesignDetails } from './client-extensions.js';
+import { architect } from '../../systems/housing/architect.js';
 import { cleanupNodeUOWave3State, handleNodeUOWave3Feature } from './nodeuo-wave3.js';
 import { cleanupNodeUOWave4State, handleNodeUOWave4Feature } from './nodeuo-wave4.js';
 import { cleanupNodeUOWave5State, handleNodeUOWave5Feature } from './nodeuo-wave5.js';
@@ -60,11 +61,11 @@ function houseTool(state, operation, payload = {}) {
     return { ok: false, operation, message: 'This house design session is no longer active.' };
   }
   const finish = (result) => {
-    if (result.ok && ['undo', 'redo', 'paste', 'apply-template'].includes(operation)) {
+    if (result.ok && (result.applied || ['undo', 'redo', 'paste', 'apply-template'].includes(operation))) {
       sendHouseDesignDetails(state, house);
     }
     return {
-      ...result, operation, houseSerial,
+      ...result, operation, houseSerial, architect:true,
       history: registry.customHistory(house),
       templates: Object.values(house.customTemplates ?? {}).map((template) => ({
         name: template.name,
@@ -73,6 +74,7 @@ function houseTool(state, operation, payload = {}) {
       })),
     };
   };
+  if (operation === 'architect') return finish(architect(registry,house,payload));
   if (operation === 'undo') {
     const ok = registry.undoCustom?.(house) ?? false;
     return finish({ ok, message: ok ? 'Undid the last house edit.' : 'Nothing to undo.' });

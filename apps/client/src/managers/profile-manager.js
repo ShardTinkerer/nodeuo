@@ -25,6 +25,8 @@ const DEFAULTS = Object.freeze({
     loginMusicLoop: true,
     footstepSfx: true,                      // play footstep SFX per step
     enableSfx3d: true,                      // positional pan + attenuation
+    environment: true,                      // surface sounds, shelter and local ambience
+    adaptiveScore: true,                    // adaptive instrumental accents
     reproduceSoundsInBackground: false,     // keep audio on when tab blurred
     muteOnBlur: true,                       // suspend all buses while document is hidden
     musicVolumeFollowsMaster: true,         // tie music slider to master
@@ -140,7 +142,7 @@ const DEFAULTS = Object.freeze({
     disableArrowBtn: false,                 // disable arrow-walk
     saveAspectRatio: true,                  // preserve 4:3 viewport
     enableShadows: true,
-    shadowsStatics: false,                  // shadows for static art (heavier)
+    shadowsStatics: true,                   // bounded by environment tier
     highlightGameObjects: false,            // outline hovered ground items
     sallosEasyGrab: false,                  // single-click pickup
     holdDownKeyTab: true,                   // war-mode while Tab held
@@ -365,6 +367,7 @@ const DEFAULTS = Object.freeze({
   // visual feature flags that map 1:1 to CUO Profile.cs visual options.
   graphics: {
     localAtmosphere: true,
+    atmosphereProfile: 'auto',
     renderer:           'webgl',        // webgl/webgpu; WebGPU is opt-in and requires restart
     blackWhiteOnDeath: true,          // CUO `EnableBlackWhiteEffect` (death desat)
     hideUnderRoof:     true,          // CUO `NoDrawRoofs` (cut roofs when player covered)

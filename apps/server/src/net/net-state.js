@@ -882,6 +882,7 @@ export class NetState {
 
   /** Convenience: emit a 0xF3 WorldItemSA for an item. */
   packetForItem(item) {
+    if (item?._lodgeOrder != null && this.mobile?._annals?.order?.id !== item._lodgeOrder) return removeEntity(item.serial);
     if (hidesPublicInterior(this, item)) return removeEntity(item.serial);
     if (item && this.ctx?.wards) {
       const projection = this.ctx.wards.streamed(item, this);

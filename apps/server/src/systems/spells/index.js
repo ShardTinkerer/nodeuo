@@ -363,6 +363,7 @@ function castSpellCore(ctx) {
     c._castTimer = null;
     try {
       def.effect(ctx);
+      ctx.world?.events?.emit?.('spell:resolved', { player:c, spellId:ctx.spellId });
       if (!isStaff && !isScroll && def.skillId && def.trainingDifficulty != null) {
         ctx.deps?.awardSkill?.(c, def.skillId, def.trainingDifficulty);
       }

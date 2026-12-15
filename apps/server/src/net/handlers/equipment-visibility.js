@@ -18,16 +18,34 @@ export function equipmentFor(world, mobile, byOwner = null) {
     return equipment;
   }
 
-  const indexed = world._childrenByParent?.get?.(mobile.serial);
-  if (indexed) {
-    for (const serial of indexed) appendEquipmentItem(equipment, world.items.get(serial));
+  if (world._childrenByParent?.size) {
+    const indexed = world._childrenByParent.get(mobile.serial);
+    if (!indexed) return equipment;
+    const layers = new Set();
+    for (const serial of indexed) appendEquipmentItem(equipment, world.items.get(serial),layers);
     return equipment;
   }
 
+  const layers = new Set();
   for (const item of world.items.values()) {
-    if (item.parent === mobile.serial) appendEquipmentItem(equipment, item);
+    if (item.parent === mobile.serial) appendEquipmentItem(equipment, item,layers);
   }
   return equipment;
+}
+
+// Only legacy worlds need a full pass. An absent key in the live reverse
+// index is a naked mobile. Reuse a player's packet payload for all recipients.
+export function equipmentWindow(world) {
+  const fallback = world._childrenByParent?.size ? null : buildEquipmentByOwner(world);
+  const cache = new Map();
+  return mobile => {
+    let rows = cache.get(mobile.serial);
+    if (!rows) {
+      rows = equipmentFor(world,mobile,fallback);
+      cache.set(mobile.serial,rows);
+    }
+    return rows;
+  };
 }
 
 /**
@@ -65,11 +83,11 @@ function addWornItem(byOwner, parent, item) {
 }
 
 function appendEquipment(out, items) {
-  const layers = new Set(out.map((entry) => entry.layer | 0));
+  const layers = new Set();
   for (const item of items) appendEquipmentItem(out, item, layers);
 }
 
-function appendEquipmentItem(out, item, layers = new Set(out.map((entry) => entry.layer | 0))) {
+function appendEquipmentItem(out, item, layers) {
   if (!item?.layer) return;
   const layer = item.layer | 0;
   // A mobile-incoming snapshot can encode only one item per equipment

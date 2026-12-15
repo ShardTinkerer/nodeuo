@@ -329,6 +329,7 @@
 </dialog>
 
 <script type="module">
+import { inspectOnMap } from '/admin-assets/npc-lens.js';
 import { createMovement } from '/admin-assets/movement-core.js';
 import { playFromHere } from '/admin-assets/walk-preview.js';
 import { mountLandscape } from '/admin-assets/landscape-brush.js';
@@ -1839,17 +1840,27 @@ const ed = window.ed = {
       ctx.fill();
     }
 
+    if (this.inspectPath?.length) {
+      ctx.save();ctx.beginPath();
+      for (const p of this.inspectPath) {
+        const sp=worldToScreen(p.x,p.y,p.z??this.tileAt(p.x,p.y)?.z??0);
+        ctx.lineTo(ox+sp.x*zoom,oy+sp.y*zoom);
+      }
+      ctx.strokeStyle='#5decd9';ctx.lineWidth=3;ctx.stroke();ctx.restore();
+    }
     // ---- MOBS OVERLAY (red dots; mob graphics not loaded in editor) --
     if (this.showMobs && this.mobiles.length) {
       ctx.save();
       ctx.globalAlpha = this.opacity.mobs;
       for (const m of this.mobiles) {
+        m.pick=null;
         if (m.map !== this.facet) continue;
         if (m.x < x0 || m.x >= x0 + w || m.y < y0 || m.y >= y0 + h) continue;
         if (!this.zVisible(m.z)) continue;
         const sp = worldToScreen(m.x, m.y, m.z | 0);
         const sx = ox + sp.x * zoom, sy = oy + sp.y * zoom;
         const notColors = { 1: '#80c0ff', 2: '#80ff80', 3: '#a0a0a0', 4: '#a0a0a0', 5: '#ff8030', 6: '#ff5050', 7: '#ffff80' };
+        m.pick={sx,sy};
         ctx.fillStyle = m.isPlayer ? '#ffffff' : (notColors[m.not] ?? '#a0a0a0');
         ctx.beginPath();
         ctx.arc(sx, sy, 4, 0, Math.PI * 2);
@@ -2216,6 +2227,13 @@ function setup() {
 
   cv.addEventListener('mousedown', async (e) => {
     if (ed.sliceFacet!==ed.facet && e.button!==1) return;
+    if(e.button===0 && ed.tool==='inspect' && ed.showMobs){
+      const rect=cv.getBoundingClientRect();
+      const x=(e.clientX-rect.left)*cv.width/rect.width,y=(e.clientY-rect.top)*cv.height/rect.height;
+      const d=m=>Math.hypot(x-m.pick.sx,y-m.pick.sy);
+      const npc=ed.mobiles.filter(m=>m.pick&&!m.isPlayer&&d(m)<10).sort((a,b)=>d(a)-d(b))[0];
+      if(npc){await inspectOnMap(api,npc,ed);return}
+    }
     if (ed.tool === 'play' && e.button !== 1) {
       e.preventDefault();
       if (e.button !== 0) return;
@@ -2696,12 +2714,9 @@ function removeUnderCursorPending(tHint) {
 // ============================================================================
 async function pollMobs() {
   try {
-    // Server caps at 500 / call — fine for a casual overlay. Editor's
-    // purpose is terrain, not unit micro-management, so we accept the
-    // partial view without a spatial filter endpoint.
-    const r = await api('GET', '/api/mobiles?limit=500');
+    const r = await api('GET', '/api/mobiles?limit=500&map='+ed.facet+'&x='+Math.round(ed.cx)+'&y='+Math.round(ed.cy)+'&range=128');
     ed.mobiles = (r.mobiles ?? []).map((m) => ({
-      x: m.x, y: m.y, z: m.z, map: m.map,
+      x: m.x, y: m.y, z: m.z, map: m.map, serial:m.serial,
       isPlayer: !!m.isPlayer,
       // ServUO notoriety: 1 innocent, 2 ally, 3 grey, 4 criminal,
       // 5 enemy (orange), 6 murderer (red), 7 invul. Editor renders a

@@ -62,6 +62,16 @@ export function isNoDrawStatic(tiledata, id) {
     || (id === 0x5690 && /^hover over$/i.test(name) && (entry.flags & FLAG_NO_DIAGONAL) !== 0);
 }
 
+/** ClassicUO Item.LoadMulti uses the first non-visible record at the
+ * origin as the item's own MultiGraphic. On small ships this is the
+ * mast and the central piece of deck. Later hidden records are slots
+ * for separate objects (planks, hold, tillerman), never extra art. */
+export function isVisibleMultiTile(tile, index) {
+  if (!tile || !(tile.id > 0)) return false;
+  if (tile.visible !== false) return true;
+  return index === 0 && tile.id > 2 && tile.x === 0 && tile.y === 0 && tile.z === 0;
+}
+
 export function landNameOf(tiledata, id) {
   const e = landEntry(tiledata, id);
   return e?.name ?? `land 0x${(id | 0).toString(16)}`;

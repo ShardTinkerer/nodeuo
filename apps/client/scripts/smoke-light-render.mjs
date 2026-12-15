@@ -103,12 +103,34 @@ try {
     npc.hidden = false;
     world.removeEntity(npc.serial);
     const removed = brightness(320);
+    // At 50% zoom the lamp and its pool reach the edge of a panned
+    // viewport despite a saved 14-tile profile and a distant building.
+    profile.set('graphics.lightCullTiles', 14);
+    Object.assign(world.player, { x: 80, y: 101 });
+    Object.assign(wall, { x: 90, y: 101 });
+    globalThis.__tileRenderer.dynamicTallsAt = (x, y) => x === wall.x && y === wall.y ? [wall] : [];
+    Object.assign(camera, { zoom: 0.5, cx: 188, cy: 4400 });
+    const edgeLamp = lightPoints.add({ x: 101, y: 101, z: 0, ...staticLightSpec(0x0b20) });
+    brightness(330);
+    const pavement = sample(106, 203);
+    const edgeOutside = sample(94, 161);
+    roof.sprite.visible = true;
+    brightness(340);
+    const underRoof = sample(106, 203);
+    roof.sprite.visible = false;
+    lightPoints.tick(350, 0);
+    const glass = lightPoints.lightFrameStats.visible;
+    const daylightHoles = lightPoints.visibleApertures().count;
+    lightPoints.remove(edgeLamp);
+    lightPoints.tick(360, 0);
+    const off = lightPoints.lightFrameStats.visible;
     lightPoints.destroy();
     delete globalThis.__tileRenderer;
     overlay.destroy(); stage.destroy({ children: true });
     times.sort((a, b) => a - b);
     return { center, dark, outside, movedCenter, oldCenter, cached, resourcesReused, poolSize, cleared, skipped,
       npcDark, covered, npcLit, minimum, behindWall, carrying, hidden, removed,
+      pavement, edgeOutside, underRoof, glass, daylightHoles, off,
       p50Ms: times[30], p95Ms: times[57], maxMs: times.at(-1) };
   });
   assert.ok(result.center > result.dark + 100, 'light must reveal the underlying white world');
@@ -126,6 +148,9 @@ try {
   assert.ok(result.carrying > result.npcDark + 60, 'an NPC carrying a lit lantern must emit light');
   assert.equal(result.hidden, result.npcDark, 'a hidden NPC must not leak its location');
   assert.equal(result.removed, result.npcDark, 'a removed NPC must leave no light behind');
+  assert.ok(result.pavement > result.underRoof + 60, 'a distant visible lamp must light the paving below it');
+  assert.equal(result.edgeOutside, 255, 'edge lamps must stay inside the world viewport');
+  assert.deepEqual([result.glass, result.daylightHoles, result.off], [1, 0, 0]);
   assert.ok(result.maxMs < 100, 'overlapping animated apertures must never triangulate into a long task');
   assert.deepEqual(errors, []);
   console.log('[smoke:light-render] ok', JSON.stringify(result));

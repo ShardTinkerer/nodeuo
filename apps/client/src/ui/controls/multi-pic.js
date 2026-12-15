@@ -7,6 +7,7 @@
 import { Graphics } from 'pixi.js';
 import { Control } from '../control.js';
 import { assets } from '../../assets/asset-manager.js';
+import { isVisibleMultiTile } from '../../shared/tiledata.js';
 
 const ROLE_COLORS = Object.freeze({
   roof: 0x9f5d42,
@@ -43,7 +44,7 @@ export class MultiPic extends Control {
     const g = this._graphics;
     g.clear();
     const tiles = (assets.multiTiles(this.multiId) ?? [])
-      .filter((tile) => tile && tile.visible !== false && (tile.id | 0) > 0)
+      .filter(isVisibleMultiTile)
       .map((tile) => ({
         tile,
         px: ((tile.x | 0) - (tile.y | 0)) * 2,

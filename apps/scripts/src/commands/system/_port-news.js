@@ -46,6 +46,8 @@ export function portNews(api, city, now = Date.now(), withOrders = true) {
     }
     if (count) lines.push('Open public routes from ' + city + ' | ' + count + '. See [commission.');
   }
+  const headline = api.systems?.livingWorld?.headline?.(city, now);
+  if (headline && lines.length < 7) lines.push(headline);
   return lines;
 }
 

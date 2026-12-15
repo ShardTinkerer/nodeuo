@@ -96,7 +96,11 @@ class TopBtn extends Control {
     this._draw();
     tooltips.hide();
   }
-  onClick(btn = 0) { if (btn === 0) bus.emit('macro:gump', { kind: this.kind }); }
+  onClick(btn = 0) {
+    if (btn !== 0) return;
+    tooltips.hide();
+    bus.emit('macro:gump', { kind: this.kind });
+  }
 }
 
 class CollapseBtn extends Control {

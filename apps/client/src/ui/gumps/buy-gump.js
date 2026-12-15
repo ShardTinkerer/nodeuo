@@ -21,6 +21,9 @@ import { Graphics } from 'pixi.js';
 import { Gump } from '../gump.js';
 import { GumpPic } from '../controls/gump-pic.js';
 import { Label } from '../controls/label.js';
+import { fitLabel } from '../fit-label.js';
+import { fitHud, watchHudLayout } from './hud-frame.js';
+import { profile } from '../../managers/profile-manager.js';
 import { ItemPic } from '../controls/item-pic.js';
 import { ScrollArea } from '../controls/scroll-area.js';
 import { Button, ButtonAction } from '../controls/button.js';
@@ -58,7 +61,8 @@ const RIGHT_INNER_Y = FRAME_Y + 64;
 const RIGHT_INNER_W = RIGHT_W - 60;
 const RIGHT_INNER_H = 91;
 
-const ROW_H = 36;
+const INK = 0x171b26;
+const PRICE_INK = 0x17402f;
 const VENDOR_FAVORITES_KEY = 'uo.vendor.favorites.v1';
 const VENDOR_HISTORY_KEY = 'uo.vendor.price-history.v1';
 
@@ -70,18 +74,11 @@ function writeStored(key, value) {
   try { globalThis.localStorage?.setItem?.(key, JSON.stringify(value)); } catch { /* advisory */ }
 }
 
-function fitLabel(label, value, width) {
-  const text = String(value ?? '');
-  label.setText(text);
-  if (label.width <= width) return;
-  let low = 0, high = text.length;
-  while (low < high) {
-    const middle = Math.ceil((low + high) / 2);
-    label.setText(`${text.slice(0, middle)}…`);
-    if (label.width <= width) low = middle;
-    else high = middle - 1;
-  }
-  label.setText(`${text.slice(0, low)}…`);
+// Exact quantities and monetary amounts must never lose a digit to an
+// ellipsis. Only unusually large values need condensed spacing.
+function fitNumber(label, value, width) {
+  label.setText(String(value));
+  label.node.scale.x = Math.min(1, width / Math.max(1, label.width));
 }
 
 // The parchment already contains Accept/Clear artwork. Make that artwork
@@ -103,49 +100,41 @@ class ShopAction extends HitBox {
 }
 
 class ShopRow extends Control {
-  constructor(line, paneWidth, onClick, onRightClick, onMax = null, basket = false) {
+  constructor(line, paneWidth, height, basket = false) {
     super();
     this.line = line;
     this.width = paneWidth;
-    this.height = ROW_H;
+    this.height = height;
     this.acceptMouseInput = true;
     this.contextMenuOnRightClick = true;
     this._isBasket = basket;
-    // Single-pixel divider so adjacent rows read as separate entries
-    // against the wooden inner panel. Modest alpha so it doesn't fight
-    // with the carved-wood texture of the frame.
-    this._sep = new Graphics();
-    this._sep.rect(0, ROW_H - 1, this.width, 1).fill({ color: 0x4a3818, alpha: 0.65 });
+    // Keep the original parchment visible beneath a light wash.
+    this._sep = new Graphics().roundRect(0, 0, this.width, height - 1, 3)
+      .fill({ color: 0xfff0cc, alpha: .58 })
+      .rect(0, height - 1, this.width, 1).fill({ color: 0x4a3818, alpha: .65 });
     this.node.addChild(this._sep);
     // Hover tint — same warm parchment glow CUO uses on hover.
     this._hoverTint = new Graphics();
     this._hoverTint
       .roundRect(0, 0, this.width, this.height - 1, 2)
-      .fill({ color: 0xc89060, alpha: 0.18 });
+      .fill({ color: 0xffefb4, alpha: .7 });
     this._hoverTint.visible = false;
     this.node.addChild(this._hoverTint);
     this._pic = new ItemPic(line.itemId ?? 0, { hue: line.hue || 0, maxWidth: 30, maxHeight: 30 });
-    this._pic.setPosition(basket ? 34 : 0, 2);
+    this._pic.setPosition(basket ? 42 : 1, Math.floor((height - 30) / 2));
     this._pic.acceptMouseInput = false;
     this.add(this._pic);
     // Dark ink and measured ellipsis keep descriptions on the parchment.
-    this._desc = new Label('', {
-      fontSize: 11, hue: 0x2d2114,
-    });
-    this._desc.setPosition(basket ? 68 : 34, 3);
+    this._desc = new Label('', { fontSize: 14, fontWeight: 700, hue: INK });
+    this._desc.setPosition(basket ? 74 : 33, 0);
     this._desc.acceptMouseInput = false;
     this.add(this._desc);
-    // Price in gold-coin yellow to stand out next to the description.
-    this._price = new Label('', {
-      fontSize: 10, hue: 0x644719,
-    });
-    this._price.setPosition(basket ? 68 : 34, 19);
+    this._price = new Label('', { fontSize: 13, fontWeight: 600, hue: PRICE_INK });
+    this._price.setPosition(this._desc.x, height / 2);
     this._price.acceptMouseInput = false;
     this.add(this._price);
-    this._quantity = new Label('', { fontSize: 10, hue: 0x382914 });
-    this._quantity.setPosition(basket ? 6 : this.width - 38, 4);
+    this._quantity = new Label('', { fontSize: 13, fontWeight: 700, hue: INK });
     this.add(this._quantity);
-    this.update(line, onClick, onRightClick, onMax);
   }
   update(line, onClick, onRightClick, onMax = null) {
     this.line = line;
@@ -156,12 +145,17 @@ class ShopRow extends Control {
     } else {
       this._pic.node.visible = false;
     }
-    fitLabel(this._desc, line.description ?? line.name ?? '?', this.width - this._desc.x - (this._isBasket ? 2 : 42));
+    if (!this._isBasket) this.setQty(line.amount ?? 1);
+    const textEdge = this._isBasket ? this.width - 3 : this._quantity.x - 6;
+    fitLabel(this._desc, line.description ?? line.name ?? '?', textEdge - this._desc.x);
     const history = Array.isArray(line.priceHistory) ? line.priceHistory : [];
-    const prices = history.map((entry) => entry.price | 0);
+    const prices = history.map((entry) => entry.price >>> 0);
     const range = prices.length > 1 ? ` · ${Math.min(...prices)}–${Math.max(...prices)}` : '';
-    fitLabel(this._price, `${line.price | 0}gp${range}`, this.width - this._price.x - 2);
-    this._quantity.setText(this._isBasket ? '' : String(line.amount ?? 1));
+    const cost = `${line.price >>> 0} gp`;
+    const width = this.width - this._price.x - 3;
+    this._price.setText(cost + range);
+    if (this._price.width > width) fitNumber(this._price, cost, width);
+    else this._price.node.scale.x = 1;
     this._onClick = onClick;
     this._onRightClick = onRightClick;
     this._onMax = onMax;
@@ -170,7 +164,9 @@ class ShopRow extends Control {
     this.node.visible = true;
   }
   setQty(qty) {
-    fitLabel(this._quantity, String(qty), 28);
+    fitNumber(this._quantity, qty, 40);
+    const width = Math.min(40, this._quantity.width);
+    this._quantity.setPosition(this._isBasket ? Math.round((42 - width) / 2) : this.width - width - 4, 1);
   }
   onMouseEnter(e) {
     this._hoverTint.visible = true;
@@ -198,6 +194,8 @@ class BaseShopGump extends Gump {
     this.vendor = vendor >>> 0;
     this.items = items;
     this.isSell = isSell;
+    const minimum = Math.min(18, Number(profile.get('ui.minTextPx')) || 10);
+    this._rowHeight = Math.max(36, 2 * Math.ceil(minimum * 1.28));
     this._basket = new Map();
     this._basketRows = new Map();
     this._basketRowPool = [];
@@ -212,7 +210,7 @@ class BaseShopGump extends Gump {
       const id = line.itemId | 0;
       if (!id || !Number.isFinite(line.price)) continue;
       const history = Array.isArray(this._priceHistory[id]) ? this._priceHistory[id] : [];
-      this._priceHistory[id] = [...history, { price: line.price | 0, at: Date.now() }].slice(-20);
+      this._priceHistory[id] = [...history, { price: line.price >>> 0, at: Date.now() }].slice(-20);
       line.priceHistory = this._priceHistory[id];
     }
     writeStored(VENDOR_HISTORY_KEY, this._priceHistory);
@@ -228,6 +226,7 @@ class BaseShopGump extends Gump {
     this._buildHeader();
     this._buildPanes();
     this._buildButtons();
+    this._unsubs.push(watchHudLayout(this, () => fitHud(this)));
     this._unsubs.push(bus.on('shop:close', ({ serial } = {}) => {
       if (!serial || (serial >>> 0) === this.vendor) this.close();
     }));
@@ -261,17 +260,17 @@ class BaseShopGump extends Gump {
   /** Keep auxiliary controls above the native titles and column headings. */
   _buildHeader() {
     this._search = new TextInput({
-      width: 163, height: 24, placeholder: 'Filter items…', fontSize: 11,
+      width: 151, height: 28, placeholder: 'Filter items…', placeholderHue: 0xcac1ab, fontSize: 14,
     });
     this._search.setPosition(32, 0);
     this._search.onChange = () => this._renderStock();
     this.add(this._search);
 
     const favorites = new Button({
-      normalGumpId: 0, pressedGumpId: 0, width: 48, height: 24,
+      normalGumpId: 0, pressedGumpId: 0, width: 60, height: 28, appearance: 'originals',
       label: '★ All', flat: true, action: ButtonAction.Activate,
     });
-    favorites.setPosition(199, 0);
+    favorites.setPosition(187, 0);
     favorites.onClick = () => {
       this._favoritesOnly = !this._favoritesOnly;
       favorites.setLabel(this._favoritesOnly ? '★ Only' : '★ All');
@@ -280,25 +279,25 @@ class BaseShopGump extends Gump {
     this.add(favorites);
     this._favoritesButton = favorites;
 
-    const qtyLabel = new Label('Qty', { fontSize: 11 });
-    qtyLabel.setPosition(LEFT_W + GAP + 24, 5);
+    const qtyLabel = new Label('Qty', { fontSize: 14, fontWeight: 700, stroke: 'contrast' });
+    qtyLabel.setPosition(LEFT_W + GAP + 24, 4);
     this.add(qtyLabel);
-    this._qtyInput = new TextInput({ width: 58, height: 24, value: '1', maxLength: 5, fontSize: 11 });
+    this._qtyInput = new TextInput({ width: 62, height: 28, value: '1', maxLength: 5, fontSize: 14 });
     this._qtyInput.setPosition(LEFT_W + GAP + 60, 0);
     this._qtyInput.onSubmit = () => this._applySelectedQuantity();
     this.add(this._qtyInput);
     this._quantityButton = new Button({
-      normalGumpId: 0, pressedGumpId: 0, width: 48, height: 24,
+      normalGumpId: 0, pressedGumpId: 0, width: 58, height: 28, appearance: 'originals',
       label: 'Set', flat: true, action: ButtonAction.Activate,
     });
-    this._quantityButton.setPosition(LEFT_W + GAP + 122, 0);
+    this._quantityButton.setPosition(LEFT_W + GAP + 126, 0);
     this._quantityButton.onClick = () => this._applySelectedQuantity();
     this.add(this._quantityButton);
     const max = new Button({
-      normalGumpId: 0, pressedGumpId: 0, width: 48, height: 24,
+      normalGumpId: 0, pressedGumpId: 0, width: 58, height: 28, appearance: 'originals',
       label: 'Max', flat: true, action: ButtonAction.Activate,
     });
-    max.setPosition(LEFT_W + GAP + 174, 0);
+    max.setPosition(LEFT_W + GAP + 188, 0);
     max.onClick = () => this._applySelectedQuantity(true);
     this.add(max);
     this._maxButton = max;
@@ -321,7 +320,7 @@ class BaseShopGump extends Gump {
     this._refreshBasket();
     for (const [area, origin, down] of [[this._left, 0, 191], [this._right, LEFT_W + GAP, 155]]) {
       for (const [y, direction] of [[46, -1], [down, 1]]) {
-        const arrow = new ShopAction(18, 16, () => area.scrollBy(direction * (ROW_H + 2)));
+        const arrow = new ShopAction(18, 16, () => area.scrollBy(direction * (this._rowHeight + 2)));
         arrow.setPosition(origin + 233, FRAME_Y + y);
         this.add(arrow);
       }
@@ -351,24 +350,24 @@ class BaseShopGump extends Gump {
     const window = calculateVirtualWindow({
       scrollY: this._left.scrollY,
       viewportSize: LEFT_INNER_H,
-      itemSize: ROW_H + 2,
+      itemSize: this._rowHeight + 2,
       itemCount: items.length,
       overscan: 2,
     });
     this._left.beginBulkUpdate();
     for (let index = window.start; index < window.end; index++) {
       const it = items[index];
-      const row = this._stockRowPool.pop() ?? new ShopRow(it, this._left.contentWidth);
+      const row = this._stockRowPool.pop() ?? new ShopRow(it, this._left.contentWidth, this._rowHeight);
       row.update(it,
         (e) => this._addToBasket(it, e?.shiftKey || e?.shift ? 5 : 1),
         () => this._toggleFavorite(it),
         () => this._setBasketQuantity(it, it.amount ?? 1));
-      row.setPosition(0, index * (ROW_H + 2));
+      row.setPosition(0, index * (this._rowHeight + 2));
       if (!row.parent) this._left.add(row);
       this._stockRows.push(row);
     }
     this._left.endBulkUpdate();
-    this._left.setContentHeight(items.length * (ROW_H + 2));
+    this._left.setContentHeight(items.length * (this._rowHeight + 2));
   }
 
   _toggleFavorite(line) {
@@ -415,15 +414,15 @@ class BaseShopGump extends Gump {
 
     // Native Total/Gold headings are already printed on the parchment.
     // Put bounded values beneath them, clear of the seals and action line.
-    this._totalLabel = new Label('0', { fontSize: 11, hue: 0x302040 });
-    this._totalLabel.setPosition(origin + (this.isSell ? 148 : 32), FRAME_Y + 182);
+    this._totalLabel = new Label('0', { fontSize: 14, fontWeight: 700, hue: INK });
+    this._totalLabel.setPosition(origin + (this.isSell ? 148 : 32), FRAME_Y + 180);
     this.add(this._totalLabel);
     if (!this.isSell) {
-      this._goldLabel = new Label('—', { fontSize: 11, hue: 0x302040 });
-      this._goldLabel.setPosition(origin + 118, FRAME_Y + 182);
+      this._goldLabel = new Label('—', { fontSize: 14, fontWeight: 700, hue: INK });
+      this._goldLabel.setPosition(origin + 118, FRAME_Y + 180);
       this.add(this._goldLabel);
     }
-    this._resultLabel = new Label('', { fontSize: 11, hue: 0xb8d7a8, maxWidth: RIGHT_INNER_W, wordWrap: true });
+    this._resultLabel = new Label('', { fontSize: 14, fontWeight: 600, hue: 0xd9f4be, stroke: 'contrast', maxWidth: RIGHT_INNER_W, wordWrap: true });
     this._resultLabel.setPosition(origin + 24, FRAME_Y + RIGHT_H + 8);
     this.add(this._resultLabel);
     this._refreshBasket();
@@ -455,14 +454,16 @@ class BaseShopGump extends Gump {
   _refreshBasket() {
     const seen = this._basketSeen;
     seen.clear();
-    let total = 0;
+    // 0x74 quotes unsigned 32-bit unit prices. A basket of full stacks
+    // can exceed Number.MAX_SAFE_INTEGER even with legal UO quantities.
+    let total = 0n;
     let y = 0;
     for (const [key, entry] of this._basket) {
       seen.add(key);
-      total += entry.qty * (entry.line.price | 0);
+      total += BigInt(entry.qty) * BigInt(entry.line.price >>> 0);
       let row = this._basketRows.get(key);
       if (!row) {
-        row = this._basketRowPool.pop() ?? new ShopRow(entry.line, this._right.contentWidth, null, null, null, true);
+        row = this._basketRowPool.pop() ?? new ShopRow(entry.line, this._right.contentWidth, this._rowHeight, true);
         this._basketRows.set(key, row);
         if (!row.parent) this._right.add(row);
       }
@@ -476,7 +477,7 @@ class BaseShopGump extends Gump {
         () => this._setBasketQuantity(entry.line, entry.line.amount ?? 1));
       row.setQty(entry.qty);
       row.setPosition(0, y);
-      y += ROW_H + 2;
+      y += this._rowHeight + 2;
     }
     for (const [key, row] of this._basketRows) {
       if (seen.has(key)) continue;
@@ -489,9 +490,9 @@ class BaseShopGump extends Gump {
     this._right.setContentHeight(y);
     if (this._totalLabel) {
       const gold = world.player?.gold;
-      fitLabel(this._totalLabel, total, this.isSell ? 95 : 80);
-      this._totalLabel.setHue?.(!this.isSell && Number.isFinite(gold) && total > gold ? 0x9c2520 : 0x302040);
-      if (this._goldLabel) fitLabel(this._goldLabel, Number.isFinite(gold) ? gold : '—', 118);
+      fitNumber(this._totalLabel, total, this.isSell ? 95 : 80);
+      this._totalLabel.setHue?.(!this.isSell && Number.isFinite(gold) && total > gold ? 0x841d13 : INK);
+      if (this._goldLabel) fitNumber(this._goldLabel, Number.isFinite(gold) ? gold : '—', 118);
     }
   }
 

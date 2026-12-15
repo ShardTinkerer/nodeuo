@@ -8,10 +8,11 @@
 
 import { Graphics, Text } from 'pixi.js';
 import { CHUNK_SIZE } from '../world/map.js';
-import { TILE_W, TILE_H, TILE_HALF_W, TILE_HALF_H, worldToScreenX, worldToScreenY,
+import { TILE_W, TILE_H, TILE_HALF_W, TILE_HALF_H, worldToScreenX, worldToScreenY, screenToWorld,
          depthKey, LAYER_ITEM } from './iso.js';
 import { assets } from '../assets/asset-manager.js';
 import { world } from '../world/world.js';
+import { net } from '../net/net-client.js';
 import { bus } from '../core/event-bus.js';
 import { applyHueTo, artworkHueMode } from './hue-filter.js';
 import {
@@ -21,11 +22,13 @@ import { profile as profileManager } from '../managers/profile-manager.js';
 import { isDormantOriginalCommunicationCrystal } from './originals-communication-crystal.js';
 import { houseCustomization, HouseCustomState } from '../managers/house-customization-manager.js';
 import { houseManager } from '../managers/house-manager.js';
-import { isNoDrawStatic, staticEntry } from '../shared/tiledata.js';
+import { isNoDrawStatic, isVisibleMultiTile, staticEntry } from '../shared/tiledata.js';
 import { FLAG_INTERNAL, FLAG_PARTIAL_HUE } from '../shared/tiledata-flags.js';
 import { displayItemIdForAmount } from '../shared/stack-graphics.js';
 import { clientPerformanceGovernor, clientRuntimeProfile, FrameTaskScheduler } from '../shared/runtime-governor.js';
 import { MobileAnimation, Action } from './mobile-animation.js';
+import { atmosphere } from './atmosphere-settings.js';
+import { RoofTransitions } from './roof-transitions.js';
 import { pickLayerOrder } from './mobile-layer-order.js';
 import { corpseManager } from '../managers/corpse-manager.js';
 import { loadOriginalMobileFitCycles, originalsFitDescriptor } from '../assets/originals-wearable-fit.js';
@@ -65,6 +68,10 @@ import {
   doorTileIndex,
 } from './chunk-visual.js';
 
+// North, east, south and west. Slots 1 and 2 of the native classic ships.
+const SHIP_TILLER_ART = [0x3e4e, 0x3e55, 0x3e4b, 0x3e50];
+const SHIP_HATCH_ART = [0x3eae, 0x3e65, 0x3eb9, 0x3e93];
+
 
 export class TileRenderer {
   /** @param {import('pixi.js').Container} parent */
@@ -76,9 +83,11 @@ export class TileRenderer {
     this.parent.sortableChildren = true;
     /** @type {Map<number, ChunkVisual>} */
     this.visuals = new Map();
+    this._roofTransitions = new RoofTransitions();
     /** @type {Map<number, WorldItemSprite>} server-placed items / multis */
     this.items = new Map();
     this._animatedItems = [];
+    this._windItems = [];
     /** Dynamic placed items that count as "tall" for indoor / roof-cut /
      *  circle-of-transparency logic. Static map statics get tracked via
      *  `ChunkVisual._tallStatics`; placemulti / dynamic spawns mount
@@ -167,6 +176,12 @@ export class TileRenderer {
     };
     this._unsubs = [
       bus.on('item:placed',    (it) => this._enqueueMount(it)),
+      bus.on('boat:moving', ({ serial, passengers }) => {
+        // 0xF6 updates coordinates in place without an item:placed event.
+        // Read the new facing and positions when the render queue drains.
+        this._enqueueMount(world.items.get(serial));
+        for (const p of passengers ?? []) this._enqueueMount(world.items.get(p.serial));
+      }),
       bus.on('mobile:equip', detachWorldItem),
       bus.on('container:item-update', detachWorldItem),
       bus.on('container:contents', ({ items }) => {
@@ -511,6 +526,7 @@ export class TileRenderer {
   }
 
   _resetForFacetChange() {
+    this._roofTransitions.pending.clear();
     this._facetGeneration++;
     this._clearChunkPopulateQueue();
     this._prefetchDataKeys.clear();
@@ -524,6 +540,7 @@ export class TileRenderer {
     this.items.clear();
     doorTileIndex.clear();
     this._animatedItems.length = 0;
+    this._windItems.length = 0;
     this._dynamicTalls.clear();
     this._dynamicTallsByTile.clear();
     this._dynamicTallDirtySerials.clear();
@@ -543,8 +560,8 @@ export class TileRenderer {
     // Client perf round 2 #8: also clear the TP-jump detector so the
     // first `update()` on the new facet doesn't compare against the
     // OLD facet's coordinates and skip the distant-chunk eviction.
-    this._lastCenterX = null;
-    this._lastCenterY = null;
+    this._lastPlayerX = null;
+    this._lastPlayerY = null;
     this._clearCustomHouses();
     this._clearRoofDebugOverlay();
   }
@@ -560,6 +577,7 @@ export class TileRenderer {
     this.items.clear();
     doorTileIndex.clear();
     this._animatedItems.length = 0;
+    this._windItems.length = 0;
     this._dynamicTalls.clear();
     this._dynamicTallsByTile.clear();
     this._dynamicTallDirtySerials.clear();
@@ -646,9 +664,11 @@ export class TileRenderer {
     if (isBridge) return null;
     if (isWall && wz < 5 && (wz < 0 || height < 8)) return null;
     if (!(wz >= 5 || isRoof || isWall || height >= 5)) return null;
+    const isOpenDoor=!!assets.doorPiece?.(tileId-1) && !assets.doorPiece?.(tileId);
     void isBackground;
     return {
       sprite,
+      id: tileId,
       z: wz,
       height,
       isRoof,
@@ -656,6 +676,7 @@ export class TileRenderer {
       isSurface,
       isCeilingSurface: isSurface && !isBridge && !isWall && !isRoof && wz >= 5,
       isTransparent,
+      isOpenDoor,
       x: wx,
       y: wy,
       sourceSerial: opts.sourceSerial ? (opts.sourceSerial >>> 0) : 0,
@@ -804,9 +825,16 @@ export class TileRenderer {
       if (tiles) {
         const prepared = [];
         const hideTokunoMarkers = assets.graphicsVersion === 'originals' && it.multiId === 0x39;
+        const classicShip = net.nodeUONegotiated && it.multiId >= 0 && it.multiId <= 0x17;
         let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-        for (const t of tiles) {
-          if (!t.visible) continue;
+        for (let i = 0; i < tiles.length; i++) {
+          const t = tiles[i];
+          // NodeUO classic hulls do not send separate hatch and tiller
+          // items. Keep their native art on the hull. Other emulators
+          // can send interactive versions of both slots themselves.
+          const fitting = classicShip && ((i === 1 && t?.id === SHIP_TILLER_ART[it.multiId & 3])
+            || (i === 2 && t?.id === SHIP_HATCH_ART[it.multiId & 3]));
+          if (!isVisibleMultiTile(t, i) && !fitting) continue;
           if (isNoDrawStatic(assets.tiledata, t.id)) continue;
           if (hideTokunoMarkers && (t.id === 0x95f6 || t.id === 0x95f7)) {
             // These native internal slots have no source image. The legacy
@@ -1114,6 +1142,9 @@ export class TileRenderer {
         { premultiplied: Boolean(tex._uoGfxV2) });
     }
     this.parent.addChild(sp);
+    if (/\b(?:leaves|foliage|banner|pennant|flag|smoke)\b/i.test(tdEntry?.name ?? '')) {
+      this._windItems.push({sprite:sp,phase:(wx+wy*.6)*.32,generation:sp._uoPoolGeneration});
+    }
     // Track world-items whose graphic sits in animdata.entries (moongates,
     // forge fires, lava, fountain water, etc.) so the per-frame tick can
     // swap their texture. Without this, server-placed animated statics
@@ -1286,14 +1317,19 @@ export class TileRenderer {
     }
   }
 
-  _updateCustomHouseRange(centerX, centerY) {
-    const range = 32;
+  _updateCustomHouseRange(centerX, centerY, tileRadius = 0) {
+    const range = Math.max(32, tileRadius);
     for (const house of houseManager.values()) {
       const serial = house.serial >>> 0;
       const foundation = world.items.get(serial);
-      const near = foundation
-        && Math.abs((foundation.x | 0) - centerX) <= range
-        && Math.abs((foundation.y | 0) - centerY) <= range;
+      // The design may reach the near edge of the screen long before the
+      // foundation's anchor does. Before the design arrives use its anchor.
+      const bounds = house.bounds;
+      const near = foundation && !foundation.parent
+        && (bounds?.x1 ?? foundation.x) >= centerX - range
+        && (bounds?.x0 ?? foundation.x) <= centerX + range
+        && (bounds?.y1 ?? foundation.y) >= centerY - range
+        && (bounds?.y0 ?? foundation.y) <= centerY + range;
       if (!near || house.editingPayload) {
         if (this._customHouseSprites.has(serial)) this._clearCustomHouse(serial);
         continue;
@@ -1535,19 +1571,19 @@ export class TileRenderer {
       return;
     }
     this._updateHousePreview();
+    const tier = atmosphere();
+    this._roofTransitions.tick(now, tier.fade > 0);
 
-    // Teleport detection — base the jump test on `world.player.x/y`
-    // (logical tile position), NOT on the camera centre. The camera
-    // can pan / lerp / re-centre on a focused mobile WITHOUT the
-    // player actually teleporting; if we relied on centreX/centreY,
-    // a free-cam pan or follow-target switch would trigger
-    // `_pruneDistantItems` and clobber loaded chunks the player
-    // hadn't actually left. ServUO only sends `removeEntity` (0x1D)
-    // when a player TRULY loses perception, so the eviction must be
-    // gated on that — the player's logical tile.
+    // Teleport detection and gameplay ranges follow the logical player.
+    // Chunks follow the projected camera, including footsteps and peeking.
     const px = (world?.player?.x ?? centerX) | 0;
     const py = (world?.player?.y ?? centerY) | 0;
-    this._updateCustomHouseRange(px, py);
+    if (Number.isFinite(viewport?.centerScreenX) && Number.isFinite(viewport?.centerScreenY)) {
+      const center = screenToWorld(viewport.centerScreenX, viewport.centerScreenY, viewport.centerZ);
+      centerX = center.x;
+      centerY = center.y;
+    }
+    this._updateCustomHouseRange(centerX, centerY, tileRadius);
     this._applyItemRangeColor(px, py);
     const lastX = this._lastPlayerX, lastY = this._lastPlayerY;
     this._lastPlayerX = px;
@@ -1557,7 +1593,7 @@ export class TileRenderer {
       const jumpDy = Math.abs(py - lastY);
       if (jumpDx > 18 || jumpDy > 18) {
         this._evictDistantChunksHard(centerX, centerY, tileRadius);
-        this._pruneDistantItems(px, py);
+        this._pruneItemOrphans();
       }
     }
 
@@ -1573,11 +1609,21 @@ export class TileRenderer {
     const cx1 = Math.floor(x1 / CHUNK_SIZE), cy1 = Math.floor(y1 / CHUNK_SIZE);
     if (now - this._lastStaticAnimTickMs >= STATIC_ANIM_TICK_MS) {
       this._lastStaticAnimTickMs = now;
+      const storm = world.localWeather?.kind;
+      const gust = storm === 1 || storm === 3 || (storm === 2 && world.localWeather?.particles > 34);
+      const wind=tier.wind * (gust ? 1.8 : 1);
+      for(let i=this._windItems.length-1;i>=0;i--){
+        const w=this._windItems[i];
+        if(!spriteLeaseValid(w.sprite,w.generation) || !w.sprite.parent){
+          this._windItems[i]=this._windItems[this._windItems.length-1];
+          this._windItems.pop();
+        }else w.sprite.skew.x=wind*.051*(Math.sin(now*.0017+w.phase)+.25*Math.sin(now*.0041+w.phase));
+      }
       for (const vis of this.visuals.values()) {
         if (!vis.ready) continue;
         if (vis.cx < cx0 || vis.cx > cx1 || vis.cy < cy0 || vis.cy > cy1) continue;
-        if (vis._animated.length === 0 && vis._water.length === 0) continue;
-        vis.tick(now);
+        if (vis._animated.length === 0 && vis._water.length === 0 && !vis._wind?.length) continue;
+        vis.tick(now,wind);
       }
       // World-item animation tick — moongates / fire pits / fountains /
       // any item that lives in animdata.entries. Same cadence as chunk
@@ -1706,6 +1752,7 @@ export class TileRenderer {
         if (tallFar) {
           if (vis._tallDirty) {
             for (const t of vis._tallStatics) {
+              this._roofTransitions.pending.delete(t.sprite);
               if (!t.sprite.visible) t.sprite.visible = true;
               if (t.sprite.alpha !== 1) t.sprite.alpha = 1;
             }
@@ -1723,11 +1770,7 @@ export class TileRenderer {
             // multis, so a neighbouring roof component is not removed
             // unless the avatar stands inside that component bounds.
             const hide = shouldHideTallEntry(t, playerX, playerY, indoors, roofCut, maxDrawZ, roofStructureBounds);
-            if (t.sprite.visible === hide) t.sprite.visible = !hide;
-            if (!hide) {
-              const alpha = _cotAlphaFor(t.x, t.y, playerX, playerY, cotRadius, cotType);
-              if (t.sprite.alpha !== alpha) t.sprite.alpha = alpha;
-            }
+            this._roofTransitions.set(t, hide, _cotAlphaFor(t.x, t.y, playerX, playerY, cotRadius, cotType), now, tier.fade, roofCut);
           }
         } /* end !tallFar tall-static block */
         // Circle of Transparency is explicit now: by default foliage is
@@ -1765,11 +1808,7 @@ export class TileRenderer {
         for (const t of entries) {
           if (!t.sprite || t.sprite.destroyed) continue;
           const hide = shouldHideTallEntry(t, playerX, playerY, indoors, roofCut, maxDrawZ, roofStructureBounds);
-          if (t.sprite.visible === hide) t.sprite.visible = !hide;
-          if (!hide) {
-            const alpha = _cotAlphaFor(t.x, t.y, playerX, playerY, cotRadius, cotType);
-            if (t.sprite.alpha !== alpha) t.sprite.alpha = alpha;
-          }
+          this._roofTransitions.set(t, hide, _cotAlphaFor(t.x, t.y, playerX, playerY, cotRadius, cotType), now, tier.fade, roofCut);
           if (hide || t.sprite.alpha !== 1) needsReset = true;
         }
         if (needsReset) stillDirty.add(serial >>> 0);
@@ -1987,34 +2026,18 @@ export class TileRenderer {
     }
   }
 
-  /** Drop world-item SPRITES whose tile is too far from the player so
-   *  the renderer doesn't carry visuals for unreachable chunks. DO NOT
-   *  delete `world.items` entries — the server's per-client
-   *  `state._visibleItems` Set caches which serials it has already
-   *  pushed and won't re-send unless the cache says otherwise. If we
-   *  remove the shared world entry locally, the server still thinks
-   *  the client has it; walking back into range produces no
-   *  `worldItemSA` re-broadcast and the item is GONE FOREVER from the
-   *  client view until reconnect. Items beyond the initial chunk never reappeared
-   *  because this prune was clobbering them every camera-pan jump. */
-  _pruneDistantItems(centerX, centerY) {
-    const FAR = 30;
+  // A teleport can leave a building in both visibility windows. The server
+  // retains its serial and won't repeat the placement packet, so drop the
+  // sprite only on reparenting, facet change or authoritative removal.
+  _pruneItemOrphans() {
     for (const serial of this.items.keys()) {
-      const it = world.items?.get?.(serial);
-      if (!it || it.parent) { this._removeItem(serial); continue; }
-      if (Math.abs(it.x - centerX) <= FAR && Math.abs(it.y - centerY) <= FAR) continue;
-      // Out-of-range ground item: drop the local sprite + door-index
-      // entry, but PRESERVE the `world.items` entry. The server's
-      // `removeEntity` (0x1D) is the canonical evictor — when the
-      // player truly leaves perception of an item the server will
-      // send it. Until then the entry stays so a future
-      // `streamVisibilityDelta` re-send (after walk-back-in-range)
-      // can re-mount the sprite from the same entry.
-      this._removeItem(serial);
+      const it = world.items.get(serial);
+      if (!it || it.parent) this._removeItem(serial);
     }
   }
 
   destroy() {
+    this._roofTransitions.pending.clear();
     this._clearChunkPopulateQueue();
     for (const u of this._unsubs ?? []) u();
     if (this._unsubs) this._unsubs.length = 0;

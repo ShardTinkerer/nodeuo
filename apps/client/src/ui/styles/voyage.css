@@ -38,6 +38,12 @@
 .vf-book .vf-offers strong {font:22px/1.2 Georgia,serif; color:#ffe7bd; margin:4px 0}
 .vf-book .vf-offers span {font-weight:400; line-height:1.45; color:#e4e6e3}
 .vf-book .vf-offers button:focus-visible,.vf-book .vf-offers button:hover {border-color:var(--accent)}
+.vf-book .vf-offers code {color:var(--accent); margin-top:auto; padding-top:10px; font-size:12px}
+.vf-book .vf-postcard canvas {display:block; max-width:100%; max-height:40dvh; margin:0 auto 15px}
+.vf-book .vf-filters {position:sticky; top:-8px; z-index:1; padding:8px 0; background:var(--bg); border-bottom:1px solid #ffffff20}
+.vf-book .vf-groups {display:flex; gap:5px; margin-top:7px; overflow-x:auto}
+.vf-book .vf-groups button {flex:auto; padding:7px; font-size:13px; min-height:32px}
+@media(max-height:590px) {.vf-book .vf-filters {position:static}}
 @media(max-width:540px),(max-height:490px) {
   .vf-book nav button {font-size:12px; padding:8px}
   .vf-book section,.vf-book footer,.vf-book header {padding:10px 14px}

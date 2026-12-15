@@ -95,6 +95,7 @@ export class SpellComposerGump extends WindowGump {
     this._toggleKey = 'spell-composer';
     this.requestId = requestId >>> 0;
     this.catalog = payload.catalog ?? {};
+    this._twoOutputs=new Set(this.catalog.nodeTypes?.filter(t=>t.outputs?.includes('no')).map(t=>t.id));
     this.drafts = Array.isArray(payload.drafts) ? payload.drafts : [];
     this.progression = payload.progression ?? null;
     this.permissions = payload.permissions ?? { edit: true, publish: true, scribe: false };
@@ -147,7 +148,7 @@ export class SpellComposerGump extends WindowGump {
 
     this._section(12, 124, 562, 482);
     this._label('Spell graph', 22, 132, 0xffdf88);
-    this._label('Drag gold to blue to connect. Repeat to disconnect.', 122, 133, 0xb9cbd4);
+    this._label('Drag to blue · gates have YES above and NO below.', 122, 133, 0xb9cbd4);
     this._canvas = new ScrollArea({ width: 542, height: 438, contentHeight: 420, autoHideScrollbar: true });
     const grid = new Graphics();
     grid.eventMode = 'none';
@@ -529,21 +530,30 @@ export class SpellComposerGump extends WindowGump {
     this._rebuildGraph();
   }
 
-  _beginConnect() {
+  _beginConnect(port = 'flow') {
+    this._connectPort = port;
     if (!this.permissions.edit || !this._selectedId) return;
     this._connectFrom = this._selectedId;
-    this._message(`Wiring ${this._selectedId}: click or drag to a block's left input port.`);
+    this._message(`Wiring ${this._selectedId} · ${port==='no'?'NO':'YES'} · select a left input.`);
   }
 
   _toggleConnection(from, to) {
     if (!this.permissions.edit || !from || !to || from === to) return false;
-    const duplicate = this._graph.edges.some((edge) => edge.from === from && edge.to === to);
+    const fromPort = this._connectPort ?? 'flow';
+    const current = this._graph.edges.find(edge=>edge.from===from && edge.to===to);
+    const duplicate = current && (current.fromPort ?? 'flow')===fromPort;
+    if (current && !duplicate) {
+      current.fromPort=fromPort;
+      this._connectFrom=null;
+      this._rebuildGraph();
+      return true;
+    }
     if (duplicate) {
       this._graph.edges = this._graph.edges.filter((edge) => edge.from !== from || edge.to !== to);
       this._message(`Disconnected ${from} → ${to}.`);
     } else if (this._graph.edges.length < (this.catalog.limits?.edges ?? 64)) {
-      this._graph.edges.push({ from, fromPort: 'flow', to, toPort: 'flow' });
-      this._message(`Connected ${from}.flow → ${to}.flow.`);
+      this._graph.edges.push({ from, fromPort, to, toPort: 'flow' });
+      this._message(`Connected ${from}.${fromPort} → ${to}.flow.`);
     } else {
       this._message('This schema has reached its connection limit.');
       return false;
@@ -562,7 +572,7 @@ export class SpellComposerGump extends WindowGump {
     };
   }
 
-  _startNodeDrag(node, button, btn, localX) {
+  _startNodeDrag(node, button, btn, localX, localY) {
     if (!this.permissions.edit || btn !== 0) return;
     this._nodeDragCleanup?.();
     const ui = uiManagerInstance.get();
@@ -572,7 +582,8 @@ export class SpellComposerGump extends WindowGump {
     const wire = localX >= NODE_W - 18;
     if (wire) {
       this._connectFrom = node.id;
-      this._message(`Drag ${node.id}.flow to a left input port.`);
+      this._connectPort = this._twoOutputs.has(node.type) && (localY ?? start.y-y0)>NODE_H/2 ? 'no' : 'flow';
+      this._message(`Drag ${node.id}.${this._connectPort} to a left input port.`);
     }
     const onMove = (event) => {
       const point = this._contentPoint(event.clientX, event.clientY);
@@ -634,19 +645,21 @@ export class SpellComposerGump extends WindowGump {
     }
     const edges = new Graphics();
     const byId = new Map(this._graph.nodes.map((node) => [node.id, node]));
-    const drawWire = (x1, y1, x2, y2, temporary = false) => {
+    const portY = (node,port)=>node.y+(this._twoOutputs.has(node.type) ? (port==='no'?32:12) : NODE_H/2);
+    const drawWire = (x1, y1, x2, y2, temporary = false, negative = false) => {
+      const color=negative ? 0xf98b80 : 0xd3b76d;
       const mid = x1 + (x2 - x1) / 2;
       edges.moveTo(x1, y1).bezierCurveTo(mid, y1, mid, y2, x2, y2)
-        .stroke({ width: temporary ? 1 : 2, color: temporary ? 0x80cfff : 0xd3b76d, alpha: 0.9 });
+        .stroke({ width: temporary ? 1 : 2, color: temporary ? 0x80cfff : color, alpha: 0.9 });
       if (!temporary) edges.moveTo(x2, y2).lineTo(x2 - 7, y2 - 4)
-        .lineTo(x2 - 7, y2 + 4).closePath().fill({ color: 0xd3b76d, alpha: 0.9 });
+        .lineTo(x2 - 7, y2 + 4).closePath().fill({ color, alpha: 0.9 });
     };
     for (const edge of this._graph.edges) {
       const from = byId.get(edge.from), to = byId.get(edge.to);
-      if (from && to) drawWire(from.x + NODE_W, from.y + NODE_H / 2, to.x, to.y + NODE_H / 2);
+      if (from && to) drawWire(from.x + NODE_W, portY(from,edge.fromPort), to.x, to.y + NODE_H / 2,false,edge.fromPort==='no');
     }
     const from = pointer && byId.get(this._connectFrom);
-    if (from) drawWire(from.x + NODE_W, from.y + NODE_H / 2, pointer.x, pointer.y, true);
+    if (from) drawWire(from.x + NODE_W, portY(from,this._connectPort), pointer.x, pointer.y, true);
     this._edgeGraphic = edges;
     this._canvas.addContent(edges);
   }
@@ -664,19 +677,24 @@ export class SpellComposerGump extends WindowGump {
       });
       button._schemaNodeId = node.id;
       button.setPosition(node.x, node.y);
-      button.onClick = (_btn, lx) => {
+      button.onClick = (_btn, lx, ly) => {
         if (lx >= NODE_W - 18) {
           this._selectedId = node.id;
-          this._beginConnect();
+          this._beginConnect(this._twoOutputs.has(node.type) && ly>NODE_H/2 ? 'no' : 'flow');
         } else if (lx <= 22 && this._connectFrom) {
           this._toggleConnection(this._connectFrom, node.id);
         } else this._selectNode(node.id);
       };
-      button.onDragStart = (btn, lx) => this._startNodeDrag(node, button, btn, lx);
+      button.onDragStart = (btn, lx, ly) => this._startNodeDrag(node, button, btn, lx, ly);
       const tint = new Graphics();
       tint.roundRect(2, 2, NODE_W - 4, 4, 2).fill({ color: NODE_COLORS[node.type] ?? 0xffffff, alpha: 0.95 });
       tint.circle(4, NODE_H / 2, 4).fill({ color: 0x80cfff }).stroke({ width: 1, color: 0xffffff });
-      tint.circle(NODE_W - 4, NODE_H / 2, 4).fill({ color: 0xffd66d }).stroke({ width: 1, color: 0xffffff });
+      if (this._twoOutputs.has(node.type)) {
+        tint.circle(NODE_W-5,12,5).fill({color:0xe9c460});
+        tint.moveTo(NODE_W-8,12).lineTo(NODE_W-6,14).lineTo(NODE_W-2,10).stroke({color:0x11232a,width:1.6});
+        tint.circle(NODE_W-5,32,5).fill({color:0xf98b80});
+        tint.moveTo(NODE_W-8,32).lineTo(NODE_W-2,32).stroke({color:0x11232a,width:1.6});
+      } else tint.circle(NODE_W - 4, NODE_H / 2, 4).fill({ color: 0xffd66d }).stroke({ width: 1, color: 0xffffff });
       button.node.addChild(tint);
       this._canvas.add(button); this._nodeControls.push(button);
     }

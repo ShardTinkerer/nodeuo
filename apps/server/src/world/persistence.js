@@ -46,11 +46,11 @@ import { restoreSeals } from '../systems/housing/ward-trials.js';
 import { CURRENT_SNAPSHOT_VERSION, migrateSnapshot } from './persistence-migrations.js';
 import { mutationJournalDiagnostics } from './mutation-journal.js';
 import {
-  getSchemaValueSync,
   loadWorldSnapshotSync,
   setSchemaValueSync,
   sqliteCheckpointSync,
   sqliteDiagnosticsSync,
+  validSnapshotEntity,
   writeWorldBatchSync,
 } from './sqlite-store.js';
 
@@ -122,7 +122,7 @@ export const SAVE_VERSION = CURRENT_SNAPSHOT_VERSION;
 // MOBILE_EXT_KEYS / ITEM_EXT_KEYS.
 
 const MOBILE_EXT_KEYS = [
-  '_nodeUOConsent', 'nodeUOCodex', 'nodeUOWorldLayer',
+  '_nodeUOConsent', 'nodeUOCodex', 'nodeUOWorldLayer', '_dreamLog',
   'definitionId', 'bodyId', 'kind', 'aiBehavior', 'tameable', 'tameMinSkill', 'tameMaxSkill',
   // Spawn anchor + home leash. Without these, a save round-trip
   // erases the AI's home tile and wandering monsters either drift
@@ -393,7 +393,7 @@ const MOBILE_EXT_KEYS = [
   // Wave 13: vendor session memory + haggle coupons. Maps stored here;
   // copyExtensions auto-converts Map → plain object on save and we
   // re-wrap on load below.
-  '_customerHistory', '_haggledBy',
+  '_customerHistory', '_haggledBy', '_artisan', '_fairGuest',
   // Wave 14: vendor prestige + transaction ring buffer.
   // Wave 15: `_originalHue` snapshot for tier-hue revert.
   // Wave 18: `_transactionCount` cumulative counter for auto-archive,
@@ -424,15 +424,15 @@ const MOBILE_EXT_KEYS = [
   // serial after a save round-trip would silently take over the slot
   // and the account would log in as the spawned NPC. `resolvePlayerMobile`
   // validates BOTH fields before accepting a binding.
-  'isPlayer', 'accountName', 'race', 'spellcraft',
+  'isPlayer', 'accountName', 'race', 'spellcraft', 'labWave',
   // Cross-restart activity tokens, completion counts, and earned titles.
   // Live instances are stored once in worldMeta; only personal progression
   // belongs on the mobile row.
   'gameSystems', 'vesperRenown', 'commissionBook', 'coastalLegacy', 'harbourKin',
-  'lineage', 'nextBreedingAt',
+  'lineage', 'nextBreedingAt', '_annals',
 ];
 const ITEM_EXT_KEYS = [
-  'nodeUOWorldLayer',
+  'nodeUOWorldLayer', '_legend', '_fairSet', '_guildSeal', '_lodgeOrder',
   // Stable definition identity is separate from the UO art graphic. artId is
   // persisted explicitly even though itemId remains its wire-compatible alias.
   'definitionId', 'artId', 'paperdollGumpId', 'paperdollMaleGumpId', 'paperdollFemaleGumpId',
@@ -920,12 +920,16 @@ export function serializeWorldMeta(world) {
     houses: world._houseRegistry?.snapshot?.() ?? world._persistedHouses ?? null,
     auctionHouse,
     gameSystems: world._gameSystemRuntime?.serialize?.() ?? world._persistedGameSystems ?? null,
+    astral: world._astral ? structuredClone(world._astral) : null,
     // Keep the harbour clock, outcome ledger and pending contributors in
     // the same save generation as the prism, rewards and character rows.
     vesper: world._vesper ? structuredClone(world._vesper) : null,
     councils: world._councils ? structuredClone(world._councils) : null,
     cityLoyalty: world._cityLoyalty?.serialize?.() ?? world._persistedCityLoyalty ?? null,
     harbourRumors: world._harbourRumors ? structuredClone(world._harbourRumors) : null,
+    livingWorld: world._livingWorld ? structuredClone(world._livingWorld) : null,
+    museum: world._museum ? structuredClone(world._museum) : null,
+    festivals: world._festivals ? structuredClone(world._festivals) : null,
     commissions: world._commissions ? structuredClone(world._commissions) : null,
     farming: world._farming ? structuredClone(world._farming) : null,
   };
@@ -1192,6 +1196,9 @@ export function restoreWorld(world, snap) {
   world._persistedCityLoyalty = undefined;
   world._cityLoyalty?.load?.(null);
   world._harbourRumors = undefined;
+  world._livingWorld = undefined;
+  world._museum = undefined;
+  world._festivals = undefined;
   world._commissions = undefined;
   world._farming = undefined;
   world._corpseIndexReady = false;
@@ -1386,11 +1393,15 @@ export function restoreWorld(world, snap) {
   if (snap.worldMeta && typeof snap.worldMeta === 'object') {
     world._persistedHouses = snap.worldMeta.houses ?? null;
     world._persistedGameSystems = snap.worldMeta.gameSystems ?? null;
+    world._astral = snap.worldMeta.astral?.version === 1 ? snap.worldMeta.astral : null;
     if (snap.worldMeta.vesper?.version === 1) world._vesper = structuredClone(snap.worldMeta.vesper);
     if (snap.worldMeta.councils?.version === 1) world._councils = structuredClone(snap.worldMeta.councils);
     if (world._cityLoyalty) world._cityLoyalty.load(snap.worldMeta.cityLoyalty);
     else world._persistedCityLoyalty = snap.worldMeta.cityLoyalty ?? null;
     if (snap.worldMeta.harbourRumors?.version === 1) world._harbourRumors = structuredClone(snap.worldMeta.harbourRumors);
+    if (snap.worldMeta.livingWorld?.version === 1) world._livingWorld = structuredClone(snap.worldMeta.livingWorld);
+    if (snap.worldMeta.museum?.version === 1) world._museum = structuredClone(snap.worldMeta.museum);
+    if (snap.worldMeta.festivals?.version === 1) world._festivals = structuredClone(snap.worldMeta.festivals);
     if (snap.worldMeta.commissions?.version === 1) world._commissions = structuredClone(snap.worldMeta.commissions);
     if (snap.worldMeta.farming?.version === 1) world._farming = structuredClone(snap.worldMeta.farming);
     if (Object.prototype.hasOwnProperty.call(snap.worldMeta, 'createWorldDone')) {
@@ -2026,16 +2037,28 @@ function readLegacyPlayerSnapshotSync(saveDir) {
     path.join(saveDir, 'players.json.gz.bak'),
     path.join(saveDir, 'players.json.bak'),
   ];
+  const failures = [];
   for (const file of candidates) {
-    if (!fs.existsSync(file)) continue;
     try {
-      const raw = file.includes('.json.gz')
+      const raw = /\.json\.gz(?:\.bak)?$/.test(file)
         ? zlib.gunzipSync(fs.readFileSync(file)).toString('utf8')
         : fs.readFileSync(file, 'utf8');
       const snapshot = JSON.parse(raw);
+      if (!Array.isArray(snapshot?.mobiles) || (snapshot.items !== undefined && !Array.isArray(snapshot.items))) {
+        throw new Error('invalid legacy players snapshot');
+      }
+      const serials = new Set();
+      for (const [kind, rows] of [snapshot.mobiles, snapshot.items ?? []].entries()) {
+        for (const row of rows) {
+          if (!validSnapshotEntity(row, kind) || serials.has(row.serial)) {
+            throw new Error('invalid or duplicate legacy player entity');
+          }
+          serials.add(row.serial);
+        }
+      }
       return {
-        version: snapshot.version ?? SAVE_VERSION,
-        mobiles: snapshot.mobiles ?? [],
+        version: snapshot.version ?? 0,
+        mobiles: snapshot.mobiles,
         items: snapshot.items ?? [],
         serials: snapshot.serials ?? {},
         // Deliberately do not import worldMeta. A new SQLite world must be
@@ -2043,9 +2066,12 @@ function readLegacyPlayerSnapshotSync(saveDir) {
         worldMeta: {},
       };
     } catch (error) {
+      if (error.code === 'ENOENT') continue;
+      failures.push(error);
       console.error(`[persistence] cannot import ${path.basename(file)}: ${error.message}`);
     }
   }
+  if (failures.length) throw new AggregateError(failures, 'No readable legacy players snapshot or backup');
   return null;
 }
 
@@ -2056,7 +2082,7 @@ function readLegacyPlayerSnapshotSync(saveDir) {
  * their complete item chains) is imported once.
  */
 export function loadWorldSync(world, saveDir) {
-  const stored = loadWorldSnapshotSync(saveDir);
+  const stored = loadWorldSnapshotSync(saveDir, { startup: true });
   if (stored.corruptRows) {
     throw new Error(`world.sqlite contains ${stored.corruptRows} corrupt entity row(s)`);
   }
@@ -2065,22 +2091,13 @@ export function loadWorldSync(world, saveDir) {
     return true;
   }
 
-  if (getSchemaValueSync(saveDir, 'legacy_players_imported') !== '1') {
-    const players = readLegacyPlayerSnapshotSync(saveDir);
-    if (players) {
-      restoreWorld(world, players);
-      saveWorldSync(world, saveDir);
-      setSchemaValueSync(saveDir, 'legacy_players_imported', '1');
-      return true;
-    }
-    setSchemaValueSync(saveDir, 'legacy_players_imported', '1');
-  }
-
-  // Materialise an empty, versioned database immediately. This makes first
-  // boot deterministic and prevents retired JSON world files from becoming
-  // active again if the process exits before the first autosave.
+  const players = stored.legacyPlayersImported ? null : readLegacyPlayerSnapshotSync(saveDir);
+  if (players) restoreWorld(world, players);
+  // Only successful migration or genuinely absent player files reach this
+  // checkpoint. A committed world always takes precedence on the next boot.
   saveWorldSync(world, saveDir);
-  return false;
+  setSchemaValueSync(saveDir, 'legacy_players_imported', '1');
+  return Boolean(players);
 }
 
 /** Complete reconciliation for bootstrap, tests and orderly shutdown. */

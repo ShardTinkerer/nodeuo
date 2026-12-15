@@ -6,6 +6,7 @@
 import { Container } from 'pixi.js';
 import { worldToScreenX, worldToScreenY, depthKey, TILE_HALF_H, LAYER_STATIC } from './iso.js';
 import { assets } from '../assets/asset-manager.js';
+import { isVisibleMultiTile } from '../shared/tiledata.js';
 import { applyHueTo } from './hue-filter.js';
 import { targetManager } from '../managers/target-manager.js';
 import { targetCursor } from '../managers/target-cursor.js';
@@ -117,8 +118,9 @@ export class MultiGhost {
     // `target-cursor` so the cursor caption recolours red when any
     // tile would reject (mirror CUO "TargetCursor.IsBuildable").
     let anyBlocked = false;
-    for (const t of tiles) {
-      if (!t.visible) continue;
+    for (let i = 0; i < tiles.length; i++) {
+      const t = tiles[i];
+      if (!isVisibleMultiTile(t, i)) continue;
       const wx = originTile.x + t.x;
       const wy = originTile.y + t.y;
       const wz = originTile.z + t.z;

@@ -210,6 +210,7 @@ class HouseCustomizationManager {
     }
     this.toolState = {
       operation: payload.operation,
+      architect: payload.architect ?? this.toolState.architect,
       history: history ?? this.toolState.history,
       templates: Array.isArray(payload.templates) ? payload.templates : this.toolState.templates,
       validation: payload.validation ?? null,
@@ -385,6 +386,22 @@ class HouseCustomizationManager {
       ttlMs: operation === 'cursor' ? 1000 : undefined,
       payload: { operation, data: { ...payload, houseSerial: this.targetSerial } },
     });
+  }
+
+  async architect(command,revision,change) {
+    if (!this.enhanced || !this.toolState.architect || !this.targetSerial || this._commitPending) {
+      throw new Error('The architect is unavailable for this workshop.');
+    }
+    const session=this._session;
+    const result=await net.sendNodeUORequest({
+      capability:NodeUOFeature.HouseTools,
+      payload:{operation:'architect',command,revision,change,houseSerial:this.targetSerial},
+      idempotencyKey:'architect:'+this.targetSerial+':'+(++this._requestId),
+    });
+    if (session!==this._session || result.houseSerial!==this.targetSerial) throw new Error('Workshop session changed.');
+    if (!result.ok || !result.plan) throw new Error(result.message || 'The shard could not prepare the plan.');
+    if (result.applied) this._receive(result);
+    return result;
   }
 
   undo() { return this._tool(NodeUOHouseToolsMessage.Undo); }

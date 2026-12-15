@@ -201,9 +201,10 @@ export function ensureLoginStyles() {
       box-shadow:0 0 0 3px #0e1719,0 0 0 4px #b19d6666,inset 0 0 42px #05080b}
     .with-gallery-at-dusk .uo-character-preview {background-image:linear-gradient(transparent 65%,#060d10a6),url('/custom/ui/gallery-at-dusk.webp')}
     .uo-preview-frame {position:relative;flex:1;min-height:0}
-    .uo-preview-canvas {position:absolute;bottom:2%;left:10%;width:80%;height:85%;object-fit:contain;object-position:center bottom;filter:drop-shadow(3px 9px 9px #08080ca1);image-rendering:auto}
-    .uo-preview-ground {position:absolute;inset:auto 10% -1%;height:9%;background:radial-gradient(ellipse,#061219,transparent 65%)}
-    .uo-preview-caption {text-align:center;padding:11px 8px;flex:none;background:linear-gradient(transparent,#070f14 82%)}
+    .uo-preview-halo {position:absolute;inset:0 -4% -13%;background:radial-gradient(ellipse 43% 57% at 50% 52%,#010204 28%,#020406f7 55%,#040709b3 75%,transparent 100%)}
+    .uo-preview-canvas {position:absolute;bottom:2%;left:10%;width:80%;height:85%;object-fit:contain;object-position:center bottom;image-rendering:auto}
+    .uo-preview-ground {position:absolute;inset:auto 10% -1%;height:9%;background:radial-gradient(ellipse,#000 5%,transparent 67%)}
+    .uo-preview-caption {position:relative;text-align:center;padding:11px 8px;flex:none;background:linear-gradient(transparent,#070f14 82%)}
     .uo-preview-caption strong {display:block;font:24px var(--uo-title);text-shadow:0 3px 4px #000;overflow-wrap:anywhere}
     .uo-preview-caption small {display:block;margin-top:3px;font-size:10px;letter-spacing:3px;color:var(--uo-gold);text-transform:uppercase}
 

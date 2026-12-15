@@ -5,7 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>UO-Node Admin</title>
 <link rel="stylesheet" href="/admin-assets/admin.css" />
+<link rel="stylesheet" href="/admin-assets/performance-lab.css" />
 <link rel="stylesheet" href="/admin-assets/director.css" />
+<link rel="stylesheet" href="/admin-assets/gm-land.css" />
 <script src="/admin-assets/admin-core.js"></script>
 <style>
   * { box-sizing: border-box; }
@@ -106,6 +108,9 @@
   .modal { background: #20180e; border: 2px solid #7a5a20; padding: 18px;
            min-width: 320px; max-width: 600px; border-radius: 4px; }
   .modal h3 { margin: 0 0 12px; color: #ffd070; }
+  dialog.modal { color: inherit; max-width: min(390px, 94vw); min-width: 0; }
+  dialog.modal::backdrop { background: #070604b8; }
+  #confirm-access input { display: block; width: 100%; margin: 8px 0 14px; }
 
   /* Mobile preview block */
   .preview {
@@ -146,10 +151,12 @@
   <button data-tab="scriptstudio" data-min-rank="4" style="color:#f0c878">Script Studio</button>
   <button data-tab="isoeditor" data-min-rank="3" style="color:#80ff80">World Editor</button>
   <button data-tab="director" data-min-rank="4">Director</button>
+  <button data-tab="gmland" data-min-rank="3">GM Land</button>
   <button data-tab="ai-graphs" data-min-rank="3" style="color:#80d8ff">AI Graphs</button>
   <button data-tab="simulators" style="color:#ffd080">Simulators</button>
   <button data-tab="platform" data-min-rank="3" style="color:#9de5c6">Platform</button>
   <button data-tab="operations" style="color:#6fe7ff">Operations</button>
+  <button data-tab="performance" data-min-rank="4">Performance</button>
   <button data-tab="logs">Logs</button>
   <button data-tab="docs" style="color:#72d5e8">Docs</button>
 </nav>
@@ -157,6 +164,16 @@
 <main id="main"></main>
 
 <div id="modal-host"></div>
+<dialog class="modal" id="confirm-access" aria-labelledby="confirm-title">
+  <form method="dialog">
+    <h3 id="confirm-title">Confirm sensitive changes</h3>
+    <label>Panel password<input type="password" required autofocus autocomplete="current-password"></label>
+    <div class="toolbar">
+      <button value="confirm" class="primary">Confirm for five minutes</button>
+      <button value="cancel" formnovalidate>Cancel</button>
+    </div>
+  </form>
+</dialog>
 
 <script>
 'use strict';
@@ -165,6 +182,24 @@
 // Cookie-based session — `uo_admin` set by POST /api/auth/login. We don't
 // touch headers manually; the browser ships the cookie via `credentials:
 // 'same-origin'`. A 401 means the session expired → bounce to /login.
+let confirmation;
+function confirmAccess() {
+  if (confirmation) return confirmation;
+  const dialog = document.getElementById('confirm-access');
+  const field = dialog.querySelector('input');
+  dialog.returnValue = '';
+  confirmation = new Promise((resolve, reject) => {
+    dialog.addEventListener('close', () => {
+      const password = field.value;
+      field.value = '';
+      if (dialog.returnValue !== 'confirm') return reject(new Error('Confirmation cancelled.'));
+      resolve(AdminCore.requestBroker.request('POST', '/api/auth/reauth', { password },
+        { dedupe: false, timeoutMs: 8_000 }));
+    }, { once: true });
+    dialog.showModal();
+  }).finally(() => { confirmation = null; });
+  return confirmation;
+}
 async function api(method, url, body, retriedAfterReauth = false, signal = AdminCore.viewSignal()) {
   try {
     return await AdminCore.requestBroker.request(method, url, body, {
@@ -175,9 +210,7 @@ async function api(method, url, body, retriedAfterReauth = false, signal = Admin
     });
   } catch (error) {
     if (error.status === 428 && !retriedAfterReauth) {
-      const password = prompt('This critical operation requires your password again.');
-      if (password == null) throw new Error('fresh authentication cancelled');
-      await AdminCore.requestBroker.request('POST', '/api/auth/reauth', { password }, { dedupe: false, timeoutMs: 8_000 });
+      await confirmAccess();
       return api(method, url, body, true, signal);
     }
     throw error;
@@ -249,7 +282,7 @@ function showIdentity(me) {
   });
   const count = me?.characters?.length ?? 0;
   document.getElementById('hd-who').textContent = me
-    ? `${me.account} · ${me.accessLevel} · ${count} char${count === 1 ? '' : 's'}` : '…';
+    ? `${me.displayName || me.account} · ${me.accessLevel} · ${count} char${count === 1 ? '' : 's'}` : '…';
 }
 
 async function refreshDashboard() {
@@ -1344,6 +1377,10 @@ function renderAiGraphEditor() {
       <label>Name <input id="aig-name" value="${esc(graph.name)}"></label>
       <label>Start <input id="aig-start" value="${esc(graph.start)}"></label>
       <p class="muted">Server-authoritative data graph. Browser code is never stored or executed.</p></div>
+    <div class="card"><div class="toolbar"><b>Execution trace</b>
+      <label>NPC serial <input id="aig-watch" placeholder="0x... or decimal"></label>
+      <button onclick="watchAiGraph(this)">Follow NPC</button></div>
+      <div id="aig-live" style="display:flex;flex-wrap:wrap;gap:6px;align-items:center">Use a serial from Characters. The last update shows up to eight decisions.</div></div>
     <div style="display:flex;flex-wrap:wrap;gap:12px;padding:12px;background:#090d14;border:1px solid #35435a;min-height:420px">
       ${graph.nodes.map((node,index)=>renderAiNode(node,index,graph)).join('')}</div>`;
 }
@@ -1380,6 +1417,52 @@ function applySpawnerTemplate(formId,index){
   for(const [name,value] of Object.entries({maxCount:t.maxCount,respawnLo:t.respawnMs?.[0],respawnHi:t.respawnMs?.[1],proximityRange:t.proximityRange,homeRange:t.homeRange,team:t.team,roaming:t.roaming})){if(f.elements[name]&&value!=null)f.elements[name].value=value;}
   if(f.elements.enabled)f.elements.enabled.checked=t.enabled!==false;
   initializeSpawnerPicker(formId,t.kinds??[]);
+}
+function watchAiGraph(button) {
+  if (button.stopFollow) return button.stopFollow();
+  const serial = Number(document.getElementById('aig-watch').value);
+  const host = document.getElementById('aig-live');
+  if (!Number.isInteger(serial)||serial<1||serial>=0x40000000) {
+    host.textContent='Enter a valid NPC serial.';
+    return;
+  }
+  const signal=AdminCore.viewSignal();
+  let timer;
+  const cards=[...document.querySelectorAll('.aig-node')];
+  const stop=button.stopFollow=()=>{
+    clearTimeout(timer);
+    button.textContent='Follow NPC';
+    button.stopFollow=null;
+    signal.removeEventListener('abort',stop);
+  };
+  signal.addEventListener('abort',stop,{once:true});
+  button.textContent='Freeze';
+  async function poll() {
+    if(!host.isConnected || signal.aborted || button.stopFollow!==stop) return stopIfDetached();
+    try {
+      const r=await api('GET','/api/ai/'+serial);
+      if (button.stopFollow!==stop || signal.aborted || !host.isConnected) return stopIfDetached();
+      for (const card of cards) card.style.outline='';
+      if(r.error || r.behavior!=='graph:'+activeAiGraph.id) throw Error(r.error || 'Select the graph used by this NPC · '+r.behavior);
+      host.replaceChildren();
+      const label=document.createElement('span');
+      label.textContent=r.name+' · '+r.status+' · tick '+r.tickCount+' · '+r.lastTickMs+' ms';
+      host.append(label);
+      for(const entry of r.trace?.steps ?? []) {
+        const card=cards.find(c=>c.querySelector('[data-field=id]').value===entry.id);
+        const tag=document.createElement('button');
+        tag.textContent=entry.id+' → '+entry.edge;
+        tag.title=entry.type;
+        tag.style.color=['fail','no'].includes(entry.edge)?'#ffb378':'#85e3cd';
+        tag.onclick=()=>card?.scrollIntoView({block:'center'});
+        if(card) card.style.outline='2px solid '+tag.style.color;
+        host.append(tag);
+      }
+      timer=setTimeout(poll,1000);
+    }catch(error){if(button.stopFollow===stop){host.textContent=error.message;stop();}}
+  }
+  function stopIfDetached(){if(button.stopFollow===stop)stop();}
+  poll();
 }
 function renderAiNode(node,index,graph) {
   const ids=[''].concat(graph.nodes.map((n)=>n.id));
@@ -1866,6 +1949,11 @@ registerTab('assets', () => renderEmbeddedWorkbench({
 // interactions. studio.html already exposes a persistent "← Admin" return.
 registerTab('studio', () => { location.assign('/studio'); });
 registerTab('scriptstudio', () => { location.assign('/script-studio'); });
+registerTab('gmland', async () => {
+  const signal=AdminCore.viewSignal();
+  const {mountLab}=await import('/admin-assets/gm-land.js');
+  if (!signal.aborted) mountLab({root:document.getElementById('main'),signal,api,esc,confirmAccess});
+});
 registerTab('director', async () => {
   const signal=AdminCore.viewSignal();
   const {mountDirector}=await import('/admin-assets/director.js');
@@ -1874,6 +1962,11 @@ registerTab('director', async () => {
   signal.addEventListener('abort',()=>{directorDirty=null;},{once:true});
 });
 registerTab('docs', () => { location.assign('/docs'); });
+registerTab('performance', async () => {
+  const signal = AdminCore.viewSignal();
+  const { mountPerformanceLab } = await import('/admin-assets/performance-lab.js');
+  if (!signal.aborted) return mountPerformanceLab({ root: document.getElementById('main'), signal, api, esc });
+});
 
 
 // ---------------------------- Modal ---------------------------------------

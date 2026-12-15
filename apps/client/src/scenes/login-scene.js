@@ -35,15 +35,21 @@ import { world } from '../world/world.js';
 import { bodyForRace } from '../shared/bodies.js';
 import { LAYER_BEARD, LAYER_HAIR, LAYER_PANTS, LAYER_SHIRT } from '../shared/layers.js';
 import {
-  ADVANCED_PROFESSION_ID, CLOTHING_HUES, CREATE_SKILL_COUNT, CREATE_SKILL_TOTALS, CREATE_STAT_TOTAL,
+  ADVANCED_PROFESSION_ID, CLOTHING_HUES,
   PROFESSIONS, _loadCustomProfessions, creationBeardStyles, creationHairHues,
-  creationHairStyles, creationSkinHues, creationSkillOptionsForRace, normalizeCreationAppearance,
+  creationHairStyles, creationSkinHues, normalizeCreationAppearance,
   normalizeCreationSkills, validateCreationName,
 } from './login-character-creation.js';
+import { renderCharacterStatsAndSkills } from './login-stats-and-skills.js';
 import { availableCharacterSlot, characterCreationLimit, receiveCharacterRoster, visibleCharacterSlots } from './character-roster.js';
 import { showLoginRejection } from './login-errors.js';
+import { takeLabJoin } from './lab-join.js';
 
-const LS_PREFIX = 'uo.login.';
+// A local rehearsal never overwrites the user's usual shard or account.
+const loginQuery = new URLSearchParams(globalThis.location?.search ?? '');
+const proposedLab = Number(loginQuery.get('gmLand'));
+const labPort = Number.isInteger(proposedLab) && proposedLab > 1023 && proposedLab <= 65535 ? proposedLab : null;
+const LS_PREFIX = labPort ? 'uo.lab.login.' : 'uo.login.';
 // Terrain priming is an optional visual optimization. It must never hold the
 // login state machine indefinitely when a range request or texture decode is
 // slow on a cold disk/browser cache.
@@ -180,6 +186,11 @@ export class LoginScene extends Scene {
     this._sub('net:close',          ()     => this._onSocketClosed());
     this._sub('net:ping',           (info) => this._onServerPing(info));
 
+    const join = takeLabJoin(labPort);
+    if (join) {
+      void this._joinLab(join);
+      return;
+    }
     this._setStep(LoginSteps.Main);
     this.gc.setStatus('idle');
     // Login intro music — UO uses track 0 (oldult01 / "Stones") as the
@@ -195,6 +206,7 @@ export class LoginScene extends Scene {
   }
 
   unload() {
+    this._labSession = null;
     this._stopLoadingHeartbeat();
     this._stopServerPingProbe();
     this._cancelReconnect({ returnToMain: false });
@@ -214,6 +226,7 @@ export class LoginScene extends Scene {
   /** Swap to a new step — tears down the current panel and mounts the next. */
   _setStep(step, payload = null) {
     if (this._step === step) return;
+    if (step === LoginSteps.Main) this._labSession = null;
     if (this._step === LoginSteps.ServerSelection && step !== LoginSteps.ServerSelection) {
       this._stopServerPingProbe();
     }
@@ -288,6 +301,10 @@ export class LoginScene extends Scene {
       mode: loginStorageGet('mode', 'ws'),
       bridgeUrl: loginStorageGet('bridgeUrl', 'ws://127.0.0.1:2595/bridge'),
     };
+    if (labPort) Object.assign(remembered, {
+      host: '127.0.0.1', port: String(labPort), mode: 'ws',
+      account: loginQuery.get('tester') === '1' ? '' : 'architect',
+    });
     const modeBridge = remembered.mode === 'bridge';
     this._mountPanel(`
       <section class="uo-login-frame uo-login-frame--auth">
@@ -295,24 +312,24 @@ export class LoginScene extends Scene {
           <header class="uo-title">
             ${compass}
             <h1>N<span>ode</span>UO</h1>
-            <div class="uo-flourish">Ultima Online</div>
+            <div class="uo-flourish">${labPort ? 'GM Land · isolated world' : 'Ultima Online'}</div>
           </header>
           <div class="uo-auth-tabs" role="group" aria-label="Account access">
-            <button type="button" id="m-sign-in" aria-pressed="true">Sign in</button>
-            <button type="button" id="m-register" aria-pressed="false">Create account</button>
+            <button type="button" id="m-sign-in" aria-pressed="true">${labPort ? 'GM Land account' : 'Sign in'}</button>
+            <button type="button" id="m-register" aria-pressed="false" ${labPort ? 'hidden disabled' : ''}>Create account</button>
           </div>
           <div class="uo-form-grid">
             <div class="uo-field uo-field--wide">
               <label for="m-account">Account name</label>
               <div class="uo-input-icon">${loginIcon('user')}
                 <input id="m-account" type="text" value="${esc(remembered.account)}" maxlength="30"
-                  autocomplete="username" autocapitalize="off" spellcheck="false" placeholder="Your account" />
+                  autocomplete="${labPort ? 'section-gmland ' : ''}username" autocapitalize="off" spellcheck="false" placeholder="Your account" />
               </div>
             </div>
             <div class="uo-field uo-field--wide">
               <label for="m-password">Password</label>
               <div class="uo-input-icon">${loginIcon('lock')}
-                <input id="m-password" type="password" maxlength="30" autocomplete="current-password" />
+                <input id="m-password" type="password" maxlength="30" autocomplete="${labPort ? 'section-gmland ' : ''}current-password" />
                 <button id="m-reveal" type="button" aria-label="Show password" aria-pressed="false">${loginIcon('eye')}</button>
               </div>
             </div>
@@ -351,7 +368,7 @@ export class LoginScene extends Scene {
           </div>
           <div id="m-msg" class="uo-status-line" role="status"></div>
           <footer class="uo-actions">
-            <button id="m-login" class="uo-button primary"><span id="m-action">Enter Britannia</span> ${loginIcon('arrow')}</button>
+            <button id="m-login" class="uo-button primary"><span id="m-action">${labPort ? 'Enter GM Land' : 'Enter Britannia'}</span> ${loginIcon('arrow')}</button>
           </footer>
         </main>
       </section>
@@ -451,6 +468,43 @@ export class LoginScene extends Scene {
   _setMainMsg(text) {
     const el = this._panel?.querySelector('#m-msg');
     if (el) el.textContent = text ?? '';
+  }
+
+  // Bypass both the account form and the reconnect cache. Only the initial
+  // 0x80 needs the one-use password. Our in-place 0x91 uses the relay key.
+  async _joinLab(join) {
+    this._labSession = {};
+    this._setStep(LoginSteps.Connecting);
+    try {
+      if (usesGfxV2(assets.graphicsVersion)) {
+        const mode = await prepareLoginGraphics(assets, assets._loginGraphicsProbe ?? undefined);
+        assets._loginGraphicsProbe = null;
+        if (mode === 'reload') return this._labSignInFailed();
+        if (mode === 'classic') restoreClassicGraphics(assets);
+      }
+      if (!this._labSession || this._step !== LoginSteps.Connecting) return;
+      if (!join.active()) return this._labSignInFailed();
+      await net.connect(join.url);
+      if (!this._labSession || this._step !== LoginSteps.Connecting) return;
+      const login = join.consume(net.ws?.url);
+      if (!login) return this._labSignInFailed();
+      this._port = join.port;
+      this._labSession.account = login.account;
+      this._setStep(LoginSteps.VerifyingAccount);
+      if (!net.send(buildLoginSeed(0x7F000001)) || !net.send(buildAccountLogin(login.account, login.password))) {
+        this._labSignInFailed();
+      }
+    } catch {
+      this._labSignInFailed();
+    } finally {
+      join.discard();
+    }
+  }
+
+  _labSignInFailed() {
+    if (!this._labSession) return;
+    this._goBackToMain();
+    this._setMainMsg('Reopen GM Land from the admin panel or sign in with a tester account.');
   }
 
   async _doConnect(cached = null) {
@@ -671,7 +725,12 @@ export class LoginScene extends Scene {
     }
     net.send(buildClientVersion('7.0.95.0'));
     net.send(buildSystemInfo());
-    net.send(buildGameLogin(info.authKey, this._account, this._password));
+    if (this._labSession) {
+      net.send(buildGameLogin(info.authKey, this._labSession.account, ''));
+      this._labSession.account = '';
+    } else {
+      net.send(buildGameLogin(info.authKey, this._account, this._password));
+    }
   }
 
   async _relayReconnect(info) {
@@ -716,7 +775,15 @@ export class LoginScene extends Scene {
   // Step: CharacterSelection — stable slots + Play / Delete / New
 
   _onCharList(info) {
+    const enteringLab = this._labSession && this._step === LoginSteps.LoginInToServer;
     receiveCharacterRoster(this, info, LoginSteps);
+    if (enteringLab) {
+      const characters = this._characters.filter(c => c.name.trim());
+      if (characters.length === 1) {
+        this._chosenSlot = characters[0].slot;
+        this._doPlay();
+      }
+    }
   }
 
   _renderCharacterSelection() {
@@ -999,6 +1066,7 @@ export class LoginScene extends Scene {
         `;
       }
       canvas.className = 'uo-preview-canvas';
+      if (!usesGfxV2(assets.graphicsVersion)) canvas.style.imageRendering = 'pixelated';
       canvas.setAttribute('aria-label', 'Live character preview');
       const previous = target.querySelector('.uo-preview-canvas');
       if (previous) previous.replaceWith(canvas);
@@ -1031,7 +1099,7 @@ export class LoginScene extends Scene {
           <div class="uo-appearance-form">
             <div class="uo-field uo-field--wide">
               <label for="cc-name">Character name</label>
-              <input id="cc-name" type="text" maxlength="16" value="${esc(c.name)}" autocomplete="off" placeholder="2–16 characters" aria-describedby="cc-msg" />
+              <input id="cc-name" type="text" maxlength="16" value="${esc(c.name)}" autocomplete="off" placeholder="e.g. Elara Vale" aria-describedby="cc-msg" />
               <div id="cc-msg" class="uo-status-line" role="status"></div>
             </div>
             <div class="uo-segment-row">
@@ -1172,123 +1240,7 @@ export class LoginScene extends Scene {
     refreshPreview();
   }
 
-  _renderCcTrade() {
-    const c = this._creation;
-    const skillOptions = creationSkillOptionsForRace(c.race);
-    const skillRow = (i) => {
-      const s = c.skills[i] ?? { id: skillOptions[0][0], val: 0 };
-      const selectedId = skillOptions.some(([id]) => id === s.id) ? s.id : skillOptions[0][0];
-      const opts = skillOptions.map(([id, name]) => `<option value="${id}" ${id===selectedId?'selected':''}>${esc(name)}</option>`).join('');
-      return `
-        <div class="uo-skill-row">
-          <span class="uo-skill-index">${i + 1}</span>
-          <select class="cc-skill-id" data-i="${i}" aria-label="Skill ${i + 1}">${opts}</select>
-          <input class="cc-skill-val" data-i="${i}" type="number" min="0" max="50" required value="${s.val|0}" aria-label="Skill ${i + 1} value"/>
-          <span class="uo-skill-percent">%</span>
-        </div>
-      `;
-    };
-    this._mountPanel(`
-      <section class="uo-login-frame uo-login-frame--creation">
-        ${this._creationHeader(2, 'Tune stats & skills', `Distribute ${CREATE_STAT_TOTAL} stat points and 100 or 120 skill points.`)}
-        <div class="uo-creation-content uo-trade-layout">
-          <section class="uo-build-card">
-            <div class="uo-section-heading"><span>01</span><div><h3>Core attributes</h3><p>Strength, dexterity and intelligence must total ${CREATE_STAT_TOTAL}.</p></div></div>
-            <div class="uo-stat-grid">
-              ${[['str', 'Strength'], ['dex', 'Dexterity'], ['int', 'Intelligence']].map(([key, title]) => `
-                <div class="uo-stat">
-                  <label for="cc-${key}"><span>${key.toUpperCase()}</span><small>${title}</small></label>
-                  <input id="cc-${key}" type="number" min="10" max="60" required value="${c[key]|0}" />
-                  <input type="range" min="10" max="60" value="${c[key]|0}" aria-label="${title}" />
-                </div>`).join('')}
-            </div>
-          </section>
-          <section class="uo-build-card">
-            <div class="uo-section-heading"><span>02</span><div><h3>Starting skills</h3><p>Choose four unique skills, up to 50 points each.</p></div></div>
-            <div class="uo-skill-list">${Array.from({ length: CREATE_SKILL_COUNT }, (_, i) => skillRow(i)).join('')}</div>
-          </section>
-          <div id="cc-totals" class="uo-total-meter"></div>
-          <div id="cc-msg" class="uo-status-line" role="status"></div>
-        </div>
-        <footer class="uo-actions uo-creation-actions">
-          <button id="cc-back" class="uo-button uo-button--quiet">← Profession</button>
-          <button id="cc-next" class="uo-button primary">Choose city <span>→</span></button>
-        </footer>
-      </section>
-    `);
-    const totals = this._panel.querySelector('#cc-totals');
-    const message = this._panel.querySelector('#cc-msg');
-    const points = [...this._panel.querySelectorAll('input[type="number"]')];
-    this._panel.querySelectorAll('.uo-stat').forEach(cell => {
-      const field = cell.querySelector('input[type="number"]');
-      const slider = cell.querySelector('input[type="range"]');
-      slider.addEventListener('input', () => {
-        field.value = slider.value;
-        refresh();
-      });
-      field.addEventListener('input', () => { slider.value = field.value; });
-    });
-    const refresh = () => {
-      message.textContent = '';
-      const s = +this._panel.querySelector('#cc-str').value | 0;
-      const d = +this._panel.querySelector('#cc-dex').value | 0;
-      const it = +this._panel.querySelector('#cc-int').value | 0;
-      let sk = 0;
-      this._panel.querySelectorAll('.cc-skill-val').forEach((el) => sk += (+el.value | 0));
-      const statsOk = s + d + it === CREATE_STAT_TOTAL && points.slice(0, 3).every(el => el.validity.valid);
-      const skillsOk = CREATE_SKILL_TOTALS.has(sk) && points.slice(3).every(el => el.validity.valid);
-      totals.innerHTML = `<span class="${statsOk ? 'ok' : ''}">Stats <b>${s + d + it}</b> / ${CREATE_STAT_TOTAL}</span><span class="${skillsOk ? 'ok' : ''}">Skills <b>${sk}</b> / 100 or 120</span>`;
-    };
-    normalizeCreationAppearance(this._creation);
-    this._panel.querySelectorAll('input[type="number"], .cc-skill-id').forEach((el) => el.addEventListener('input', refresh));
-    this._panel.querySelectorAll('.cc-skill-id').forEach((el) => el.addEventListener('change', refresh));
-    refresh();
-    this._panel.querySelector('#cc-back').addEventListener('click', () => {
-      this._creationPage = 1;
-      this._renderCharacterCreation();
-    });
-    this._panel.querySelector('#cc-next').addEventListener('click', () => {
-      const invalid = points.find(el => !el.validity.valid);
-      if (invalid) {
-        invalid.reportValidity();
-        return;
-      }
-      const c2 = this._creation;
-      c2.str = clamp(+this._panel.querySelector('#cc-str').value, 10, 60);
-      c2.dex = clamp(+this._panel.querySelector('#cc-dex').value, 10, 60);
-      c2.int = clamp(+this._panel.querySelector('#cc-int').value, 10, 60);
-      if (c2.str + c2.dex + c2.int !== CREATE_STAT_TOTAL) {
-        message.textContent = `Stats must total ${CREATE_STAT_TOTAL} (got ${c2.str + c2.dex + c2.int}).`;
-        message.scrollIntoView({ block: 'nearest' });
-        return;
-      }
-      const skills = [];
-      const picked = new Set();
-      let sum = 0;
-      let duplicate = false;
-      this._panel.querySelectorAll('.cc-skill-id').forEach((sel, i) => {
-        const id = +sel.value;
-        const val = clamp(+this._panel.querySelector(`.cc-skill-val[data-i="${i}"]`).value, 0, 50);
-        if (picked.has(id)) duplicate = true;
-        picked.add(id);
-        sum += val;
-        skills.push({ id, val });
-      });
-      if (duplicate) {
-        message.textContent = 'Skill picks must be unique.';
-        message.scrollIntoView({ block: 'nearest' });
-        return;
-      }
-      if (!CREATE_SKILL_TOTALS.has(sum)) {
-        message.textContent = `Skill total must be 100 or 120 (got ${sum}).`;
-        message.scrollIntoView({ block: 'nearest' });
-        return;
-      }
-      c2.skills = skills;
-      this._creationPage = 3;
-      this._renderCharacterCreation();
-    });
-  }
+  _renderCcTrade() { renderCharacterStatsAndSkills(this, esc); }
 
   _renderCcCity() {
     loadInterfaceArt(this, 'starting-cities');
@@ -1544,12 +1496,14 @@ export class LoginScene extends Scene {
   // Bus event handlers
 
   _onRejected(info) {
+    if (this._labSession && info.source !== 'connection-error') return this._labSignInFailed();
     showLoginRejection(this, info, LoginSteps);
   }
 
   _onSocketClosed() {
     if (this._step === LoginSteps.Main) return;
     if (this._step === LoginSteps.PopUpMessage || this._reconnectCancelled) return;
+    if (this._labSession) return this._labSignInFailed();
     const enabled = loginProfileSetting('login.autoReconnect', true) !== false;
     if (!enabled) {
       this._showPopup('Connection lost.', () => this._setStep(LoginSteps.Main));
@@ -1612,6 +1566,7 @@ export class LoginScene extends Scene {
    *  the Main panel and submit immediately on scene mount. Called once
    *  from _load() after the initial _setStep(Main). */
   _tryAutoLogin() {
+    if (labPort) return false;
     if (!loginProfileSetting('login.autoLogin', false)) return false;
     const acc = loginStorageGet('account', '');
     if (!acc) return false;
@@ -1621,6 +1576,12 @@ export class LoginScene extends Scene {
   }
 
   async _onLoginConfirm() {
+    // LoginConfirm carries a serial and position. Until the shard supplies a
+    // display name, keep the chosen character name on the local GM avatar.
+    if (this._labSession && this._enteringAs && world.player
+      && (!world.player.name || /^staff_[a-f0-9]{10,20}$/i.test(world.player.name))) {
+      world.player.name = this._enteringAs;
+    }
     // Keep the several-hundred-kilobyte world renderer out of the login and
     // character-creation payload. Vite now emits GameScene (and its renderer
     // graph) as a separate async chunk that is fetched only after the server
@@ -1805,8 +1766,4 @@ function esc(s) {
   return String(s ?? '')
     .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;');
-}
-function clamp(n, lo, hi) {
-  if (!Number.isFinite(n)) return lo;
-  return Math.max(lo, Math.min(hi, n | 0));
 }

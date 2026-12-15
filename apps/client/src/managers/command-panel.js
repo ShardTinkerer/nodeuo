@@ -4,9 +4,9 @@
 //
 // Layout:
 //   • Fixed to the right-side diagnostics rail, just left of Debug.
-//   • Default expanded (260 px wide). Header shows account access pill
+//   • Default collapsed. Expanded header shows account access pill
 //     + minimise chevron.
-//   • Minimised state collapses to a 36×36 icon at the same edge; click
+//   • Minimised state collapses to a 44×44 icon at the same edge; click
 //     to re-expand. Persisted via `localStorage['uo.cmdPanel.collapsed']`.
 //   • Filter input at the top — substring match against command name or
 //     help text.
@@ -65,8 +65,8 @@ export class CommandPanel {
     this._commandsRev = 0;
     this._access = 'Player';
     this._filter = '';
-    this._collapsed = false;
-    try { this._collapsed = localStorage.getItem(COLLAPSE_KEY) === '1'; } catch { /* ignore */ }
+    this._collapsed = true;
+    try { this._collapsed = localStorage.getItem(COLLAPSE_KEY) !== '0'; } catch { /* ignore */ }
     this._buildDom();
     this._unsubs = [];
     this._unsubs.push(bus.on('shard:commands', (data) => this._applyCatalogue(data)));
@@ -149,6 +149,16 @@ export class CommandPanel {
     this._collapsed = !this._collapsed;
     try { localStorage.setItem(COLLAPSE_KEY, this._collapsed ? '1' : '0'); } catch { /* ignore */ }
     this._applyCollapsed();
+    this._render();
+    this._renderVirtualList(true);
+  }
+
+  fitGameFrame(right, bottom) {
+    this._frameRight = right;
+    this._toolbarBottom = bottom;
+    const room = window.innerWidth - right;
+    const top = room >= (this._collapsed ? 44 : 300) + 12 ? 8 : Math.ceil(bottom) + 8;
+    this._el.style.top = top + 'px';
   }
 
   _applyCatalogue(data) {
@@ -164,6 +174,7 @@ export class CommandPanel {
     if (!this._el) return;
     if (this._collapsed) {
       this._el.classList.add('is-collapsed');
+      this._el.style.padding='0';
       this._el.style.width = '44px';
       this._el.style.height = '44px';
       this._el.style.bottom = 'auto';
@@ -184,6 +195,7 @@ export class CommandPanel {
       this._access_el.style.display = 'none';
     } else {
       this._el.classList.remove('is-collapsed');
+      this._el.style.padding='';
       this._el.style.width = '300px';
       this._el.style.height = '';
       this._el.style.bottom = 'calc(50vh + 4px)';
@@ -201,6 +213,7 @@ export class CommandPanel {
       this._title_el.style.display = '';
       this._access_el.style.display = '';
     }
+    if (this._frameRight != null) this.fitGameFrame(this._frameRight, this._toolbarBottom);
   }
 
   _render() {

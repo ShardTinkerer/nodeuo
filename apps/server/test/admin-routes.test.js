@@ -394,10 +394,33 @@ describe('admin route safety and editor behavior', () => {
       id: 42, name: 'Test Flame', words: 'Vas Flam', mana: 12, castTimeMs: 900, requiresTarget: true, target: 'mobile', effect: 'fireball',
     } } });
     expect(result).toMatchObject({ ok: true, safe: true, executed: false, matchedRuntime: { id: 42 }, errors: [] });
-    expect(result.lifecycle.map((step) => step.stage)).toEqual(['incantation', 'cast-delay', 'target', 'resource-debit', 'effect']);
+    expect(result.lifecycle.map((step) => step.stage)).toEqual(['skill','target','resource-debit','roll','incantation','cast-delay','effect']);
+    expect(result.lifecycle.at(-1)).toMatchObject({atMs:900,detail:'fireball'});
     const invalid = await route('POST', '/api/studio/sandbox/spell').run({ body: { spell: { requiresTarget: true } } });
     expect(invalid.ok).toBe(false);
     expect(invalid.errors.map((error) => error.field)).toEqual(expect.arrayContaining(['words', 'mana', 'target']));
+  });
+
+  it('explains script defaults, blocked paths and fizzles without invoking a spell', async () => {
+    let calls=0;
+    const spell={id:1,script:'magery/circle1/clumsy.js',skillId:26,minSkill:10,mana:7,delayMs:1500,requiresTarget:true,reagents:[3962]};
+    const {route}=fixture({systems:{spells:{allSpells:()=>[{...spell,mantra:'Uus Jux',effect:()=>calls++}]}}});
+    const preview=(sample,patch={})=>route('POST','/api/studio/sandbox/spell').run({body:{spell:{...spell,...patch},sample}});
+    const pass=await preview({skill:35,mana:10});
+    expect(pass).toMatchObject({ok:true,safe:true,executed:false,ingredients:[{itemId:3962}]});
+    expect(pass.lifecycle[1].detail).toContain('object');
+    expect(pass.lifecycle[4].detail).toContain('Uus Jux');
+    for (const [sample,stage] of [[{skill:0},'skill'],[{target:'location'},'target'],[{mana:2},'resource-debit'],[{pack:false},'resource-debit'],[{roll:92},'roll']]) {
+      const {lifecycle}=await preview(sample);
+      expect(lifecycle.find(row=>row.state==='stop').stage).toBe(stage);
+      expect(lifecycle.at(-1).state).toBe('skipped');
+    }
+    expect((await preview({target:'location'},{targetKind:'location'})).lifecycle[1].state).toBe('next');
+    expect((await preview({},{reagents:['unknown']})).ok).toBe(false);
+    const oath=await preview({mana:0,points:5},{school:'chivalry'});
+    expect(oath.lifecycle[2]).toMatchObject({state:'next',mana:0,tithing:5});
+    expect((await preview({mana:99,points:1},{school:'chivalry'})).lifecycle[2].state).toBe('stop');
+    expect(calls).toBe(0);
   });
 
   it('validates visual gumps, item identity and live AI/script bindings', async () => {

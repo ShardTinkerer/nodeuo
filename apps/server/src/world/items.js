@@ -520,6 +520,9 @@ export function setItemParent(world, item, newParent) {
     let set = idx.get(newParent);
     if (!set) { set = new Set(); idx.set(newParent, set); }
     set.add(item.serial);
+    if (item._legend && oldParent !== newParent) {
+      world.events?.emit?.('legend:transfer', { item, parent: newParent });
+    }
   }
 }
 

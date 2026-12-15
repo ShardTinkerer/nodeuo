@@ -4,15 +4,26 @@
 // `brightLevel` (day) and `darkLevel` (night), and broadcasts 0x4F to all
 // connected clients.
 
-import { overallLightLevel } from '@uo/protocol';
+import { overallLightLevel, weather as weatherPacket, WeatherKind } from '@uo/protocol';
 import { NodeUOChannel, NodeUOChannelMessage } from '@uo/nodeuo-protocol';
 import { sendNodeUOChannel } from './net/handlers/nodeuo-modern.js';
+
+function sendCosmetic(client, packet, key) {
+  if (client.sendCosmetic) client.sendCosmetic(packet, key);
+  else client.send(packet);
+}
+
+function broadcastWeather(kind, intensity, temperature, recipients) {
+  if (!recipients.length) return;
+  const packet = weatherPacket({ kind, intensity, temperature });
+  for (const { client } of recipients) sendCosmetic(client, packet, 'weather');
+}
 
 /** @typedef {Object} DayNightOptions
  * @property {number} [intervalMs]      time between ticks
  * @property {number} [cyclePeriodMs]   full bright→dark→bright cycle duration
  * @property {number} [brightLevel]     usually 0 (brightest)
- * @property {number} [darkLevel]       usually 0x1F (darkest)
+ * @property {number} [darkLevel]       default 24, below the pitch-black GM override
  */
 
 export class DayNightCycle {
@@ -25,7 +36,7 @@ export class DayNightCycle {
     this.intervalMs = opts.intervalMs ?? 5_000;
     this.cyclePeriodMs = opts.cyclePeriodMs ?? 24 * 60_000;
     this.bright = opts.brightLevel ?? 0;
-    this.dark = opts.darkLevel ?? 12;
+    this.dark = opts.darkLevel ?? 24;
     this.scheduler = opts.scheduler ?? null;
     /** Current world season (0 Spring, 1 Summer, 2 Fall, 3 Winter, 4 Desolation).
      *  GM-controlled via `[season <id>` (atmosphere command); new logins read
@@ -33,7 +44,8 @@ export class DayNightCycle {
     this.season = opts.season ?? 1;
     /** Current weather kind + intensity (last broadcast). New logins receive
      *  this so they match what existing clients see. */
-    this.weatherKind = 0xFE; // Dry
+    this.weatherKind = WeatherKind.Dry;
+    this._broadcastWeather = broadcastWeather;
     this.weatherIntensity = 0;
     this.weatherTemperature = 0;
     /** @type {NodeJS.Timeout | null} */
@@ -91,36 +103,65 @@ export class DayNightCycle {
     this.tick();
   }
 
+  /** Set the shard clock and weather atomically. The clock keeps running,
+   *  while automatic weather rotation resumes after 15 real minutes. */
+  setConditions({ hour, weather, intensity = 65 }, now = Date.now()) {
+    if (!Number.isFinite(now) || !Number.isFinite(hour) || hour < 0 || hour >= 24)
+      throw new RangeError('Invalid world time.');
+    if (!Object.values(WeatherKind).includes(weather)) throw new RangeError('Invalid weather.');
+    if (!Number.isInteger(intensity) || intensity < 0 || intensity > 70)
+      throw new RangeError('Weather intensity must be between 0 and 70.');
+    this._startedAt = now - (hour * this.cyclePeriodMs) / 24;
+    this._forcedLevel = undefined;
+    this.weatherKind = weather;
+    this.weatherIntensity = weather === WeatherKind.Dry ? 0 : intensity;
+    this.weatherTemperature = weather === WeatherKind.Snow ? -10 : 14;
+    this._nextWeatherAt = now + 15 * 60_000;
+    this._publish(now, true, true);
+  }
+
   tick(now = Date.now()) {
     // Weather has its own schedule and must continue even while rounded
     // light stays unchanged through the long daytime/night plateaus.
-    this._maybeRotateWeather(now);
+    this._publish(now, this._maybeRotateWeather(now));
+  }
+
+  // Combine coincident weather and clock changes into one timeline update.
+  _publish(now, weatherChanged, clockReset = false) {
     const level = this.currentLevel(now);
     const phase = this.currentPhase(now);
-    if (phase !== this._lastPhase) {
+    const phaseChanged = phase !== this._lastPhase;
+    const lightChanged = clockReset || level !== this._lastLevel;
+    if (!phaseChanged && !lightChanged && !weatherChanged) return;
+    const hour = this.hourOfDay(now);
+    this._lastLevel = level;
+    if (phaseChanged) {
       const previous = this._lastPhase;
       this._lastPhase = phase;
       this.world.events?.emit?.('time:phase-changed', {
-        at: now, phase, previous, hour: this.hourOfDay(now), lightLevel: level,
+        at: now, phase, previous, hour, lightLevel: level,
       });
     }
-    if (level === this._lastLevel) return;
-    this._lastLevel = level;
-    const bytes = overallLightLevel(level);
+    const bytes = lightChanged ? overallLightLevel(level) : null;
+    const { weatherKind: kind, weatherIntensity: intensity, weatherTemperature: temperature, season } = this;
+    const timeline = {
+      channel: NodeUOChannel.World, namespace: 'nodeuo.timeline', kind: NodeUOChannelMessage.Delta,
+      payload: { serverTime: now, hour, phase, lightLevel: level, season, weather: kind,
+        cyclePeriodMs: this.cyclePeriodMs, intensity, temperature },
+    };
+    const legacyWeather = [];
     const recipients = this.world.subscribedMobiles?.('weather')
       ?? this.world.onlineMobiles?.()
       ?? this.world.mobiles.values();
     for (const m of recipients) {
-      const enhanced = m.client && sendNodeUOChannel(m.client, {
-        channel: NodeUOChannel.World, namespace: 'nodeuo.timeline',
-        kind: NodeUOChannelMessage.Delta,
-        payload: { serverTime: now, hour: this.hourOfDay(now), phase, lightLevel: level,
-          season: this.season, weather: this.weatherKind, cyclePeriodMs: this.cyclePeriodMs,
-          intensity: this.weatherIntensity, temperature: this.weatherTemperature },
-      });
-      if (enhanced) continue;
-      if (m.client?.sendCosmetic) m.client.sendCosmetic(bytes, 'world-light');
-      else if (m.client) m.client.send(bytes);
+      if (!m.client || sendNodeUOChannel(m.client, timeline)) continue;
+      if (bytes) sendCosmetic(m.client, bytes, 'world-light');
+      if (weatherChanged) legacyWeather.push(m);
+    }
+    if (weatherChanged) {
+      try { this._broadcastWeather?.(kind, intensity, temperature, legacyWeather); }
+      catch { /* advisory */ }
+      this.world.events?.emit?.('weather:changed', { at: now, kind, intensity, temperature, season });
     }
   }
 
@@ -131,7 +172,7 @@ export class DayNightCycle {
    *  system. Mirrors ServUO `Weather.cs` periodic mood swings. */
   _maybeRotateWeather(now = Date.now()) {
     if (!this._nextWeatherAt) this._nextWeatherAt = now + 5 * 60_000;
-    if (now < this._nextWeatherAt) return;
+    if (now < this._nextWeatherAt) return false;
     this._nextWeatherAt = now + 5 * 60_000;
     // Roll: 60 % Dry, 20 % Rain, 12 % Snow, 5 % fierce storm,
     // 3 % storm brewing. Wire kind 3 is not a heatwave.
@@ -145,30 +186,10 @@ export class DayNightCycle {
     this.weatherKind = kind;
     this.weatherIntensity = intensity;
     this.weatherTemperature = temperature;
-    const legacyRecipients = [];
-    const recipients = this.world.subscribedMobiles?.('weather')
-      ?? this.world.onlineMobiles?.() ?? this.world.mobiles.values();
-    for (const mobile of recipients) {
-      const enhanced = mobile.client && sendNodeUOChannel(mobile.client, {
-        channel: NodeUOChannel.World, namespace: 'nodeuo.timeline', kind: NodeUOChannelMessage.Delta,
-        payload: { serverTime: now, hour: this.hourOfDay(now), phase: this.currentPhase(now),
-          lightLevel: this.currentLevel(now), season: this.season, weather: kind, intensity, temperature,
-          cyclePeriodMs: this.cyclePeriodMs },
-      });
-      if (!enhanced) legacyRecipients.push(mobile);
-    }
-    if (typeof this._broadcastWeather === 'function') {
-      try { this._broadcastWeather(kind, intensity, temperature, legacyRecipients); }
-      catch { /* advisory */ }
-    }
-    this.world.events?.emit?.('weather:changed', {
-      at: now, kind, intensity, temperature, season: this.season,
-    });
+    return true;
   }
 
-  /** Late-bound broadcaster — main.js wires this to a function that
-   *  sends the 0x65 weather packet to every connected client. Keeps
-   *  day-night.js decoupled from protocol module. */
+  /** Override the 0x65 broadcaster for clients without the timeline channel. */
   setWeatherBroadcaster(fn) { this._broadcastWeather = fn || null; }
 
   /** Snapshot for persistence — bug-hunt #8 #11. Without round-tripping

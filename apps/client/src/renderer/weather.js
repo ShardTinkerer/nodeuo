@@ -20,6 +20,7 @@ import { camera } from './camera.js';
 import { world } from '../world/world.js';
 import { profile } from '../managers/profile-manager.js';
 import { clientPerformanceGovernor } from '../shared/runtime-governor.js';
+import { atmosphere, flashAllowed } from './atmosphere-settings.js';
 
 // Audit #32 P1 #4 — CUO `Game/Weather.cs:13-22` canonical enum:
 //   WT_RAIN=0, WT_STORM_APPROACH=1, WT_SNOW=2, WT_STORM_BREWING=3
@@ -62,6 +63,19 @@ export function isWeatherSheltered(playerIndoors, regionKind) {
     || regionKind === 'dungeon' || regionKind === 'underwater';
 }
 
+// 0x65 has no separate blizzard opcode. Only heavy snow produces squalls.
+// Wind sweeps across the visible rect, while ordinary snow keeps drifting.
+export function blizzardStrength(kind,intensity,time,tierWind) {
+  if(kind!==KIND_SNOW || !tierWind || intensity<=34) return 0;
+  const sweep=.76+.16*Math.sin(time*.00115)+.08*Math.sin(time*.0027);
+  return sweep*Math.min(1,(intensity-34)/27)*tierWind;
+}
+
+export function stormStrike(distance) {
+  const metres=Math.min(900,Math.max(90,distance));
+  return {delay:Math.round(1000*metres/343),alpha:.48-.00032*metres,volume:.97-.0008*metres};
+}
+
 class Particle {
   constructor() { this.alive = false; this.x = 0; this.y = 0; this.vx = 0; this.vy = 0; this.life = 0; }
 }
@@ -91,7 +105,7 @@ export class Weather {
       bus.on('atmosphere:weather', (info) => this.set(info)),
       bus.on('frame:tick', (t) => this._tick(t)),
       bus.on('weather:flash', ({ durationMs = 220, color = 0xffffff, alpha = 0.55 } = {}) => {
-        if (profile.get('graphics.noFlicker') === true) return;
+        if (!flashAllowed()) return;
         this._flashDuration = Math.max(1, durationMs);
         this._flashColor = color >>> 0;
         this._flashAlpha = Math.max(0, Math.min(1, alpha));
@@ -108,10 +122,16 @@ export class Weather {
     this._kind = kind & 0xff;
     this._intensity = Math.max(0, Math.min(70, particles | 0));
     this._temp = temperature | 0;
-    if (previousKind !== this._kind) this._clearThunderTimers();
+    if (previousKind !== this._kind) {
+      this._clearThunderTimers();
+      this._particles.length=0;
+      this._max=0;
+      this._primed=false;
+    }
     if (this._kind === KIND_OFF || this._kind === 0xFF) {
       this._max = 0;
       this._particles.length = 0;
+      this._flashUntil = 0;
       this._gfx.clear();
       this._idlePainted = true;
       return;
@@ -155,11 +175,12 @@ export class Weather {
   _tick(now) {
     const dt = Math.min(0.1, (now - this._lastTick) / 1000);
     this._lastTick = now;
-    if (profile.get('graphics.weatherFx') === false) {
+    if (profile.get('graphics.weatherFx') === false || profile.get('graphics.weatherDensity')===0) {
+      if (this._thunderTimers.size || this._nextFlashAt!=null) this._clearThunderTimers();
       if (!this._idlePainted) { this._gfx.clear(); this._idlePainted = true; }
       return;
     }
-    const hasFlash = this._flashUntil && now < this._flashUntil;
+    const hasFlash = this._flashUntil && now < this._flashUntil && flashAllowed();
     if ((this._kind === KIND_OFF || this._kind === 0xFF) && !hasFlash) {
       if (!this._idlePainted) {
         this._gfx.clear();
@@ -186,6 +207,7 @@ export class Weather {
     this._windPhase += dt * 0.4;
     const targetWind = (this._kind === KIND_FIERCE || this._kind === KIND_APPROACH) ? 90 : 30;
     this._wind = Math.sin(this._windPhase) * targetWind;
+    const squall = this.squall = blizzardStrength(this._kind,this._intensity,now,atmosphere().wind);
 
     // Lightning flash + thunder SFX — only during a heavy rain / storm.
     // Average gap ~6s with high jitter so it doesn't strobe.  Each flash
@@ -197,16 +219,16 @@ export class Weather {
       this._nextFlashAt ??= now + 4000 + Math.random() * 4000;
       if (now >= this._nextFlashAt) {
         this._nextFlashAt = now + 4500 + Math.random() * 6500;
-        if (profile.get('graphics.noFlicker') !== true) bus.emit('weather:flash', { durationMs: 220 });
-        const thunderDelay = 250 + (Math.random() * 1800) | 0;
+        const strike=stormStrike(90+Math.random()*800);
+        if (flashAllowed()) bus.emit('weather:flash', { durationMs: 220, color:0xd9eaff, alpha:strike.alpha });
         const timer = setTimeout(() => {
           this._thunderTimers.delete(timer);
           bus.emit('audio:sfx', {
-            sound: 0x0028,
+            sound: strike.delay<1200 ? 0x0028 : 0x0029,
             ambient: true,
-            volume: indoors ? 0.22 : 1,
+            volume: strike.volume*(isWeatherSheltered(world.playerIndoors,world.lastRegionKind) ? 0.22 : 1),
           });
-        }, thunderDelay);
+        }, strike.delay);
         this._thunderTimers.add(timer);
       }
     } else {
@@ -230,7 +252,7 @@ export class Weather {
     }
 
     // Lightning flash overlay — only inside the game viewport.
-    if (this._flashUntil && now < this._flashUntil) {
+    if (hasFlash) {
       const t = (this._flashUntil - now) / this._flashDuration;
       const flashExposure = indoors ? 0.16 : 1;
       this._gfx.rect(vx, vy, w, h).fill({
@@ -240,26 +262,38 @@ export class Weather {
     }
 
     if (this._exposure <= 0.01) return;
+    if (squall) this._gfx.rect(vx,vy,w,h).fill({color:0xc2def0,alpha:squall*.135*this._exposure});
     for (const p of this._particles) {
-      if (!p.alive) { this._spawn(p, w, h, vx, vy); continue; }
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
+      if (!p.alive) {
+        this._spawn(p, w, h, vx, vy);
+        if(!this._primed) p.y=vy+Math.random()*h;
+        else if(squall && Math.random()<.54) { p.x=vx; p.y=vy+Math.random()*h; }
+        continue;
+      }
+      const speedX=p.vx+squall*(170+1.4*p.vy);
+      p.x += speedX * dt;
+      p.y += (p.vy+squall*(34+25*Math.sin(now*.003+p.x*.018))) * dt;
       p.life -= dt;
       // Recycle when the particle leaves the viewport rect.
       if (p.life <= 0 || p.y > vy + h + 8
           || p.x < vx - 16 || p.x > vx + w + 16) {
         p.alive = false; continue;
       }
+      if(p.x<vx+3 || p.x>vx+w-3 || p.y<vy+3 || p.y>vy+h-3) continue;
       if (isSnow) {
-        this._gfx.rect(p.x, p.y, 2, 2).fill({ color: colour, alpha: alpha * this._exposure });
+        if (squall && p.x>=vx+12 && p.y>=vy+6) {
+          this._gfx.moveTo(p.x,p.y).lineTo(p.x-speedX*.031,p.y-2.7).stroke({
+            color:colour,width:p.vy>42?1.9:1,alpha:alpha*this._exposure});
+        } else this._gfx.rect(p.x,p.y,2,2).fill({color:colour,alpha:alpha*this._exposure});
       } else {
-        const lx = p.x - p.vx * 0.025;
-        const ly = p.y - p.vy * 0.025;
+        const lx = Math.max(vx+1,Math.min(vx+w-1,p.x - p.vx * 0.025));
+        const ly = Math.max(vy+1,p.y - p.vy * 0.025);
         this._gfx.moveTo(lx, ly).lineTo(p.x, p.y).stroke({
           color: colour, width: 1, alpha: alpha * this._exposure,
         });
       }
     }
+    this._primed=true;
   }
 
   destroy() {

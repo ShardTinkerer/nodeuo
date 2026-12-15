@@ -6,15 +6,19 @@
 // per id.
 //
 // Music: ServUO sends 0x6D PlayMusic with a track id. UO ships music as
-// MP3s under `Music/` in the install directory; we don't (yet) extract
-// those — for now we log the requested track. Once an extractor + a
-// Music/ HTTP route exist, this hook will play them.
+// MP3s under `Music/`. Authored tracks crossfade when ready. Synthetic
+// instrumental phrases fill regions without a recorded track.
 //
 // Volume gates flow through ProfileManager.
 
 import { bus } from '../core/event-bus.js';
 import { profile } from './profile-manager.js';
 import { world } from '../world/world.js';
+import { acousticMix, CUTOFF_HZ, groundMaterial, stepSound, shelterExposure, terrainUnder } from './world-acoustics.js';
+import { EnvironmentScore, sceneMotif } from './environment-score.js';
+import { surveyPlace, accentForPlace, gearMaterial, instrumentNote } from './acoustic-places.js';
+import { MusicTransition } from './music-transition.js';
+import { gameHour } from '../world/sky.js';
 
 const BASE = '/assets';
 
@@ -28,6 +32,9 @@ class AudioManager {
     this.ctx = null;
     /** @type {Map<number, AudioBuffer>} sound id → decoded buffer */
     this._buffers = new Map();
+    this._decoding = new Map();
+    this._filters = [];
+    this._scene = 0;
     /** @type {GainNode | null} master gain */
     this._master = null;
     /** @type {GainNode | null} sfx gain */
@@ -42,6 +49,7 @@ class AudioManager {
     this._musicIndex = null;
     /** Currently-playing HTMLAudioElement for streaming music. */
     this._musicEl = null;
+    this._transition = new MusicTransition(()=>(profile.get('audio.master') ?? .6)*(profile.get('audio.music') ?? .4));
     /** Track id of the currently-playing music (or 0xFFFF if stopped). */
     this._musicId = 0xFFFF;
     /** Per-SFX last-played timestamp for the dedup gate (CUO Sound.cs:121). */
@@ -49,7 +57,10 @@ class AudioManager {
     /** lazy-init flag — browsers require user gesture before AudioContext is allowed */
     this._initialized = false;
 
-    bus.on('atmosphere:music', ({ musicId }) => this._onMusicRequest(musicId));
+    bus.on('atmosphere:music', ({ musicId }) => {
+      this._silence = musicId === 0xffff;
+      this._onMusicRequest(musicId);
+    });
     // Audit #38 P2 #5 — refresh music on facet change. CUO
     // `World.cs MapIndex` setter triggers `Audio.PlayMusic` for the
     // new facet's default track. Was: facet:changed fired from game-
@@ -77,10 +88,12 @@ class AudioManager {
     // Positional SFX hook — content scripts emit `audio:sfx-at` with
     // `{ id, x, y, map }`; we attenuate by distance from the player so
     // a faraway forge clang is quieter than one next to you.
-    bus.on('audio:sfx-at', ({ id, x, y, map }) => this.playAt(id, x, y, map));
+    bus.on('audio:sfx-at', ({ id, x, y, z, map, volume }) => this.playAt(id, x, y, map, volume, z));
     bus.on('audio:ui', ({ id, volume = 1 } = {}) => this.playUi(id, volume));
     // Footstep SFX — mobile-renderer fires this on every step.
-    bus.on('mob:footstep', ({ terrain, x, y, map }) => this._onFootstep(terrain, x, y, map));
+    bus.on('mob:footstep', ({ terrain, x, y, z, map }) => this.playFootstep({x,y,z,map}, 0, false, groundMaterial({name:terrain})));
+    bus.on('combat:target', ({serial})=>{ this._target=serial; });
+    bus.on('ui:guild-overlay:open', ()=>{ this._guildUntil=performance.now()+7000; });
     // Ambient loops — region-tracker emits when a player crosses into a
     // region with `ambientSound`. The hook fades between loops on switch.
     bus.on('atmosphere:ambient', ({ name }) => this._onAmbient(name));
@@ -97,8 +110,9 @@ class AudioManager {
     // this the britain theme kept playing through LoginScene after a
     // server kick and the stale audio refs leaked into the next session.
     bus.on('net:close', () => {
+      this.endEnvironment();
       this._beforeScore = this._preCombatMusicId = this._combatTrackId = null;
-      try { this._stopMusic?.(); } catch { /* ignore */ }
+      try { this._stopMusic?.(true); } catch { /* ignore */ }
       try { this._onAmbient?.(null); } catch { /* ignore */ }
     });
     // Window-level "first user gesture" resume — Chrome/Safari refuse
@@ -108,9 +122,8 @@ class AudioManager {
     // the per-event cost forever.
     if (typeof window !== 'undefined') {
       const kick = () => {
-        this._ensureInitialized().then(() => {
-          if (this.ctx?.state === 'suspended') this.ctx.resume();
-        });
+        this._ensureInitialized();
+        if (this.ctx?.state === 'suspended') this.ctx.resume().catch(()=>{});
         window.removeEventListener('pointerdown', kick);
         window.removeEventListener('keydown', kick);
       };
@@ -129,6 +142,7 @@ class AudioManager {
           if (document.hidden && muteOnBlur) {
             this.ctx.suspend?.();
             this._musicEl?.pause?.();
+            this._transition.previous?.pause();
             // Client audit #4 E1 — also pause the region ambient loop
             // so cave / cathedral hum doesn't keep playing while the
             // tab is hidden.
@@ -148,8 +162,11 @@ class AudioManager {
   }
 
   /** Lazy AudioContext + manifest fetch. Calls on first user gesture. */
-  async _ensureInitialized() {
-    if (this._initialized) return;
+  _ensureInitialized() {
+    return this._initializing ??= this._bootContext();
+  }
+
+  async _bootContext() {
     this._initialized = true;
     try {
       this.ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -216,10 +233,7 @@ class AudioManager {
     this._sfx   .gain.value = profile.get('audio.sfx')    ?? 0.7;
     this._music .gain.value = profile.get('audio.music')  ?? 0.4;
     if (this._ui) this._ui.gain.value = profile.get('audio.ui') ?? 0.65;
-    if (this._musicEl) {
-      this._musicEl.volume = (profile.get('audio.master') ?? 0.6)
-                           * (profile.get('audio.music')  ?? 0.4);
-    }
+    this._transition.refresh();
     // Client audit #6 #7 — also live-update the ambient loop volume.
     // Was static after spawn, so the slider only took effect on next
     // region cross.
@@ -237,7 +251,16 @@ class AudioManager {
    *  UO ships sounds as raw 16-bit PCM mono @ 22 050 Hz, NOT a standard
    *  RIFF/WAVE container — `decodeAudioData` rejects them. We build the
    *  AudioBuffer ourselves from the int16 samples. */
-  async _loadBuffer(id) {
+  _loadBuffer(id) {
+    if (this._buffers.has(id)) return Promise.resolve(this._buffers.get(id));
+    if (!this._decoding.has(id)) {
+      const request = this._readBuffer(id).catch(() => null).finally(() => this._decoding.delete(id));
+      this._decoding.set(id, request);
+    }
+    return this._decoding.get(id);
+  }
+
+  async _readBuffer(id) {
     let buffer = this._buffers.get(id);
     if (buffer === null) return null;
     if (buffer) return buffer;
@@ -251,7 +274,14 @@ class AudioManager {
     // because the wrapping `try` includes decode only — so the network
     // blip was silent-forever for that SFX. Don't cache on fetch fail.
     if (!res.ok && res.status !== 206) return null;
+    // A server ignoring Range might otherwise return the whole sound bank
+    // and feed hundreds of megabytes to the PCM decoder for a single step.
+    if (res.status === 200 && Number(res.headers?.get?.('Content-Length')) !== meta.size) {
+      await res.body?.cancel?.();
+      return null;
+    }
     const ab = await res.arrayBuffer();
+    if (ab.byteLength !== meta.size) return null;
     try {
       buffer = await this._decodeUoSound(ab);
     } catch (e) {
@@ -336,125 +366,144 @@ class AudioManager {
     src.start();
   }
 
-  /**
-   * Positional play: attenuate by Manhattan distance to the local player.
-   * Beyond `maxRange` (18 tiles, matches UO's audible radius) the SFX
-   * is dropped entirely. Optional `pan` from `[-1..+1]` based on the
-   * relative X (left/right) so sounds offset on an iso map stereo-pan
-   * the right way.
-   */
-  async playAt(id, sx, sy, sMap) {
+  /** One source path for remote sounds and movement feedback. Caller-
+   *  supplied volume and the user slider multiply spatial attenuation. */
+  async playAt(id, x, y, map, volume=1, z, localStep=false) {
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !(volume>0)) return;
+    const player=world.player;
+    const scope=this._scene;
+    if (player && Math.max(Math.abs(x-player.x),Math.abs(y-player.y))>18) return;
+    if (player && resolveSfxSourceMap(map, player.map??world.mapId)!==(player.map??world.mapId)) return;
     await this._ensureInitialized();
     if (!this.ctx || !this._index) return;
-    // Resolve player position via the world singleton — kept lazy to
-    // avoid a hard dependency on world here (audio-manager loads early).
-    let px = sx, py = sy, pMap = sMap;
-    // Bug-hunt #6 client B#13 — was `await import('../world/world.js')`
-    // per positional SFX (footsteps, spells). Vite caches the module so
-    // it's basically Promise.resolve, but the await still defers playback
-    // by a microtask and produces audible cadence drift. Direct ref.
-    const me = world?.player;
-    if (me) { px = me.x; py = me.y; pMap = me.map ?? world.mapId; }
-    const sourceMap = resolveSfxSourceMap(sMap, pMap);
-    if (pMap !== sourceMap) return;          // wrong facet — never audible
-    const dx = sx - px, dy = sy - py;
-    const dist = Math.max(Math.abs(dx), Math.abs(dy));
-    const MAX = 18;
-    if (dist > MAX) return;
-    // Dedup gate — CUO `IO/Audio/Sound.cs:121-126` rejects play when
-    // `curTime < lastPlayedTime + Delay`. Without this a chain-lightning
-    // / mass-spell volley spawns 30 concurrent BufferSources of the
-    // same SFX, busting the Web Audio buffer pool and clipping the
-    // master gain. Use a per-id timestamp Map; threshold = half the
-    // sample's natural duration so distinct shots still layer.
-    const now = performance.now();
-    const last = this._lastPlayedAt.get(id);
-    // Audit #40 client P2 #12 — CUO `IO/Audio/Sound.cs:121-126` reads
-    // the per-clip `Delay` field from sound.def so spell sounds (1-3s)
-    // get a longer dedup window than footsteps (~250ms). Was: flat
-    // 60ms, which blocked nothing audible.
-    const meta = this._sfxMeta?.get?.(id);
-    const buffer = await this._loadBuffer(id);
-    if (!buffer) return;
-    const dedupMs = meta?.delayMs
-      ?? Math.max(60, Math.floor((buffer.duration ?? 0.06) * 500));
-    if (last && (now - last) < dedupMs) return;
-    this._lastPlayedAt.set(id, now);
-    // Inverse-curve attenuation matches CUO's `att = 1 / (1 + dist²)`
-    // approximation — distant SFX falls off faster than the previous
-    // linear curve, which made far-away footsteps unnaturally loud.
-    const norm = dist / (MAX + 1);
-    const att = (1 - norm) * (1 - norm);
-    // Audit #34 P3 #10 — iso projection: screen-X = (worldX - worldY).
-    // Was `pan = dx / 6` (world-X only), so a sound due south of player
-    // (dx=0, dy=+) played centred even though screen-wise it sat to the
-    // right. Use (dx − dy) so left/right pan matches what's on screen.
-    const pan = Math.max(-1, Math.min(1, (dx - dy) / 8));
-
-    const src = this.ctx.createBufferSource();
-    src.buffer = buffer;
-    const gain = this.ctx.createGain();
-    gain.gain.value = att;
-    let panner = null;
-    try {
-      panner = this.ctx.createStereoPanner();
-      panner.pan.value = pan;
-      src.connect(panner);
-      panner.connect(gain);
-    } catch {
-      src.connect(gain);
-    }
-    if (world.playerIndoors && Math.max(Math.abs(dx),Math.abs(dy)) >= 5 &&
-        profile.get('graphics.localAtmosphere') !== false && this.ctx.createBiquadFilter) {
-      if (!this._indoorFilter) {
-        this._indoorFilter = this.ctx.createBiquadFilter();
-        this._indoorFilter.type = 'lowpass';
-        this._indoorFilter.frequency.value = 2400;
-        this._indoorFilter.connect(this._sfx);
+    const buffer=await this._loadBuffer(id);
+    if (!buffer || scope!==this._scene || player!==world.player || this.ctx.state==='suspended') return;
+    const source={x,y,z};
+    const mix=player ? this.spatialMix(source) : {gain:1,pan:0,barrier:0};
+    if(mix.gain<=0) return;
+    // Check after await so a burst of simultaneous first loads plays once.
+    const now=performance.now();
+    const dedupKey=localStep ? -(id+1) : id;
+    const note=instrumentNote(id);
+    if(note && mix.gain>.025) this._bardUntil=now+2350;
+    const last=this._lastPlayedAt.get(dedupKey);
+    const dedupMs=note ? 30 : localStep ? 60 : (this._sfxMeta?.get?.(id)?.delayMs
+      ?? Math.max(60, Math.floor((buffer.duration??.06)*500)));
+    if (last!=null && now-last<dedupMs) return;
+    this._lastPlayedAt.set(dedupKey,now);
+    const src=this.ctx.createBufferSource(), gain=this.ctx.createGain();
+    src.buffer=buffer;
+    gain.gain.value=mix.gain * Math.min(1,volume);
+    if(mix.pan && this.ctx.createStereoPanner){
+      const pan=this.ctx.createStereoPanner();
+      pan.pan.value=mix.pan;
+      src.connect(pan);
+      pan.connect(gain);
+    }else src.connect(gain);
+    if(mix.barrier && this.ctx.createBiquadFilter){
+      if(!this._filters[mix.barrier]){
+        const filter=this.ctx.createBiquadFilter();
+        filter.type='lowpass';
+        filter.frequency.value=CUTOFF_HZ[mix.barrier];
+        filter.connect(this._sfx);
+        this._filters[mix.barrier]=filter;
       }
-      gain.connect(this._indoorFilter);
-    } else gain.connect(this._sfx);
+      gain.connect(this._filters[mix.barrier]);
+    }else gain.connect(this._sfx);
     src.start();
   }
 
-  /** Footstep SFX dispatch. Maps terrain kind → sound id, then plays.
-   *  CUO `Constants.cs::FOOTSTEPS` ships 24 entries; we cover the
-   *  canonical ones below. Lava is silent (matches CUO — the lava
-   *  ambient loop already covers the sizzle layer). When the audio
-   *  config has footstepSfx=false we early-return so nothing plays. */
-  _onFootstep(terrain, x, y, map) {
-    if (!profile.get('audio.footstepSfx')) return;
-    const FOOTSTEP_IDS = {
-      grass:  0x012E, dirt: 0x012E, sand: 0x012E,
-      stone:  0x0130, brick: 0x0130, marble: 0x0130,
-      wood:   0x0124, snow:  0x0125,
-      water:  0x0140, mud:   0x0140, swamp: 0x0140,
-      cave:   0x0130, dungeon: 0x0130,
-      // Lava + acid: intentionally silent — ambient handles it.
-      lava:   0,      acid:   0,
-      // Ice slip + carpet padded — finer-grained CUO entries.
-      ice:    0x012F, carpet: 0x0127,
-      // Tall grass + leaves rustle.
-      tall:   0x012D, leaves: 0x012D,
-      // Audit rev.4 P3 — full CUO terrain coverage. CUO's
-      // `Constants.cs::FOOTSTEPS` lists ~24 entries; we extend with
-      // the remaining surfaces we map in region-tracker.
-      gravel: 0x0130, cobble: 0x0131, plank: 0x0124,
-      tile:   0x0130, metal:  0x0131, parchment: 0x0127,
-      bone:   0x0124, grate:  0x0131, glass: 0x0130,
-      rope:   0x0124, garbage: 0x0140,
-      // Audit rev.9 P3 #8 — extra CUO terrain entries (canon: 30 vs
-      // our previous 26). Brick variants for paved roads, deepwater
-      // for swimming, ash for desolate biomes, jungle leaves softer
-      // than temperate, cobweb/web for ruins, hide/skin for fleshy
-      // dungeon floors (yew tree, daemon temple).
-      brick_road: 0x0130, deepwater: 0x0140, ash: 0x0125,
-      jungle: 0x012D, web: 0x0124, hide: 0x0127,
-      sandstone: 0x0130, mosaic: 0x0131,
-    };
-    const id = FOOTSTEP_IDS[terrain] ?? FOOTSTEP_IDS.stone;
-    if (!id) return;
-    this.playAt(id, x, y, map);
+  spatialMix(source){
+    if (!world.player || profile.get('audio.enableSfx3d')===false)
+      return {gain:1,pan:0,barrier:0};
+    return acousticMix(world.player,source,profile.get('audio.environment')===false ? null : this._tiles,this._data);
+  }
+
+  playFootstep(mob, leg, running, material){
+    const volume=profile.get('audio.footsteps')??.7;
+    if(!this.ctx || !volume || !profile.get('audio.footstepSfx') || mob.isFlying || mob.isDead || mob.hidden) return;
+    const local=mob===world.player;
+    const detailed=profile.get('audio.environment')!==false;
+    const kind=mob.isMounted ? 'mount' : detailed ? (material ?? terrainUnder(mob,this._data,this._tiles)) : 'generic';
+    if(mob.isMounted && !running && !detailed) return;
+    const sound=stepSound(kind,leg);
+    if(sound==null) return;
+    this.playAt(sound,mob.x,mob.y,mob.map,volume*(kind==='wet'?.42:.85),mob.z,local);
+    if(local && detailed && running && !(leg&1)){
+      const gear=gearMaterial(mob,this._data);
+      if (gear==='metal') this._score?.metalStep(volume);
+      if (gear==='leather') this.play(995,volume*.18).catch(()=>{});
+    }
+  }
+
+  endEnvironment(){
+    this._scene++;
+    this._score?.destroy();
+    this._score=this._tiles=this._data=null;
+    this._target=this._nextAccent=this._guildUntil=this._nextSceneTick=0;
+    this._bardUntil=this._nextSurvey=this._accentTurn=0;
+    this._place=this._room=null;
+    this._transition.duck(false);
+    this._setReverb(null);
+    this._inCombat=this._silence=false;
+    this._lastPlayedAt.clear();
+  }
+
+  updateEnvironment(data,tiles,now){
+    if(now<(this._nextSceneTick??0)) return;
+    this._nextSceneTick=now+250;
+    this._data=data;
+    this._tiles=tiles;
+    if (!world.player || !this.ctx || this.ctx.state!=='running' || !this._master || this._scoreDisabled) return;
+    try {
+      const me=world.player;
+      const enabled=profile.get('audio.environment')!==false;
+      if(now>=(this._nextSurvey??0) || this._lastSurveyMap!==world.mapId ||
+          this._lastShelter!==world.playerIndoors || this._lastRegion!==world.lastRegionKind){
+        this._nextSurvey=now+850;
+        this._lastShelter=world.playerIndoors;
+        this._lastSurveyMap=world.mapId;
+        this._lastRegion=world.lastRegionKind;
+        this._place=surveyPlace(me,data,tiles,world.playerIndoors,world.lastRegionKind);
+      }
+      const region=this._place;
+      const room=enabled?(REVERB_PRESETS[region]??null):null;
+      if(room!==this._room){this._room=room;this._setReverb(room);}
+      const bard=now<this._bardUntil;
+      this._transition.duck(bard);
+      const ambient=enabled ? (profile.get('audio.ambient')??.3) : 0;
+      const score=profile.get('audio.adaptiveScore')!==false && !this._silence
+        && !me.isDead && !world.playerGhost && typeof this._musicId!=='string' && (profile.get('audio.music')??.4)>0;
+      if(!ambient && !score && !this._score) return;
+      const exposure=shelterExposure(me,tiles,data,world.playerIndoors,region);
+      const weather=world.localWeather;
+      const hour=gameHour(world.skyClock,Date.now());
+      const night=hour==null ? world.lightLevel>=12 : hour<6 || hour>=20;
+      const terrain=terrainUnder(me,data,tiles);
+      const coastal=terrain==='wet' || tiles?.visuals?.get(((me.y>>3)<<16)|(me.x>>3))?._water?.length>2;
+      const combat=this._inCombat;
+      const motif=sceneMotif({combat,region,night,coastal,target:world.mobiles.get(this._target),guild:now<this._guildUntil});
+      this._score ??= new EnvironmentScore(this.ctx,this._master,this._music,this._sfx);
+      this._score.tick({weather,exposure,ambient,motif,score,recorded:!!this._musicEl,
+        combat,bard,allowCombat:profile.get('audio.combatMusic')!==false});
+      if(!ambient || now<(this._nextAccent??0) || combat || bard || (weather?.particles && exposure>.5)) return;
+      this._nextAccent=now+7000+Math.random()*16000;
+      this._accentTurn=(this._accentTurn??0)+1;
+      let id=accentForPlace(region,night,this._accentTurn);
+      if(id==null && exposure>.7){
+        if(coastal) id=0x12;
+        else if(terrain==='grass') id=night ? 8 : 0x17+(Math.random()*8|0);
+        else if(terrain==='stone' && !night) id=0x505;
+        else id=0x14;
+      }
+      if(id!=null) this.play(id,ambient*(region==='tavern'||region==='town'?.28:.58)).catch(()=>{});
+    } catch (error) {
+      // An older WebAudio implementation must not block client updates.
+      this._scoreDisabled=true;
+      this._score?.destroy();
+      this._score=null;
+      console.debug('[audio] Environmental layer unavailable',error);
+    }
   }
 
   /** Ambient loop swap — fades between named ambient tracks. Audit #46
@@ -481,6 +530,13 @@ class AudioManager {
       this._onMusicRequest(mid);
       return;
     }
+    // The local environment score handles built-in regions. Custom
+    // region names may still refer to independent ambience recordings.
+    if (Object.hasOwn(REVERB_PRESETS,name)) {
+      this._ambientEl=null;
+      this._ambientName=name;
+      return;
+    }
     // Fall back to direct mp3 file lookup for shard-defined ambients.
     const url = `${BASE}/ambient/${encodeURIComponent(name)}.mp3`;
     const el = new Audio(url);
@@ -493,6 +549,7 @@ class AudioManager {
 
   /** Combat music swap — fade to combat track when entering combat. */
   _onCombatState(inCombat) {
+    this._inCombat = !!inCombat;
     if (!profile.get('audio.combatMusic')) return;
     // Combat track ids defined in MUSIC_NAME_TO_ID on the server side
     // (combat=38, combat2=39, combat3=40). ClassicUO `GameActions.cs`
@@ -556,38 +613,20 @@ class AudioManager {
     if (Number.isInteger(resume) && resume !== 0xffff) this._onMusicRequest(resume);
   }
 
-  _stopMusic() {
+  _stopMusic(force=false) {
     this._musicGeneration = (this._musicGeneration ?? 0) + 1;
-    if (this._musicEl) {
-      // Soft fade-out over 800ms — symmetric with `_playMusic` fade-in
-      // so the two tracks overlap evenly for a true crossfade (CUO
-      // `MusicManager.cs` ships matched 800ms ramps). Detach before
-      // the timer fires.
-      const old = this._musicEl;
-      const start = old.volume;
-      const t0 = performance.now();
-      const fade = () => {
-        const t = (performance.now() - t0) / 800;
-        if (t >= 1) { try { old.pause(); } catch { /* ignore */ } return; }
-        try { old.volume = Math.max(0, start * (1 - t)); }
-        catch { /* ignore */ }
-        requestAnimationFrame(fade);
-      };
-      try { fade(); } catch { try { old.pause(); } catch { /* ignore */ } }
-      this._musicEl = null;
-    }
-    this._musicId = 0xFFFF;
+    this._transition.stop(force);
+    this._musicEl=null;
+    this._musicId=0xffff;
   }
 
   _playMusic(musicId, score = null) {
     const meta = score ?? this._musicIndex?.entries?.[musicId];
-    if (!meta) return;
-    // Cross-fade: start the new track BEFORE stopping the old one and
-    // ramp its volume from 0 → target while _stopMusic fades the
-    // outgoing in parallel. CUO's MusicManager does the same "fade
-    // both" overlap on track swap; the previous serial stop-then-start
-    // left a 400 ms silence gap on every region transition.
-    this._stopMusic();
+    if (!meta) {
+      if (this._musicEl) this._stopMusic();
+      return;
+    }
+    this._musicGeneration = (this._musicGeneration ?? 0) + 1;
     const el = new Audio(`${score ? '/custom' : BASE}/music/${encodeURIComponent(meta.file)}`);
     // Audit #31 P2 #7 — CUO `AudioManager.PlayMusic(id, loop)` honors the
     // `loop` column from `Music/Digital/Config.txt`. Was hardcoded `true`
@@ -595,28 +634,22 @@ class AudioManager {
     // forever instead of stopping at end-of-clip. The extractor already
     // populates `meta.loop`; we just need to read it.
     el.loop = meta.loop !== false;
-    if (!el.loop) {
-      el.addEventListener('ended', () => {
-        if (this._musicEl === el) { this._musicEl = null; this._musicId = 0xFFFF; }
-      });
-    }
-    el.volume = 0;
-    el.preload = 'auto';
-    el.play().catch((e) => {
-      console.debug(`[audio] music ${meta.file} deferred (autoplay): ${e.message}`);
-    });
-    this._musicEl = el;
-    this._musicId = musicId;
-    const t0 = performance.now();
-    const fadeIn = () => {
-      if (this._musicEl !== el) return;     // a newer track started — bail
-      const t = (performance.now() - t0) / 800;
-      const target = (profile.get('audio.master') ?? 0.6) * (profile.get('audio.music') ?? 0.4);
-      if (t >= 1) { try { el.volume = target; } catch { /* ignore */ } return; }
-      try { el.volume = target * t; } catch { /* ignore */ }
-      requestAnimationFrame(fadeIn);
+    const finished=()=>{
+      if(this._musicEl!==el) return;
+      this._transition.stop();
+      this._musicEl=null;
+      this._musicId=0xffff;
     };
-    fadeIn();
+    if (!el.loop) el.addEventListener('ended',finished,{once:true});
+    el.addEventListener('error',finished,{once:true});
+    this._musicEl=el;
+    this._musicId=musicId;
+    this._transition.begin(el);
+    el.preload='auto';
+    el.play().catch(e=>{
+      if(e.name!=='NotAllowedError') finished();
+      console.debug(`[audio] music ${meta.file} deferred: ${e.message}`);
+    });
   }
 }
 
@@ -624,6 +657,11 @@ class AudioManager {
  *  audio-manager subscribes to `region:enter` events and looks the
  *  region name up here. Anything not listed gets dry sound. */
 const REVERB_PRESETS = {
+  crypt:       { wet: 0.51, decay: 2.0 },
+  hall:        { wet: 0.36, decay: 3.2 },
+  tavern:      { wet: 0.19, decay: 4.7 },
+  guild:       { wet: 0.28, decay: 3.3 },
+  library:     { wet: 0.21, decay: 4.0 },
   cave:        { wet: 0.45, decay: 3.5 },
   dungeon:     { wet: 0.42, decay: 4.0 },
   cathedral:   { wet: 0.55, decay: 5.0 },
@@ -653,13 +691,7 @@ function _buildSyntheticIR(ctx, duration = 1.5, decay = 2.5) {
 
 export const audio = new AudioManager();
 
-// Region → reverb wiring. Bus event from region tracker carries the
-// region's `kind` string ('cave' / 'cathedral' / etc).
-import { bus as _bus } from '../core/event-bus.js';
-_bus.on('region:enter', ({ kind }) => {
-  const preset = REVERB_PRESETS[String(kind || '').toLowerCase()];
-  audio._setReverb?.(preset);
-});
+
 
 // Inject the setter on the singleton — keeps the prototype clean while
 // still giving the bus listener access without re-exporting internals.

@@ -274,11 +274,19 @@ export class HouseCustomizationGump extends WindowGump {
   }
 
   _buildTools() {
-    this._button('undo', 'Undo', 16, 399, 62, () => editor.undo());
-    this._button('redo', 'Redo', 83, 399, 62, () => editor.redo());
-    this._button('validate', 'Check design', 150, 399, 107, () => editor.validate(), { hue: GOLD });
-    this._copy = this._button('copy', 'Copy area', 277, 399, 106, () => editor.toggleTarget('copy'));
-    this._paste = this._button('paste', 'Paste area', 388, 399, 105, () => editor.toggleTarget('paste'));
+    this._button('undo', 'Undo', 16, 399, 55, () => editor.undo());
+    this._button('redo', 'Redo', 75, 399, 55, () => editor.redo());
+    this._button('validate', 'Check design', 134, 399, 98, () => editor.validate(), { hue: GOLD });
+    this._copy = this._button('copy', 'Copy area', 236, 399, 82, () => editor.toggleTarget('copy'));
+    this._paste = this._button('paste', 'Paste area', 322, 399, 83, () => editor.toggleTarget('paste'));
+    this._button('architect','Architect',409,399,84,async ()=>{
+      try {
+        const { openArchitect }=await import('../architect-table.js');
+        if (editor.targetSerial===this.houseSerial&&!this._architect?.open) {
+          this._architect=openArchitect(editor);
+        }
+      } catch { this._hint('Could not open the architect. Reconnect and try again.',false); }
+    },{hue:JADE});
     this._name = this.addContent(new FolioInput(192, 'Design template name', '', 40)
       .setLayoutId('template-name'), 16, 432);
     this._name.onChange = () => {
@@ -423,6 +431,7 @@ export class HouseCustomizationGump extends WindowGump {
       this._enable('undo', editor.toolState.history?.canUndo);
       this._enable('redo', editor.toolState.history?.canRedo);
       this._enable('paste', editor.clipboardFloor);
+      this._enable('architect', editor.toolState.architect);
       this._copy.setActive(target?.mode === 'copy');
       this._paste.setActive(target?.mode === 'paste');
       this._apply.setActive(target?.mode === 'template');
@@ -448,6 +457,7 @@ export class HouseCustomizationGump extends WindowGump {
   }
 
   dispose() {
+    this._architect?.close();
     for (const unsub of this._unsub) unsub();
     clearTimeout(this._confirmationTimer);
     if (editor.targetSerial === this.houseSerial) editor.exit();

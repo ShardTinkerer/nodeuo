@@ -132,10 +132,16 @@ requireNeedles('PartyGump parity', read('../src/ui/gumps/party-gump.js'), [
 ]);
 
 requireNeedles('BuffGump icons/timeouts', read('../src/ui/gumps/buff-gump.js'), [
-  "bus.on('buff:add'",
-  "bus.on('buff:remove'",
-  '_setTimer(duration)',
+  'activeIcons.list()',
+  'activeIcons.has(id)',
+  "bus.on('frame:tick'",
+  'this.buff.expiresAt - now',
+  'row.tick(now)',
   "get type() { return 'buffs'; }",
+]);
+requireNeedles('BuffGump sync with active effects', read('../src/scenes/game-scene.js'), [
+  "this._sub('active-icons:changed', syncEffects)",
+  'existing.sync()',
 ]);
 requireNeedles('ActiveIconsManager', read('../src/managers/active-icons-manager.js'), [
   "bus.on?.('buff:add'",

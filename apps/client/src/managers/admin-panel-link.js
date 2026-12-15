@@ -22,6 +22,11 @@ import { world } from '../world/world.js';
 const ADMIN_ACCESS = new Set(['GM', 'GameMaster', 'Admin', 'Administrator']);
 
 function resolveAdminUrl() {
+  const query = new URLSearchParams(globalThis.location?.search ?? '');
+  if (query.has('gmLand')) {
+    const port=Number(query.get('gmAdmin'));
+    return Number.isInteger(port)&&port>1023&&port<=65535 ? `http://127.0.0.1:${port}/#gmland` : null;
+  }
   try {
     const override = window.__UO_ADMIN_URL
       ?? localStorage.getItem('uo.adminUrl');
@@ -66,12 +71,15 @@ export class AdminPanelLink {
 
   _ensureEl() {
     if (this._el) return;
+    const url = resolveAdminUrl();
+    if (!url) return;
+    const isLab = new URLSearchParams(globalThis.location?.search ?? '').has('gmLand');
     const el = document.createElement('a');
     el.id = 'uo-admin-link';
-    el.textContent = 'Admin ↗';
+    el.textContent = isLab ? 'GM Land ↗' : 'Admin ↗';
     el.target = '_blank';
     el.rel = 'noopener noreferrer';
-    el.href = resolveAdminUrl();
+    el.href = url;
     el.title = `Open ${el.href} in a new tab (account access: ${this._access})`;
     // The Debug panel is built before this manager is installed. Keeping the
     // staff action in its title row prevents a second floating control from
@@ -79,14 +87,17 @@ export class AdminPanelLink {
     Object.assign(el.style, {
       position: 'static',
       display: 'inline-flex',
+      flex: 'none',
+      whiteSpace: 'nowrap',
       alignItems: 'center',
-      minHeight: '22px',
-      padding: '0 8px',
+      boxSizing: 'border-box',
+      minHeight: '28px',
+      padding: '0 10px',
       background: 'rgba(226, 180, 92, 0.10)',
       color: '#ffe0a0',
       border: '1px solid rgba(226, 180, 92, 0.34)',
       borderRadius: '4px',
-      font: '700 10px/1 "Segoe UI Variable Text", "Segoe UI", sans-serif',
+      font: '650 12px/1.2 "Segoe UI Variable Text", "Segoe UI", sans-serif',
       textDecoration: 'none',
       letterSpacing: '0.04em',
       textTransform: 'none',

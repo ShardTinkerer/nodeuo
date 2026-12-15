@@ -149,6 +149,7 @@ export default function register(api) {
         api.systems?.maginciaBazaar?.deserializeStalls?.([]);
         api.systems?.bulletinBoard?.deserializeBoards?.({ nextPostSerial: 1, boards: [] });
         api.systems?.itemHistory?.clearAll?.();
+        api.systems?.livingWorld?.resetDistricts?.();
         if (typeof api.systems?.gameSystems?.reset === 'function') {
           api.systems.gameSystems.reset({ preserveProfiles: true });
           runtimeSystemsReset++;

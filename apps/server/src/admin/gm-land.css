@@ -1,0 +1,394 @@
+#tabs [data-tab='gmland'] {
+  color: #82e0ca;
+}
+.gl-shell {
+  --sea: #7ee1cc;
+  --gold: #ffda92;
+  max-width: 1450px;
+  margin: auto;
+  color: var(--admin-text);
+  display: grid;
+  gap: 17px;
+}
+.gl-shell * {
+  box-sizing: border-box;
+  min-width: 0;
+}
+.gl-shell [hidden] {
+  display: none !important;
+}
+.gl-shell :is(h1, h2, h3, p) {
+  margin: 0;
+}
+.gl-shell .gl-banner {
+  background:
+    linear-gradient(90deg, rgba(7, 18, 24, 0.92), rgba(8, 19, 23, 0.68) 32%, transparent 73%),
+    url('/admin-assets/green-acres.webp') 70% 54% / cover;
+  border-radius: 16px;
+  box-shadow: inset 0 0 0 1px #e1bc752f;
+  min-height: clamp(230px, 21vw, 330px);
+  display: flex;
+  align-items: center;
+  padding: clamp(18px, 3vw, 49px);
+}
+.gl-shell .gl-banner h1 {
+  font:
+    normal clamp(42px, 5vw, 71px) / 1.13 Georgia,
+    serif;
+  color: #fff4d6;
+  letter-spacing: -0.03em;
+  padding: 8px 0;
+}
+.gl-shell .gl-banner p {
+  max-width: 41ch;
+  color: #f1eee0;
+  margin-bottom: 20px;
+  text-shadow: 0 1px 5px #000;
+}
+.gl-shell .gl-kicker {
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  font: 600 11px/1.6 var(--admin-font);
+  color: var(--sea);
+}
+.gl-shell .gl-kicker:before {
+  content: '';
+  width: 7px;
+  height: 7px;
+  background: currentColor;
+  transform: rotate(45deg);
+  box-shadow: 0 0 12px currentColor;
+}
+.gl-shell .gl-row,
+.gl-shell .gl-buttons {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+.gl-shell .gl-row {
+  align-items: flex-end;
+}
+#gl-simulation .gl-shell { width:100%;margin:0; }
+#gl-simulation .gl-playback { padding:14px;background:#0b141b;border:1px solid #576d713d;border-radius:10px; }
+#gl-simulation [data-id='groups'] .gl-row { display:grid;grid-template-columns: minmax(72px,.8fr) minmax(90px,2fr) minmax(58px,.6fr) 40px; }
+#gl-simulation .gl-row :is(input, select) {width:100%;}
+#gl-simulation .gl-score { display:grid;grid-template-columns:repeat(auto-fit,minmax(106px,1fr));gap:7px;margin:12px 0; }
+#gl-simulation .gl-score span { display:grid;gap:6px;padding:12px;background:#0b141b;border-radius:6px;color:#b8c5cb;text-transform:capitalize; }
+#gl-simulation .gl-score b { font-size:15px;color:var(--sea); }
+@media(max-width:600px){
+  #gl-simulation [data-id='groups'] .gl-row {grid-template-columns:1fr 1fr;}
+}
+.gl-shell .gl-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(360px, 100%), 1fr));
+  gap: 15px;
+  align-items: start;
+}
+.gl-shell .gl-block {
+  padding: 19px;
+  border: 1px solid #aeb0a327;
+  background: linear-gradient(115deg, #161f27, #11161e);
+  border-radius: 13px;
+  display: grid;
+  gap: 14px;
+}
+.gl-shell h2,
+.gl-shell h3 {
+  font:
+    normal 21px/1.24 Georgia,
+    serif;
+  color: #f9e3bc;
+}
+.gl-shell h3 {
+  font-size: 17px;
+}
+.gl-shell :is(p, small) {
+  color: #b4c3cd;
+  font: 13px/1.55 var(--admin-font);
+}
+.gl-shell .gl-bar {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+.gl-shell label {
+  display: grid;
+  gap: 6px;
+  color: #c0cbd2;
+  font-size: 12px;
+  flex: 1 1 98px;
+}
+.gl-shell label.wide {
+  flex-basis: 155px;
+}
+.gl-shell input,
+.gl-shell select {
+  width: 100%;
+  max-width: 100%;
+  height: 36px;
+  background: #0b141a !important;
+  padding: 6px 9px !important;
+  border-radius: 6px;
+}
+.gl-shell input[type='number'] {
+  width: 100% !important;
+  min-width: 60px;
+}
+.gl-shell #gl-live {
+  width: 100%;
+  margin: 0;
+}
+.gl-shell .gl-row label {
+  grid-template-columns: minmax(0, 1fr);
+}
+.gl-shell :is(button, a.gl-link) {
+  padding: 8px 13px !important;
+  border: 1px solid #8eacb33b !important;
+  line-height: 1.32 !important;
+  background: #202e38 !important;
+  color: #e5ebe8 !important;
+  border-radius: 7px !important;
+  text-decoration: none;
+}
+.gl-shell :is(button, a.gl-link):hover:not(:disabled) {
+  background: #2c4347 !important;
+  border-color: #76b3b0 !important;
+}
+.gl-shell button:disabled {
+  opacity: 0.55;
+}
+.gl-shell button.gl-go,
+.gl-shell a.gl-go {
+  background: #89dec5 !important;
+  color: #09241f !important;
+  font-weight: 650 !important;
+}
+.gl-shell :is(button, a).gl-go:hover:not(:disabled) {
+  background: #aaf6de !important;
+}
+.gl-shell button.gl-warn {
+  color: #ffb6a2 !important;
+  border-color: #ed8e7340 !important;
+}
+.gl-shell .gl-banner button:not(.gl-go) {
+  background: #101d20eb !important;
+}
+.gl-shell .gl-counts {
+  display: flex;
+  gap: 12px 26px;
+  flex-wrap: wrap;
+  color: #bcc8cd;
+  font-size: 13px;
+}
+.gl-shell .gl-counts b {
+  font-size: 17px;
+  font-weight: 550;
+  color: #f8eaca;
+  margin-right: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.gl-shell .gl-message {
+  color: var(--sea);
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+.gl-shell .gl-message:empty {
+  display: none;
+}
+.gl-shell .gl-message.error {
+  color: #ffb7a4;
+}
+.gl-shell .gl-stops {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(172px, 100%), 1fr));
+  gap: 8px;
+}
+.gl-shell .gl-stops button {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  text-align: left;
+  gap: 5px;
+  padding: 13px !important;
+  border-radius: 9px !important;
+  background: linear-gradient(125deg, #18322f, #14212a) !important;
+}
+.gl-shell .gl-stops button strong {
+  color: var(--gold);
+  font:
+    17px Georgia,
+    serif;
+}
+.gl-shell .gl-stops button small {
+  color: #b0c9c7;
+  font-size: 12px;
+}
+.gl-shell .gl-stops button span {
+  font: 11px var(--admin-mono);
+  color: var(--sea);
+}
+.gl-shell .gl-stops button[aria-pressed='true'] {
+  border-color: #82f3d4 !important;
+  background: #21483f !important;
+}
+.gl-shell .gl-nav {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 14px;
+}
+.gl-shell .gl-nav .gl-stops {
+  grid-template-columns: 1fr;
+  grid-auto-rows: max-content;
+  padding-right: 4px;
+}
+@media (min-width: 1111px) {
+  .gl-shell .gl-nav .gl-stops {
+    gap: 5px;
+  }
+  .gl-shell .gl-nav .gl-stops button {
+    flex-direction: row-reverse;
+    align-items: center;
+    justify-content: space-between;
+    height: 32px;
+    padding: 3px 9px !important;
+  }
+  .gl-shell .gl-nav .gl-stops button small {
+    display: none;
+  }
+  .gl-shell .gl-nav .gl-stops button strong {
+    font-size: 15px;
+  }
+}
+.gl-shell .gl-chart {
+  position: relative;
+  overflow: hidden;
+  border: 1px solid #977b48;
+  border-radius: 10px;
+  background: radial-gradient(ellipse at center, #24493c, #102a28 56%, #091718);
+  box-shadow: inset 0 0 36px #071218;
+}
+.gl-shell .gl-chart svg {
+  position: absolute;
+  width: 100%;
+  height: 100%;
+  inset: 0;
+}
+.gl-shell .gl-chart .gl-pin {
+  position: absolute;
+  transform: translate(-50%, 10px);
+  padding: 4px 10px !important;
+  font:
+    15px/1.3 Georgia,
+    serif !important;
+  color: #ffe1a0 !important;
+  background: #101f21ef !important;
+  border: 1px solid #bc9e625e !important;
+  text-wrap: nowrap;
+}
+.gl-shell .gl-pin::before {
+  content: '';
+  position: absolute;
+  top: -14px;
+  left: calc(50% - 4px);
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  background: #ebd39c;
+  border: 1px solid #122121;
+}
+.gl-shell .gl-chart .gl-pin:is(:focus-visible, [aria-current='location']) {
+  border-color: #92f6d5 !important;
+  color: #84f7d8 !important;
+  box-shadow: 0 0 14px #4bd1b766;
+}
+@media (max-width: 1110px) {
+  .gl-shell .gl-nav {
+    display: block;
+  }
+  .gl-shell .gl-chart {
+    display: none;
+  }
+  .gl-shell .gl-nav .gl-stops {
+    grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+    max-height: none;
+  }
+}
+.gl-shell .gl-output {
+  display: grid;
+  gap: 5px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+.gl-shell .gl-output article {
+  padding: 8px 0;
+  border-top: 1px solid #91bbb324;
+}
+.gl-shell .gl-output b {
+  color: #8edfc9;
+}
+.gl-shell .gl-route {
+  width: 100%;
+  height: 130px;
+  border-radius: 6px;
+  border: 1px solid #91bbb324;
+  background:
+    radial-gradient(#517575 1px, transparent 1px) center / 16px 16px,
+    #0b171c;
+}
+.gl-shell .gl-output code {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.gl-shell .gl-output .gl-track {
+  background: #0d141a;
+  height: 6px;
+  border-radius: 2px;
+  overflow: hidden;
+  margin-top: 6px;
+}
+.gl-shell .gl-output .gl-track i {
+  height: 100%;
+  display: block;
+  background: var(--sea);
+}
+.gl-shell .gl-output .gl-track i.rival {
+  background: #fbb86b;
+}
+.gl-shell .gl-error {
+  color: #f6a786;
+}
+.gl-shell details summary {
+  color: var(--gold);
+  cursor: pointer;
+}
+.gl-shell details[open] summary {
+  margin-bottom: 10px;
+}
+.gl-shell hr {
+  margin: 0;
+  border: none;
+  border-top: 1px solid #91bbb324;
+}
+@media (max-width: 720px) {
+  .gl-shell .gl-banner {
+    background-position: 76% 50%;
+    background-image: linear-gradient(90deg, #091618ec, #0b172361), url('/admin-assets/green-acres.webp');
+  }
+  .gl-shell .gl-block {
+    padding: 14px;
+  }
+  .gl-shell .gl-stops {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 400px) {
+  .gl-shell .gl-stops {
+    grid-template-columns: 1fr;
+  }
+}

@@ -26,7 +26,7 @@ const app=new Application();
 await app.init({width:innerWidth,height:innerHeight,background:0x101a22,antialias:false,resolution:1,autoStart:false});
 document.body.appendChild(app.canvas);
 const manager=new UIManager(app.stage);
-const book={version:1,trials:true,passages:true,houses:[{id:7,name:'Moonspire Academy',x:1420,y:1682}],houseId:7,hour:21,revision:0,
+const book={version:1,trials:true,passages:true,signals:true,mechanisms:true,doors:[{serial:503,name:'Secret door',art:1657,x:1422,y:1684}],houses:[{id:7,name:'Moonspire Academy',x:1420,y:1682}],houseId:7,hour:21,revision:0,
   decorations:[{serial:100,art:4644,name:'Marble statue',x:1423,y:1684},{serial:101,art:4644,name:'Ivory statue',x:1425,y:1684}],
   friends:[{serial:24,name:'Aurora'}],rules:[]};
 const calls=[];
@@ -53,7 +53,7 @@ function open(active){
     drafts:[{id:'custom:beam',spellId:10003,name:'Crystal beam',target:'mobile',mana:17,castTimeMs:400,cooldownMs:1200,range:8,published:true}],
     catalog:{visualDesign:{forms:{aura:[[0,0]],cross:[[-1,0],[1,0],[0,-1],[0,1]],
         diamond:[[-1,-1],[1,-1],[-1,1],[1,1]],halo:[[-2,0],[-1,-1],[0,-2],[1,-1],[2,0],[1,1],[0,2],[-1,1]]}},
-      nodeTypes:[{id:'visual',unlocked:true},{id:'sound',unlocked:true},{id:'delay',unlocked:true}]}}});
+      nodeTypes:[{id:'health-gate',outputs:['flow','no'],unlocked:true},{id:'visual',unlocked:true},{id:'sound',unlocked:true},{id:'delay',unlocked:true}]}}});
   manager.addGump(g);
   globalThis.magic={g,calls,app,open};
 }
@@ -73,7 +73,7 @@ const server=await createServer({root,configFile:false,publicDir:false,logLevel:
 let browser;
 try{
   await server.listen();
-  browser=await chromium.launch();
+  browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||undefined});
   const page=await browser.newPage({viewport:{width:1250,height:850}});
   const errors=[];
   page.on('pageerror',e=>{errors.push(e.message);console.error(e.stack);});
@@ -127,6 +127,14 @@ try{
   await page.locator('[data-sim=distance]').fill('14');
   assert.equal(await outcome(),'Statue at rest');
   await page.locator('[data-sim=distance]').fill('3');
+  await field('signal').selectOption('melody');
+  await field('signal-text').fill('bad1');
+  assert.ok(await action('bind').isDisabled());
+  await field('signal-text').fill('CEG');
+  assert.equal(await outcome(),'Waiting · Play a melody');
+  await page.locator('[data-sim=signal]').check();
+  assert.equal(await outcome(),'Stone gargoyle');
+  await shot('melody');
   await action('new').click();
   await page.click('[data-effect=change]');
   await page.locator('[data-pick=targets]').first().check();
@@ -151,6 +159,7 @@ try{
   assert.deepEqual(payload.data.rules.map(r=>r.effect),['awaken','change','veil']);
   assert.deepEqual(payload.data.rules[0].targets,[100,101]);
   assert.equal(payload.data.rules[0].radius,8);
+  assert.deepEqual(payload.data.rules[0].trigger,{type:'melody',seconds:30,anchor:100,value:'CEG'});
   assert.equal(payload.data.rules[1].start,19);
   assert.equal(payload.data.rules[2].audience,'outsiders');
   await page.click('[data-index="0"]');
@@ -206,11 +215,36 @@ try{
   await page.waitForFunction(()=>!document.querySelector('[data-action=refresh]').disabled);
   assert.equal(await page.evaluate(()=>magic.calls.at(-1).payload.data.rules[1].passage),100);
   assert.deepEqual(await page.evaluate(()=>magic.calls[2].payload.data.rules[1].targets),[101]);
+  await page.click('[data-index="1"]');
+  await page.click('[data-effect=change]');
+  await field('form').selectOption('memory');
+  await page.locator('[data-pick=exhibits][value="100"]').check();
+  assert.equal(await field('camera').inputValue(),'100');
+  await field('radiusTiles').selectOption('3');
+  await field('recapture').check();
+  await shot('memory');
+  await field('form').selectOption('shelf');
+  assert.equal(await field('signal').inputValue(),'phrase');
+  await page.locator('[data-pick=targets][value="503"]').check();
+  await field('signal').selectOption('circle');
+  await field('people').selectOption('3');
+  await shot('shelf');
+  await action('bind').click();
+  await page.waitForFunction(()=>!document.querySelector('[data-action=refresh]').disabled);
+  assert.deepEqual(await page.evaluate(()=>magic.calls.at(-1).payload.data.rules[1].targets),[503]);
   await action('spells').click();
   await dialog.locator('[data-template="2"]').click();
   assert.equal(await page.evaluate(()=>magic.g._graph.nodes[1].type),'health-gate');
   await page.evaluate(()=>magic.app.render());
+  assert.ok(await page.evaluate(()=>magic.g._graph.edges.some(e=>e.fromPort==='no')));
   await page.screenshot({path:resolve(dir,'graph.png')});
+  assert.equal(await page.evaluate(()=>{
+    const g=magic.g, edge=g._graph.edges.find(e=>e.from===g._graph.nodes[1].id);
+    g._selectedId=edge.from;
+    g._beginConnect('no');
+    g._toggleConnection(edge.from,edge.to);
+    return g._draft().graph.edges.find(e=>e.from===edge.from && e.to===edge.to).fromPort;
+  }),'no');
   await page.evaluate(()=>{
     const g=magic.g;
     g._addNode('visual');

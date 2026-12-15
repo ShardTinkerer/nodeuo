@@ -41,9 +41,15 @@ describe('visual AI behavior graphs', () => {
     const npc = world.createMobile({ name: 'hunter', x: 100, y: 100, map: 1 });
     const player = world.createMobile({ name: 'player', x: 102, y: 100, map: 1 });
     player.client = { send() {} };
+    ai.tracing = true;
+    expect(registry.attach(player, 'hunter')).toBe(false);
     expect(registry.attach(npc, 'hunter')).toBe(true);
     ai._tickAll();
     expect(ai.bindings.get(npc.serial).state.targetSerial).toBe(player.serial);
+    expect(registry.executions.get(npc).steps.map(s=>s.id+'/'+s.edge)).toEqual(['start/next','find/next','wait/running']);
+    player.hidden = true;
+    ai.behaviors.get('graph:hunter').tick({world,now:Date.now()},npc,ai.bindings.get(npc.serial).state);
+    expect(ai.bindings.get(npc.serial).state.targetSerial).toBe(0);
   });
 
   it('loads validated graphs after restart', () => {

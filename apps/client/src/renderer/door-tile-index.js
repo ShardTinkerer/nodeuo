@@ -2,7 +2,7 @@
 // Chunk rendering uses it to suppress the matching sta*.mul door without
 // scanning every world item. No Pixi dependency; ownership stays explicit.
 
-const OPEN_OFFSETS_BY_PIECE = Object.freeze([
+export const OPEN_OFFSETS_BY_PIECE = Object.freeze([
   { dx: -1, dy: 0 },
   { dx: 1, dy: -1 },
   { dx: -1, dy: 1 },

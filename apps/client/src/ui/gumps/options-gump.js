@@ -400,6 +400,8 @@ export function optionsCatalog() {
   toggle('Play sound in the background', 'audio.reproduceSoundsInBackground', 1);
   toggle('Footstep sounds enabled', 'audio.footstepSfx', 1);
   toggle('3D positional SFX', 'audio.enableSfx3d', 1);
+  toggle('Environmental sound', 'audio.environment', 1);
+  toggle('Adaptive score accents', 'audio.adaptiveScore', 1);
   toggle('Music volume follows master', 'audio.musicVolumeFollowsMaster', 1);
   slider('UI effects volume', 'audio.ui', 1);
   toggle('Mute when window loses focus', 'audio.muteOnBlur', 1);
@@ -426,6 +428,11 @@ export function optionsCatalog() {
   toggle('Hide vegetation', 'ui.hideVegetation', 1);
 
   category('graphics', 'Graphics', 'Rendering quality, lighting and interface scale.', ['Display & effects', 'Lighting & advanced']);
+  picker('Atmosphere', 'graphics.atmosphereProfile', [
+    { label: 'Automatic', value: 'auto' }, { label: 'Classic', value: 'classic' },
+    { label: 'Enhanced', value: 'enhanced' }, { label: 'Cinematic', value: 'cinematic' },
+  ]);
+  toggle('Environmental details', 'graphics.localAtmosphere');
   slider('Light intensity', 'graphics.lightOverlay');
   slider('Default zoom', 'graphics.defaultZoom', 0, { min: 0.5, max: 3, step: 0.05 });
   // Audit #40 client P1 #6 — tooltip-manager reads `tooltips.delayMs`

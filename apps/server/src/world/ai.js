@@ -94,11 +94,14 @@ export class AIScheduler {
     this.pauseWhenNoPlayers = deps?.pauseWhenNoPlayers === true;
   }
 
-  registerBehavior(b) {
+  registerBehavior(b, source = null) {
     if (!b || typeof b.name !== 'string' || typeof b.tick !== 'function') {
       throw new Error('behavior must have name + tick()');
     }
     this.behaviors.set(b.name, b);
+    this.behaviorSources ??= new Map();
+    if(source)this.behaviorSources.set(b.name,source);
+    else this.behaviorSources.delete(b.name);
     if (!this.behaviorDiagnostics.has(b.name)) {
       this.behaviorDiagnostics.set(b.name, {
         name: b.name, calls: 0, errors: 0, consecutiveErrors: 0,
@@ -109,6 +112,7 @@ export class AIScheduler {
 
   unregisterBehavior(name, { detach = true } = {}) {
     this.behaviors.delete(name);
+    this.behaviorSources?.delete(name);
     // Normal removals detach bindings. Script Studio hot reloads can preserve
     // them for the few milliseconds between dispose and replacement; the
     // pulse loop already skips bindings whose behavior is temporarily absent.
@@ -327,6 +331,11 @@ export class AIScheduler {
     const targetId = (targetSerial || binding.state?.targetSerial || mob.combatant || 0) >>> 0;
     const target = this.world.mobiles.get(targetId);
     if (!target || target.map !== mob.map) return { targetSerial: targetId, reachable: false, reason: 'target missing or on another facet', points: [] };
+    return this.previewRoute(mob, target, opts);
+  }
+
+  previewRoute(mob, target, opts = {}) {
+    const targetId = (target.serial || 0) >>> 0;
     const directions = this.findPath(mob, target.x, target.y, { maxNodes: 2048, ...opts });
     if (!directions) return { targetSerial: targetId, reachable: false, reason: 'no path within node budget', points: [] };
     let x = mob.x | 0, y = mob.y | 0;
@@ -534,6 +543,14 @@ export class AIScheduler {
         diag.lastTickAt = now;
         diag.lastTickMs = Math.round(elapsed * 1000) / 1000;
         diag.tickCount++;
+        if (this.tracing) {
+          const target=binding.state?.targetSerial??mob.combatant??0;
+          const last=diag.history?.at(-1);
+          if(!last||last.x!==mob.x||last.y!==mob.y||last.hp!==mob.hp||last.target!==target||last.behavior!==binding.behavior){
+            (diag.history??=[]).push({at:now,behavior:binding.behavior,x:mob.x,y:mob.y,hp:mob.hp,target});
+            if(diag.history.length>8)diag.history.shift();
+          }
+        }
         diag.lastError = null;
         this.diagnostics.set(serial, diag);
         if (behaviorStats) {

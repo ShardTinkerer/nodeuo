@@ -212,25 +212,66 @@ export function writeWorldBatchSync(saveDir, batch) {
   finally { db.close(); }
 }
 
-export function loadWorldSnapshotSync(saveDir) {
-  const db = openWorldDatabase(saveDir);
+// Apply the same identity checks before accepting a SQLite row or importing
+// a legacy player. A later restore which skips that row would lose it.
+export function validSnapshotEntity(entity, kind) {
+  const serial = entity?.serial;
+  if (!Number.isInteger(serial)) return false;
+  if (kind === 0) return serial >= 1 && serial < 0x40000000;
+  return kind === 1 && serial >= 0x40000000 && serial < 0x80000000 &&
+    Number.isInteger(entity.itemId) && entity.itemId >= 0 && entity.itemId <= 0xffff;
+}
+
+export function loadWorldSnapshotSync(saveDir, { startup = false } = {}) {
+  // Startup must inspect an existing file before the writer can create
+  // missing tables, update the schema or replace a missing WAL database.
+  const file = worldDatabasePath(saveDir);
+  if (startup && !fs.statSync(file, { throwIfNoEntry: false })) {
+    if (fs.statSync(file + '-wal', { throwIfNoEntry: false })?.size) {
+      throw new Error('world.sqlite is missing but its WAL still exists');
+    }
+    return { exists: false, corruptRows: 0 };
+  }
+  const db = startup ? new DatabaseSync(file, {
+    readOnly: true,
+    timeout: Math.max(1000, Number(process.env.UO_SQLITE_BUSY_TIMEOUT_MS) || 5000),
+  }) : openWorldDatabase(saveDir);
   try {
+    db.exec('BEGIN');
+    let legacyPlayersImported;
+    if (startup) {
+      const schema = db.prepare('SELECT value FROM schema_info WHERE key = ?');
+      const version = schema.get('schema_version')?.value;
+      if (Number(version) !== WORLD_DATABASE_SCHEMA_VERSION) {
+        throw new Error(`world.sqlite schema ${version ?? 'missing'} is unsupported (expected ${WORLD_DATABASE_SCHEMA_VERSION})`);
+      }
+      legacyPlayersImported = schema.get('legacy_players_imported')?.value === '1';
+    }
     const metaRow = db.prepare('SELECT generation, payload FROM world_meta WHERE id = 1').get();
     const mobiles = [];
     const items = [];
     let corruptRows = 0;
-    for (const row of db.prepare('SELECT kind, payload FROM entities ORDER BY serial').iterate()) {
+    for (const row of db.prepare('SELECT serial, kind, payload FROM entities ORDER BY serial').iterate()) {
       try {
         const entity = jsonParse(row.payload);
-        if (Number(row.kind) === 0) mobiles.push(entity);
+        if (entity?.serial !== row.serial || !validSnapshotEntity(entity, row.kind)) {
+          corruptRows++;
+          continue;
+        }
+        if (row.kind === 0) mobiles.push(entity);
         else items.push(entity);
       } catch {
         corruptRows++;
       }
     }
-    const meta = metaRow?.payload ? jsonParse(metaRow.payload) : {};
+    const meta = metaRow ? jsonParse(metaRow.payload) : {};
+    if (!meta || typeof meta !== 'object' || Array.isArray(meta) ||
+        (meta.worldMeta != null && (typeof meta.worldMeta !== 'object' || Array.isArray(meta.worldMeta)))) {
+      throw new Error('Invalid world.sqlite metadata');
+    }
     const serialHighWater = readSerialHighWater(db);
     return {
+      ...(startup ? { legacyPlayersImported } : {}),
       exists: mobiles.length > 0 || items.length > 0 || Boolean(metaRow) || Boolean(serialHighWater),
       corruptRows,
       snapshot: {

@@ -1,6 +1,7 @@
 import { destroyItemBySerial } from '../../_items.js';
 import { mobileBySerial } from '../../_entities.js';
 import { packItems } from '../../_inventory.js';
+import { installOrchestra, isBardInstrument } from './_orchestra.js';
 // [bard discord|provoke|peace — bard skill commands. Mirror ServUO
 // in-game behaviour (target prompt + music check + effect on success).
 
@@ -16,7 +17,7 @@ export default function register(api) {
   function findInstrument(mob) {
     if (!mob) return null;
     for (const it of packItems(api, mob)) {
-      if (it.kind === 'instrument' || (it.itemId >= 0x0E9C && it.itemId <= 0x0EB3)) return it;
+      if (isBardInstrument(it) && (it.usesRemaining ?? 1)>0) return it;
     }
     return null;
   }
@@ -29,8 +30,14 @@ export default function register(api) {
     bardSwitch(ctx, sub, args, sender, inst);
   }
 
-  function playInstrument(ctx) {
+  function playInstrument(ctx, args) {
     const sender = ctx.sender;
+    const notes = (args ?? []).join('').toUpperCase();
+    if (notes && !/^[A-G]{2,8}$/.test(notes)) {
+      ctx.state.sendSystemMessage('Choose 2 to 8 notes from A to G, e.g. [playinstrument CEG');
+      return;
+    }
+    if (notes) return orchestra.solo(ctx,notes);
     const inst = findInstrument(sender);
     if (!inst) {
       ctx.state.sendSystemMessage('You need an instrument in your pack.');
@@ -138,15 +145,17 @@ export default function register(api) {
   });
   registered.push('bard');
 
+  const orchestra=installOrchestra(api,findInstrument,consumeInstrument);
   api.commands.register({
     name: 'playinstrument',
-    help: '[playinstrument — use Musicianship with a carried instrument.',
+    help: '[playinstrument [CEG] — play a tune or 2–8 notes with a carried instrument.',
     access: 'Player',
-    run(ctx) { playInstrument(ctx); },
+    run(ctx, args) { playInstrument(ctx, args); },
   });
   registered.push('playinstrument');
 
   return () => {
+    orchestra.dispose();
     for (const name of registered) api.commands.unregister(name);
   };
 }

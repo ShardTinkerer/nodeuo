@@ -12,6 +12,7 @@ export function destinations({decorations},rule) {
 // Derive edges from the same one-based seal references stored by HouseWards.
 // All changes live in a transaction-local copy until Apply, then the normal
 // book validator and revision-checked Bind operation remain authoritative.
+const isDoor=r=>r.form==='shelf'||r.form==='lock';
 export function planIssues(rules, decorations) {
   const available = new Set(decorations.map(d=>d.serial));
   return rules.map((r,i)=>{
@@ -19,9 +20,11 @@ export function planIssues(rules, decorations) {
     if (r.after && (r.after>i || !source?.trial || r.effect==='veil')) return 'Needs an earlier trial';
     if (!r.enabled) return '';
     if (source && !source.enabled) return 'Source is paused';
-    if (r.passage && (!source || r.effect!=='awaken' || r.trial ||
-        !destinations({decorations},r).some(d=>d.serial===r.passage))) return 'Choose a valid passage';
-    if (r.effect !== 'veil' && (!r.targets.length || r.targets.some(id=>!available.has(id)))) return 'Choose a decoration';
+    if (r.form==='moongate' && !r.passage) return 'Choose a destination';
+    if (r.passage && ((r.form!=='moongate' && (!source || r.effect!=='awaken')) || r.trial ||
+        !destinations({decorations:decorations.filter(d=>!d.door)},r).some(d=>d.serial===r.passage))) return 'Choose a valid passage';
+    if (isDoor(r)&&r.targets.length!==1) return 'Choose one door';
+    if (r.effect !== 'veil' &&  (!r.targets.length || r.targets.some(id=>!available.has(id)))) return 'Choose a decoration';
     return '';
   });
 }
@@ -41,7 +44,7 @@ function action(parent,text,fn,selected) {
   return btn;
 }
 export function editWardPlan(editor) {
-  const {decorations}=editor.book;
+  const decorations=[...editor.book.decorations,...(editor.book.doors??[]).map(d=>({...d,door:true}))];
   const rules=structuredClone(editor.rules);
   let current=editor.index;
   let height=decorations.find(d=>rules[current]?.targets.includes(d.serial))?.z??decorations[0]?.z??0;
@@ -93,7 +96,7 @@ export function editWardPlan(editor) {
     if (current && rule.effect!=='veil') {
       const strip=node(details,'div','','wp-links');
       node(strip,'span','Requires');
-      action(strip,'No seal',()=>{delete rule.after;delete rule.passage;draw();},!rule.after);
+      action(strip,'No seal',()=>{delete rule.after;if (rule.form!=='moongate') delete rule.passage;draw();},!rule.after);
       rules.slice(0,current).forEach((prev,j)=>{
         if (!prev.trial) return;
         const b=action(strip,'Seal '+(j+1),()=>{rule.after=j+1;draw();},rule.after===j+1);
@@ -169,22 +172,35 @@ export function editWardPlan(editor) {
       Object.assign(b.style,{left:x+'px',top:y+'px'});
     }
     const active=all.find(c=>c.items.some(d=>d.serial===chosen))||first(rule)?.cell||all[0];
-    const eligible=editor.book.passages && rule.effect==='awaken' && rule.after && !rule.trial ?
+    const eligible=editor.book.passages && (rule.form==='moongate'||rule.effect==='awaken' && rule.after) && !rule.trial ?
       destinations(editor.book,rule) : [];
     for (const d of active.items) {
       const line=node(details,'div','','wp-links');
       node(line,'span',d.name+'   ·   '+d.x+', '+d.y);
       const has=rule.targets.includes(d.serial);
       if (eligible.includes(d)) action(line,'Set arrival',()=>{rule.passage=d.serial;draw();},rule.passage===d.serial);
+      if (!d.door && rule.trigger) action(line,'Set sensor',()=>{rule.trigger.anchor=d.serial;draw();},rule.trigger.anchor===d.serial);
+      if (!d.door && rule.exhibits && !has) {
+        const linked=rule.exhibits.includes(d.serial);
+        action(line,linked?'Remove exhibit':'Show in frame',()=>{
+          if (linked) rule.exhibits=rule.exhibits.filter(id=>id!==d.serial);
+          else rule.exhibits.push(d.serial);
+          if (rule.radiusTiles&&!rule.exhibits.includes(rule.camera)) rule.camera=rule.exhibits[0];
+          draw();
+        },linked).disabled=!linked&&rule.exhibits.length>=12;
+        if (linked&&rule.radiusTiles) action(line,'Centre here',()=>{rule.camera=d.serial;draw();},rule.camera===d.serial);
+      }
+      if (!!d.door!==isDoor(rule)) continue;
       action(line,has?'Unlink object':'Link object',()=>{
         chosen=d.serial;
         if (has) rule.targets=rule.targets.filter(id=>id!==d.serial);
+        else if (isDoor(rule)) rule.targets=[d.serial];
         else if (rule.targets.length<12) rule.targets.push(d.serial);
         draw();
-      },has).disabled=!!rule.passage || (!has&&rule.targets.length>=12);
+      },has).disabled=!!rule.passage || rule.exhibits?.includes(d.serial) || (!has&&rule.targets.length>=12);
     }
     node(details,'p',eligible.length
-      ? 'Select an aligned marker 2–11 tiles away to set an arrival. The green line shows the intended passage. House friends need a seal and a clear path.'
+      ? 'Select an aligned marker 2–11 tiles away to set an arrival. The green line shows the intended passage. Keep the lane beside the markers clear.'
       : 'Select a point to inspect it. Numbers identify the rules bound to that object. Gold lines lead from a trial to its dependent objects on this floor.');
   }
   function draw() {

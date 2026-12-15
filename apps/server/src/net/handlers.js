@@ -42,7 +42,8 @@ import {
 } from '../systems/skill-use.js';
 import { Stage } from './net-state.js';
 import { createAccountCharacter } from './account-characters.js';
-import { applyClientVersion, clientVersionAtLeast, handleClientVersion, handleLoginSeed } from './client-version.js';
+import { clientVersionAtLeast, handleClientVersion, handleLoginSeed } from './client-version.js';
+import { bindGameRelay } from './auth.js';
 import { allowCharacterCreation, bindSelectedCharacter, characterPresentation, failCharacterCreation, handleDeleteCharacter, resolvePlayerMobile, selectedPlayerMobile } from './handlers/player-character.js';
 import { SKILL_TO_COMMAND } from './skill-actions.js';
 import { createStarterCodex } from './starter-loadout.js';
@@ -109,7 +110,8 @@ import {
   readProfileRequest, profileResponse, closeGump,
 } from '@uo/protocol';
 import { attackLimiter } from './attack-limiter.js';
-import { buildEquipmentByOwner, equipmentFor } from './handlers/equipment-visibility.js';
+import { equipmentWindow, equipmentFor } from './handlers/equipment-visibility.js';
+import { sceneryItems, updateSceneryWindow } from './handlers/scenery-window.js';
 import { canQueryMobile, clientUpdateRange, hidesPublicInterior, MAX_UPDATE_RANGE, queryTarget } from './handlers/query-visibility.js';
 import { handleChatAction, handleChatOpen } from './handlers/conference.js';
 import { handleMenuResponse, handleTipRequest } from './handlers/menus.js';
@@ -438,6 +440,9 @@ function handleLookReq(state, pkt) {
   if (target.client && typeof target.karma === 'number') {
     const karmaTitle = karmaTitleFor(target);
     if (karmaTitle) name = `${name}, ${karmaTitle}`;
+  }
+  if (target.client && target._annals?.epithet && target._annals.honours?.includes(target._annals.epithet)) {
+    name += ', ' + target._annals.epithet;
   }
   if (!target.client && target.title
       && !String(name).toLowerCase().includes(String(target.title).toLowerCase())) {
@@ -917,7 +922,8 @@ function handleAccountLogin(state, pkt) {
     state.close();
     return;
   }
-  const res = accounts.authenticate(user, password, { autoCreate: state.ctx.config.devAutoAccept });
+  const res = state.ctx.laboratory?.access?.authenticate(user, password)
+    ?? accounts.authenticate(user, password, { autoCreate: state.ctx.config.devAutoAccept });
   if (!res.ok) {
     attackLimiter.recordFailure(limiterKey);
     const reason = res.reason === 'bad password' ? LoginRejectReason.BadPassword
@@ -928,6 +934,7 @@ function handleAccountLogin(state, pkt) {
     return;
   }
   state.account = res.account;
+  if (res.labGrant) state.labGrant = res.labGrant;
   attackLimiter.recordSuccess(limiterKey);
   state.accountName = user;
 
@@ -953,6 +960,7 @@ function handlePlayServer(state, pkt) {
     return;
   }
   const authKey = state.ctx.authKeys.issue(state.accountName, {
+    labGrant: state.labGrant,
     clientVersion: state.clientVersion, clientVersionString: state.clientVersionString,
   });
   state.send(playServerAck(
@@ -975,26 +983,10 @@ function handleGameLogin(state, pkt) {
   const user = r.readAsciiFixed(30);
   r.readAsciiFixed(30); // The 0x80 step already verified the password.
 
-  const relaySession = state.ctx.authKeys.consumeSession(authKey);
-  const resolved = relaySession?.account;
-  // A relay key is mandatory even for local development. A fresh TCP socket
-  // can carry 0x91, so accepting a missing key here grants access to any
-  // account name without the password checked by 0x80.
-  if (!resolved || !user || resolved.toLowerCase() !== user.toLowerCase()
-      || (state.accountName && resolved.toLowerCase() !== state.accountName.toLowerCase())) {
+  if (!bindGameRelay(state, authKey, user)) {
     state.send(loginReject(LoginRejectReason.BadCommunication));
     state.close();
     return;
-  }
-  state.accountName = resolved;
-  if (relaySession?.clientVersion) {
-    applyClientVersion(state, relaySession.clientVersion, relaySession.clientVersionString);
-  }
-  // On a fresh-socket reconnect we never saw 0x80, so `state.account` is still
-  // null — rebind it from the account DB so downstream code (access-level
-  // checks on commands, persistence bindings) can see it.
-  if (!state.account) {
-    state.account = state.ctx.accounts?.accounts?.get(state.accountName.toLowerCase()) ?? null;
   }
   if (!state.account || state.account.banned) {
     state.send(loginReject(LoginRejectReason.Blocked));
@@ -1207,17 +1199,12 @@ export function refreshSurroundings(state, { priority = 0 } = {}) {
   if (!mob) return;
 
   sendAuthoritativeSelf(state);
-  // ONE walk over world.items to bucket equipment by owner — shared
-  // across self + every nearbyMobiles iteration. Without this, each
-  // mob's equipmentFor() did its own full O(items) walk and a refresh
-  // around 50 mobs × 110k items spent ~5.5M iterations on equipment
-  // lookups alone.
-  const equipByOwner = buildEquipmentByOwner(state.ctx.world);
+  const visibleEquipment = equipmentWindow(state.ctx.world);
 
   state.send(mobileIncoming({
     serial: mob.serial, body: mob.body, x: mob.x, y: mob.y, z: mob.z,
     direction: mob.direction, hue: mob.hue, flags: mob.flags, notoriety: mob.notoriety,
-    equipment: equipmentFor(state.ctx.world, mob, equipByOwner),
+    equipment: visibleEquipment(mob),
   }));
   state.send(healthUpdate({ serial: mob.serial, current: mob.hp ?? 50, max: mob.hpMax ?? 50 }));
   // Same mana+stam priming as the initial-login path — without these,
@@ -1241,7 +1228,7 @@ export function refreshSurroundings(state, { priority = 0 } = {}) {
   const visibilityRange = adaptiveVisibilityRange(state, { priority });
   const nearbyMobSnapshot = Array.from(nearbyMobiles(state.ctx.world, mob, mob, clientUpdateRange(state)))
     .filter(other => canQueryMobile(state, other));
-  const items = Array.from(nearbyItems(state.ctx.world, mob, visibilityRange))
+  const items = Array.from(sceneryItems(state, visibilityRange))
     .filter(item => !hidesPublicInterior(state, item));
   for (const other of nearbyMobSnapshot) nextMobiles.add(other.serial >>> 0);
   for (const item of items) nextItems.add(item.serial >>> 0);
@@ -1261,7 +1248,7 @@ export function refreshSurroundings(state, { priority = 0 } = {}) {
     const incoming = mobileIncoming({
       serial: other.serial, body: other.body, x: other.x, y: other.y, z: other.z,
       direction: other.direction, hue: other.hue, flags: other.flags, notoriety: other.notoriety,
-      equipment: equipmentFor(state.ctx.world, other, equipByOwner),
+      equipment: visibleEquipment(other),
     });
     const health = healthUpdate({ serial: other.serial, current: other.hp ?? 50, max: other.hpMax ?? 50 });
     sendPacketBatch(state, [incoming, health]);
@@ -1331,7 +1318,7 @@ function streamVisibilityDelta(state, mob, prevX, prevY, priority = 2) {
   let itemStreamErrors = 0;
   const visibilityRange = adaptiveVisibilityRange(state, { priority });
   try {
-    for (const item of nearbyItems(world, mob, visibilityRange)) {
+    for (const item of sceneryItems(state, visibilityRange)) {
       if (hidesPublicInterior(state, item)) continue;
       const s = item.serial >>> 0;
       nextI.add(s);
@@ -1543,6 +1530,7 @@ function createPlayerMobile(state, choice) {
     const safeName = (() => {
       const reason = validateCharacterName(name);
       if (!reason) return name;
+      if (state.ctx.laboratory) return 'Adventurer';
       console.warn(`[net] character create rejected name "${name}" — ${reason}; falling back to account name`);
       return state.accountName || 'Adventurer';
     })();
@@ -1758,6 +1746,7 @@ function bringIntoWorld(state, nameOrChoice) {
 function finishEnterWorld(state, mob) {
   const world = state.ctx.world;
   if (state._closed || state.stage === Stage.InWorld) return;
+  state.ctx.laboratory?.prepareLogin(mob);
 
   mob.client = state;
   state.mobile = mob;
@@ -1872,9 +1861,8 @@ function finishEnterWorld(state, mob) {
   // the client accepts capabilities in handleExtendedCommand().
 
   // Stream existing nearby mobiles and items to the new player, and announce
-  // the new player to them. Same one-shot equipment index as
-  // refreshSurroundings — avoids 50× full world.items walk on join.
-  const equipByOwner = buildEquipmentByOwner(state.ctx.world);
+  // the new player to them. Only read layers for visible owners.
+  const visibleEquipment = equipmentWindow(state.ctx.world);
   // Reset visibility cache — login is the canonical "you know about
   // nothing yet" baseline. `streamVisibilityDelta` diffs against this.
   state._visibleItems  = new Set();
@@ -1888,7 +1876,7 @@ function finishEnterWorld(state, mob) {
     state.send(mobileIncoming({
       serial: other.serial, body: other.body, x: other.x, y: other.y, z: other.z,
       direction: other.direction, hue: other.hue, flags: other.flags, notoriety: other.notoriety,
-      equipment: equipmentFor(state.ctx.world, other, equipByOwner),
+      equipment: visibleEquipment(other),
     }));
     state.send(healthUpdate({ serial: other.serial, current: other.hp ?? 50, max: other.hpMax ?? 50 }));
     state._visibleMobiles.add(other.serial >>> 0);
@@ -1899,12 +1887,12 @@ function finishEnterWorld(state, mob) {
     other.client.send(mobileIncoming({
       serial: mob.serial, body: mob.body, x: mob.x, y: mob.y, z: mob.z,
       direction: mob.direction, hue: mob.hue, flags: mob.flags, notoriety: mob.notoriety,
-      equipment: equipmentFor(state.ctx.world, mob, equipByOwner),
+      equipment: visibleEquipment(mob),
     }));
     other.client.send(healthUpdate({ serial: mob.serial, current: mob.hp ?? 50, max: mob.hpMax ?? 50 }));
     other.client._visibleMobiles?.add(mob.serial >>> 0);
   }
-  for (const item of nearbyItems(state.ctx.world, mob, clientUpdateRange(state))) {
+  for (const item of sceneryItems(state, clientUpdateRange(state))) {
     if (hidesPublicInterior(state, item)) continue;
     state.sendItem(item);
     state._visibleItems.add(item.serial >>> 0);
@@ -2007,15 +1995,10 @@ function handleExtendedCommand(state, pkt) {
     return;
   }
   if (sub === 0x0005) {
-    // ScreenSize — client reports its viewport in tiles. ServUO uses it
-    // for `Mobile.UpdateRange`; we cap at 18 for fairness with non-CUO
-    // clients but still record so debug commands can read it.
+    // ScreenSize is independent of 0xC8 and interaction ranges.
     if (r.remaining >= 6) {
       r.readU16();              // unknown (always 0)
-      const w = r.readU16();
-      const h = r.readU16();
-      state.screenW = w | 0;
-      state.screenH = h | 0;
+      updateSceneryWindow(state, r.readU16(), r.readU16(), streamVisibilityDelta);
     }
     return;
   }
@@ -2824,6 +2807,7 @@ function handleMovementReq(state, pkt) {
       }));
     }
   }
+  state.ctx.laboratory?.course?.step(mob,fromTile,running,now);
   dispatchTileWalkEvents(state.ctx.world, mob, fromTile,
     { x: nx, y: ny, z: nz, map: mob.map });
 
@@ -4140,7 +4124,9 @@ function handleUseSerial(state, serial) {
   //                    on someone else's body — the client paperdoll
   //                    distinguishes self vs. other via the flags byte)
   const mob = state.ctx.world.mobiles.get(serial);
+  if (state.ctx.laboratory?.useStation?.(state, serial)) return;
   if (!mob && serial < 0x40000000 && state.ctx.wards?.useGuardian?.(state, serial, gumps)) return;
+  if (serial >= 0x40000000 && state.ctx.wards?.usePainting?.(state, serial, gumps)) return;
   if (mob) {
     // Standard UO 0x06 is the canonical NPC interaction for every client.
     // Publish only adjacent, same-facet interactions so quest scripts cannot
@@ -5328,7 +5314,7 @@ export const contextMenus = {
  * @typedef {Object} VendorConfig
  * @property {number} vendorSerial
  * @property {() => BuyEntry[]} listStock
- * @property {() => BuyEntry[]} [quoteStock] Read-only offer with regional prices. Never used to restock.
+ * @property {(buyer?: object) => BuyEntry[]} [quoteStock] Read-only offer with regional prices. Never used to restock.
  * @property {() => {itemId:number, price:number}[]} [listSellable]
  * @property {(state: import('./net-state.js').NetState, picks: {serial:number, amount:number}[], sessionPrices?: Map<number, number>) => void} [onBuy]
  * @property {(state: import('./net-state.js').NetState, picks: {serial:number, amount:number}[]) => void} [onSell]
@@ -5373,7 +5359,6 @@ export const mobileDragDrop = {
 
 /** @type {Map<number, VendorConfig>} */
 const vendorRegistry = new Map();
-const vendorPriceHistory = new Map();
 const VENDOR_SESSION_TTL_MS = 30_000;
 const VENDOR_USE_RANGE = 3;
 const VENDOR_MAX_LINES = 100;
@@ -5434,11 +5419,13 @@ export const vendors = {
   openBuy(state, serial) {
     const cfg = vendorRegistry.get(serial);
     if (!cfg || !vendorInRange(state, serial)) return false;
-    const stock = (cfg.quoteStock?.() ?? cfg.listStock()).filter((e) => Number(e.amount) > 0
+    const stock = (cfg.quoteStock?.(state.mobile) ?? cfg.listStock()).filter((e) => Number(e.amount) > 0
       && Number.isFinite(e.price) && e.price >= 0).slice(0, 255);
     startVendorSession(state, serial, 'buy', stock);
     if (state.supportsNodeUO?.(NodeUOFeature.VendorInsights)) {
-      const previous = vendorPriceHistory.get(serial >>> 0) ?? new Map();
+      // Supplier rebates are personal. Never show another customer's quote.
+      const history = state._vendorPriceHistory ??= new Map();
+      const previous = history.get(serial >>> 0) ?? new Map();
       const entries = stock.map((entry) => ({
         serial: entry.serial >>> 0,
         itemId: entry.itemId | 0,
@@ -5446,7 +5433,9 @@ export const vendors = {
         previousPrice: previous.get(entry.itemId | 0) ?? null,
         available: Number.isFinite(entry.amount) ? entry.amount | 0 : null,
       }));
-      vendorPriceHistory.set(serial >>> 0, new Map(stock.map((entry) => [entry.itemId | 0, entry.price | 0])));
+      history.delete(serial >>> 0);
+      history.set(serial >>> 0, new Map(stock.map((entry) => [entry.itemId | 0, entry.price | 0])));
+      if (history.size > 32) history.delete(history.keys().next().value);
       const requestId = ((state._vendorInsightRequestId = ((state._vendorInsightRequestId ?? 0) + 1) >>> 0));
       const payload = { vendorSerial: serial >>> 0, entries };
       sendNodeUOEvent(state, {
@@ -5586,6 +5575,12 @@ function carriedBook(state, item) {
 // Hidden text never goes to the browser or a stock client.
 function letterPages(state, serial, rec) {
   const item = state.ctx?.world?.items?.get(serial);
+  if (item?._guildSeal) {
+    const reader = state.mobile, seal = item._guildSeal;
+    if (!reader || !carriedBook(state, item) || reader._guild?.name !== seal.name ||
+      !reader._guild.members?.has(reader.serial)) return null;
+    return rec.pages.map((page, i) => seal.pages[i]?.includes(reader.serial) ? page : ['Sealed entry']);
+  }
   const letter = item?.letter;
   if (!letter) return rec.pages;
   if (!state.mobile || !carriedBook(state,item)) return null;
@@ -5619,7 +5614,9 @@ export const books = {
     if (!rec) return false;
     const pages = letterPages(state,serial,rec);
     if (!pages) {
-      state.sendSystemMessage?.('Carry the letter. Private correspondence opens only for its writer or addressee.');
+      state.sendSystemMessage?.(state.ctx?.world?.items?.get(serial)?._guildSeal
+        ? 'Carry this book as a member of its guild.'
+        : 'Carry the letter. Private correspondence opens only for its writer or addressee.');
       return true;
     }
     state.send(openBookNew({

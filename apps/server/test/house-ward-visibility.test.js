@@ -1,3 +1,5 @@
+import registerDoor from '../../scripts/src/commands/housing/door.js';
+import * as templates from '../src/world/templates.js';
 import { EventEmitter } from 'node:events';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import * as protocol from '@uo/protocol';
@@ -9,7 +11,7 @@ import { setRuntimeSolidAt } from '../src/world/movement.js';
 import { NODEUO_JSON_SUBPROTOCOL, NodeUOJsonKind, NodeUOWorldField } from '@uo/nodeuo-protocol';
 import { DayNightCycle } from '../src/day-night.js';
 import { GuildRegistry } from '../src/guild.js';
-import { buildHandlers, refreshSurroundings } from '../src/net/handlers.js';
+import { buildHandlers, refreshSurroundings, gumps as liveGumps } from '../src/net/handlers.js';
 import { handleHouseDesignRequest } from '../src/net/handlers/client-extensions.js';
 import { handleOPLRequest } from '../src/net/handlers/presentation.js';
 import {
@@ -100,6 +102,211 @@ function fixture() {
 }
 
 describe('house ward books', () => {
+  describe('signal-bound rooms', () => {
+    function room(trigger, modern = false) {
+      const f=fixture(), {ctx,visitor,owner,lamp,bind,rule}=f;
+      const client=connect(ctx,visitor,modern), host=connect(ctx,owner);
+      for (const [view,name] of [[client,'visitor'],[host,'owner']]) {
+        view.state.accountName=name;
+        view.state.mobile.hp=30;
+        refreshSurroundings(view.state);
+      }
+      const change={...rule,effect:'change',form:'lantern',audience:'everyone',targets:[lamp.serial],
+        trigger:{anchor:lamp.serial,seconds:5,...trigger}};
+      bind(change);
+      return {...f,client,host,change};
+    }
+
+    it.each([false,true])('arms only the speaker for the specified time and revokes on unlock, modern %s',modern=>{
+      const {world,wards,visitor,owner,lamp,house,houses}=room({type:'phrase',value:'Światło nocy!'},modern);
+      const mask=mob=>wards.project(lamp,mob).itemId;
+      const speak=(text,type=0)=>world.events.emit('speech',{speaker:visitor,type,text});
+      speak('other phrase'); speak('Światło nocy!', 9);
+      expect(mask(visitor)).toBe(lamp.itemId);
+      const now=Date.now();
+      speak('ŚWIATŁO    NOCY!');
+      expect(mask(visitor)).toBe(0xa15);
+      expect(mask(owner)).toBe(lamp.itemId);
+      expect(wards.inspect(owner).activity).toMatchObject([{rule:1,signal:'phrase'}]);
+      expect(wards.signals.ready(house,house.wards[0],visitor,now+5100)).toBe(false);
+      house.lockdowns.delete(lamp.serial);
+      expect(mask(visitor)).toBe(lamp.itemId);
+      house.lockdowns.add(lamp.serial);
+      const restored=new HouseRegistry().attachWorld(world);
+      restored.restoreSnapshot(JSON.parse(JSON.stringify(houses.snapshot())));
+      expect(restored.get(house.id).wards[0].trigger.value).toBe('światło nocy!');
+    });
+
+    it('requires distinct accounts and a fresh crossing after a circle has fired',()=>{
+      const {client,host,wards,visitor,lamp,owner}=room({type:'circle',voices:2});
+      client.state.accountName='OWNER';
+      wards.tick();
+      expect(wards.project(lamp,visitor)).toBe(lamp);
+      client.state.accountName='visitor';
+      wards.tick();wards.tick();
+      expect(wards.project(lamp,visitor).itemId).toBe(0xa15);
+      expect(wards.project(lamp,owner).itemId).toBe(0xa15);
+      expect(wards.inspect(owner).activity).toHaveLength(2);
+      expect(host.byOpcode(0x54).length).toBeGreaterThan(0);
+    });
+
+    it('filters a valid score, a pressure plate and a presence sensor independently',()=>{
+      const {wards,world,visitor,lamp,change,bind,house}=room({type:'melody',value:'CEG'});
+      const play=notes=>world.events.emit('instrument:played',{player:visitor,notes});
+      play('CEA');
+      expect(wards.project(lamp,visitor)).toBe(lamp);
+      play('CEG');
+      expect(wards.project(lamp,visitor).itemId).toBe(0xa15);
+      bind({...change,trigger:{...change.trigger,type:'step'}});
+      wards.tick();
+      expect(wards.project(lamp,visitor)).toBe(lamp);
+      visitor.x=lamp.x;
+      wards.tick();
+      expect(wards.project(lamp,visitor).itemId).toBe(0xa15);
+      bind({...change,trigger:{...change.trigger,type:'entry'}});
+      visitor.x++;
+      wards.tick();
+      expect(wards.project(lamp,visitor).itemId).toBe(0xa15);
+      house.bans.add(visitor.serial);
+      expect(wards.project(lamp,visitor)).toBe(lamp);
+    });
+
+    it.each(['vista','mirror','memory'])('shows only permitted art in a %s, updating or freezing it as appropriate',form=>{
+      const {world,owner,lamp,bind,house,houses,change,wards,client}=room({type:'entry'});
+      const centre=world.createItem({x:100,y:102,z:0,map:1,itemId:0xc37,name:'Private'});
+      const exhibit=world.createItem({x:101,y:102,z:0,map:1,itemId:0x1224,hue:30});
+      house.lockdowns.add(centre.serial);house.lockdowns.add(exhibit.serial);
+      const frame={...change,trigger:null,form,exhibits:[centre.serial,exhibit.serial],camera:centre.serial,radiusTiles:1,
+        frame:[[exhibit.serial,0,0,122,123]]};
+      expect(()=>bind({...frame,camera:lamp.serial})).toThrow(/centre/);
+      exhibit.z=20;
+      expect(()=>bind(frame)).toThrow(/one floor/);
+      exhibit.z=0;
+      bind(frame);
+      exhibit.hue=70;
+      bind(...wards.inspect(owner).rules);
+      wards.tick();
+      const send=vi.fn();
+      expect(wards.usePainting(client.state,lamp.serial,{send})).toBe(true);
+      const gump=send.mock.calls[0][1];
+      expect(JSON.stringify(gump)).not.toContain('Private');
+      expect(gump.layout).toContain('tilepichue '+(form==='mirror'?176:220)+' 202 4644 '+(form==='memory'?30:70));
+      const saved=new HouseRegistry().attachWorld(world);
+      saved.restoreSnapshot(JSON.parse(JSON.stringify(houses.snapshot())));
+      expect(saved.get(house.id).wards[0]).toEqual(house.wards[0]);
+      house.lockdowns.delete(exhibit.serial);
+      wards.paintingCooldown.delete(client.state);
+      send.mock.calls[0][2]({buttonId:1});
+      expect(send.mock.calls[1][1].layout).not.toContain('4644');
+      house.lockdowns.delete(centre.serial);
+      wards.paintingCooldown.delete(client.state);
+      send.mock.calls[1][2]({buttonId:1});
+      expect(send).toHaveBeenCalledTimes(2);
+    });
+
+    it('refreshes a standard live window only on change and closes it when the camera loses consent',()=>{
+      const {world,house,bind,change,wards,client,lamp}=room({type:'entry'});
+      const camera=world.createItem({x:100,y:102,z:0,map:1,itemId:0xc37,name:'Private'});
+      house.tiles=[{x:100,y:102,z:0,g:1234,kind:'floor'},{x:99,y:102,z:0,g:1235,kind:'wall'},
+        {x:100,y:103,z:0,g:1236,kind:'door'},{x:100,y:102,z:20,g:1237,kind:'floor'}];
+      house.lockdowns.add(camera.serial);
+      bind({...change,form:'vista',exhibits:[camera.serial],camera:camera.serial,radiusTiles:1,architecture:true,trigger:null});
+      wards.tick();
+      client.reset();
+      wards.usePainting(client.state,lamp.serial,liveGumps);
+      const session=wards.windows.get(client.state);
+      expect(session.layout).toContain('1234 0');
+      expect(session.layout).toContain('1235 0');
+      expect(session.layout).not.toMatch(/1236|1237|Private/);
+      const entry=session.entry;
+      wards.tick();
+      expect(session.entry).toBe(entry);
+      camera.hue=33;
+      wards.tick();
+      expect(session.entry).not.toBe(entry);
+      expect(session.layout).toContain('3127 33');
+      expect(client.state.activeGumps.size).toBe(1);
+      house.lockdowns.delete(camera.serial);
+      wards.tick();
+      expect(client.state.activeGumps.size).toBe(0);
+      expect(wards.windows.has(client.state)).toBe(false);
+    });
+
+    it('changes seasonal garden art and lets an eligible ghost steward notify the owner once',()=>{
+      const {ctx,visitor,owner,lamp,bind,change,wards,client}=room({type:'entry'});
+      bind({...change,form:'garden',trigger:null});
+      ctx.dayNight.season=0;
+      wards.tick();expect(wards.project(lamp,visitor).itemId).toBe(0xc37);
+      ctx.dayNight.season=3;
+      client.reset();wards.tick();
+      expect(client.items().map(i=>i.art)).toContain(0x17bd);
+      bind({...change,form:'host',effect:'awaken',trigger:null,radius:5});
+      wards.tick();
+      const send=vi.fn(),notify=vi.spyOn(owner.client,'sendSystemMessage');
+      const ghost=wards.views.get(client.state).get(lamp.serial).extra[0];
+      expect(wards.useGuardian(client.state,ghost,{send})).toBe(true);
+      send.mock.calls[0][2]({buttonId:1});
+      send.mock.calls[0][2]({buttonId:1});
+      expect(notify).toHaveBeenCalledTimes(1);
+      expect(notify).toHaveBeenCalledWith(expect.stringContaining('Visitor'));
+    });
+
+    it.each(['phrase','melody','circle'])('operates a real house door on %s and reports only the gate status',type=>{
+      const {ctx,visitor,owner,lamp,bind,world,house,change,wards,client}=room({type,value:type==='phrase'?'Lux':'CEG',voices:2});
+      const api={world,templates,protocol,ctx,items:{},commands:{register:vi.fn(),unregister:vi.fn()}};
+      const cleanup=registerDoor(api);
+      try {
+        const door=world.createItem({x:102,y:101,z:0,map:1,itemId:0x675,_customHouseId:house.id,
+          movable:false,door:{closedId:0x675,openId:0x676,isOpen:false}});
+        const rule={...change,form:type==='phrase'?'shelf':'lock',targets:[door.serial]};
+        expect(()=>bind(rule)).toThrow(/door/);
+        house.customItemSerials=[door.serial];
+        expect(()=>bind(rule,rule)).toThrow(/only one/);
+        house.friends.add(visitor.serial);
+        bind(rule);
+        refreshSurroundings(client.state);
+        expect(wards.inspect(owner).doors[0].serial).toBe(door.serial);
+        expect(wards.debug(null,visitor.serial).rules[0].active).toBe(false);
+        expect(wards.project(door,visitor).itemId).toBe(type==='phrase'?0xa97:0x675);
+        templates.useItem(world,door,visitor);
+        expect(door.door.isOpen).toBe(false);
+        if (type==='phrase') world.events.emit('speech',{speaker:visitor,type:0,text:'Lux'});
+        else if (type==='melody') world.events.emit('instrument:played',{player:visitor,notes:'CEG'});
+        else wards.tick();
+        expect(door.door.isOpen).toBe(true);
+        expect(JSON.stringify(door.door)).not.toContain('_closeTimer');
+        const result=wards.debug(house.id,visitor.serial);
+        expect(result.rules[0]).toMatchObject({active:true,signal:type});
+        expect(JSON.stringify(result)).not.toMatch(/Lux|CEG/);
+        templates.useItem(world,door,visitor);
+        expect(door.door.isOpen).toBe(false);
+        house.lockdowns.delete(lamp.serial);
+        expect(wards.doorPermitted(door,visitor)).toBe(false);
+        clearTimeout(door.door._closeTimer);
+      } finally {cleanup();}
+    });
+
+    it('sends a classic gallery containing only pinned, explicitly approved art',()=>{
+      const {bind,world,wards,client,visitor,change,house,lamp}=room({type:'entry'});
+      const artwork=world.createItem({x:100,y:102,z:0,map:1,itemId:0x1224,hue:30,name:'Private data'});
+      const frame={...change,trigger:undefined,form:'painting',exhibits:[artwork.serial]};
+      expect(()=>bind(frame)).toThrow(/exhibits/);
+      house.lockdowns.add(artwork.serial);
+      bind(frame);
+      wards.tick();
+      const gumps={send:vi.fn()};
+      expect(wards.project(lamp,visitor).itemId).toBe(19552);
+      expect(wards.usePainting(client.state,lamp.serial,gumps)).toBe(true);
+      expect(gumps.send).toHaveBeenCalledOnce();
+      const page=gumps.send.mock.calls[0][1];
+      expect(page.layout).toContain('tilepichue 58 60 4644 30');
+      expect(JSON.stringify(page)).not.toContain('Private data');
+      expect(()=>bind({...frame,exhibits:[lamp.serial]})).toThrow(/exhibits/);
+      expect(()=>bind({...change,trigger:{...change.trigger,type:'melody',value:'ABC1'}})).toThrow(/notes/);
+      expect(()=>bind({...change,trigger:{...change.trigger,seconds:3600}})).toThrow(/duration/);
+      expect(()=>bind({...change,trigger:{...change.trigger,anchor:99999}})).toThrow(/sensor/);
+    });
+  });
   it('rejects unauthorized and stale edits and rolls back an invalid batch without mutating the old rules', () => {
     const { owner, visitor, lamp, rule, bind, wards, house } = fixture();
     const first = bind(rule);
@@ -567,6 +774,23 @@ describe('house guardian trials', () => {
       };
       return {...f,confirm,anchor,guide,client};
     }
+
+    it.each([true,false])('allows a gate only during full moon and verifies the phase again on travel (%s)',stillFull=>{
+      const {visitor,anchor,bind,wards,lamp,guide,client}=gallery();
+      const sunrise=(Math.ceil(Date.now()/7200000)*8+5)*900000;
+      const clock=vi.spyOn(Date,'now').mockReturnValue(sunrise-100);
+      const rule={...guide,form:'moongate',effect:'change',after:0,when:'full',passage:anchor.serial};
+      expect(()=>bind({...rule,when:'day'})).toThrow(/full moon/);
+      bind(rule);
+      wards.tick();
+      const send=vi.fn();
+      expect(wards.project(lamp,visitor).itemId).toBe(0xf6c);
+      expect(wards.usePainting(client.state,lamp.serial,{send})).toBe(true);
+      expect(send).toHaveBeenCalledOnce();
+      if (!stillFull) clock.mockReturnValue(sunrise+100);
+      send.mock.calls[0][2]({buttonId:1});
+      expect(visitor.y).toBe(stillFull?103:100);
+    });
 
     it.each([false,true])('moves the friend only after confirmation and preserves the same lane (modern %s)',modern=>{
       const {confirm,client,visitor,house,houses,anchor}=gallery(modern);

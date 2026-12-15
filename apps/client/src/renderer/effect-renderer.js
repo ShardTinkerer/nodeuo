@@ -27,6 +27,8 @@ import { clientPerformanceGovernor, clientRuntimeProfile } from '../shared/runti
 import { world } from '../world/world.js';
 import { acquireSprite, releaseSprite } from './sprite-pool.js';
 import { effectLifetimeMs } from './effect-timing.js';
+import { atmosphere, flashAllowed } from './atmosphere-settings.js';
+import { spellTrace, spellTraceColor } from './arcane-traces.js';
 import { profile } from '../managers/profile-manager.js';
 
 class ActiveEffect {
@@ -48,6 +50,7 @@ class ActiveEffect {
     this._lightning = null;
     this._drag = null;
     this._burst = null;
+    this._trace = null;
     this._burstSeed = 0;
     this._lightningPts = null;
     this._lastLightningAt = -Infinity;
@@ -160,6 +163,7 @@ export class EffectRenderer {
     g.visible = true;
     g.renderable = true;
     g.rotation = 0;
+    g.blendMode = 'normal';
     g.scale.set(1, 1);
     g.position.set(0, 0);
     g.zIndex = 0;
@@ -196,6 +200,8 @@ export class EffectRenderer {
     this._releaseGraphics(e._lightning, recycle);
     this._releaseGraphics(e._drag, recycle);
     this._releaseGraphics(e._burst, recycle);
+    this._releaseGraphics(e._trace, recycle);
+    e._trace = null;
     this._releaseEffect(e, recycle);
   }
 
@@ -430,6 +436,10 @@ export class EffectRenderer {
     }
     if (!this.effects.length) return;
     let write = 0;
+    const tier = atmosphere().id;
+    const rich = tier === 'cinematic';
+    const flashes = flashAllowed();
+    let traces = tier === 'classic' || this._quality() === 'low' ? 0 : (rich ? 10 : 4);
     for (let read = 0; read < this.effects.length; read++) {
       const eff = this.effects[read];
       eff.elapsed += dt * 1000;
@@ -454,8 +464,8 @@ export class EffectRenderer {
       }
       // Lightning bolt: redraw jagged polyline + flicker. ~350ms life.
       if (eff._lightning) {
-        if (eff._lightningPts && eff.elapsed - (eff._lastLightningAt ?? -Infinity) < 45) {
-          const flicker = profile.get('graphics.noFlicker') === true ? 1 : (Math.sin(eff.elapsed / 30) > 0 ? 1 : 0.4);
+        if (eff._lightningPts && (!flashes || eff.elapsed - (eff._lastLightningAt ?? -Infinity) < 45)) {
+          const flicker = !flashes ? 1 : (Math.sin(eff.elapsed / 30) > 0 ? 1 : 0.4);
           eff._lightning.alpha = flicker;
           this.effects[write++] = eff;
           continue;
@@ -483,7 +493,7 @@ export class EffectRenderer {
         pts[pi++] = botX;
         pts[pi++] = botY;
         eff._lightning.clear();
-        const flicker = profile.get('graphics.noFlicker') === true ? 1 : (Math.sin(eff.elapsed / 30) > 0 ? 1 : 0.4);
+        const flicker = !flashes ? 1 : (Math.sin(eff.elapsed / 30) > 0 ? 1 : 0.4);
         eff._lightning.alpha = flicker;
         eff._lightning.poly(pts, false)
           .stroke({ width: 6, color: 0x609cff, alpha: 0.48 })
@@ -586,9 +596,28 @@ export class EffectRenderer {
       const projY = worldToScreenY(wx, wy, wz);
       eff.sprite.position.set(projX, projY);
       eff.sprite.zIndex = depthKey(wx | 0, wy | 0, wz | 0, LAYER_EFFECT);
+      const tone = traces ? spellTraceColor(info.graphic) : null;
+      if (tone) {
+        traces--;
+        if (!eff._trace) {
+          eff._trace = this._acquireGraphics();
+          eff._trace.blendMode = 'add';
+          eff._trace.eventMode = 'none';
+          this.parent.addChild(eff._trace);
+        }
+        const trail = info.type === 0;
+        const dx = trail ? projX-worldToScreenX(eff._sourceX, eff._sourceY) : 0;
+        const dy = trail ? projY-worldToScreenY(eff._sourceX, eff._sourceY,eff._sourceZ) : 0;
+        eff._trace.position.set(projX,projY);
+        eff._trace.zIndex = eff.sprite.zIndex-.2;
+        spellTrace(eff._trace, tone, eff.elapsed/eff.lifetime, rich, dx, dy);
+      } else if (eff._trace) {
+        this._releaseGraphics(eff._trace);
+        eff._trace = null;
+      }
       // Pulse scale slightly on explosions for visual feedback.
       const baseScale = info.scale ?? 1;
-      if (info.explode) {
+      if (info.explode && flashes) {
         const phase = (eff.elapsed % 200) / 200;
         eff.sprite.scale.set(baseScale * (1 + phase * 0.3));
       }

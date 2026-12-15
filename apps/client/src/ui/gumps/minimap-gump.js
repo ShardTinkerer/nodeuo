@@ -2,11 +2,13 @@
 // and paint only newly uncovered tiles as the player walks.
 import { Texture } from 'pixi.js';
 import { Gump } from '../gump.js';
-import { BRASS, FACETS, IVORY, JADE, addHudFrame, fitHud, fitHudLabel, hudViewport, playerPin, watchHudLayout } from './hud-frame.js';
+import { BRASS, FACETS, IVORY, JADE, addHudFrame, fitHud, fitHudLabel, hudViewport, playerPin } from './hud-frame.js';
+import { watchMinimapLayout } from './minimap-layout.js';
 import { Label } from '../controls/label.js';
 import { world } from '../../world/world.js';
 import { assets } from '../../assets/asset-manager.js';
 import { packCanvasColor, packedLandRadarColor } from '../../shared/radar-color.js';
+import { isNoDrawStatic, isVisibleMultiTile } from '../../shared/tiledata.js';
 import { acquireUiSprite, releaseUiSprite } from '../../renderer/sprite-pool.js';
 
 const RADIUS_TILES = 32;     // 64×64 tiles around the player
@@ -42,7 +44,7 @@ export class MinimapGump extends Gump {
     fitHudLabel(north, w - 24, 6, 12, 15);
     this.setPosition(hudViewport(this).width - w - 10, 64);
     fitHud(this);
-    this._unwatch = watchHudLayout(this, () => fitHud(this));
+    this._unwatch = watchMinimapLayout(this);
 
     if (typeof OffscreenCanvas !== 'undefined') {
       this._canvas = new OffscreenCanvas(SIZE_PX, SIZE_PX);
@@ -55,6 +57,7 @@ export class MinimapGump extends Gump {
     this._img = this._ctx?.createImageData(SIZE_PX, SIZE_PX) ?? null;
     this._pixelsU32 = this._img ? new Uint32Array(this._img.data.buffer) : null;
     this._texture = Texture.from(this._canvas);
+    this._texture.source.scaleMode = 'nearest';
     this._sprite = acquireUiSprite(this._texture);
     this._sprite.position.set(14, 29);
     this.node.addChild(this._sprite);
@@ -69,6 +72,8 @@ export class MinimapGump extends Gump {
     this._terrainCx = 0;
     this._terrainCy = 0;
     this._basePixels = null;
+    this._scenery = new Uint32Array(SIZE_PX * SIZE_PX);
+    this._heights = new Int16Array(TILE_COUNT * TILE_COUNT);
     this._terrainScratch = null;
     this._facetLbl = this.add(new Label('', { font: 'Georgia', fontSize: 12, hue: JADE }));
     this._coordLbl = this.add(new Label('', { fontSize: 11, hue: IVORY }));
@@ -111,26 +116,21 @@ export class MinimapGump extends Gump {
     const cx = world.player.x | 0, cy = world.player.y | 0;
     const map = world.player.map ?? world.mapId ?? 0;
     const mobileRev = world._mobileSpatialRevision ?? 0;
-    const radarRev = assets.radarcol?.land?.length ?? 0;
-    forceTerrain ||= radarRev !== this._lastFrameRadarRev;
-    if (!forceTerrain
-        && cx === this._lastFrameCx
-        && cy === this._lastFrameCy
-        && map === this._lastFrameMap
-        && mobileRev === this._lastFrameMobileRev
-        && radarRev === this._lastFrameRadarRev) return;
-    this._lastFrameCx = cx;
-    this._lastFrameCy = cy;
-    this._lastFrameMap = map;
+    const itemRev = world._itemSpatialRevision ?? 0;
+    forceTerrain ||= assets.radarcol !== this._palette || map !== this._terrainMap;
+    const moved = cx !== this._terrainCx || cy !== this._terrainCy;
+    const repaintScenery = forceTerrain || moved || itemRev !== this._lastItemRev;
+    if (!repaintScenery && mobileRev === this._lastFrameMobileRev) return;
     this._lastFrameMobileRev = mobileRev;
-    this._lastFrameRadarRev = radarRev;
-    this._warmTerrain(cx, cy, map);
+    this._lastItemRev = itemRev;
+    this._palette = assets.radarcol;
+    if (forceTerrain || moved) this._warmTerrain(cx, cy, map);
     const img = this._img ?? (this._img = this._ctx.createImageData(SIZE_PX, SIZE_PX));
     const pixels = this._pixelsU32 ?? (this._pixelsU32 = new Uint32Array(img.data.buffer));
     if (!this._basePixels || this._basePixels.length !== pixels.length) {
       this._basePixels = new Uint32Array(pixels.length);
     }
-    if (forceTerrain || this._terrainMap !== map) {
+    if (forceTerrain) {
       this._paintFullTerrain(this._basePixels, cx, cy, map);
       this._terrainMap = map;
       this._terrainCx = cx;
@@ -150,7 +150,8 @@ export class MinimapGump extends Gump {
         this._terrainAge = 0;
       }
     }
-    pixels.set(this._basePixels);
+    if (repaintScenery) this._paintScenery(cx, cy, map);
+    pixels.set(this._scenery);
     // Mobile dots — CUO `MiniMapGump.cs` iterates `World.Mobiles` and
     // paints a 2×2 notoriety-coloured rect per nearby mob (player gold,
     // party blue, criminal grey, murderer red…). Without this the
@@ -166,6 +167,9 @@ export class MinimapGump extends Gump {
       let color = NOTO_COLOR[m.notoriety ?? 1] ?? 0xc0c0c0;
       if (m.serial === world.player.serial) color = 0xffffff;
       else if (m._party) color = 0x80c0ff;
+      const shade = packCanvasColor(0x10191a);
+      paintDot2(pixels, px - 1, py - 1, shade);
+      paintDot2(pixels, px + 1, py + 1, shade);
       paintDot2(pixels, px, py, packCanvasColor(color));
     };
     if (typeof world.forEachMobileNear === 'function') {
@@ -187,12 +191,63 @@ export class MinimapGump extends Gump {
     if (this._warming || !assets.isMapRegionLoaded) return;
     const x0 = (cx - RADIUS_TILES) >> 3, y0 = (cy - RADIUS_TILES) >> 3;
     const x1 = (cx + RADIUS_TILES - 1) >> 3, y1 = (cy + RADIUS_TILES - 1) >> 3;
-    if (assets.isMapRegionLoaded(x0, y0, x1, y1, map)) return;
+    const pending = [];
+    if (!assets.isMapRegionLoaded(x0, y0, x1, y1, map)) {
+      pending.push(assets.fetchBlockRegion(x0, y0, x1, y1, map).then(() =>
+        assets.isMapRegionLoaded(x0, y0, x1, y1, map)));
+    }
+    if (assets.radarcol?.statics?.length) {
+      for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) {
+        if (assets.staticsAt(x, y, map) === null) pending.push(assets.fetchStatics(x, y, map));
+      }
+    }
+    if (!pending.length) return;
     this._warming = true;
-    void assets.fetchBlockRegion(x0, y0, x1, y1, map).then(() => {
-      if (this._sprite && assets.isMapRegionLoaded(x0, y0, x1, y1, map)) this._terrainAge = Infinity;
-    }).catch(() => { /* Keep partial terrain while offline. */ })
-      .finally(() => { this._warming = false; });
+    void Promise.allSettled(pending).then(results => {
+      this._warming = false;
+      if (this._sprite && results.some(result => result.value)) this._terrainAge = Infinity;
+    });
+  }
+
+  // Keep the land scroll buffer clean. The highest visible static or world
+  // item wins each tile, including the individual roofs of houses and boats.
+  _paintScenery(cx, cy, map) {
+    this._scenery.set(this._basePixels);
+    this._heights.fill(-32768);
+    const left = cx - RADIUS_TILES, top = cy - RADIUS_TILES;
+    const palette = assets.radarcol?.statics;
+    const mark = (x, y, z, id, fallback) => {
+      x -= left;
+      y -= top;
+      if (x < 0 || x >= TILE_COUNT || y < 0 || y >= TILE_COUNT) return;
+      const index = y * TILE_COUNT + x;
+      const color = palette?.[id] || fallback;
+      if (!color || z < this._heights[index] || isNoDrawStatic(assets.tiledata, id)) return;
+      this._heights[index] = z;
+      paintDot2(this._scenery, x * PX_PER_TILE, y * PX_PER_TILE, packCanvasColor(color));
+    };
+    if (palette?.length) {
+      for (let bx = left >> 3; bx <= (left + TILE_COUNT - 1) >> 3; bx++) {
+        for (let by = top >> 3; by <= (top + TILE_COUNT - 1) >> 3; by++) {
+          const block = assets.staticsAt(bx, by, map);
+          if (!block) continue;
+          for (const t of block) mark(bx * 8 + t.x, by * 8 + t.y, t.z, t.id);
+        }
+      }
+    }
+    // Include origins just beyond the radar if their building extends inside.
+    world.forEachItemNear(cx, cy, map, RADIUS_TILES + 16, item => {
+      if (item.parent || item.hidden) return;
+      const tiles = item.multiId == null ? null : assets.multiTiles(item.multiId);
+      if (tiles?.length) {
+        for (let i = 0; i < tiles.length; i++) {
+          const t = tiles[i];
+          if (isVisibleMultiTile(t, i)) mark(item.x + t.x, item.y + t.y, item.z + t.z, t.id, 0xaf8862);
+        }
+      } else if (item.itemId) {
+        mark(item.x, item.y, item.z, item.itemId, 0xb9ac80);
+      }
+    });
   }
 
   _paintFullTerrain(pixels, cx, cy, map) {
@@ -238,7 +293,10 @@ export class MinimapGump extends Gump {
 
   _paintTerrainTile(pixels, lx, ly, tx, ty, map) {
     const land = assets.landAt(tx, ty, map);
-    const packed = land ? packedLandRadarColor(land.id) : 0xff000000;
+    // An emulator may expose only a partial map. Keep an eight-tile reference
+    // grid behind live objects instead of inventing terrain for missing blocks.
+    const packed = land ? packedLandRadarColor(land.id)
+      : packCanvasColor((tx & 7) && (ty & 7) ? 0x142126 : 0x223337);
     const pxX = lx * PX_PER_TILE;
     const pxY = ly * PX_PER_TILE;
     paintDot2(pixels, pxX, pxY, packed);

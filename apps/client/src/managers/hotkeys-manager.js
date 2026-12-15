@@ -13,6 +13,7 @@
 // `hotkeys.bindings = [{ key, ctrl, shift, alt, action, args }]`.
 
 import { bus } from '../core/event-bus.js';
+import { ownsGumpKey } from '../ui/ui-manager-singleton.js';
 import { profile } from './profile-manager.js';
 import { net } from '../net/net-client.js';
 import { world } from '../world/world.js';
@@ -436,6 +437,7 @@ class HotkeysManager {
   }
 
   _onKey(e) {
+    if (ownsGumpKey(e)) return;
     // Don't intercept keys when typing into a DOM input (chat, console).
     const t = e.target;
     if (t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;

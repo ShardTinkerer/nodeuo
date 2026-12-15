@@ -4,8 +4,12 @@ import { tooltips } from '../../managers/tooltip-manager.js';
 
 /** Reuse the standard button's keyboard, press and hover events. */
 export class PaperdollAction extends Button {
-  constructor({ symbol, tooltip, quiet = false, ...options }) {
+  constructor({ symbol, tooltip, quiet = false, captionSize, ...options }) {
     super({ ...options, appearance: 'originals', flat: true });
+    if (captionSize) {
+      this._label.style = this._label.style.clone();
+      this._label.style.fontSize = captionSize;
+    }
     this.quiet = quiet;
     this.tooltip = tooltip;
     this.symbol = symbol;

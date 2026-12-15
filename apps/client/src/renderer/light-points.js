@@ -10,8 +10,7 @@
 //   2. Every frame, update pooled additive sprites for visible sources.
 //      `visibleApertures()` feeds the bounded LightOverlay render texture,
 //      which reveals the world beneath each emitter without triangulation.
-//   3. When `world.lightLevel` is daylight (≤ 4) we skip the draw — the
-//      overlay alpha is already 0 there.
+//   3. In daylight, only the glowing glass of lit street lamps remains.
 //
 // Emission shapes come from light.mul; moving/personal lights use one
 // shared smooth radial texture. Geometry and sprites are reused.
@@ -23,7 +22,9 @@ import { camera } from './camera.js';
 import { bus } from '../core/event-bus.js';
 import { profile } from '../managers/profile-manager.js';
 import { loadOriginalsAuxiliary } from '../assets/originals-auxiliary.js';
-import { FLAG_LIGHT_SRC } from '../shared/tiledata-flags.js';
+import { FLAG_DOOR, FLAG_LIGHT_SRC } from '../shared/tiledata-flags.js';
+import { staticEntry } from '../shared/tiledata.js';
+import { assets } from '../assets/asset-manager.js';
 
 const TILE_PX = 22;          // approx world->screen radius scale per tile
 const HELD_LIGHT_LAYERS = [1, 2]; // one-handed / two-handed equipment layers
@@ -34,6 +35,7 @@ const LIGHT_MAX_APERTURES = 64;
 const LIGHT_DEFAULT_TINT = 0xfff2d0;
 const LIGHT_SECTOR_SHIFT = 4; // 16x16 tiles
 const OCCLUSION_CACHE_INITIAL = 256;
+const STREET_LAMPS = new Set([0x0b20, 0x0b22, 0x0b24]);
 
 const _originalLightTextures = new Map();
 const _legacyLightTextures = new Map();
@@ -167,6 +169,9 @@ class LightPoints {
     this._sourceSectors = new Map();
     this._sourceSectorById = new Map();
     this._attachedSourceIds = new Set();
+    // Resident street lamps must not blink out at the old 14-tile
+    // profile limit when zooming out or panning across town.
+    this._streetLampSlots = new Set();
     this._candidateSources = [];
     this._candidateSourceSlots = [];
     this._apertures = [];
@@ -334,6 +339,10 @@ class LightPoints {
       this._attachedSourceIds.add(id);
       return;
     }
+    if (STREET_LAMPS.has(src.fixtureId)) {
+      this._streetLampSlots.add(this._sourceSlots.get(id));
+      return;
+    }
     const key = this._sourceSectorKey(src.x, src.y);
     let set = this._sourceSectors.get(key);
     if (!set) { set = new Set(); this._sourceSectors.set(key, set); }
@@ -344,6 +353,7 @@ class LightPoints {
   _unindexSource(id) {
     if (!id) return;
     this._attachedSourceIds.delete(id);
+    this._streetLampSlots.delete(this._sourceSlots.get(id));
     const key = this._sourceSectorById.get(id);
     if (key === undefined) return;
     const set = this._sourceSectors.get(key);
@@ -354,9 +364,23 @@ class LightPoints {
     this._sourceSectorById.delete(id);
   }
 
-  _collectCandidateSourceSlots(px, py, radius) {
+  _collectCandidateSourceSlots(px, py, radius, daylight = false) {
     const out = this._candidateSourceSlots;
     out.length = 0;
+    // Rank street lights before dense fields, windows and lava. When a
+    // lamp row alone exceeds the budget, prefer those nearest the camera
+    // (including a manual pan), independent of chunk loading order.
+    for (const slot of this._streetLampSlots) out.push(slot);
+    if (out.length > Math.min(this._maxVisible, LIGHT_MAX_APERTURES)) {
+      const distance = slot => {
+        const x = this._sourceX[slot], y = this._sourceY[slot];
+        const dx = worldToScreenX(x, y) - camera.cx;
+        const dy = worldToScreenY(x, y, this._sourceZ[slot]) - camera.cy;
+        return dx * dx + dy * dy;
+      };
+      out.sort((a, b) => distance(a) - distance(b));
+    }
+    if (daylight) return out;
     // Reserve room in the bounded aperture pass for mobiles, including
     // NPCs, before filling it with potentially hundreds of lava tiles.
     for (const id of this._attachedSourceIds) {
@@ -364,7 +388,8 @@ class LightPoints {
       if (slot === undefined) continue;
       const m = this._attachedMobile(this._sourceAttachedSerial[slot]);
       if (m && (Math.abs(m.x - px) > radius || Math.abs(m.y - py) > radius)) continue;
-      out.push(slot);
+      if (m && m === world.player) out.unshift(slot);
+      else out.push(slot);
     }
     const sxLo = ((px - radius) | 0) >> LIGHT_SECTOR_SHIFT;
     const sxHi = ((px + radius) | 0) >> LIGHT_SECTOR_SHIFT;
@@ -539,6 +564,7 @@ class LightPoints {
     this._sourceSectors.clear();
     this._sourceSectorById.clear();
     this._attachedSourceIds.clear();
+    this._streetLampSlots.clear();
     this._candidateSources.length = 0;
     this._candidateSourceSlots.length = 0;
     this._sourceSlots.clear();
@@ -557,12 +583,12 @@ class LightPoints {
    * still has smooth falloff (NOT bullseye rings).
    */
   add({ x, y, z = 0, radius = 4, color = 0xffd070, attachedSerial, lightIndex = 0,
-        screenOffsetY = 0, flicker = 0, pulse = 0, pulseSpeed = 0, sprite = null }) {
+        screenOffsetY = 0, flicker = 0, pulse = 0, pulseSpeed = 0, sprite = null, fixtureId = 0 }) {
     const n = this._nextId++;
     const id = n;
     const src = {
       x, y, z, radius, color, attachedSerial, lightIndex, screenOffsetY,
-      flicker, pulse, pulseSpeed, sprite,
+      flicker, pulse, pulseSpeed, sprite, fixtureId,
       phase: (n * 2.399963229728653) % (Math.PI * 2),
     };
     this._sources.set(id, src);
@@ -609,6 +635,10 @@ class LightPoints {
 
   size() { return this._sources.size; }
 
+  // Read only. These survived the same roof, floor, wall and hidden-mobile
+  // checks as the light sprites, so secondary passes cannot reveal a lamp.
+  get visibleLights() { return this._apertures; }
+
   /** Current frame's screen-space light cut-outs for LightOverlay. */
   visibleApertures() {
     return {
@@ -650,15 +680,18 @@ class LightPoints {
       return;
     }
     const darknessFactor = Math.max(0, Math.min(1, (level - 3) / 8));
-    // Daylight short-circuit — hide every pooled sprite, no render.
+    // At twilight an entire street of overlapping lamps should not be
+    // brighter than noon. Let their pools grow until full night.
+    const streetFactor = Math.max(0, Math.min(1, (level - 3) / 18));
+    const daylight = darknessFactor <= 0;
     const player = world.player;
-    if (darknessFactor <= 0 || !player) {
+    if ((daylight && !this._streetLampSlots.size) || !player) {
       this._hideAll();
       this._commitApertures();
       this._recordFrameStats(tickStart, 0, 0);
       return;
     }
-    this._syncEquipmentLights(now);
+    if (!daylight) this._syncEquipmentLights(now);
     _beginOcclusionFrame(player.x | 0, player.y | 0, player.z | 0);
     // Disabling the optional wall-shadow pass must not expose the
     // contents of a covered building on top of its roof.
@@ -695,12 +728,13 @@ class LightPoints {
     const playerY = player.y | 0;
     const cullTiles = this._lightCullTiles || LIGHT_CULL_TILES;
     const maxVisible = this._maxVisible || LIGHT_MAX_VISIBLE;
-    const candidateSlots = this._collectCandidateSourceSlots(playerX, playerY, cullTiles);
+    const candidateSlots = this._collectCandidateSourceSlots(playerX, playerY, cullTiles, daylight);
     const candidateCount = candidateSlots.length;
     for (let i = 0; i < candidateSlots.length; i++) {
       const sourceSlot = candidateSlots[i] | 0;
       const fixture = this._sourceSprites[sourceSlot];
       if (fixture && (!fixture.parent || !fixture.visible || fixture.destroyed)) continue;
+      const streetLamp = this._streetLampSlots.has(sourceSlot);
       let x = this._sourceX[sourceSlot];
       let y = this._sourceY[sourceSlot];
       let z = this._sourceZ[sourceSlot];
@@ -731,7 +765,7 @@ class LightPoints {
         lerpOffY = m.offsetY | 0;
       }
       // Cull by tile distance to player.
-      if (Math.abs(x - playerX) > cullTiles || Math.abs(y - playerY) > cullTiles) continue;
+      if (!streetLamp && (Math.abs(x - playerX) > cullTiles || Math.abs(y - playerY) > cullTiles)) continue;
       // Vertical (z) cull — a light source on a different floor /
       // building interior shouldn't leak to the player outside. UO Z
       // units are ½-foot increments and a typical floor-to-ceiling
@@ -768,17 +802,27 @@ class LightPoints {
       // produces the per-axis scale factor. Camera zoom applied
       // separately since `_layer` is untransformed.
       const targetDiameter = radius * TILE_PX * 2 * zoom;
+      // Glass is 84–87 px above the foot of the pole. Keep its warm
+      // highlight at the bulb, but centre the soft night opening between
+      // the glass and the pavement, even at the edge of the viewport.
+      const poolY = streetLamp ? sy + Math.round((44 - this._sourceScreenOffsetY[sourceSlot]) * .5 * zoom) : sy;
       const baseRadiusPx = Math.max(8, targetDiameter * 0.55);
       if (camera && (
         sx + baseRadiusPx < camera.viewX - 4
         || sx - baseRadiusPx > camera.viewX + camera.viewW + 4
-        || sy + baseRadiusPx < camera.viewY - 4
+        || poolY + baseRadiusPx < camera.viewY - 4
         || sy - baseRadiusPx > camera.viewY + camera.viewH + 4
       )) continue;
       // Suppress both the additive sprite and the hole in the night
       // overlay. The latter alone can light up a roof at full darkness.
+      // The avatar is not the camera. A distant house between an outdoor
+      // lamp and the player cannot extinguish its local pool on the other
+      // side of town. Keep the roof test unconditional and wall shadows
+      // within the light's physical reach (a tile diagonal is 22√2 px).
+      const inReach = !streetLamp || world.playerIndoors
+        || 2 * ((x - playerX) ** 2 + (y - playerY) ** 2) <= radius ** 2;
       if (_blockedAt(x, y, z, true)
-          || (useOcclusion && !isPersonalAttached && !_rayOcclusion(x, y, playerX, playerY, z, playerZ))) {
+          || (inReach && useOcclusion && !isPersonalAttached && !_rayOcclusion(x, y, playerX, playerY, z, playerZ))) {
         blockedByOcclusion++;
         continue;
       }
@@ -797,12 +841,17 @@ class LightPoints {
         scale *= 1 + pulse * p;
         alpha *= 0.82 + 0.24 * p;
       }
-      alpha = Math.max(0, Math.min(1, alpha * darknessFactor));
+      alpha = Math.max(0, Math.min(1, alpha * (streetLamp ? streetFactor : darknessFactor)));
 
-      if (!shade && (apertureCount < LIGHT_MAX_APERTURES || isPersonalAttached)) {
+      if (!daylight && !shade && (apertureCount < LIGHT_MAX_APERTURES || isPersonalAttached)) {
         const aperture = {
           x: sx,
-          y: sy,
+          y: poolY,
+          tileX: x, tileY: y, tileZ: z,
+          color: useColoredLights ? color : LIGHT_DEFAULT_TINT,
+          attachedSerial,
+          groundX: spX + lerpOffX, groundY: spY + lerpOffY,
+          elevation: 22 - this._sourceScreenOffsetY[sourceSlot],
           radius: Math.max(8, Math.max(tex.width, tex.height) * scale * 0.5),
           strength: alpha * Math.min(1, this._intensity * 2),
         };
@@ -815,6 +864,9 @@ class LightPoints {
         }
       }
 
+      // Daylight retains a small glass halo, without a night aperture or
+      // secondary surface shadows until darkness actually arrives.
+      if (streetLamp) scale *= 0.26 + 0.74 * streetFactor;
       let spr = this._spritePool[slot];
       if (!spr) {
         spr = new Sprite(tex);
@@ -842,7 +894,8 @@ class LightPoints {
       if (spr.tint !== tint) spr.tint = tint;
       // The soft aperture already reveals the underlying sprite at up to
       // 88% daylight. Keep the warm tint below clipping on skin and cloth.
-      const spriteAlpha = alpha * this._intensity * (shade ? 0.92 : isPersonalAttached ? 0.28 : 0.36);
+      const spriteAlpha = this._intensity * (streetLamp ? 0.27 + 0.17 * alpha
+        : alpha * (shade ? 0.92 : isPersonalAttached ? 0.28 : 0.36));
       if (spr.alpha !== spriteAlpha) spr.alpha = spriteAlpha;
       slot++;
     }
@@ -1127,7 +1180,9 @@ function _blocksLight(entry, baseZ, overhead) {
   // Match the roof cut. A hidden roof inside a building must never
   // extinguish lamps in the room. Keep raised floors and tables visible.
   if (overhead) return (entry.isRoof && z >= baseZ + 5) || (entry.isCeilingSurface && z >= baseZ + 15);
-  if (entry.isRoof || entry.isCeilingSurface) return false;
+  if (entry.isRoof || entry.isCeilingSurface || entry.isOpenDoor) return false;
+  // Tall trees, other lamp posts and furnishings are not room boundaries.
+  if (!entry.isWall && !entry.isDoor && !(staticEntry(assets.tiledata, entry.id)?.flags & FLAG_DOOR)) return false;
   const height = entry.height || (entry.isWall ? 20 : 0);
   const rayZ = baseZ + 8;
   return height >= 8 && z <= rayZ && z + height >= rayZ;
@@ -1329,7 +1384,11 @@ export function staticLightSpec(itemId) {
   // for the canonical torch/lamp graphic ranges. We mirror that here so
   // curated entries pick a sensible light.mul shape — without a hint
   // they'd fall through to the radial-gradient fallback.
-  if (e) return _staticLightSpecFromEntry(e);
+  if (e) {
+    const spec = _staticLightSpecFromEntry(e);
+    if (STREET_LAMPS.has(itemId | 0)) spec.fixtureId = itemId | 0;
+    return spec;
+  }
   if (_tiledataLightMap) {
     const t = _tiledataLightMap.get(itemId | 0);
     if (t) {

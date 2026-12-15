@@ -26,6 +26,8 @@ import { applyHueTo, applyMountHueTo } from './hue-filter.js';
 import { MobileAnimation, Action, ANIMATION_PRIORITY } from './mobile-animation.js';
 import { bus } from '../core/event-bus.js';
 import { audio } from '../managers/audio-manager.js';
+import { lightPoints } from './light-points.js';
+import { atmosphere, shadowVector } from './atmosphere-settings.js';
 import { auraManager } from '../managers/aura-manager.js';
 import { macroManager } from '../managers/macro-manager.js';
 import { profile } from '../managers/profile-manager.js';
@@ -41,13 +43,6 @@ import { BODY_ELF_FEMALE, BODY_ELF_MALE, canRenderWearables } from '../shared/bo
 // Shared shadow indices buffer — every MobileSprite reuses it (Pixi only
 // reads it on geometry construction). Saves an allocation per mob.
 const SHADOW_INDICES = new Uint32Array([0, 1, 2, 1, 3, 2]);
-
-// Footstep sound ids. ClassicUO `Mobile.cs::PlayFootstepSounds` alternates
-// between two indices each tile so the cadence isn't monotonous. Mount
-// running uses 0x0129. We try the canonical UO ids; missing audio bins
-// just no-op via audio.playSfx.
-const FOOTSTEP_SFX = [0x012B, 0x012C];
-const MOUNT_RUN_SFX = 0x0129;
 
 // Grace after interpolation before returning to idle. One slow browser frame
 // is enough to bridge adjacent steps without holding a run pose after release.
@@ -162,13 +157,15 @@ class MobileSprite {
    *    topY = -h - cy + 0.5h - 10 = -0.5h - cy - 10
    *    botY = topY + 0.5h
    *    skew = 0.5h to the right at top vertices */
-  _updateShadow(meta, mirror) {
+  _updateShadow(meta, mirror, mob) {
     if (!meta || meta.w <= 0 || meta.h <= 0) {
       if (this._shadow) this._shadow.visible = false;
       return;
     }
     const { w, h, cx, cy } = meta;
-    const sun = world.sun;
+    const sun = mob && atmosphere().shadows
+      ? shadowVector(world.sun, mob.x, mob.y, mob.z, mob.serial, lightPoints.visibleLights)
+      : world.sun;
     const skew = h * (sun?.skew ?? .5);
     const botY = -cy - 10;
     const topY = botY - h * (sun?.height ?? .5);
@@ -190,7 +187,7 @@ class MobileSprite {
     const uvs = this._shadowUvs;
     if (mirror) { uvs[0]=1; uvs[1]=0; uvs[2]=0; uvs[3]=0; uvs[4]=1; uvs[5]=1; uvs[6]=0; uvs[7]=1; }
     else        { uvs[0]=0; uvs[1]=0; uvs[2]=1; uvs[3]=0; uvs[4]=0; uvs[5]=1; uvs[6]=1; uvs[7]=1; }
-    if (!this._shadow || this._shadow.destroyed || this._shadow.texture !== this._sprite?.texture) {
+    if (!this._shadow || this._shadow.destroyed) {
       this._disposeShadow();
       // Indices are immutable — share one Uint32Array per process.
       const indices = SHADOW_INDICES;
@@ -210,6 +207,13 @@ class MobileSprite {
       this.container.addChild(this._shadow);
       this._stackDirty = true;
     } else {
+      // Rebind an animated frame without constructing a new GPU mesh per step.
+      if (this._shadow.texture !== this._sprite.texture) {
+        const old = this._shadow.texture;
+        this._shadow.texture = this._sprite.texture;
+        retainTexture(this._shadow.texture);
+        releaseTexture(old);
+      }
       // Vertices and UVs change with the animation frame — copy our scratch
       // values into Pixi's internal buffer and request a GPU upload.
       const posBuf = this._shadow.geometry.getBuffer('aPosition');
@@ -417,7 +421,8 @@ class MobileSprite {
     // (8-frame run anim @ 70ms/frame = 560ms full cycle, 2 footsteps
     // per cycle ≈ 280ms apart). Hidden mobs / dead mobs stay silent.
     if (this._lastTileX !== mob.x || this._lastTileY !== mob.y) {
-      const moved = (this._lastTileX !== 0 || this._lastTileY !== 0);
+      const moved = (this._lastTileX !== 0 || this._lastTileY !== 0)
+        && Math.max(Math.abs(this._lastTileX-mob.x),Math.abs(this._lastTileY-mob.y))===1;
       this._lastTileX = mob.x;
       this._lastTileY = mob.y;
       // CUO `Mobile.cs:529-568` `ProcessFootstepsSound` gates on
@@ -442,20 +447,7 @@ class MobileSprite {
           : (running ? 170 : 330);
         if (!this._lastFootstepAt || (nowMs - this._lastFootstepAt) >= FOOTSTEP_MIN_INTERVAL_MS) {
           this._lastFootstepAt = nowMs;
-          // CUO only plays the horse-gallop SFX (0x0129) for mounted
-          // RUNNING. Mounted walking is silent — both for ambience
-          // and because the gallop sound at walk-speed reads as
-          // chaotic. Approximate "running" via the animation action.
-          let sfx;
-          if (mob.isMounted) {
-            const action = this._anim?.action;
-            sfx = (action === 'run') ? MOUNT_RUN_SFX : null;
-          } else {
-            sfx = FOOTSTEP_SFX[(this._stepIndex++) & 1];
-          }
-          if (sfx) {
-            try { audio.play?.(sfx); } catch { /* audio is best-effort */ }
-          }
+          audio.playFootstep?.(mob,this._stepIndex++,running);
         }
       }
     }
@@ -755,8 +747,9 @@ class MobileSprite {
         const isHuman = (_b >= 0x190 && _b <= 0x193)
                      || (_b === 0x025D || _b === 0x025E)
                      || (_b === 0x029A || _b === 0x029B);
-        if (isAlive && isHuman && !sitting) {
-          this._updateShadow(resolved.meta, resolved.mirror);
+        if (isAlive && (isHuman || atmosphere().shadows) && !sitting && !mob.hidden
+            && profile.get('experimental.enableShadows') !== false) {
+          this._updateShadow(resolved.meta, resolved.mirror, mob);
         } else if (this._shadow) {
           this._shadow.visible = false;
         }

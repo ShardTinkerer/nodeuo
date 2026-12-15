@@ -996,8 +996,10 @@ export function buildGameWindowSize(width, height) {
   const w = new PacketWriter(13);
   w.writeU8(0xBF); w.writeU16(13);
   w.writeU16(0x0005);
-  w.writeU32((width  | 0) >>> 0);
-  w.writeU32((height | 0) >>> 0);
+  w.writeU16(0);
+  w.writeU16(Math.max(0, Math.min(0xffff, Math.ceil(width))));
+  w.writeU16(Math.max(0, Math.min(0xffff, Math.ceil(height))));
+  w.writeU16(0);
   return w.bytes();
 }
 

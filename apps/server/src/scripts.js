@@ -1075,6 +1075,16 @@ function createScriptAudit(options = {}) {
 
 function createScopedScriptApi(baseApi, label) {
   const lifecycle = createScriptLifecycle(label, baseApi);
+  const methods = new Map();
+  const ai=baseApi.ai?.registerBehavior?new Proxy(baseApi.ai,{
+    get(target,key){
+      if(key==='registerBehavior')return spec=>target.registerBehavior(spec,label);
+      const value=Reflect.get(target,key,target);
+      if(typeof value!=='function')return value;
+      if(!methods.has(value))methods.set(value,value.bind(target));
+      return methods.get(value);
+    },
+  }):null;
   const commands = createScopedCommands(baseApi.commands, lifecycle, label);
   const catalog = createScopedCatalog(baseApi.catalog, lifecycle);
   const baseLog = baseApi.log;
@@ -1088,6 +1098,7 @@ function createScopedScriptApi(baseApi, label) {
   const api = new Proxy(baseApi, {
     get(target, prop, receiver) {
       if (prop === 'lifecycle') return lifecycle;
+      if (prop === 'ai' && ai) return ai;
       if (prop === 'commands' && commands) return commands;
       if (prop === 'catalog' && catalog) return catalog;
       if (prop === 'log' && scopedLog) return scopedLog;

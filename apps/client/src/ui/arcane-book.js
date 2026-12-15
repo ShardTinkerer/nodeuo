@@ -1,5 +1,5 @@
 import './styles/arcane-book.css';
-import { arcaneTemplates } from './arcane-templates.js';
+import { arcaneTemplates, templateForShard } from './arcane-templates.js';
 import { editWardPlan, destinations } from './ward-plan.js';
 
 const esc = value => String(value ?? '').replace(/[&<>"']/g, c =>
@@ -20,11 +20,11 @@ function icon(key) {
   return `<svg viewBox="0 0 32 32" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="${icons[key]}"/></svg>`;
 }
 const types = {
-  awaken:{label:'Awaken',title:'Sentinels of the academy',hint:'Living statues',forms:{sentinel:'Stone gargoyle',elemental:'Earth elemental',stag:'Spectral stag'}},
-  change:{label:'Transfigure',title:'The midnight lanterns',hint:'Changing décor',forms:{lantern:'Lantern',tint:'Original shape',candles:'Candelabra',crystal:'Crystal ball',flowers:'Wildflowers',statue:'Statue'}},
+  awaken:{label:'Awaken',title:'Sentinels of the academy',hint:'Living statues',forms:{sentinel:'Stone gargoyle',elemental:'Earth elemental',stag:'Spectral stag',host:'Ghost steward'}},
+  change:{label:'Transfigure',title:'The midnight lanterns',hint:'Changing décor',forms:{lantern:'Lantern',tint:'Original shape',candles:'Candelabra',crystal:'Crystal ball',flowers:'Wildflowers',statue:'Statue',painting:'Living painting',vista:'Window to a room',mirror:'Enchanted mirror',memory:'Memory portrait',garden:'Seasonal garden',moongate:'Full moon gate',shelf:'Sliding bookcase',lock:'Enchanted door'}},
   veil:{label:'Veil',title:'The hidden guildhall',hint:'Secret façade',forms:{ruins:'Ancient ruins',shrine:'Forgotten shrine',grove:'Forest grove'}},
 };
-const times={always:'At all hours',day:'Day · 06–18',night:'Night · 18–06',dawn:'Dawn · 05–08',dusk:'Dusk · 17–20',hours:'Custom hours'};
+const times={always:'At all hours',day:'Day · 06–18',night:'Night · 18–06',dawn:'Dawn · 05–08',dusk:'Dusk · 17–20',hours:'Custom hours',full:'Trammel · Full moon'};
 const spans={day:[6,18],night:[18,6],dawn:[5,8],dusk:[17,20]};
 const groups={friends:'House friends',guild:'My guild',chosen:'Selected friends',owners:'Owners only'};
 const audiences={everyone:'Everyone',invited:'On the list',outsiders:'Outside the list'};
@@ -40,15 +40,62 @@ function tool(action,label,key,disabled=false) {
   return `<button type="button" class="ab-icon" data-action="${action}" aria-label="${label}" title="${label}" ${disabled?'disabled':''}>${icon(key)}</button>`;
 }
 
+const scene=form=>['vista','mirror','memory'].includes(form);
+const door=form=>['shelf','lock'].includes(form);
+function sceneFields(b,r) {
+  const anchors=b.decorations.filter(it=>r.exhibits?.includes(it.serial));
+  const options=Object.fromEntries(anchors.map(it=>[it.serial,it.name+' · '+it.x+', '+it.y]));
+  return `<div class="ab-fields">
+    ${select('camera',anchors.length?options:{0:'Select exhibits'},r.camera??0,'Centre')}
+    ${select('radiusTiles',{1:'3 × 3',2:'5 × 5',3:'7 × 7'},r.radiusTiles,'Room area')}
+    <p class="ab-line">Only selected decorations on the same floor appear in the frame. Visitors and inventories stay private.</p>
+    ${r.form!=='memory'?`<label class="ab-line ab-toggle"><input data-field="architecture" type="checkbox" ${r.architecture?'checked':''}>Include committed floors and far walls inside this area</label>`:''}
+    ${r.form==='memory'?`<label class="ab-toggle"><input data-field="recapture" type="checkbox" ${r.recapture?'checked':''}>Recapture on bind</label>
+      <p>Freezes original art and positions. Releasing an item removes it from the view.</p>`:''}</div>`;
+}
+
 function passageFields(book,rule) {
-  if (!book.passages || !rule.after || rule.trial) return '';
+  if (!book.passages || (!rule.after && rule.form!=='moongate') || rule.trial) return '';
   const available=destinations(book,rule);
   const options=Object.fromEntries(available.map(it=>[it.serial,`${it.name} · ${it.x}, ${it.y} · #${it.serial}`]));
   if (rule.passage && !options[rule.passage]) options[rule.passage]='Unavailable · remove';
-  return `<div class="ab-ritual"><div class="ab-ritual-head"><label>Passage of the seal</label>${icon('veil')}</div>
+  return `<div class="ab-ritual"><div class="ab-ritual-head"><label>${rule.form==='moongate'?'Trammel · Full moon':'Passage of the seal'}</label>${icon('veil')}</div>
     <div class="ab-fields">${select('passage',{0:'No passage',...options},rule.passage??0,'Arrival marker')}
     <p>Choose one guide and a second locked decoration, 2–11 tiles apart in a straight row on one floor.
-      Only house friends and owners with a seal can cross a clear lane beside them.</p></div></div>`;
+      Only house friends and owners ${rule.form==='moongate'?'during a full moon':'with a seal'} can cross a clear lane beside them.</p></div></div>`;
+}
+
+const signals = { none:'Always while eligible',entry:'Approach',step:'Pressure plate',phrase:'Spoken words',
+  melody:'Play a melody',circle:'Gather a circle' };
+const signalHints = {
+  entry:'Approach within two tiles. Leave the circle and return to trigger it again.',
+  step:'Stand on the sensor tile for one second. This illusion cannot harm the visitor.',
+  phrase:'Say the words aloud beside the sensor. Use a public phrase, never a password.',
+  melody:'With an instrument in your pack, play the notes beside the sensor. A successful Musicianship check uses one charge.',
+  circle:'Stand within two tiles on different accounts. Each person must meet the conditions of this rule.',
+};
+function signalFields(book,rule) {
+  if (!book.signals || rule.effect==='veil') return '';
+  const t=rule.trigger;
+  const anchors=Object.fromEntries(book.decorations.map(it=>[it.serial,it.name+' · '+it.x+', '+it.y]));
+  if (t && !anchors[t.anchor]) anchors[t.anchor]='Choose a locked decoration';
+  return `<div class="ab-ritual ab-mechanism">
+    <div class="ab-ritual-head"><label>${icon('graph')}Activation</label><small>${door(rule.form)?'Physical door · shared passage':'Personal magic · inside the house'}</small></div>
+    <div class="ab-fields">${select('signal',signals,t?.type??'none','Trigger')}
+      ${t?`${select('sensor',anchors,t.anchor,'Sensor')}
+        ${select('duration',{5:'5 seconds',15:'15 seconds',30:'30 seconds',60:'1 minute',120:'2 minutes'},t.seconds,'Duration')}
+        ${t.type==='circle'?select('people',{2:'Duet',3:'Trio',4:'Quartet'},t.voices,'People'):''}
+        ${['phrase','melody'].includes(t.type)?`<label><span>${t.type==='melody'?'Score · A to G':'Incantation'}</span>
+          <input data-field="signal-text" maxlength="${t.type==='melody'?8:36}" value="${esc(t.value)}"></label>`:''}
+        <p class="ab-line">${signalHints[t.type]} ${t.type==='melody'?'<code data-tune></code>':''}</p>`:'<p>Enable an event to awaken the spell for a limited time.</p>'}
+    </div></div>`;
+}
+
+function signalInvalid(r,b) {
+  const t=r.trigger;
+  return t && ((r.enabled&&!b.decorations.some(it=>it.serial===t.anchor)) || !t.anchor ||
+    (t.type==='phrase'&&!/^[\p{L}\p{M}\p{N} ,.!?'-]{2,36}$/u.test(t.value.trim())) ||
+    (t.type==='melody'&&!/^[a-g]{2,8}$/i.test(t.value)));
 }
 
 function createRule(effect='awaken') {
@@ -91,10 +138,11 @@ function trialFields(rule) {
 
 // Predict the chosen rule for the selected observer. No packets or game
 // state are changed by the scrubber. Server validation makes the final call.
-export function forecast(rule,hour,invited,distance) {
+export function forecast(rule,hour,invited,distance,fullMoon=false) {
   if (!rule.enabled) return 'Paused';
   const [a,b]=spans[rule.when]??[rule.start,rule.end];
-  if (rule.when!=='always'&&!(a<b ? hour>=a && hour<b : hour>=a || hour<b)) return 'Outside hours';
+  if (rule.when==='full' && !fullMoon) return 'Waiting for full moon';
+  if (!['always','full'].includes(rule.when)&&!(a<b ? hour>=a && hour<b : hour>=a || hour<b)) return 'Outside hours';
   if (rule.audience!=='everyone' && (rule.audience==='invited')!==invited) return 'Original appearance';
   if (rule.effect==='awaken' && distance>rule.radius) return 'Statue at rest';
   return types[rule.effect].forms[rule.form];
@@ -142,7 +190,7 @@ export class ArcaneBook {
     this.rules=structuredClone(book.rules);
     this.index=keep?Math.min(this.index,Math.max(0,this.rules.length-1)):0;
     this.scratch=createRule();
-    this.simSeal=false;
+    this.simSeal=false;this.simSignal=false;
     this.dirty=false; this.pending=false;
     this.notice=''; this.error=false;
   }
@@ -352,8 +400,14 @@ export class ArcaneBook {
     const trials=Object.fromEntries(this.rules.slice(0,this.index).flatMap((rule,i)=>
       rule.trial?[[i+1,`${i+1}. ${rule.name}`]]:[]));
     const linked=b.trials&&!isVeil&&(r.after||Object.keys(trials).length);
-    const targets=this.targetList('targets',b.decorations,'Lock down a decoration inside the house, then reload.');
-    const form=select('form',d.forms,r.form,'Shape');
+    const targets=door(r.form)?this.targetList('targets',b.doors??[],'Build a door first, then reload.')
+      :this.targetList('targets',b.decorations,'Lock down a decoration inside the house, then reload.');
+    const shapes=Object.entries(d.forms).filter(([id])=>{
+      if (id==='painting') return b.signals;
+      return b.mechanisms || !(scene(id)||door(id)||['host','garden','moongate'].includes(id));
+    });
+    const form=select('form',Object.fromEntries(shapes),r.form,'Shape');
+    const schedules=b.mechanisms?times:Object.fromEntries(Object.entries(times).filter(([id])=>id!=='full'));
     const guests=this.targetList('guests',b.friends,'Add friends through House access first.');
     const hours=Object.fromEntries(Array.from({length:24},(_,n)=>[n,pad(n)+':00']));
     const oldScroll=this.root.querySelector('.ab-work')?.scrollTop||0;
@@ -365,6 +419,8 @@ export class ArcaneBook {
           ${b.trials?`<button data-action="academy" class="ab-academy" ${this.rules.length>6?'disabled':''}>${icon('awaken')}Academy trial</button>
           <small>Two linked rules · ${b.seals??0} visitors with seals</small>`:''}
           <button data-action="plan" class="ab-academy" ${!this.rules.length?'disabled':''}>${icon('graph')}Link on plan</button>
+          ${b.activity?.length?`<details class="ab-trace"><summary>Recent activations</summary>${b.activity.map(row=>
+            `<p>Rule ${esc(row.rule)} · ${esc(signals[row.signal])} · ${esc(new Date(row.at).toLocaleTimeString())}</p>`).join('')}</details>`:''}
           <p>Rules run from top to bottom. The first matching shape wins. A veil takes priority.</p>
         </div></aside>
         <div class="ab-work">
@@ -373,7 +429,7 @@ export class ArcaneBook {
             ${tool('up','Raise priority','up',this.index===0)}${tool('down','Lower priority','down',this.index>=this.rules.length-1)}${tool('delete','Remove enchantment','trash',!this.rules.length)}
           </div>
           <div class="ab-forms">${Object.entries(types).map(([key,v])=>`<button data-effect="${key}" aria-pressed="${r.effect===key}">${icon(key)}<span>${v.label}<small>${v.hint}</small></span></button>`).join('')}</div>
-          ${section(1,'clock',select('when',times,r.when,'Shard time')+
+          ${section(1,'clock',select('when',schedules,r.when,'Shard time',r.form==='moongate'?'disabled':'')+
             (r.when==='hours'?select('start',hours,r.start,'From')+select('end',hours,r.end,'Until'):'')+
             (linked?select('after',{0:'No seal required',...trials},r.after??0,'Requires seal from'):'')+
             (isAwake?`<label><span>Proximity · ${r.radius} tiles</span><input type="range" min="1" max="18" data-field="radius" value="${r.radius}"></label>`:''))}
@@ -382,13 +438,21 @@ export class ArcaneBook {
           ${section(3,'star',form+`<div class="ab-swatches"><span>Hue · ${r.hue}</span><div>${colors.map(([n,c,label])=>`<button data-hue="${n}" title="${label}" aria-label="${label}" aria-pressed="${r.hue===n}" style="--swatch:${c}"></button>`).join('')}</div></div>`+
             (isAwake?`<label class="ab-line"><span>Greeting on approach</span><input data-field="greeting" value="${esc(r.greeting)}" maxlength="72"></label>`:'')+
             (isVeil?'<p class="ab-line">Owners and co-owners always see the building. A veil changes appearance only. House permissions and collision still apply.</p>':targets))}
+          ${door(r.form)?'<p>Place a sensor inside, beside the door. Only an eligible visitor can open it. Others may follow through until it closes. Keep another exit available.</p>':''}
+          ${r.form==='garden'?'<p>The garden follows the season of this shard. Use the original hue for natural colours.</p>':''}
+          ${r.form==='host'?'<p>The steward recognises guildmates. Double-click to notify the owner when online.</p>':''}
+          ${r.form==='painting'||scene(r.form)?`<section class="ab-ritual"><div class="ab-ritual-head"><label>Living painting</label></div>
+            <p>Double-click a frame to view the current forms of these exhibits. All eligible viewers can see the chosen art.</p>
+            ${this.targetList('exhibits',b.decorations,'Lock down at least two decorations.')}${scene(r.form)?sceneFields(b,r):''}</section>`:''}
+          ${signalFields(b,r)}
           ${b.trials&&isAwake&&!r.passage?trialFields(r):''}
-          ${isAwake?passageFields(b,r):''}
+          ${isAwake||r.form==='moongate'?passageFields(b,r):''}
           <div class="ab-preview"><div class="ab-preview-top"><b>Test this rule</b><span data-outcome></span></div>
             <div class="ab-fields"><label><span>Hour <output data-hour></output></span><input data-sim="hour" type="range" min="0" max="23" value="${this.hour}"></label>
               <label><span>Observer</span><select data-sim="visitor"><option value="visitor">Outside list</option><option value="member" ${this.invited?'selected':''}>On list</option></select></label>
               ${isAwake?`<label><span>Distance <output data-distance></output></span><input data-sim="distance" type="range" min="0" max="20" value="${this.distance}"></label>`:''}
               ${r.after?`<label class="ab-toggle"><input type="checkbox" data-sim="seal" ${this.simSeal?'checked':''}>Has seal</label>`:''}
+              ${r.trigger?`<label class="ab-toggle"><input type="checkbox" data-sim="signal" ${this.simSignal?'checked':''}>Signal received</label>`:''}
             </div></div>
         </div>
       </div>
@@ -400,8 +464,8 @@ export class ArcaneBook {
   }
 
   targetList(field,items,empty) {
-    const picked=this.rule[field];
-    const label=field==='targets'?'Locked decorations':'Invited friends';
+    const picked=this.rule[field]??[];
+    const label=field==='targets'?(door(this.rule.form)?'House door':'Locked decorations'):field==='exhibits'?'Gallery exhibits':'Invited friends';
     const rows=[...items];
     for (const serial of picked) if (!rows.some(row=>row.serial===serial)) rows.unshift({serial,name:'Unavailable · remove'});
     if (!rows.length) return `<p class="ab-line">${empty}</p>`;
@@ -415,18 +479,25 @@ export class ArcaneBook {
     const b=this.book, r=this.rule;
     $('[data-hour]').textContent=pad(this.hour)+':00';
     if ($('[data-distance]')) $('[data-distance]').textContent=this.distance+' tiles';
-    const outcome=r.after&&!this.simSeal?'Waiting for seal':forecast(r,this.hour,this.invited,this.distance);
+    let outcome=r.after&&!this.simSeal?'Waiting for seal':forecast(r,this.hour,this.invited,this.distance,b.fullMoon);
+    if (r.trigger&&!this.simSignal&&outcome===types[r.effect].forms[r.form]) outcome='Waiting · '+signals[r.trigger.type];
+    if ($('[data-tune]')) $('[data-tune]').textContent='[playinstrument '+r.trigger.value.toUpperCase();
     $('[data-outcome]').textContent=outcome;
     this.root.dataset.phase=this.hour>=6&&this.hour<18?'day':'night';
     const missing=this.rules.find(row=>row.enabled&&row.effect!=='veil'&&!row.targets.length);
     const invalid=this.rules.some(row=>!row.name.trim()||row.when==='hours'&&row.start===row.end);
     const blocked=this.rules.some((row,i)=>row.after && (row.after>i || !this.rules[row.after-1]?.trial
       || (row.enabled&&!this.rules[row.after-1].enabled)));
-    const broken=this.rules.some(row=>row.enabled&&row.passage&&(!row.after||
+    const broken=this.rules.some(row=>row.enabled&&row.passage&&((!row.after&&row.form!=='moongate')||
       !destinations(b,row).some(it=>it.serial===row.passage)));
     const incomplete=this.rules.some(({trial})=>trial && (!trial.question.trim() || trial.choices.some(v=>!v.trim())
       || new Set(trial.choices.map(v=>v.trim().toLowerCase())).size!==3));
     const reason=!b.houseId?'Practice only. Own a house to bind enchantments.':invalid?'Check the rule name and hours.':
+      this.rules.some(row=>signalInvalid(row,b))?'Check the sensor, phrase or score. Use 2–8 notes from A to G.':
+      this.rules.some(row=>door(row.form)&&(!row.trigger||row.targets.length!==1))?'Choose one door and an activation signal.':
+      this.rules.some(row=>row.form==='moongate'&&!row.passage)?'Choose an arrival marker.':
+      this.rules.some(row=>(row.form==='painting'||scene(row.form))&&(!row.exhibits?.length||row.exhibits.some(id=>row.targets.includes(id))))?
+        'Select gallery exhibits separate from the painting.':
       blocked?'Move the required trial above its linked rule and activate it.':
       broken?'Choose one guide and a separate aligned arrival marker.':
       incomplete?'Each trial needs a question and three different answers.':
@@ -440,7 +511,10 @@ export class ArcaneBook {
     if (el.dataset.sim) {
       if (el.dataset.sim==='visitor') this.invited=el.value==='member';
       else if (el.dataset.sim==='seal') this.simSeal=el.checked;
+      else if (el.dataset.sim==='signal') this.simSignal=el.checked;
       else this[el.dataset.sim]=el.valueAsNumber;
+    } else if (el.dataset.field==='signal-text') {
+      this.mark();this.rule.trigger.value=el.value;
     } else if (el.dataset.trial!=null) {
       this.mark();
       const key=el.dataset.trial;
@@ -464,20 +538,60 @@ export class ArcaneBook {
     }
     if (el.dataset.pick) {
       const key=el.dataset.pick, serial=Number(el.value);
-      const picked=this.rule[key];
-      if (el.checked && picked.length >= (key==='targets'?12:24)) {
+      const picked=this.rule[key]??[];
+      if (el.checked && picked.length >= (key==='guests'?24:12)) {
         el.checked=false;this.notice='Selection limit reached.';this.preview();return;
       }
       this.mark();
       this.rule[key]=el.checked?[...picked,serial]:picked.filter(s=>s!==serial);
-      if (key==='targets'&&this.rule.after&&this.rule.effect==='awaken'&&this.book.passages) {
+      if (key==='exhibits' && scene(this.rule.form)) {
+        if (!this.rule.exhibits.includes(this.rule.camera)) this.rule.camera=this.rule.exhibits[0];
+        this.render();
+        const group=this.root.querySelector('[data-pick="exhibits"]')?.closest('details');
+        if (group) group.open=true;
+        return;
+      }
+      if (key==='targets' && door(this.rule.form) && el.checked) {
+        this.rule.targets=[serial]; this.render();return;
+      }
+      if (key==='targets'&&(this.rule.form==='moongate'||this.rule.after&&this.rule.effect==='awaken')&&this.book.passages) {
         this.render();return;
       }
-      el.closest('details').querySelector('summary').textContent=(key==='targets'?'Locked decorations':'Invited friends')+' · '+this.rule[key].length+' selected';
+      el.closest('details').querySelector('summary').textContent=(key==='targets'?(door(this.rule.form)?'House door':'Locked decorations'):key==='exhibits'?'Gallery exhibits':'Invited friends')+' · '+this.rule[key].length+' selected';
       this.preview();return;
     }
     if (!field) return;
     this.mark();
+    if (field==='signal-text') return;
+    if (field==='signal') {
+      const type=el.value, anchor=this.rule.trigger?.anchor??this.rule.targets[0]??this.book.decorations[0]?.serial??0;
+      if (type==='none') delete this.rule.trigger;
+      else this.rule.trigger={type,anchor,seconds:30,...(type==='phrase'?{value:'Lux aeterna'}:
+        type==='melody'?{value:'CEG'}:type==='circle'?{voices:2}:{})};
+      this.simSignal=false;this.render();return;
+    }
+    if (['sensor','duration','people'].includes(field)) {
+      this.rule.trigger[{sensor:'anchor',duration:'seconds',people:'voices'}[field]]=Number(el.value);
+      this.preview();return;
+    }
+    if (field==='form') {
+      const r=this.rule, form=el.value;
+      if (door(r.form)!==door(form)) r.targets=[];
+      if (door(form)) {
+        r.trigger??={type:form==='shelf'?'phrase':'melody',value:form==='shelf'?'Open sesame':'CEG',
+          seconds:30,anchor:this.book.decorations[0]?.serial??0};
+        r.when='always';r.hue=0;
+      }
+      if (form==='garden') { r.hue=0; r.when='always'; }
+      if (form==='moongate') r.when='full';
+      else if (r.form==='moongate') { delete r.passage; r.when='always'; }
+      if (scene(form)) { r.camera??=r.exhibits?.[0]; r.radiusTiles??=2; }
+      else { delete r.camera; delete r.radiusTiles; }
+      if (form==='memory' || !scene(form)) delete r.architecture;
+      if (form!=='memory') { delete r.frame; delete r.recapture; }
+      if (form==='painting'||scene(form)) this.rule.exhibits??=[];
+      else delete this.rule.exhibits;
+    }
     if (field==='trial') {
       if (!el.checked && this.rules.some(row=>row.after===this.index+1)) {
         this.notice='Unlink the dependent rules first.';
@@ -491,7 +605,7 @@ export class ArcaneBook {
     }
     if (field==='after') {
       this.rule.after=Number(el.value);this.simSeal=false;
-      if (!this.rule.after) delete this.rule.passage;
+      if (!this.rule.after && this.rule.form!=='moongate') delete this.rule.passage;
       this.render();return;
     }
     if (field==='passage') {
@@ -499,7 +613,7 @@ export class ArcaneBook {
       else delete this.rule.passage;
       this.render();return;
     }
-    this.rule[field]=el.type==='checkbox'?el.checked:['start','end','radius'].includes(field)?Number(el.value):el.value;
+    this.rule[field]=el.type==='checkbox'?el.checked:['start','end','radius','radiusTiles','camera'].includes(field)?Number(el.value):el.value;
     if (el.type==='text' || ['name','greeting','radius'].includes(field)) return;
     this.render();
   }
@@ -546,7 +660,7 @@ export class ArcaneBook {
     }
     if (action==='graph'||action==='edit'||action==='create'||button.dataset.template!==undefined) {
       const draft=action==='edit'?this.library.drafts.find(row=>row.spellId===this.selected)
-        :action==='create'?null:arcaneTemplates[Number(button.dataset.template)];
+        :action==='create'?null:templateForShard(Number(button.dataset.template),this.library.catalog);
       this.root.close(); this.graph(draft);return;
     }
     if (action==='close') { this.exit();return; }
@@ -582,8 +696,9 @@ export class ArcaneBook {
       const last=this.rule;
       const next=createRule(effect);
       if (last.name!==types[last.effect].title) next.name=last.name;
-      if (effect!=='veil') next.targets=last.targets;
+      if (effect!=='veil' && !door(last.form)) next.targets=last.targets;
       if (effect!=='veil' && last.after) next.after=last.after;
+      if (effect!=='veil' && last.trigger) next.trigger=last.trigger;
       next.enabled=last.enabled;
       this.rules[this.index]=next;
     } else if (hue!==undefined) {

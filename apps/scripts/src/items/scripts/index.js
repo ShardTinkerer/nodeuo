@@ -51,6 +51,7 @@ import buildReagentBag    from './tools/reagent-bag.js';
 import buildMagicWand     from './tools/magic-wand.js';
 import buildRunebook, { registerBookCommand } from './tools/runebook.js';
 import buildReadableBook  from './tools/readable-book.js';
+import buildCivicMarker from './world/civic-marker.js';
 import buildRepairDeed   from './tools/repair-deed.js';
 import buildHouseTransferDeed from './tools/house-transfer-deed.js';
 import buildHouseTeleporter from './housing/house-teleporter.js';
@@ -195,7 +196,7 @@ const SCRIPT_BUILDERS = [
 
   buildVirtueAltar, buildPeerlessChaosAltar, buildHealingAltar, buildResurrectionAltar,
   buildFarmablePlant, buildPotPlantScript, buildBeggarsRobe, ...XML_OBJECT_BUILDERS,
-  buildReagentBag, buildMagicWand, buildRunebook, buildReadableBook, buildRepairDeed,
+  buildReagentBag, buildMagicWand, buildRunebook, buildReadableBook, buildCivicMarker, buildRepairDeed,
   buildHouseTransferDeed,
   buildHouseTeleporter,
   buildAddonDeed,

@@ -9,14 +9,25 @@ import { stopCinematics } from '../net/nodeuo-modern.js';
 import { audio } from '../managers/audio-manager.js';
 import { artIds, scoreIds, lighthouseScene, chapterScenes, PackIndex, dictionaryFrom } from './voyage.js';
 import { camera } from '../renderer/camera.js';
+import { shardActivities } from './shard-activities.js';
 
 export class VoyageMedia {
   constructor(gc) { this.gc = gc; }
   photo(small) {
-    const { app, ui } = this.gc;
-    const visible = ui.visible;
+    const { app, ui, scene } = this.gc;
+    const restore=[];
+    const hide=node=>{ if (node?.visible) { node.visible=false; restore.push(node); } };
     try {
-      ui.visible = false;
+      hide(ui);
+      hide(scene?._frame);
+      hide(scene?._resizeHandle);
+      hide(scene?._zoomInBtn);
+      hide(scene?._zoomOutBtn);
+      for (const mobile of scene?._mobiles?.sprites?.values() ?? []) {
+        hide(mobile._label);
+        hide(mobile._aura);
+      }
+      for (const entry of scene?._worldText?.entries ?? []) hide(entry.node);
       app.render();
       const { viewX, viewY, viewW, viewH } = camera;
       const scale = app.renderer.resolution || 1;
@@ -27,7 +38,10 @@ export class VoyageMedia {
       image.getContext('2d').drawImage(app.canvas, viewX * scale, viewY * scale,
         viewW * scale, viewH * scale, 0, 0, image.width, image.height);
       return small ? image.toDataURL('image/webp', .76) : image;
-    } finally { ui.visible = visible; app.render(); }
+    } finally {
+      for (const node of restore) node.visible=true;
+      app.render();
+    }
   }
   get canRecord() { return !!globalThis.MediaRecorder && !!this.gc.app.canvas?.captureStream; }
   get recording() { return !!this.recorder; }
@@ -99,6 +113,7 @@ export class VoyageService {
   }
   bind() {
     this.closePanel?.();
+    this.activityGroup = 'All';
     this.seenChapters = new Set();
     this.sceneId = null;
     this.packs = new PackIndex();
@@ -106,15 +121,16 @@ export class VoyageService {
     try { this.dictionary = dictionaryFrom(JSON.parse(localStorage.getItem(profile.storageScope + ':voyage:dictionary'))); }
     catch { /* first visit or private storage */ }
   }
-  offered(command) {
-    return net.nodeUONegotiated && world.commandCatalogue?.commands?.some(c => c?.name === command);
+  activities() {
+    return shardActivities(net.nodeUONegotiated,world.commandCatalogue);
   }
   openActivity(command) {
-    if (!['council', 'vesper', 'commission', 'relics', 'garden', 'house', 'mentor', 'ports'].includes(command)
-      || !this.offered(command)) return;
+    // Re-check the active session in case the permission set changed while open.
+    const action = this.activities().find(row=>row.command===command);
+    if (!action) return false;
     this.closePanel?.();
-    const line = command === 'house' ? '[house review' : '[' + command;
-    net.send(buildUnicodeSpeech(line, { type: 0, hue: 0x03b2 }));
+    net.send(buildUnicodeSpeech(action.line, { type: 0, hue: 0x03b2 }));
+    return true;
   }
   remember(gump) {
     if (gump?.type !== 'container' || !gump.listedItems) return;

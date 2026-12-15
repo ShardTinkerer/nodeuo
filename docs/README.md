@@ -14,6 +14,14 @@ This directory keeps documentation that is larger than the root quickstart.
 | [reference-sources.md](reference-sources.md) | local ServUO/ClassicUO trees and reproducible parity audits |
 | [character-accounts.md](character-accounts.md) | configurable account slots, legacy migration, durable creation and deletion |
 | [movement-and-vitals.md](movement-and-vitals.md) | walking, running, weight, stamina, regeneration and staff exemptions |
+| [nodeuo-playground.md](nodeuo-playground.md) | hands-on guide to GM Land, engine upgrades, games and creator tools |
+| [architecture/world-boot-recovery.md](architecture/world-boot-recovery.md) | start-up checks, recovery and migration |
+| [admin/gm-land.md](admin/gm-land.md) | isolated test town, flat meadow, classic TCP access, actors, checkpoints and script copies |
+| [admin/green-acres-vault.md](admin/green-acres-vault.md) | generating and completing a six-room physical dungeon in GM Land |
+| [game-systems/astral-archive.md](game-systems/astral-archive.md) | player-designed mazes, dreams and guild voyages |
+| [game-systems/living-towns.md](game-systems/living-towns.md) | merchant routines, supplies, public works, collective history and festivals |
+| [../apps/client/ATMOSPHERE.md](../apps/client/ATMOSPHERE.md) | rendering profiles, music, Silverglass photos and the Folio |
+| [architecture/performance-lab.md](architecture/performance-lab.md) | deterministic performance replays and their measurement limits |
 
 ## Engine And Scripting
 

@@ -45,6 +45,8 @@ export class AnimatedCharacterFrame extends Control {
     direction = 4,
     scale = 2.35,
     drawFrame = true,
+    showFallback = true,
+    spectral = false,
   } = {}) {
     super();
     this.acceptMouseInput = false;
@@ -54,6 +56,8 @@ export class AnimatedCharacterFrame extends Control {
     this.hue = hue | 0;
     this._scale = Number(scale) || 1;
     this._drawFrame = !!drawFrame;
+    this._showFallback = showFallback;
+    this._spectral = spectral;
     this._equipment = normalizeEquipment(equipment);
     this._equipSprites = new Map();
     this._spriteHue = new WeakMap();
@@ -118,6 +122,11 @@ export class AnimatedCharacterFrame extends Control {
   tick(dt) {
     this._anim.tick(dt);
     this._renderFrame();
+  }
+
+  setPose(direction,action) {
+    this._anim.setDirection(direction & 7);
+    if (this._anim.action !== action) this._anim.setAction(action);
   }
 
   _layout() {
@@ -195,6 +204,13 @@ export class AnimatedCharacterFrame extends Control {
     sp.scale.x = resolved.mirror ? -1 : 1;
     sp.scale.y = 1;
     sp.visible = true;
+    if (this._spectral) {
+      // Draw the same material for body and clothing, without nesting
+      // a filter around multiple hue passes in large world coordinates.
+      sp.tint = 0x7be6ff;
+      sp.blendMode = 'add';
+      return true;
+    }
     if (this._spriteHue.get(sp) !== hue) {
       applyHueTo(sp, hue, hue ? 1 : 0, assets.huesTexture, assets.huesMeta?.count);
       this._spriteHue.set(sp, hue);
@@ -206,13 +222,16 @@ export class AnimatedCharacterFrame extends Control {
     try {
       const map = assets.resolveEquipAnim?.(this.body, eq.itemId, eq.hue)
         ?? { animBody: eq.itemId, hue: eq.hue };
-      const group = this._anim.currentGroupId(map.animBody);
+      const context = assets.equipmentArtContext?.(map.animBody, this.body, eq.itemId) ?? this.body;
+      const group = this._anim.currentGroupId(map.animBody, this.body);
       const tex = assets.mobileFrameTextureSync?.(
         map.animBody,
         group,
         this._anim.direction,
         this._anim.frame,
+        context,
       );
+      if (!tex?.texture) assets.prefetchMobileCycle?.(map.animBody, group, this._anim.direction, context);
       return tex ? { ...tex, hue: map.hue | 0, mirror: this._anim.mirror } : null;
     } catch {
       return null;
@@ -221,8 +240,11 @@ export class AnimatedCharacterFrame extends Control {
 
   _renderFrame() {
     const resolved = this._anim.resolveTextureSync();
+    // Keep an echo visible as a unit until the next action has streamed in.
+    if (!resolved?.texture && this._spectral && this._bodySprite?.visible &&
+        !this._bodySprite.texture?.destroyed) return;
     const bodyReady = this._applySprite(this._ensureBodySprite(), resolved, this.hue);
-    this._fallback.visible = !bodyReady;
+    this._fallback.visible = this._showFallback && !bodyReady;
     if (this._bodySprite) this._bodySprite.visible = bodyReady;
 
     for (const eq of this._equipment) {
@@ -234,6 +256,14 @@ export class AnimatedCharacterFrame extends Control {
 
   dispose() {
     Ticker.shared.remove(this._onTick);
+    if (this._spectral) {
+      for (const sp of [this._bodySprite, ...this._equipSprites.values()]) {
+        if (sp) {
+          sp.tint = 0xffffff;
+          sp.blendMode = 'normal';
+        }
+      }
+    }
     releaseUiSprite(this._bodySprite);
     this._bodySprite = null;
     for (const sp of this._equipSprites.values()) releaseUiSprite(sp);

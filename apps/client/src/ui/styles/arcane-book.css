@@ -162,6 +162,12 @@ dialog.arcane-book{
 .ab-lessons{list-style-type:upper-roman;padding-left:28px;line-height:1.5;color:#c2d0d6}
 .ab-lessons li{padding-left:6px;margin:8px 0}
 .ab-lessons li::marker{font:17px Georgia,serif;color:var(--gold)}
+.ab-ritual.ab-mechanism{background:linear-gradient(110deg,#133838a8,#0e20286b);border-color:#386963}
+.ab-mechanism .ab-ritual-head label{display:flex;align-items:center;gap:8px;color:var(--mint)}
+.ab-mechanism code{display:inline-block;color:var(--mint);user-select:text}
+.ab-trace{color:var(--gold);font-size:13px;margin:12px 0}
+.ab-trace summary{cursor:pointer}
+.ab-trace p{font-variant-numeric:tabular-nums;margin:4px 0}
 .ab-empty{color:var(--faint);font-size:14px;padding:18px 0;line-height:1.6}
 .arcane-book[data-cover=moonstone],.ab-choices [data-cover=moonstone]{--vellum:#465771;--foil:#b7d4ee}
 .arcane-book[data-cover=jade],.ab-choices [data-cover=jade]{--vellum:#12625c;--foil:#80eed6}

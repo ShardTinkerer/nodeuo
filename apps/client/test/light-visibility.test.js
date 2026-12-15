@@ -60,6 +60,26 @@ describe('tile-based lamp visibility', () => {
     expect(clearPath(11, 11)).toBe(false);
   });
 
+  it('lets light through a row of lamp posts, trees and an open doorway but not a closed door', () => {
+    const door = { x: 13, y: 10, z: 0, height: 20, isDoor: true, isOpenDoor: true };
+    walls({ x: 11, y: 10, z: 0, id: 0x0b20, height: 15 },
+      { x: 12, y: 10, z: 0, id: 0x0cf8, height: 20 }, door);
+    expect(clearPath(14, 10)).toBe(true);
+    door.isOpenDoor = false;
+    expect(clearPath(14, 10)).toBe(false);
+  });
+
+  it('keeps street lamps ahead of background emitters and frees their slots after switching off', () => {
+    for (let i = 0; i < 96; i++) lightPoints.add({ x: 10, y: 10, radius: 2 });
+    const lamp = lightPoints.add({ x: 31, y: 10, ...staticLightSpec(0x0b20) });
+    const slots = lightPoints._collectCandidateSourceSlots(10, 10, 14);
+    expect(slots[0]).toBe(lightPoints._sourceSlots.get(lamp));
+    expect(lightPoints._collectCandidateSourceSlots(10, 10, 14, true)).toHaveLength(1);
+    lightPoints.remove(lamp);
+    lightPoints.add({ x: 10, y: 10, radius: 2 });
+    expect(lightPoints._collectCandidateSourceSlots(10, 10, 14, true)).toHaveLength(0);
+  });
+
   it('does not shadow a room with its hidden roof or with an overhead storey', () => {
     walls({ x: 11, y: 10, z: 20, isRoof: true, sprite: { visible: false } },
       { x: 12, y: 10, z: 20, isCeilingSurface: true });

@@ -5,6 +5,8 @@
 //
 // Net handlers are registered once here so they survive scene swaps.
 
+// Strip one-time staff credentials before loading the game.
+import './scenes/lab-join.js';
 import { GameController, clientPerfStats } from './core/game-controller.js';
 import { net } from './net/net-client.js';
 import { registerHandlers } from './net/handlers.js';

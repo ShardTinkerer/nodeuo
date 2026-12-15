@@ -95,6 +95,7 @@ export default function register(api) {
           return;
         }
         // Spend a charge.
+        api.events?.emit?.('craft:reforged', { actor: ctx.sender, item });
         tool.item._uses = Math.max(0, ((tool.item._uses ?? tool.charges) | 0) - 1);
         if (tool.item._uses <= 0) {
           destroyItemBySerial(api, tool.item.serial);

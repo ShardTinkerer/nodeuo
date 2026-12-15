@@ -1,5 +1,7 @@
 # Performance SLO and adaptive quality
 
+For isolated classic movement replays, live metrics and verification steps, see [Performance lab](performance-lab.md).
+
 NodeUO treats performance as a live service-level policy rather than a set of
 unrelated constants. The standard Ultima Online packet stream is unchanged;
 all controls operate inside the server, browser renderer and authenticated

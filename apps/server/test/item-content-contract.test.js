@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { parse } from 'acorn';
+import registerWeald from '../../scripts/src/systems/twisted-weald.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -56,11 +58,25 @@ async function collectDefinitions() {
 
 describe('global item content contract', () => {
   it('imports every item script file through the canonical manifest', () => {
-    const manifest = fs.readFileSync(path.join(itemScriptsRoot, 'index.js'), 'utf8').replace(/\\/g, '/');
+    // XML encounters compose several builders. Follow actual imports instead
+    // of matching text (a commented-out import must never satisfy this test).
+    const manifest = new Set();
+    function visit(file) {
+      if (manifest.has(file)) return;
+      manifest.add(file);
+      const { body } = parse(fs.readFileSync(file, 'utf8'), { sourceType: 'module', ecmaVersion: 'latest' });
+      for (const statement of body) {
+        const source = statement.source?.value;
+        if (!source?.startsWith('.') || !source.endsWith('.js')) continue;
+        const next = path.resolve(path.dirname(file), source);
+        if (next.startsWith(itemScriptsRoot + path.sep)) visit(next);
+      }
+    }
+    visit(path.join(itemScriptsRoot, 'index.js'));
     const omitted = jsFiles(itemScriptsRoot, { skipShared: true })
       .filter((file) => path.basename(file) !== 'index.js')
       .map((file) => `./${path.relative(itemScriptsRoot, file).replace(/\\/g, '/')}`)
-      .filter((relative) => !manifest.includes(relative));
+      .filter((relative) => !manifest.has(path.resolve(itemScriptsRoot, relative)));
     expect(omitted).toEqual([]);
   });
 
@@ -95,6 +111,9 @@ describe('global item content contract', () => {
       log() {},
     });
     const available = new Set([...names, ...EXTERNAL_ITEM_SCRIPTS]);
+    // The altar and exit are registered with the owning arena, not the XML key.
+    const dispose = registerWeald({ systems:{}, itemScripts:{ register:script => available.add(script.name) } });
+    dispose();
     const references = new Map();
     const literalScript = /\bscript\s*:\s*['"]([^'"]+)['"]/g;
     for (const file of jsFiles(scriptsRoot)) {

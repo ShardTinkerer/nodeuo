@@ -59,6 +59,7 @@ profiles/
 /apps/client/.screenshots/buttons/
 
 # Local shard state, saves, accounts, and backups
+/apps/scripts/.gm-land/
 /saves/
 /apps/server/saves/
 

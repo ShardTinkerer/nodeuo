@@ -17,7 +17,9 @@ import { world } from '../world/world.js';
 import { bus } from '../core/event-bus.js';
 import { assets } from '../assets/asset-manager.js';
 import { profile } from '../managers/profile-manager.js';
+import { audio } from '../managers/audio-manager.js';
 import { UI_FONT_FAMILY, UI_TEXT_RESOLUTION } from '../ui/text-quality.js';
+import { paletteHueToRgb } from '../ui/hue-color.js';
 
 const SPEECH_TTL_MS = 3500;
 const POPUP_TTL_MS  = 1500;
@@ -157,11 +159,13 @@ export class WorldTextRenderer {
     // italic. Was: flat cream for everything — every utterance in a
     // tavern read identically. We don't have italic/bold in the
     // bitmap font, so we differentiate via hue + alpha.
-    let resolvedHue = hue;
+    // Speech packets carry a hues.mul index. Treating it as 24-bit RGB
+    // turns normal vendor speech into nearly black blue on a black outline.
+    let resolvedHue = hue && hue <= 0xffff ? paletteHueToRgb(hue) : hue;
     let fontSize = 13;
     if (!resolvedHue) {
       switch (type | 0) {
-        case 2:  resolvedHue = 0x0026; break;          // Emote — light orange
+        case 2:  resolvedHue = paletteHueToRgb(0x0026); break; // Emote
         case 8:  resolvedHue = 0xa0a0a0; break;        // Whisper — dim grey
         case 9:  resolvedHue = 0xff4040; fontSize = 15; break; // Yell — bold red
         case 13: resolvedHue = 0x60d060; break;        // Guild — green
@@ -182,9 +186,13 @@ export class WorldTextRenderer {
       if (!profile.get?.('tts.speech')) return;
       const synth = window.speechSynthesis;
       if (!synth) return;
-      if (synth.pending && synth.pending > 3) return;
+      if (synth.pending || (document.hidden && profile.get('audio.muteOnBlur'))) return;
+      const speaker = world.mobiles.get(serial >>> 0);
+      const mix = speaker ? audio.spatialMix(speaker) : { gain:1 };
+      const level = Math.min(1, mix.gain * (profile.get('audio.master') ?? .6));
+      if (!(level>.01)) return;
       const u = new SpeechSynthesisUtterance(String(text).slice(0, 200));
-      u.rate = 1.05; u.pitch = 1; u.volume = 0.8;
+      u.rate = 1.05; u.pitch = 1; u.volume = level;
       synth.speak(u);
     } catch { /* TTS unavailable in this browser/profile */ }
   }

@@ -26,6 +26,7 @@ export function ensureGameDomUiStyles() {
       display: flex;
       align-items: center;
       justify-content: space-between;
+      gap: 10px;
       margin: 0 0 8px;
       color: #ffd98a;
       font-size: 11px;
@@ -33,11 +34,34 @@ export function ensureGameDomUiStyles() {
       letter-spacing: 0.08em;
       text-transform: uppercase;
     }
-    #dom-ui .uo-hud-title > span:first-child {
-      flex: 1 1 auto;
+    #dom-ui .uo-hud-panel.is-folded {
+      width: max-content;
+      min-width: 0;
+      padding: 5px 9px;
+      top: auto !important;
+    }
+    #dom-ui .uo-hud-grid[hidden] {display:none}
+    #dom-ui .is-folded .uo-hud-title {margin:0}
+    #dom-ui .uo-hud-title > button {
+      flex: 1 0 auto;
+      font: inherit;
+      font-size: 12px;
+      margin: 0;
+      white-space: nowrap;
+      min-height: 28px;
+      color:inherit;
+      background:none;
+      border:0;
+      text-align:left;
+      padding:4px;
+      cursor:pointer;
+    }
+    #dom-ui .uo-hud-title > button:hover {
+      color:#ffedc5;
     }
     #dom-ui .uo-hud-title::after {
       content: "";
+      flex: none;
       width: 8px;
       height: 8px;
       border-radius: 50%;
@@ -180,6 +204,22 @@ export function ensureGameDomUiStyles() {
     #dom-ui .uo-popup-menu {
       background: linear-gradient(180deg, rgba(25, 23, 20, 0.98), rgba(12, 12, 13, 0.98));
     }
+    /* A short journal and a separate row for the action slots on tablets. */
+    @media (max-width: 980px) {
+      #dom-ui .uo-journal-panel {
+        flex-direction: row;
+        width: min(460px, calc(100vw - 245px));
+        height: 40px;
+        min-height: 40px;
+      }
+      #dom-ui .uo-journal-head { gap: 8px; border-bottom: 0; }
+      #dom-ui .uo-journal-lines { padding: 2px 6px; min-width: 0; }
+    }
+    @media (min-width: 556px) and (max-width: 980px) {
+      #dom-ui:has(.uo-hud-panel:not([hidden]):not(.is-folded)) .uo-journal-panel {
+        width: min(460px, calc(100vw - 326px));
+      }
+    }
     @media (max-width: 720px) {
       #dom-ui .uo-hud-panel {
         min-width: 210px;
@@ -191,6 +231,15 @@ export function ensureGameDomUiStyles() {
         left: 6px !important;
         right: 6px !important;
       }
+    }
+    @media (max-width: 555px) {
+      #dom-ui .uo-journal-panel { width: auto; }
+      #dom-ui .uo-journal-lines { display: none; }
+      #dom-ui .uo-hud-panel:not(.is-folded) { max-width: calc(100vw - 148px); }
+    }
+    @media (max-width: 390px) {
+      #dom-ui .uo-journal-head span { display: none; }
+      #dom-ui .uo-hud-panel:not(.is-folded) { max-width: calc(100vw - 68px); }
     }
   `;
   (document.head || document.body || document.documentElement)?.appendChild(style);

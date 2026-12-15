@@ -1,0 +1,254 @@
+import { Graphics, MeshSimple, Texture } from 'pixi.js';
+import { assets } from '../assets/asset-manager.js';
+import { world } from '../world/world.js';
+import { profile } from '../managers/profile-manager.js';
+import { landEntry, staticEntry } from '../shared/tiledata.js';
+import { FLAG_WET } from '../shared/tiledata-flags.js';
+import { camera } from './camera.js';
+import { depthKey, LAYER_LAND, worldToScreenX, worldToScreenY } from './iso.js';
+import { shadowVector } from './atmosphere-settings.js';
+import { releaseTexture, retainTexture, spriteLeaseValid } from './sprite-pool.js';
+import { isOriginalsAcidPlane, isShorelineStatic } from './water-shoreline.js';
+import { mirrorStrip, SLICES, triangleStripIndices } from './surface-projection.js';
+
+const key = (x,y) => (y<<16) | (x & 65535);
+const QUAD = triangleStripIndices(1), STRIP = triangleStripIndices(SLICES);
+const UV = new Float32Array([0,0,1,0,0,1,1,1]);
+const valid = t => t.sprite?.visible && t.sprite.parent && !t.sprite.destroyed
+  && (t.lease == null || spriteLeaseValid(t.sprite,t.lease));
+const distance = (x,y,p) => Math.max(Math.abs(x-p.x), Math.abs(y-p.y));
+
+function makePlane(parent, strip) {
+  const size = strip ? 4*(SLICES+1) : 8;
+  const mesh = new MeshSimple({texture:Texture.EMPTY, vertices:new Float32Array(size),
+    uvs:strip ? new Float32Array(size) : new Float32Array(UV), indices:strip ? STRIP : QUAD});
+  mesh.autoUpdate = false;
+  mesh.onRender = null;
+  mesh.eventMode = 'none';
+  mesh.visible = false;
+  mesh.tint = strip ? 0x9acfef : 0x000000;
+  return parent.addChild(mesh);
+}
+
+function bind(mesh, texture, depth, alpha) {
+  if (mesh.texture !== texture) {
+    const old = mesh.texture;
+    mesh.texture = texture;
+    retainTexture(texture);
+    releaseTexture(old);
+  }
+  mesh.zIndex = depth;
+  mesh.visible = true;
+  mesh.alpha = alpha;
+  mesh.geometry.getBuffer('aPosition').update();
+}
+
+function hide(mesh) {
+  if (!mesh.visible) return;
+  mesh.visible = false;
+  const old = mesh.texture;
+  mesh.texture = Texture.EMPTY;
+  releaseTexture(old);
+}
+
+// Secondary art stays on the existing isometric draw list, below the next
+// item's depth. No framebuffer copy, texture readback or full-screen filter.
+export class SurfacePass {
+  constructor(tiles,mobiles) {
+    this.tiles = tiles;
+    this.mobiles = mobiles;
+    this.parent = tiles.parent;
+    this.surfaces = new Map();
+    this.sources = [];
+    this.mirrors = [];
+    this.shadows = [];
+    this.shimmer = [];
+    this.rows = new Map();
+    this.reflect = {};
+    this.nextScan = 0;
+  }
+  destroy() {
+    this.clear();
+    for (const pool of [this.shadows,this.mirrors,this.shimmer]) {
+      for (const item of pool) item.destroy();
+      pool.length = 0;
+    }
+  }
+  clear() {
+    this.finish(0,0);
+    this.reflections=this.castShadows=0;
+    this.nextScan = 0;
+    this.surfaces.clear();
+    this.sources.length = 0;
+  }
+  finish(mirrors, shadows) {
+    for(let i=mirrors;i<this.mirrors.length;i++) hide(this.mirrors[i]);
+    for(let i=shadows;i<this.shadows.length;i++) hide(this.shadows[i]);
+    for(const g of this.rows.values()) { g.clear(); g.visible=false; }
+    this.rows.clear();
+  }
+  row(t) {
+    const zIndex = t.depth+.18;
+    let g = this.rows.get(zIndex);
+    if (!g) {
+      const i = this.rows.size;
+      g = this.shimmer[i] ?? (this.shimmer[i] = this.parent.addChild(new Graphics()));
+      g.eventMode = 'none';
+      g.visible = true;
+      g.zIndex = zIndex;
+      this.rows.set(zIndex,g);
+    }
+    return g;
+  }
+  scan(p, tier, rain, water, now) {
+    this.surfaces.clear();
+    this.sources.length=0;
+    this.nextScan=now+650;
+    this.map=p.map ?? world.mapId;
+    this.x=p.x; this.y=p.y; this.tier=tier; this.rain=rain; this.water=water;
+    const r=tier.radius;
+    const add=(x,y,z,depth,puddle,sp=null) => {
+      this.surfaces.set(key(x,y),{x,y,z,cx:worldToScreenX(x,y),cy:worldToScreenY(x,y,z),depth,
+        puddle,rx:puddle?16:21.5,ry:puddle?6:21.5,sprite:sp,lease:sp?._uoPoolGeneration});
+    };
+    if(water || rain) {
+      for(let y=p.y-r;y<=p.y+r;y++) for(let x=p.x-r;x<=p.x+r;x++) {
+        const h = (Math.imul(x,73856093)^Math.imul(y,19349663))>>>0;
+        const puddle=rain && h%13===0;
+        if(!water && !puddle) continue;
+        const tile=assets.landAt(x,y);
+        if(!tile || Math.abs(tile.z - p.z)>10) continue;
+        const meta=landEntry(assets.tiledata,tile.id);
+        const wet=(meta?.flags & FLAG_WET) || (tile.id>=0xa8 && tile.id<=0xab);
+        if(wet ? !water||/lava|acid|swamp|marsh/i.test(meta?.name) : !puddle) continue;
+        add(x,y,tile.z,depthKey(x,y,tile.z,LAYER_LAND)+.25,!wet);
+      }
+    }
+    const addSource=t=>{
+      if(!t?.sprite?.anchor || t.isCeilingSurface || t.isTransparent || distance(t.x,t.y,p)>r) return;
+      if(t.isRoof || t.isWall || t.height>=8 || t.sprite._lightId) {
+        this.sources.push({x:t.x,y:t.y,z:t.z,roof:t.isRoof,sp:t.sprite,lease:t.sprite._uoPoolGeneration,d:distance(t.x,t.y,p)});
+      }
+    };
+    for(let cy=(p.y-r)>>3;cy<=(p.y+r)>>3;cy++) for(let cx=(p.x-r)>>3;cx<=(p.x+r)>>3;cx++){
+      const chunk=this.tiles.visuals.get(key(cx,cy));
+      if(!chunk?.ready || !chunk._active) continue;
+      for(const entry of chunk._tallStatics) addSource(entry);
+      if(!water) continue;
+      for(const t of chunk._water) {
+        if(distance(t.x,t.y,p)>r || isOriginalsAcidPlane(t.id) || isShorelineStatic(t.id)
+          || /lava|acid/i.test(staticEntry(assets.tiledata,t.id)?.name)) continue;
+        add(t.x,t.y,t.z,t.sprite.zIndex+.5,false,t.sprite);
+      }
+    }
+    for(const t of this.tiles._dynamicTallsInBox?.(p.x-r,p.y-r,p.x+r,p.y+r) ?? []) addSource(t);
+    this.sources.sort((a,b)=>a.d-b.d);
+  }
+  project(sp, x, y, z, centerX, ground, intensity, start, max, now) {
+    const tex=sp?.texture;
+    if(!tex?.width || !tex.height || tex.destroyed || !sp.visible || !sp.parent) return start;
+    const source=this.reflect;
+    source.width=tex.width;
+    source.height=tex.height*.78;
+    source.mirror=sp.scale.x<0;
+    source.left=centerX-(source.mirror?1-sp.anchor.x:sp.anchor.x)*source.width;
+    const bottom=ground + (1-sp.anchor.y)*tex.height;
+    // Reflections fall towards the viewer. Only the next few rows can
+    // receive one, even for the tallest doors and towers.
+    for(let row=0; row<7; row++){
+      for(let dx=Math.ceil((row-2)/2); dx<=Math.floor((row+2)/2); dx++) {
+        const tile=this.surfaces.get(key(x+dx,y+row-dx));
+        if(!tile || (tile.sprite && !valid(tile)) || tile.z>z+2 || z-tile.z>32) continue;
+        if(source.left>=tile.cx+tile.rx || source.left+source.width<=tile.cx-tile.rx) continue;
+        source.top=ground+.78*(ground-bottom)+(z-tile.z)*7.12;
+        if(source.top>=tile.cy+tile.ry || source.top+source.height<=tile.cy-tile.ry) continue;
+        const mesh=this.mirrors[start] ?? (this.mirrors[start]=makePlane(this.parent,true));
+        const pos=mesh.geometry.getBuffer('aPosition');
+        const uv=mesh.geometry.getBuffer('aUV');
+        if(!mirrorStrip(pos.data, uv.data, tile, source, now*.0026)) continue;
+        uv.update();
+        bind(mesh,tex,tile.depth,Math.min(.58,(tile.puddle ? .16 : .46)*intensity*sp.alpha));
+        if(++start>=max) return start;
+      }
+    }
+    return start;
+  }
+  shadow(t, lights, i) {
+    const sp=t.sp, tex=sp.texture;
+    const sun=shadowVector(world.sun,t.x,t.y,t.z,0,lights);
+    if(!sun || !tex?.height || tex.destroyed) return false;
+    const mesh=this.shadows[i] ?? (this.shadows[i]=makePlane(this.parent,false));
+    const x=sp.x-sp.anchor.x*tex.width, y=sp.y+(1-sp.anchor.y)*tex.height-10;
+    const dx=Math.min(100,tex.height)*sun.skew, dy=-Math.min(100,tex.height)*sun.height;
+    const pos=mesh.geometry.getBuffer('aPosition').data;
+    pos[0]=x+dx; pos[1]=y+dy; pos[2]=x+dx+tex.width; pos[3]=y+dy;
+    pos[4]=x; pos[5]=y; pos[6]=x+tex.width; pos[7]=y;
+    bind(mesh,tex,sp.zIndex-.4,sun.opacity*.62*sp.alpha);
+    return true;
+  }
+  tick(p, tier, rain, lights, now) {
+    const level=Math.min(2,Math.max(0,profile.get('graphics.waterIntensity')??1));
+    const water=profile.get('graphics.animatedWater')!==false && level>0;
+    const cast=profile.get('experimental.enableShadows')!==false && profile.get('experimental.shadowsStatics')!==false;
+    if(now>=this.nextScan || this.map!==(p.map??world.mapId) || this.tier!==tier || this.rain!==rain || this.water!==water
+       || Math.abs(this.x-p.x)>2 || Math.abs(this.y-p.y)>2) this.scan(p,tier,rain,water,now);
+    let count=0, shadows=0;
+    if(this.surfaces.size){
+      const reflectMobile=(id,m)=>{
+        if(count>=tier.mirrors || !m?.container.visible || !m?._sprite?.visible) return;
+        const a=world.mobiles.get(id);
+        if(!a || a.hidden || a.isDead || a.isFlying || distance(a.x,a.y,p)>tier.radius) return;
+        const layers=[m._mountSprite,m._sprite,m._equipSprites.get(20),m._equipSprites.get(22)];
+        for(const layer of layers){
+          if(!layer?.visible || count>=tier.mirrors) continue;
+          count=this.project(layer,a.x,a.y,a.z,m.container.x,m.container.y,water?level:1,count,tier.mirrors,now);
+        }
+      };
+      reflectMobile(p.serial,this.mobiles.sprites.get(p.serial));
+      for(const [id,m] of this.mobiles.sprites) {
+        if(count>=tier.mirrors) break;
+        if(id!==p.serial) reflectMobile(id,m);
+      }
+    }
+    for(const t of this.sources) {
+      if((!this.surfaces.size || count>=tier.mirrors) && (!cast || shadows>=tier.shadows)) break;
+      if(!t.sp.visible || !t.sp.parent || !spriteLeaseValid(t.sp,t.lease)) continue;
+      if(cast && !t.roof && shadows<tier.shadows && Math.abs(t.z-p.z)<8 && this.shadow(t,lights,shadows)) shadows++;
+      if(this.surfaces.size && count<tier.mirrors)
+        count=this.project(t.sp,t.x,t.y,t.z,t.sp.x,t.sp.y-10,water?level:1,count,tier.mirrors,now);
+    }
+    this.finish(count,shadows);
+    this.reflections=count;
+    this.castShadows=shadows;
+    let patches=0;
+    const width=camera.viewW/(2*camera.zoom)+22,height=camera.viewH/(2*camera.zoom)+22;
+    for(const tile of this.surfaces.values()){
+      if(Math.abs(tile.cx-camera.cx)>width || Math.abs(tile.cy-camera.cy)>height || (tile.sprite && !valid(tile))) continue;
+      if(!tile.puddle && !lights?.length) continue;
+      const {cx,cy}=tile;
+      if(tile.puddle) {
+        const g=this.row(tile);
+        g.ellipse(cx,cy,16,6).fill({color:0x537488,alpha:.31});
+        g.ellipse(cx-2,cy-3,8,.7).fill({color:0xc9ebfd,alpha:.19});
+      }
+      if(lights?.length) {
+        for(const light of lights) {
+          if(Math.abs(light.tileZ-tile.z)>10) continue;
+          const dx=light.groundX-cx,dy=cy-light.groundY;
+          if(Math.abs(dx)>tile.rx+4 || dy<0 || dy>134) continue;
+          const g=this.row(tile);
+          const strength=light.strength*(1-Math.abs(dy-Math.max(25,light.elevation))/142)*(1-Math.abs(dx)/(tile.rx+5));
+          for(let k=-2;k<=2;k++) {
+            const wave=Math.sin(now*.003+k*3.1+cy);
+            const x=cx+dx*.6+wave*1.35;
+            const y=cy+k*tile.ry*.25;
+            const half=2+(1+wave)*2;
+            g.ellipse(x,y,half,.9).fill({color:light.color,alpha:strength*.74});
+          }
+          break;
+        }
+      }
+      if(++patches>tier.surfaces) break;
+    }
+  }
+}

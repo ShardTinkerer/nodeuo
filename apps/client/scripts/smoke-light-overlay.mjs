@@ -22,6 +22,11 @@ assert.equal(seasonOverlayTint(99), null);
 assert.equal(darknessOverlayColor(30, false), 0x000018);
 assert.equal(darknessOverlayColor(30, true), 0x040c26);
 assert.notEqual(darknessOverlayColor(15, false), darknessOverlayColor(15, true));
+assert.notEqual(darknessOverlayColor(12, false, 5), darknessOverlayColor(12, false, 23));
+for (const hour of [0, 4, 6, 12, 22]) {
+  assert.equal(darknessOverlayColor(12, false, hour), darknessOverlayColor(12, false));
+}
+assert.equal(darknessOverlayColor(12, true, 23), darknessOverlayColor(12, true));
 
 assert.equal(weatherTemperatureTint(0), null);
 assert.deepEqual(weatherTemperatureTint(127), { color: 0xffb060, alpha: 0.1 });

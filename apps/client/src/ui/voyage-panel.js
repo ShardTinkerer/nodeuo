@@ -1,6 +1,8 @@
 import { THEMES, ROLES, layoutSnapshot, restoreLayout, dictionaryFrom, hex, localPage, newPin, themeFor } from './voyage.js';
 import { profile } from '../managers/profile-manager.js';
 import { startReplay } from './voyage-replay.js';
+import { searchActivities } from './shard-activities.js';
+import { finishes, paintPostcard } from './postcard.js';
 import { world } from '../world/world.js';
 import { journalManager } from '../managers/journal-manager.js';
 import { FACETS } from './gumps/hud-frame.js';
@@ -63,16 +65,7 @@ const chapters = {
   Travels: 'Places worth returning to', Pack: 'Things carried', Reader: 'Letters & conversations',
   Studio: 'Sound & pictures', Appearance: 'Make it yours',
 };
-const journeys = [
-  ['vesper', 'The last lighthouse', 'Vesper  ·  2895, 676', 'Light the beacon before the tide turns. Bring a tinker and a black pearl.', 'vesper-night'],
-  ['council','Chamber of the Seven Ports','City government','Pledge your household, patrol the streets and vote on this week’s mandate.', 'seven-ports'],
-  ['commission','The noticeboard','Player commissions','Post a journey or a crafting order. The board holds the reward until delivery.', 'noticeboard'],
-  ['relics','A family legacy','Coastal archaeology','Trace the relics of the coast and pass an inheritance down through your family.', 'vesper-dawn'],
-  ['garden','The kitchen garden','Farming & husbandry','Tend a plot, cross-pollinate crops and supply a nearby market.', 'valley-at-dawn'],
-  ['house','The drawing room','Architects & co-owners','Review changes to the current house draft together.', 'drawing-room'],
-  ['mentor','The harbour families','Apprenticeship','Meet the artisans of Vesper, Yew and Magincia and learn their secrets.', 'mentor'],
-  ['ports','The port gazette','News & commerce','Read what changed at the docks and how local decisions affect merchants.', 'seven-ports'],
-];
+
 const locations = p => [FACETS[p.map], p.x + ', ' + p.y].join('  ·  ');
 const pageKey = () => profile.storageScope + ':voyage';
 function pins() {
@@ -85,8 +78,8 @@ function pins() {
 
 export function openFolio(service, initial = 'Travels') {
   const { ui, media, packs } = service;
-  const offers = journeys.filter(([command]) => service.offered(command));
-  const headings = offers.length ? { ...chapters, Shard:'Tales of the coast' } : chapters;
+  const offers = service.activities();
+  const headings = offers.length ? { ...chapters, Shard:'Adventures on this shard' } : chapters;
   const root = el(document.body, 'dialog', '', 'vf-book');
   root.setAttribute('aria-label', 'Traveler’s folio');
   const cover = el(root, 'header');
@@ -117,15 +110,39 @@ export function openFolio(service, initial = 'Travels') {
   }
   const pages = {
     Shard() {
-      const grid = el(content, 'div', '', 'vf-offers');
-      for (const [command, label, kind, detail, image] of offers) {
-        const card = button(grid, '', () => service.openActivity(command));
-        card.style.backgroundImage = 'linear-gradient(180deg,transparent 0%,#030f19da 46%,#040c13 100%),url("/custom/ui/' + image + '.webp")';
-        el(card,'small',kind.toUpperCase());
-        el(card,'strong',label);
-        el(card,'span',detail);
+      const tools = el(content,'div','','vf-filters');
+      const search = input(tools,'Search by title, topic or command…',64);
+      search.type = 'search';
+      const choices = el(tools,'div','','vf-groups');
+      const groups = new Set(['All',...offers.map(a=>a.group)]);
+      if (!groups.has(service.activityGroup)) service.activityGroup='All';
+      const tabs = new Map();
+      for (const group of groups) {
+        tabs.set(group,button(choices,group,()=>{ service.activityGroup=group; render(); }));
       }
-      notify('Choose an activity to open its shard command.');
+      const grid = el(content,'div','','vf-offers');
+      const render = () => {
+        for (const [group,tab] of tabs) tab.setAttribute('aria-pressed',String(group===service.activityGroup));
+        const matched = searchActivities(offers,search.value,service.activityGroup);
+        grid.replaceChildren();
+        content.scrollTop = 0;
+        for (const {command,label,kind,detail,image,line} of matched) {
+          const card = button(grid,'',()=>{
+            if (!service.openActivity(command)) notify('This activity is no longer available.');
+          });
+          card.style.backgroundImage = 'linear-gradient(180deg,transparent 0%,#030f19da 40%,#040c13 100%),url("/custom/ui/' + image + '.webp")';
+          el(card,'small',kind.toUpperCase());
+          el(card,'strong',label);
+          el(card,'span',detail);
+          el(card,'code',line);
+        }
+        if (!matched.length) button(grid,'No matches. Clear filters',()=>{
+          search.value=''; service.activityGroup='All'; render(); search.focus();
+        });
+        notify(matched.length+' of '+offers.length+' activities  ·  Choose a card to run the command shown.');
+      };
+      search.oninput=render;
+      render();
     },
     Travels() {
       const list = pins();
@@ -263,6 +280,39 @@ export function openFolio(service, initial = 'Travels') {
         try { media.photo(false).toBlob(blob => { if (blob) download(blob, 'NodeUO-' + Date.now() + '.png'); }); }
         catch { notify('Capture unavailable.'); }
       });
+      button(buttons,'Make a postcard',()=>{
+        let image;
+        try { image=media.photo(false); }
+        catch { return notify('Capture unavailable.'); }
+        postcard.replaceChildren();
+        const preview = el(postcard,'canvas');
+        preview.setAttribute('aria-label','Postcard preview');
+        const caption = input(postcard,'A moment in Britannia',70);
+        const palette = row(postcard);
+        const styles = new Map();
+        let finish='Gold leaf';
+        const render = () => {
+          for (const [key,b] of styles) b.setAttribute('aria-pressed',String(key===finish));
+          paintPostcard(preview,image,caption.value,finish);
+        };
+        for (const key of Object.keys(finishes)) styles.set(key,button(palette,key,()=>{ finish=key; render(); }));
+        caption.oninput=render;
+        const actions = row(postcard);
+        button(actions,'Save postcard',()=>preview.toBlob(blob=>{
+          if (blob) download(blob,'NodeUO-postcard-'+Date.now()+'.png');
+          else notify('Picture could not be encoded.');
+        }));
+        button(actions,'Discard',()=>postcard.replaceChildren());
+        render();
+        notify('This postcard stays on your device. Save it before leaving Studio.');
+        preview.scrollIntoView({block:'nearest'});
+      });
+      const postcard = el(content,'div','','vf-postcard');
+      if (offers.some(a=>a.command==='photo')) {
+        el(content,'h2','Silverglass studio');
+        el(content,'p','Trade a portrait, a tiny landscape or a six-second echo of your steps. Each picture uses one blank scroll. Portrait invitations require permission.');
+        button(content,'Open the shard studio',()=>service.openActivity('photo'));
+      }
       if (media.canRecord && !media.replay) button(buttons, media.recording ? 'Stop recording' : 'Record game', () => {
         try { media.toggle(); switchTo('Studio'); }
         catch { notify('Video recording is unavailable on this device.'); }

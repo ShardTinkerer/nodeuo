@@ -14,3 +14,12 @@ export const uiManagerInstance = {
   get: () => current,
   set: (mgr) => { current = mgr; },
 };
+
+// Global shortcuts listen on document or in capture, before UIManager can
+// consume the key on window. Give focused canvas controls first refusal.
+export function ownsGumpKey(event) {
+  const control = current?.focused;
+  if (!control || control.enabled === false || event.key === 'Escape') return false;
+  return !!control.acceptKeyboardInput ||
+    (control.keyboardFocusable && (event.key === 'Enter' || event.key === ' ') && current._focusVisible);
+}

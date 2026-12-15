@@ -1,5 +1,6 @@
 // Houses — foundation registry + ACL + lockdown tracking + decay.
-
+import { architect, architectPalette } from './architect.js';
+import { arrange } from './studio.js';
 import { createItem, destroyItem } from '../../world/items.js';
 import { nearbyClients } from '../../world/visibility.js';
 import { restoreWards } from './wards.js';
@@ -174,6 +175,7 @@ export class HouseRegistry {
   }
 
   setCustomPieceCatalog(catalog) {
+    this._architect = architectPalette(catalog);
     this._customStairs = new Map();
     if (!catalog || typeof catalog !== 'object') { this._customPieces = null; return 0; }
     const pieces = new Map();
@@ -191,7 +193,9 @@ export class HouseRegistry {
         if (key === 'pieces' && Array.isArray(entry)) {
           for (const graphic of entry) if (Number.isInteger(graphic) && graphic > 0) pieces.set(graphic >>> 0, nextKind ?? 'item');
         } else if (key === 'tileNumber' && Number.isInteger(entry) && entry > 0) {
-          pieces.set(entry >>> 0, nextKind ?? 'item');
+          // SuppInfo describes support rules for pieces already present in
+          // the catalogue. It must not turn a door or wall into a generic item.
+          if (!pieces.has(entry >>> 0)) pieces.set(entry >>> 0, nextKind ?? 'item');
         } else walk(entry, nextKind);
       }
     };
@@ -482,6 +486,7 @@ export class HouseRegistry {
       source: h.source ?? 'registry', isPublic: h.isPublic === true,
       tiles: this._cloneCustomTiles(h.tiles), revision: h.revision | 0,
       customTemplates: h.customTemplates ?? {},
+      university: h.university ? structuredClone(h.university) : null,
       wards: structuredClone(h.wards ?? []), wardRevision: h.wardRevision ?? 0,
       wardSeals: [...(h.wardSeals ?? [])],
       lockdownCap: h.lockdownCap ?? null, secureCap: h.secureCap ?? null,
@@ -506,6 +511,7 @@ export class HouseRegistry {
       const h = {
         ...row,
         id: row.id | 0, ownerSerial: row.ownerSerial >>> 0,
+        university: row.university?.teacher === (row.ownerSerial >>> 0) ? structuredClone(row.university) : null,
         wards: restoreWards(row.wards), wardRevision: Number.isSafeInteger(row.wardRevision) ? row.wardRevision : 0,
         wardSeals: restoreSeals(row.wardSeals),
         map: row.map | 0, x1: row.x1 | 0, y1: row.y1 | 0, x2: row.x2 | 0, y2: row.y2 | 0, z: row.z | 0,
@@ -665,6 +671,7 @@ export class HouseRegistry {
     // An in-progress design belongs to the previous owner and must not cross
     // the ownership boundary. The committed design remains authoritative.
     house.editing = null;
+    house.university = null;
     house.wards = [];
     house.wardSeals = new Map();
     house.wardRevision = (house.wardRevision ?? 0) + 1;
@@ -757,6 +764,25 @@ export class HouseRegistry {
   // committed list, restore copies it back, commit promotes editing to
   // committed, revert drops the editing buffer.
 
+  arrange(user,item,dx,dy,move) { return arrange(this,user,item,dx,dy,move); }
+
+  // A co-owner can suggest an operation only in an explicitly shared
+  // session. The owner still re-previews and applies it in the workshop.
+  suggest(house,mob,revision,change) {
+    const editing=house?.editing;
+    if (!editing?.shared || this.roleOf(house,mob.serial)!=='coowner' ||
+        this.houseAt(mob.x,mob.y,mob.map)!==house || revision!==editing.revision
+        || !['wall','room','floor','roof'].includes(change?.mode)) throw Error('This studio is closed or the draft changed.');
+    const {mode,rect,floor}=change;
+    const proposal={mode,rect,floor,cover:false};
+    const result=architect(this,house,{command:'preview',revision,change:proposal});
+    if (!result.ok) throw Error(result.message);
+    editing.proposals??=new Map();
+    if (editing.proposals.size>=8 && !editing.proposals.has(mob.serial)) throw Error('This review is full.');
+    editing.proposals.set(mob.serial,{name:mob.name,revision,proposal:structuredClone(proposal)});
+    this.world.mobiles.get(house.ownerSerial)?.client?.sendSystemMessage?.('Studio · '+mob.name+' proposed a '+mode+'. Reload the architect’s table.');
+  }
+
   beginEditing(house, mob) {
     if (!house?.customizable || this.roleOf(house, mob.serial) !== 'owner') return false;
     const editorSerial = mob.serial >>> 0;
@@ -811,6 +837,7 @@ export class HouseRegistry {
   _recordCustom(house) {
     const editing = house?.editing;
     if (!editing || editing._suppressHistory) return;
+    editing.proposals?.clear();
     editing.history ??= [this._cloneCustomTiles(editing.tiles)];
     editing.historyIndex ??= editing.history.length - 1;
     editing._historyTileCount ??= editing.history.reduce((sum, snapshot) => sum + snapshot.length, 0);
@@ -835,6 +862,7 @@ export class HouseRegistry {
   undoCustom(house) {
     const editing = house?.editing;
     if (!editing?.history?.length || editing.historyIndex <= 0) return false;
+    editing.proposals?.clear();
     editing.historyIndex--;
     editing.tiles = this._cloneCustomTiles(editing.history[editing.historyIndex]);
     editing.revision = (editing.revision ?? 0) + 1;
@@ -844,6 +872,7 @@ export class HouseRegistry {
   redoCustom(house) {
     const editing = house?.editing;
     if (!editing?.history?.length || editing.historyIndex >= editing.history.length - 1) return false;
+    editing.proposals?.clear();
     editing.historyIndex++;
     editing.tiles = this._cloneCustomTiles(editing.history[editing.historyIndex]);
     editing.revision = (editing.revision ?? 0) + 1;
@@ -1068,6 +1097,18 @@ export class HouseRegistry {
     }
     // Swap only after every replacement exists. A failed build above leaves
     // the committed layout and all old serials untouched.
+    // Rebuilding the custom multi reissues fixture serials. Preserve only a
+    // door at its old hinge. Deleting a door must never bind a neighbour.
+    for (const rule of house.wards ?? []) {
+      if (rule.form!=='lock' && rule.form!=='shelf') continue;
+      const old=world.items.get(rule.targets[0]);
+      if (!old?.door || old._customHouseId!==house.id) continue;
+      const same=created.find(it=>it.door && it.x===(old.door.closedX??old.x)
+        && it.y===(old.door.closedY??old.y) && it.z===(old.door.closedZ??old.z));
+      if (same) rule.targets=[same.serial];
+      else rule.enabled=false;
+      house.wardRevision=(house.wardRevision??0)+1;
+    }
     for (const serial of previousSerials) {
       const old = world.items.get(serial >>> 0);
       if (!old) continue;
@@ -1271,7 +1312,11 @@ export class HouseRegistry {
     let retained = editing.tiles;
     if (replace) {
       const maxX = (x | 0) + clip.width - 1, maxY = (y | 0) + clip.height - 1;
-      retained = editing.tiles.filter((tile) => tile.x < x || tile.x > maxX || tile.y < y || tile.y > maxY);
+      // Replacing a room must not erase the basement or its neighbours
+      // upstairs. Only overwrite the elevation bands carried by the clip.
+      const floor = tile => Math.floor((tile.z - (house.z | 0) - 4) / 20);
+      const floors = new Set(additions.map(floor));
+      retained = editing.tiles.filter((tile) => tile.x < x || tile.x > maxX || tile.y < y || tile.y > maxY || !floors.has(floor(tile)));
     }
     if (retained.length + additions.length > this._customLimit(house)
         || !this._allowCustomMutation(house, 0)) return 0;
@@ -1283,7 +1328,7 @@ export class HouseRegistry {
   saveCustomTemplate(house, name, rect = null) {
     if (!house?.editing) return { ok: false, error: 'not editing' };
     const key = String(name ?? '').trim().slice(0, 40);
-    if (!/^[\p{L}\p{N} _.-]{1,40}$/u.test(key)) return { ok: false, error: 'invalid template name' };
+    if (!/^[\p{L}\p{N} _.-]{1,40}$/u.test(key) || Object.hasOwn(Object.prototype,key)) return { ok: false, error: 'invalid template name' };
     let tiles = this._cloneCustomTiles(house.editing.tiles);
     if (rect) {
       const x1 = Math.min(rect.x1, rect.x2), x2 = Math.max(rect.x1, rect.x2);
@@ -1306,8 +1351,8 @@ export class HouseRegistry {
   }
 
   applyCustomTemplate(house, name, x, y, zOffset = 0, options = {}) {
-    const template = house?.customTemplates?.[name];
-    if (!house?.editing || !template) return 0;
+    const template = Object.hasOwn(house?.customTemplates ?? {},name) && house.customTemplates[name];
+    if (!house?.editing || !template?.tiles?.length) return 0;
     house.editing.clipboard = {
       width: Math.max(...template.tiles.map((tile) => tile.x)) + 1,
       height: Math.max(...template.tiles.map((tile) => tile.y)) + 1,

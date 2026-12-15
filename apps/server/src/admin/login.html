@@ -76,6 +76,32 @@
 const form = document.getElementById('loginForm');
 const errEl = document.getElementById('err');
 const btn   = document.getElementById('btn');
+if (location.hash.startsWith('#gmLaunch=')) {
+  const ticket = location.hash.slice('#gmLaunch='.length);
+  history.replaceState(null, '', '/login');
+  form.hidden = true;
+  (async () => {
+    try {
+      if (!/^[\w-]{24}$/.test(ticket)) throw Error('Invalid GM Land ticket.');
+      const response = await fetch('/api/auth/lab', {
+        method: 'POST', credentials: 'same-origin',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ ticket }),
+      });
+      if (!response.ok) throw Error('Open GM Land again from the main panel.');
+      const { game, ws } = await response.json();
+      if (!game) return location.replace('/#gmland');
+      const client = new URL('http://localhost:5173/');
+      client.searchParams.set('gmLand', String(ws));
+      client.searchParams.set('gmAdmin', location.port);
+      client.hash = 'gmJoin=' + game.username + '.' + game.password;
+      location.replace(client.href);
+    } catch (error) {
+      form.hidden = false;
+      errEl.textContent = error.message;
+    }
+  })();
+}
 form.addEventListener('submit', async (e) => {
   e.preventDefault();
   errEl.textContent = '';

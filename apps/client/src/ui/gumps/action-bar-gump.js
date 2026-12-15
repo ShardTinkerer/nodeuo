@@ -10,6 +10,7 @@ import { buildTextCommand, buildUseSkill } from '../../net/outgoing.js';
 import { NodeUOCooldownMessage } from '@uo/nodeuo-protocol';
 import { bus } from '../../core/event-bus.js';
 import { tooltips } from '../../managers/tooltip-manager.js';
+import { profile } from '../../managers/profile-manager.js';
 import { camera } from '../../renderer/camera.js';
 import { spellById, spellIconId } from './spell-data.js';
 import {
@@ -135,26 +136,46 @@ export class ActionBarGump extends Gump {
     this._nextPage.onClick = () => setActionBarPage((readActionBarPage() + 1) % ACTION_BAR_PAGE_COUNT);
     this._unsubs = [
       bus.on('actionbar:changed', () => this._rebuild()),
+      bus.on('gump:dropped', ({ gump }) => {
+        if (gump !== this) return;
+        this._manuallyPlaced = true;
+        this.persistPosition();
+        profile.saveGumpState(this.positionKey, { manuallyPlaced: true });
+      }),
+      bus.on('profile:gump-reset', ({ gumpKey }) => {
+        if (gumpKey === this.positionKey) { this._manuallyPlaced = false; this._layout(); }
+      }),
       bus.on('nodeuo:cooldown', (message) => this._cooldownMessage(message)),
       watchHudLayout(this, () => this._layout()),
     ];
     this._layout();
     this._rebuild();
   }
+  // UIManager also moves and persists windows during a resize. Only an
+  // actual drag should opt the deck out of the automatic footer layout.
+  restorePosition() {
+    this._manuallyPlaced = !!profile.loadGumpState(this.positionKey)?.manuallyPlaced;
+    if (this._manuallyPlaced) super.restorePosition();
+  }
+  persistPosition() {
+    if (this._manuallyPlaced) super.persistPosition();
+  }
   _layout() {
     const viewport = hudViewport(this);
     // Remember a manually positioned deck. In the default position, stay
     // centered under the game view even when UI scale or viewport changes.
-    const dock = this._dock === undefined || (this.x === this._dock.x && this.y === this._dock.y);
-    fitHud(this, viewport);
-    if (!dock) { this._dock = false; return; }
+    if (this._manuallyPlaced) { fitHud(this, viewport); return; }
     const { scale, width, height } = viewport;
+    // Keep the entire deck clickable. DOM panels are painted over Pixi.
+    // On compact screens the journal and debug card share a 40px row.
+    const compact = width * scale <= 980;
+    const available = compact ? width - 8 : width - 2 * 314 / scale;
+    fitHud(this, viewport, Math.min(1, available / WIDTH));
     const w = WIDTH * this.contentScale, h = HEIGHT * this.contentScale;
-    const cx = camera.viewW ? (camera.viewX + camera.viewW / 2) / scale : width / 2;
+    const cx = width / 2;
     const y = camera.viewH ? (camera.viewY + camera.viewH + 6) / scale : height - h - 4;
     this.setPosition(Math.max(0, Math.min(cx - w / 2, width - w - 4)),
-      Math.max(0, Math.min(y, height - h - 4)));
-    this._dock = { x: this.x, y: this.y };
+      Math.max(0, Math.min(y, height - h - (compact ? 46 / scale : 4))));
   }
   get type() { return 'actionbar'; }
   _entries() {

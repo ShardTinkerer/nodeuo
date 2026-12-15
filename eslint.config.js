@@ -87,6 +87,7 @@ export default [
       '**/.screenshots/**',
       'apps/client/public/assets/**',
       'apps/client/public/custom/nodeuo-originals/**',
+      'apps/scripts/.gm-land/**',
       'templates/**',
       'saves/**',
       '.mobius-logs/**',

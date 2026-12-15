@@ -52,6 +52,14 @@ function bindDeclarations(scope, statements) {
         bind(decl.id.name, decl.init);
         if (decl.id.type === 'ObjectPattern') {
           for (const prop of decl.id.properties) {
+            // A factory may keep its event handlers private and spread only
+            // the remaining methods into the Script Studio namespace.
+            if (prop.type === 'RestElement' && decl.init && !decl.id.properties.some(p => p.computed)) {
+              bind(prop.argument.name, {
+                type: 'ObjectRest', object: decl.init,
+                exclude: decl.id.properties.filter(p => p !== prop).map(p => key(p.key)),
+              });
+            }
             if (prop.value?.name) bind(prop.value.name, {
               type: 'MemberExpression', object: decl.init, property: prop.key,
             });
@@ -185,6 +193,10 @@ function reader() {
     const merge = (rows) => { for (const [k, v] of rows) out.set(k, v); };
     const extend = (expr) => merge(members(resolve(ref(scope, expr), depth + 1), depth + 1));
     if (node.type === 'Imported' && node.file && node.name === '*') merge(read(node.file).exports);
+    if (node.type === 'ObjectRest') {
+      extend(node.object);
+      for (const field of node.exclude) out.delete(field);
+    }
     if (node.type === 'ObjectExpression') {
       for (const prop of node.properties) {
         if (prop.type === 'SpreadElement') extend(prop.argument);
@@ -405,6 +417,11 @@ const docs = {
   'api.quests.register': ['Register a quest definition. Alias of api.quests.registerQuest.'],
   'api.quests.has': ['Check whether a quest id exists in the registry.'],
   'api.systems.spells.getSpell': ['Look up a registered spell definition by numeric id.', 'const spell = api.systems.spells.getSpell(1);'],
+  'api.systems.astralArchive.view': ['Get the visible rooms, choices and current revision for a chapter or draft.', "const { run } = api.systems.astralArchive.view(actor, 'delve');"],
+  'api.systems.astralArchive.change': ['Apply a server-validated action. Pass the viewed run or draft to detect an outdated response.', "api.systems.astralArchive.change(actor, 'delve', 'move', run.choices[0], run);"],
+  'api.systems.livingWorld.forecast': ['Preview a merchant schedule for a stock level and hour without changing the shard.', 'const shift = api.systems.livingWorld.forecast(npc.serial, 20, 12);'],
+  'api.systems.livingWorld.inspect': ['Read the active shift, next activity and current supply of a simulated merchant.', 'const shift = api.systems.livingWorld.inspect(npc.serial);'],
+  'api.systems.livingWorld.overview': ['Read local stocks, news and pending shipments.', 'const { markets } = api.systems.livingWorld.overview();'],
   'api.systems.spells.castSpell': ['Run a cast through the standard spell checks and return the outcome. On rejection inspect result.reason.', 'const result = api.systems.spells.castSpell({ ...ctx, spellId, caster, target });'],
   'api.systems.spells.unregisterSpell': ['Remove a spell. Supply the original definition to preserve any newer replacement.'],
   'api.gumps.send': ['Send a gump and register its reply callback for this connection.', 'api.gumps.send(state, gump, reply => api.log(reply.buttonId));'],

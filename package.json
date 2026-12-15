@@ -27,6 +27,9 @@
     "audit:quest-chains": "node tools/audit/quest-chain-integrity.mjs",
     "audit:script-studio": "node tools/audit/scripting-reference.mjs --check && node tools/audit/script-studio-catalog.mjs && node tools/audit/script-studio-browser.mjs",
     "audit:voyage": "node tools/audit/nodeuo-quality-suite.mjs --category=voyage",
+    "audit:gm-land": "node tools/audit/gm-land.mjs && node tools/audit/gm-land-browser.mjs",
+    "audit:equipment-window": "node tools/audit/equipment-window.mjs",
+    "audit:performance-lab": "node tools/audit/performance-lab.mjs --all && node tools/audit/performance-lab-browser.mjs",
     "docs:script-api": "node tools/audit/scripting-reference.mjs",
     "audit:references": "node tools/audit/reference-check.mjs --json artifacts/reference-sources.json",
     "audit:servuo:addons": "node tools/audit/servuo-addon-extract.mjs",
@@ -74,7 +77,9 @@
       "brace-expansion@>=4.0.0 <5.0.12": "5.0.12",
       "source-map-js@<1.2.2": "1.2.2",
       "undici@>=7.0.0 <7.30.1": "7.30.1",
-      "minimatch@>=10.0.0 <11.0.1": "11.0.1",
+      "minimatch@>=10.0.0 <11.0.10": "11.0.10",
+      "cross-spawn@>=7.0.0 <7.1.1": "7.1.1",
+      "ws@>=8.0.0 <8.23.0": "8.23.0",
       "nanoid@<3.3.18": "3.3.18",
       "@xmldom/xmldom@>=0.7.0 <=0.8.14": "0.8.15"
     }

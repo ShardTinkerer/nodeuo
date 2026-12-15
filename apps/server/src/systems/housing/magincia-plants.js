@@ -14,7 +14,7 @@ const CROPS = Object.freeze({
   flax: { itemId: 0x1A9C, name: 'flax' },
   heritage: { itemId: 0x0C78, name: 'amber heirloom carrots', hue: 0x0489 },
 });
-const DISTRICTS = [
+export const DISTRICTS = [
   ['Vesper', 2895, 676], ['Magincia', 3713, 2113], ['Britain', 1495, 1629],
   ['Yew', 633, 858], ['Trinsic', 1846, 2745], ['Minoc', 2479, 439], ['Moonglow', 4406, 1045],
 ];

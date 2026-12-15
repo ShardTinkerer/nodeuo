@@ -133,6 +133,7 @@ export class TextInput extends Control {
     }
     if (consume) {
       e.preventDefault();
+      if (this.node.destroyed) return; // A server reply may close the form synchronously.
       this._draw();
       if (this._value !== before) this._emitChange();
     }

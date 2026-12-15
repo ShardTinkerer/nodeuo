@@ -31,8 +31,8 @@ function interactiveTile(world, map, x, y, z) {
 
 function resolvePassage(wards,state,mob,item,house,rule,anchor) {
   const {world,houses,trials}=wards;
-  if (state.mobile!==mob || mob.client!==state || house.editing || !rule.after
-      || !house.wards[rule.after-1]?.trial || !house.wards[rule.after-1].enabled
+  if (state.mobile!==mob || mob.client!==state || house.editing
+      || (rule.form!=='moongate' && (!rule.after || !house.wards[rule.after-1]?.trial || !house.wards[rule.after-1].enabled))
       || !trials.eligible(mob,item,house,rule) || !state.ctx.game?.mobile?.teleport
       || !world.sectors?.itemSerialsAt || !['owner','coowner','friend'].includes(houses.roleOf(house,mob.serial))) {
     return unavailable;
@@ -88,7 +88,7 @@ export function offerPassage(wards,state,item,house,rule,gumps,anchor) {
   const owner=house.ownerSerial;
   const from={x:mob.x,y:mob.y,z:mob.z,map:mob.map};
   const same=(a,b)=>a.x===b.x && a.y===b.y && a.z===b.z && a.map===b.map;
-  const texts=['Passage of the seal','Stay in this house and on the same floor.',
+  const texts=[rule.form==='moongate'?'Trammel · Moon passage':'Passage of the seal','Stay in this house and on the same floor.',
     `Arrive at ${dest.x}, ${dest.y} · Height ${dest.z}`,'Travel','Stay'];
   const layout='{ resizepic 0 0 2620 404 180 } { text 25 20 2313 0 } { text 25 51 1153 1 } '
     +'{ text 25 78 2419 2 } { button 25 123 4005 4006 1 0 1 } { text 66 123 1153 3 } '

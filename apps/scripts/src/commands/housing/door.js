@@ -19,7 +19,7 @@ import {
 } from '../../items/behaviors/house-acl.js';
 import { childrenOf, findBackpack } from '../../_inventory.js';
 import { moveItem } from '../../_movement.js';
-import { allItems, sendToClientsNear } from '../../_spatial.js';
+import { allItems, nearbyClients, sendToClientsNear } from '../../_spatial.js';
 import { itemBySerial } from '../../_entities.js';
 import { createItem } from '../../_items.js';
 // PHASE BF: each door material has FOUR (closedId, openId) pairs — one
@@ -373,7 +373,13 @@ export default function register(api) {
       serial: item.serial, itemId: item.itemId, hue: item.hue,
       amount: 1, x: item.x, y: item.y, z: item.z, flags: 0x00,
     });
-    if (wi) sendToClientsNear(scopedApi(world), item, wi);
+    if (wi && api.ctx?.wards?.active?.size) {
+      // Closed secret shelves and veiled buildings are viewer-specific.
+      for (const other of nearbyClients(scopedApi(world),item)) {
+        if (other.client?.sendItem) other.client.sendItem(item);
+        else other.client?.send?.(wi);
+      }
+    } else if (wi) sendToClientsNear(scopedApi(world), item, wi);
   };
 
   const doorHook = (world, item, user) => {
@@ -420,6 +426,10 @@ export default function register(api) {
       door.revealed = true;
       user.client?.sendSystemMessage?.('You discover a secret door.');
     }
+    if (!door.isOpen && api.ctx?.wards?.doorPermitted?.(item,user)===false) {
+      user.client?.sendSystemMessage?.('A house enchantment holds the door closed.');
+      return true;
+    }
     const wantOpen = !door.isOpen;
     applyToggle(world, item, wantOpen);
     // Paired-leaf sync — find a partner door (the second leaf of a
@@ -433,7 +443,8 @@ export default function register(api) {
       const partner = findDoorPartner(world, item);
       if (partner) {
         if (!partner.door) autoBindDoor(partner);
-        if (partner.door && partner.door.isOpen !== wantOpen) {
+        if (partner.door && partner.door.isOpen !== wantOpen
+            && (!wantOpen || api.ctx?.wards?.doorPermitted?.(partner,user)!==false)) {
           partner._doorPairToggleInFlight = true;
           try { applyToggle(world, partner, wantOpen); }
           finally { partner._doorPairToggleInFlight = false; }
@@ -452,7 +463,7 @@ export default function register(api) {
     if (door.isOpen && !door.portcullis) {
       if (door._closeTimer) clearTimeout(door._closeTimer);
       const doorSerial = item.serial;
-      door._closeTimer = setTimeout(() => {
+      const timer = setTimeout(() => {
         const live = itemBySerial({ world }, doorSerial);
         if (!live || !live.door || !live.door.isOpen) return;
         applyToggle(world, live, false);
@@ -465,6 +476,8 @@ export default function register(api) {
           finally { partner._doorPairToggleInFlight = false; }
         }
       }, AUTO_CLOSE_MS);
+      timer.unref?.();
+      Object.defineProperty(door,'_closeTimer',{value:timer,configurable:true,writable:true,enumerable:false});
     }
     return true;
   };

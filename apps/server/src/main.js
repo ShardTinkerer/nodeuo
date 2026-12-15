@@ -6,6 +6,9 @@ import path from 'node:path';
 import url from 'node:url';
 import { config, validateConfig } from './config.js';
 import { resolveSaveDir } from './save-dir.js';
+import { createLivingWorld } from './systems/living-world.js';
+import { createAstralArchive } from './systems/astral-archive.js';
+import { attachLaboratory, labScripts, isLaboratory } from './lab/runtime.js';
 import { World } from './world/world.js';
 import { createWorldMutationJournal } from './world/mutation-journal.js';
 import { createWorldQueryApi } from './world/query-api.js';
@@ -420,7 +423,7 @@ const commands = new CommandRegistry();
 
 // Load previous world state from disk, if present.
 const here = path.dirname(url.fileURLToPath(import.meta.url));
-const scriptsDir = path.resolve(here, '../../scripts/src');
+const scriptsDir = labScripts(path.resolve(here, '../../scripts/src'));
 const saveDir = resolveSaveDir({ here });
 const questDialogs = createDialogStore(saveDir);
 const { nodeUOSettings, protocolCosts, globalTrafficGovernor, featureRollouts, contentReleases } = createPerformanceDelivery({ saveDir, here, config });
@@ -438,8 +441,10 @@ try {
   if (restoredFromSnapshot) {
     console.log(`[uo-node] restored world from ${saveDir}/world.sqlite  (mobiles=${world.mobiles.size}, items=${world.items.size})`);
   }
-} catch (e) {
-  console.error(`[uo-node] failed to load save: ${e.message}`);
+} catch (cause) {
+  // Only a successful false return denotes first boot. Do not start the
+  // journal, listeners or shutdown checkpoint on an incomplete restore.
+  throw new Error(`[uo-node] world restore failed in ${saveDir}. Startup aborted before autosave.`, { cause });
 }
 // Runtime bootstrap owns this gate. A pristine save directory must stay
 // empty until `[createworld`, while reusable World fixtures retain their
@@ -546,17 +551,7 @@ try {
   const ws = loadWorldStateSync(saveDir);
   if (ws?.dayNight) dayNight.deserialize(ws.dayNight);
 } catch (e) { console.error('[uo-node] world-state load failed:', e.message); }
-// Wire the weather broadcaster so day-night.js can rotate
-// rain/snow/storm patterns every 5 min and have everyone see it.
-dayNight.setWeatherBroadcaster?.((kind, intensity, temperature, recipients) => {
-  const pkt = protocol.weather({ kind, intensity, temperature });
-  for (const m of recipients ?? world.subscribedMobiles?.('weather') ?? query.onlineMobiles()) {
-    if (m.client.sendCosmetic) m.client.sendCosmetic(pkt, 'weather');
-    else m.client.send(pkt);
-  }
-});
-// Start only after persistence restore and broadcaster wiring, then push
-// the initial state. Previously the cycle existed but never ticked.
+// Publish the restored clock before the first scheduled tick.
 dayNight.start();
 dayNight.tick();
 const regions = new RegionRegistry();
@@ -737,6 +732,10 @@ const gameSystems = createGameSystemRuntime({
   }),
 });
 engineSystems.gameSystems = gameSystems;
+engineSystems.livingWorld = createLivingWorld({ world, dayNight, houses });
+every('living-caravans', 1_000, () => engineSystems.livingWorld.travel());
+engineSystems.astralArchive = createAstralArchive(world);
+every('living-world', 30_000, () => engineSystems.livingWorld.tick());
 const wards = new HouseWards({ world, houses, dayNight, guildRegistry });
 every('house-wards', 1000, () => wards.tick());
 const sharedCtx = {
@@ -1715,6 +1714,7 @@ let adminServer = null;
 // Commands and HTTP control share the same complete, platform-safe shutdown.
 sharedCtx.requestShutdown = (reason = 'ADMIN') => shutdown(reason);
 if (process.env.UO_ADMIN_PASS || process.env.UO_ADMIN_PORT) {
+  ai.tracing=true;
   // Keep the sizeable authoring/catalog module graph out of the normal shard
   // boot path. It is loaded only when the optional admin listener is enabled.
   const [{ startAdminServer }, { pushLogLine }] = await Promise.all([
@@ -1750,7 +1750,9 @@ function safeStringify(v) {
 // rename. Multiple signals in a row (user mashing Ctrl-C) must be idempotent.
 const SHUTDOWN_DEADLINE_MS = Math.max(10_000,
   Number(process.env.UO_SHUTDOWN_DEADLINE_MS) || 30_000);
+if (isLaboratory) await attachLaboratory(sharedCtx, { http_server, tcpServer, adminServer });
 function stopPeriodicSubsystems() {
+  engineSystems.livingWorld.dispose?.();
   try { gameSystems.dispose(); } catch (e) { console.error(`[uo-node] gameSystems.dispose failed: ${e.message}`); }
   nodeUOReplication.close();
   nodeUOWorldEventsUnsubscribe();
@@ -1796,6 +1798,7 @@ async function shutdown(sig) {
   try { adminServer?.close?.(); } catch { /* already closing */ }
   try { http_server.close(); } catch { /* already closing */ }
   stopPeriodicSubsystems();
+  const stopLab = sharedCtx.gmLand?.dispose().catch(error => error);
   const scriptDisposePromise = scriptRuntime.dispose?.();
   runtimeGovernor.health.set('shutdown', false, 'draining connections');
   for (const state of sharedCtx.connections) state.sendSystemMessage?.('Server is shutting down. Your character is being saved.');
@@ -1806,24 +1809,27 @@ async function shutdown(sig) {
   for (const state of [...sharedCtx.connections]) state.close?.('server shutdown');
   // BH #12 B12 — wait for any in-flight async save to settle so our
   // sync save below doesn't race the same `.tmp` filenames.
+  let saveFailed = false;
   try { await awaitInFlightSaves(5000); }
-  catch (e) { console.error(`[uo-node] awaitInFlightSaves: ${e.message}`); }
+  catch (e) { saveFailed = true; console.error(`[uo-node] awaitInFlightSaves: ${e.message}`); }
   try { await requestAuxiliarySave('shutdown'); }
-  catch (e) { console.error(`[uo-node] final auxiliary save: ${e.message}`); }
+  catch (e) { saveFailed = true; console.error(`[uo-node] final auxiliary save: ${e.message}`); }
   try { await scriptDisposePromise; } catch (e) { console.error(`[uo-node] scriptRuntime.dispose failed: ${e.message}`); }
   runtimeGovernor.health.set('shutdown', false, 'writing final snapshot');
   try { await mutationJournal.waitForIdle(); }
-  catch (e) { console.error(`[uo-node] SQLite writer drain failed: ${e.message}`); }
-  try { saveWorldSync(world, saveDir); console.log('[uo-node] final save written'); } catch (e) { console.error(`[uo-node] final save failed: ${e.message}`); }
-  try { await mutationJournal.closeAsync(); } catch (e) { console.error(`[uo-node] SQLite close failed: ${e.message}`); }
+  catch (e) { saveFailed = true; console.error(`[uo-node] SQLite writer drain failed: ${e.message}`); }
+  try { saveWorldSync(world, saveDir); console.log('[uo-node] final save written'); } catch (e) { saveFailed = true; console.error(`[uo-node] final save failed: ${e.message}`); }
+  try { await mutationJournal.closeAsync(); } catch (e) { saveFailed = true; console.error(`[uo-node] SQLite close failed: ${e.message}`); }
   try { verificationSuite.close(); } catch (e) { console.error(`[uo-node] verification suite close failed: ${e.message}`); }
   // Bug-hunt #5 A5: final bazaar snapshot so stall auctions/bids
   // survive Ctrl-C restart, matching world/houses parity.
   try { saveBazaarSync(_bazaarSerialize(), saveDir); }
-  catch (e) { console.error(`[uo-node] final bazaar save failed: ${e.message}`); }
+  catch (e) { saveFailed = true; console.error(`[uo-node] final bazaar save failed: ${e.message}`); }
   runtimeGovernor.health.set('shutdown', false, 'complete');
   clearTimeout(forcedExit);
-  process.exit(0);
+  const labError = await stopLab;
+  if (labError) console.error('[uo-node] GM Land save failed:',labError.message);
+  process.exit(saveFailed || labError ? 1 : 0);
 }
 process.on('SIGINT', () => shutdown('SIGINT'));
 process.on('SIGTERM', () => shutdown('SIGTERM'));

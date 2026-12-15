@@ -18,6 +18,7 @@
 
 import { Container, Graphics, Sprite, Texture, RenderTexture } from 'pixi.js';
 import { world } from '../world/world.js';
+import { gameHour } from '../world/sky.js';
 import { bus } from '../core/event-bus.js';
 import { profile } from '../managers/profile-manager.js';
 import { seasonManager, Season } from '../managers/season-manager.js';
@@ -59,7 +60,7 @@ export function seasonOverlayTint(season) {
   }
 }
 
-export function darknessOverlayColor(level, useAlternativeLights = false) {
+export function darknessOverlayColor(level, useAlternativeLights = false, hour = null) {
   const t = Math.max(0, Math.min(30, Number(level) || 0)) / 30;
   if (useAlternativeLights) {
     // CUO's alternative-light mode keeps dark areas cooler and less
@@ -71,9 +72,14 @@ export function darknessOverlayColor(level, useAlternativeLights = false) {
     const b = Math.round(0x58 * (1 - t) + 0x26 * t);
     return (r << 16) | (g << 8) | b;
   }
-  const r = Math.round(0x50 * (1 - t));
-  const g = Math.round(0x40 * (1 - t));
-  const b = Math.round(0x48 * (1 - t) + 0x18 * t);
+  // Only a synchronized shard clock can distinguish the two twilights.
+  // Fade the warm wash to zero at either end of the two-hour transition.
+  const warm = hour == null ? 0 : Math.max(0, 1 - Math.min(Math.abs(hour - 5), Math.abs(hour - 23)));
+  const dawn = hour < 6;
+  const moon = hour == null ? 0 : Math.max(0, Math.min(1, (t - .4) / .4));
+  const r = Math.round(0x50 * (1 - t) * (1 - .68 * moon) + warm * (dawn ? 16 : 60));
+  const g = Math.round(0x40 * (1 - t) + warm * (dawn ? 9 : -6));
+  const b = Math.round(0x48 * (1 - t) + 0x18 * t + warm * (dawn ? 31 : -17) + moon * 7);
   return (r << 16) | (g << 8) | b;
 }
 
@@ -248,10 +254,13 @@ export class LightOverlay {
     // tile so the brightness clearing is bounded to that disc's
     // radius instead of washing the entire viewport.
     const altLights = this._useAlternativeLights;
+    const hour = !this._customLight && world.skyClock?.period ? gameHour(world.skyClock, Date.now()) : null;
+    const color = darknessOverlayColor(overall, altLights, hour);
     const sId = seasonManager.season | 0;
     const hasApertures = apertureCount > 0;
     if (Math.abs(overall - this._lastLevel) < 0.005
         && altLights === this._lastAltLight
+        && color === this._lastOverlayColor
         && sId === this._lastSeason
         && apertureRevision === this._lastApertureRevision
         && apertureCount === this._lastApertureCount
@@ -260,6 +269,7 @@ export class LightOverlay {
     const redrawStart = performance.now();
     this._lastLevel = overall;
     this._lastAltLight = altLights;
+    this._lastOverlayColor = color;
     this._lastSeason = sId;
     this._lastApertureRevision = apertureRevision;
     this._lastApertureCount = apertureCount;
@@ -279,7 +289,7 @@ export class LightOverlay {
       this._gfx.position.set(viewX, viewY);
       this._gfx.width = viewW;
       this._gfx.height = viewH;
-      this._gfx.tint = darknessOverlayColor(effective, altLights);
+      this._gfx.tint = color;
       this._gfx.alpha = alpha;
     }
     // Seasonal mood tint — a faint full-screen wash on top of the

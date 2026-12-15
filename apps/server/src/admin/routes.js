@@ -18,6 +18,7 @@ import { landProvider } from '../world/land-provider.js';
 import { invalidateLosCache } from '../world/los.js';
 import { simulateCombat } from '../systems/combat-simulator.js';
 import { registerQuestDebugRoutes } from './quest-debugger.js';
+import { spellPreview } from './studio-spell-preview.js';
 import { registerPlayerTrace } from './player-quest-trace.js';
 import { validateDialogue } from '../systems/quests/dialog-store.js';
 import { animationBodySnapshot, animationFramePng, validateMonsterAnimations } from './animation-catalog.js';
@@ -42,8 +43,10 @@ import { registerAssetRoutes } from './asset-routes.js';
 import { registerNodeUORoutes } from './nodeuo-routes.js';
 import { registerScriptStudioRoutes } from './script-studio-routes.js';
 import { registerOperationsInsightRoutes } from './operations-insights.js';
+import { registerPerformanceLabRoutes } from './performance-lab-routes.js';
 import { registerAlertRoutes } from './alert-routes.js';
 import { registerVerificationRoutes } from './verification-routes.js';
+import { registerLabRoutes } from './gm-land-routes.js';
 import { registerPlatformRoutes } from './platform-routes.js';
 import { registerGameSystemRoutes } from './game-system-routes.js';
 import { createStudioAssetCatalog } from './studio-asset-catalog.js';
@@ -105,7 +108,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, clientAppD
   const testJobs = new Map();
   const adminClientMetrics = new Map();
   let testJobSequence = 0;
-  const clientAssetsDir = path.join(repoRoot, 'apps/client/public/assets');
+  const clientAssetsDir = path.join(process.env.UO_LAB_CHILD === '1' ? sourceRepoRoot : repoRoot, 'apps/client/public/assets');
   const studioAssets = createStudioAssetCatalog({ clientAssetsDir, scriptsDir });
 
   // ---- Unified content studio ------------------------------------------
@@ -152,7 +155,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, clientAppD
       }
     }
   }
-  studioProfileSources.push({ key: CLIENT_GUMPS_KEY, file: clientGumpDefinitionsFile });
+  if (process.env.UO_LAB_CHILD !== '1') studioProfileSources.push({ key: CLIENT_GUMPS_KEY, file: clientGumpDefinitionsFile });
   const contentProfiles = new ContentProfileStore({
     rootDir: path.join(saveDir, 'content-studio-profiles'),
     sources: studioProfileSources,
@@ -275,41 +278,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, clientAppD
   });
   routes.push({
     method: 'POST', path: '/api/studio/sandbox/spell',
-    run: ({ body }) => {
-      const spell = body?.spell;
-      if (!spell || Array.isArray(spell) || typeof spell !== 'object') return { error: 'spell object required' };
-      const errors = [], warnings = [];
-      const words = String(spell.words ?? spell.mantra ?? '').trim();
-      const mana = Number(spell.mana ?? spell.manaCost);
-      const castMs = Number(spell.delayMs ?? spell.castTimeMs ?? spell.castTime ?? 0);
-      const requiresTarget = spell.requiresTarget === true || /object|mobile|item|point|target/i.test(String(spell.target ?? spell.targetKind ?? ''));
-      const target = String(spell.target ?? spell.targetKind ?? (requiresTarget ? '' : 'self')).trim();
-      if (!words) errors.push({ field: 'words', message: 'missing words/mantra' });
-      if (!Number.isFinite(mana) || mana < 0) errors.push({ field: 'mana', message: 'mana cost must be a non-negative number' });
-      if (!Number.isFinite(castMs) || castMs < 0 || castMs > 120_000) errors.push({ field: 'castTime', message: 'cast time must be between 0 and 120 seconds' });
-      if (requiresTarget && !target) errors.push({ field: 'target', message: 'target kind is required' });
-      const all = sharedCtx?.systems?.spells?.allSpells?.() ?? [];
-      const id = Number(spell.id ?? spell.spellId);
-      const registered = all.find((entry) => (Number.isFinite(id) && entry.id === id)
-        || (spell.name && String(entry.name).toLowerCase() === String(spell.name).toLowerCase()));
-      if (!registered) warnings.push('No matching live runtime spell; preview validates the authored record only.');
-      else {
-        if (Number.isFinite(mana) && Number.isFinite(registered.mana) && mana !== registered.mana) warnings.push(`Runtime mana is ${registered.mana}.`);
-        if (requiresTarget !== !!registered.requiresTarget) warnings.push(`Runtime target mode is ${registered.requiresTarget ? 'targeted' : 'untargeted'}.`);
-      }
-      return {
-        ok: errors.length === 0, safe: true, executed: false, errors, warnings,
-        matchedRuntime: registered ? { id: registered.id, name: registered.name, school: registered.school, mana: registered.mana,
-          minSkill: registered.minSkill, delayMs: registered.delayMs, requiresTarget: !!registered.requiresTarget } : null,
-        lifecycle: [
-          { stage: 'incantation', atMs: 0, detail: words || '(missing)' },
-          { stage: 'cast-delay', atMs: 0, durationMs: Number.isFinite(castMs) ? castMs : 0 },
-          { stage: 'target', atMs: Number.isFinite(castMs) ? castMs : 0, detail: target || '(missing)' },
-          { stage: 'resource-debit', atMs: Number.isFinite(castMs) ? castMs : 0, mana: Number.isFinite(mana) ? mana : null },
-          { stage: 'effect', atMs: Number.isFinite(castMs) ? castMs : 0, detail: String(spell.effect ?? spell.handler ?? registered?.name ?? 'effect') },
-        ],
-      };
-    },
+    run: ({ body }) => spellPreview(body ?? {}, sharedCtx?.systems?.spells?.allSpells?.() ?? [], scriptsDir),
   });
   studioAssets.registerRoutes(routes, queryInt);
 
@@ -860,7 +829,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, clientAppD
     method: 'GET', path: '/api/operations/health',
     run: () => {
       const assets = ['static-atlas.json', 'land-atlas.json', 'anim-atlas.json'].map((name) => {
-        const file = path.join(repoRoot, 'apps/client/public/assets', name); try { const stat = fs.statSync(file); JSON.parse(fs.readFileSync(file, 'utf8')); return { name, ok: true, bytes: stat.size }; } catch (error) { return { name, ok: false, error: error.message }; }
+        const file = path.join(clientAssetsDir, name); try { const stat = fs.statSync(file); JSON.parse(fs.readFileSync(file, 'utf8')); return { name, ok: true, bytes: stat.size }; } catch (error) { return { name, ok: false, error: error.message }; }
       });
       const checks = [
         { name: 'Node.js', ok: Number(process.versions.node.split('.')[0]) >= 20, detail: process.version },
@@ -1299,8 +1268,10 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, clientAppD
   registerNodeUORoutes(routes, sharedCtx);
   registerScriptStudioRoutes(routes, { scriptsDir, scriptRuntime, sharedCtx });
   registerOperationsInsightRoutes(routes, { scriptsDir, scriptRuntime, sharedCtx, world, saveDir });
+  registerPerformanceLabRoutes(routes, { world, signal, scriptRuntime, ai: sharedCtx?.ai });
   registerAlertRoutes(routes, { saveDir });
   registerVerificationRoutes(routes, { sharedCtx, world });
+  registerLabRoutes(routes, sharedCtx, { saveDir, scriptsDir, signal });
   registerPlatformRoutes(routes, { sharedCtx });
   registerGameSystemRoutes(routes, { sharedCtx });
 
