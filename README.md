@@ -12,15 +12,16 @@ a separate world for trying changes.
 
 [![Moonwell at night in the browser, with lanterns lighting the portal square](docs/screenshots/moonwell-night.jpg)](docs/screenshots/moonwell-night.jpg)
 
-**Moonwell after dark.** In a GM Land town, enter `[gmland gate`, then
-`[fps`. Walk a few tiles east, turn northwest and press **L** to change
-the lighting. Press **H** to hide the controls. Click any screenshot for the full view.
+**Moonwell after dark.** In a GM Land town, enter `[gmland gate` at night
+and press **F8**. Walk a few tiles east and turn northwest to see the
+lanterns around the portal. Press **H** to hide the controls. Click any
+screenshot for the full view.
 
 ### From the map to first person
 
-Hold **Ctrl** over the map and scroll one step past maximum zoom to move
-the camera down to your character's eye level. Scroll back out with **Ctrl**
-or press **Esc** to return to 2D. [View the controls](#play-in-first-person)
+Press **F8** to fly down to your character's eye level. Press it again
+to pull back to the map. You can also hold **Ctrl** and scroll past the
+zoom limits to switch views. [View the controls](#play-in-first-person)
 or [follow the Trammel tour](docs/diorama.md#trammel-tour).
 
 | Classic · Moonwell in the browser | Diorama · The same square in 3D |
@@ -58,7 +59,7 @@ before publishing a model override.
   characters and scenery, hides roofs indoors, and renders local lighting.
   It includes character creation, equipment and paperdolls, maps, journal,
   chat, targeting, macros, vendors and server-supplied windows called *gumps*.
-- **Explore in 3D.** Enter `[fps` for first person or `[3d` for a diorama
+- **Explore in 3D.** Press **F8** for first person or enter `[3d` for a diorama
   in a WebGL 2 browser. Both use the current game session. In first person
   you can move, open doors, loot chests, attack, cast Magery spells and ride mounts.
   **The world keeps running.** The server checks actions and movement.
@@ -158,10 +159,11 @@ and [Atelier guide](docs/atelier.md) include more scenarios in Polish.
 
 ## Play in first person
 
-Enter `[fps` in browser chat. The camera follows your current character,
-including elevation, movement and mounts. Enter `[3d` to start in orbit
-view instead. Both commands are local to the web client. Try them in
-GM Land at `[gmland gate` or `[gmland lamps`.
+Press **F8** to move from the map to your character's eye level and back.
+The camera follows movement, elevation and mounts. Reassign or disable
+the shortcut in **Options → Input → Switch 2D / 3D view**. Existing bindings
+take priority. The local commands `[fps` and `[3d` open first person and
+orbit view. Try them in GM Land at `[gmland gate` or `[gmland lamps`.
 
 | Action | Controls |
 | --- | --- |
@@ -172,7 +174,8 @@ GM Land at `[gmland gate` or `[gmland lamps`.
 | Fight | Aim at a living target and press **X**. Toggle war mode with **V**. |
 | Choose a spell | **1–4** select Heal, Magic Arrow, Fireball or Lightning. The spell menu lists all 64 Magery spells. |
 | Cast | Press **C** and wait for the targeting prompt. Use **Q** or click for the centre reticle, **R** for yourself or **G** for visible ground when allowed. |
-| Change the view | **F** switches cameras, **L** previews local lighting, **B** cycles weather and **H** hides the interface. **Camera → Reset** restores live conditions. |
+| Chat and commands | **Enter** opens chat and sends a line. **[** and **/** start commands. Use **Tab** for shard command completion, **↑ ↓** for sent lines and **Esc** to cancel. Full game windows return you to 2D. |
+| Change the view | **F** switches cameras, **H** hides the interface and **Camera → Reset** restores the camera. The shard supplies the time of day, lighting and weather. |
 | Loot a nearby chest | Aim at the chest within two tiles and press **U**. **Take** moves a stack into your backpack. **Open in 2D** switches to the full container window. |
 | Return to the game interface | **Esc** releases the mouse, closes the container, cancels targeting, then exits on successive presses. Use **×** to finish targeting an item in 2D. |
 
@@ -222,7 +225,7 @@ and shard versions, data files and encryption options before connecting.
 Test the specific client or emulator you intend to use. Browser deployments
 can terminate TLS at a reverse proxy for HTTPS and WSS. See the
 [compatibility guide](docs/game-systems/compatibility.md) and
-[release audit](docs/release-1.1.0-audit.md).
+[1.1.0 compatibility audit](docs/release-1.1.0-audit.md).
 
 ## Settings and saves
 
@@ -285,6 +288,39 @@ fallbacks when generating optional KTX2 textures. Check for Khronos `toktx`
 with `pnpm extract:ktx2:tool:check`, install it with
 `pnpm extract:ktx2:tool:install` if needed, then run `pnpm extract:ktx2`.
 
+### Upgrade an existing mobile atlas
+
+The corrected reader uses the hexadecimal flags in `mobtypes.txt`. If
+`mobiles-atlas-index.json` lacks `"animationLayout":2`, regenerate animations
+from your local UO installation. Copying a new client over an old atlas
+cannot repair incorrect frame offsets.
+
+Older private Originals packs can refer to cells in the old atlas. Before
+replacing that atlas, run the following command **once** if your pack has
+no `animation-keys/index.json`. Use the original index with its matching
+body shards. Keep `animation-keys/` with the private pack when distributing
+it. Classic users can skip this step.
+
+```powershell
+node packages/extractor/index-original-mobile-keys.mjs apps/client/public/assets/mobiles-atlas-index.json apps/client/public/custom/nodeuo-originals
+```
+
+Rebuild and verify from the repository root. The KTX2 step is optional.
+
+```powershell
+node packages/extractor/extract.js --src "$env:UO_SRC" --out apps/client/public/assets --only anim
+node packages/extractor/ktx2.js --out apps/client/public/assets --only mobiles
+node tools/audit/mobile-appearance.mjs --items --verify
+```
+
+The audit checks frame bounds and the standing, walking and running cycles
+in eight directions. `--verify` also hashes every published mobile page.
+`--items` checks door, sign and animated static graphics and looks for a
+paperdoll plate on at least one wearer for each named wearable. Use `--json`
+to identify substitutions by template. Rebuild the production client, restart
+the server and reload the browser. Startup repairs only eligible wild
+creatures that still match the old stock appearances.
+
 <details>
 <summary>Maintain a private Originals library</summary>
 
@@ -337,7 +373,7 @@ the entire figure fall back to the compatible Classic layout.
 | [packages/nodeuo-protocol](packages/nodeuo-protocol) | Independently versioned NodeUO JSON schemas |
 | [packages/extractor](packages/extractor) | Offline conversion and atlas generation using Node.js and sharp |
 
-Application version `1.1.0` follows [package.json](package.json). The private
+Application version `1.2.0` follows [package.json](package.json). The private
 [JSON protocol package](packages/nodeuo-protocol/package.json) is at `2.1.0`.
 See the [changelog](CHANGELOG.md) for release history.
 
@@ -373,7 +409,7 @@ Browser audits need local game data and the browser specified by the audit.
 | [Client performance audit](docs/audits/client-performance-2026-12-15.md) | `pnpm client:perf-smoke`, `pnpm client:profile`, `node tools/audit/diorama-browser.mjs --profile` |
 | GM Land, [3D](docs/diorama.md) and authoring | `pnpm audit:gm-land`, `pnpm audit:diorama`, `pnpm audit:script-studio` |
 | First-person riding, spells and combat with Classic assets | `node tools/audit/diorama-browser.mjs --play` |
-| 2D to first person and back | `node tools/audit/diorama-browser.mjs --passage` |
+| View shortcut, chat, server weather and camera transitions | `node tools/audit/diorama-browser.mjs --controls --passage` |
 | Loot and scenery | `node tools/audit/diorama-browser.mjs --props`, optionally with `--originals`. Run `node tools/audit/diorama-coverage.mjs` to check geometry coverage on local Trammel statics. |
 | Trammel map comparison | Run `node tools/audit/diorama-browser.mjs --trammel`, repeat with `--originals` if installed, then run `node tools/audit/diorama-gallery.mjs` to generate `artifacts/NodeUO-3D/index.html`. |
 | [3D Studio](docs/3d-studio.md) | `node tools/audit/model-studio.mjs` checks the WebGL preview, GLB import, publishing and restoring defaults in a temporary directory. |

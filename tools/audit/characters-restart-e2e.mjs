@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join, resolve, sep } from 'node:path';
 import WebSocket from '../../apps/server/node_modules/ws/wrapper.mjs';
@@ -24,7 +24,8 @@ const controlToken = randomBytes(32).toString('hex');
 const activeClients = new Set();
 let running;
 let generations = 0;
-const report = { release: '1.1.0', ok: false, startedAt: new Date().toISOString(), phases: [] };
+const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
+const report = { release: version, ok: false, startedAt: new Date().toISOString(), phases: [] };
 
 async function waitFor(predicate, label, timeoutMs = 15_000) {
   const deadline = Date.now() + timeoutMs;

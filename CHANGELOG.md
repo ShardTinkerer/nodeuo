@@ -4,6 +4,48 @@ All notable NodeUO changes are documented here. Application releases use
 [Semantic Versioning](https://semver.org/). The independently negotiated
 `@uo/nodeuo-protocol` package keeps its own schema-package version.
 
+## [1.2.0] - 2026-12-15
+
+This is the first tagged release since 1.0.0. It includes the 1.1.0
+changes prepared on `develop` and the first playable 3D view.
+
+### Added
+
+- Press **F8** to move between the isometric map and first person.
+  Explore the same world on foot or on horseback, open doors, loot chests,
+  fight and cast spells. **F** switches to an overhead view.
+- **Enter** opens the same chat bar in both cameras. It preserves channel,
+  sent history and shard command completion. Full game windows return to 2D.
+- GM Land gives staff and invited testers an isolated shard with a town,
+  travel destinations, building plots, encounters and restorable checkpoints.
+- The Arcane Codex, player-authored spells, living towns and the Seven Ports
+  expand the shard. Administrators can edit scripts, gumps and model overrides.
+
+### Changed
+
+- Both cameras follow the shard's weather and lighting. Reduced motion
+  replaces the camera flight with a short crossfade. The client pauses
+  covered 2D rendering and updates moving characters separately from scenery.
+- Shared UI and dialogue art ships with the client. The optional Originals
+  pack belongs in `apps/client/public/custom/nodeuo-originals/` and stays
+  outside Git. Classic art remains usable without the pack.
+- The application packages use 1.2.0. The independent JSON schema package
+  stays at 2.1.0. The 3D cameras require WebGL 2 and use existing UO packets.
+
+### Fixed
+
+- Corrected creature bodies, animation selection, wearable layer ordering,
+  mount artwork and the handling of older animation atlases.
+- Improved door placement and motion, signs, rooftop lighting, movement
+  timing, stamina costs, transformations and the visibility of nearby NPCs.
+- Fixed a hole in the ground that appeared during the camera transition.
+
+### Upgrading
+
+Back up the shard's saves before upgrading. Follow the [asset instructions](README.md#upgrade-an-existing-mobile-atlas)
+when refreshing existing animation atlases. See the [3D guide](docs/diorama.md)
+for controls, browser requirements and the actions that still use 2D.
+
 ## [1.1.0] - 2026-11-01
 
 ### Fixed
@@ -131,5 +173,6 @@ First tagged end-to-end release.
 - The standard game-system performance audit processes over 300,000 actions per
   second on the release verification host.
 
-[1.1.0]: https://github.com/nerdrip/nodeuo/compare/v1.0.0...v1.1.0
+[1.2.0]: https://github.com/nerdrip/nodeuo/compare/v1.0.0...v1.2.0
+[1.1.0]: https://github.com/nerdrip/nodeuo/compare/v1.0.0...1e38608457b3945b48dc18f4fd8132a4c42cd894
 [1.0.0]: https://github.com/nerdrip/nodeuo/releases/tag/v1.0.0
