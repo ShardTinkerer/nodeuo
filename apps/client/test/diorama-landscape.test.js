@@ -96,13 +96,16 @@ describe('Trammel land, cover, acoustics and precipitation', () => {
     expect(lightField(scene, lamps)[24 + 35 * 48]).toBe(255);
     expect(lightField(scene, [])).toBeNull();
   });
-  it('uses the live timeline and standard weather packet without modifying either for previews', () => {
+  it('follows changes to shard weather and light while keeping the underground sky sheltered', () => {
     const world = { skyClock: { hour: 19, period: 0, at: 0 }, localWeather: { kind: 1, particles: 64 } };
-    expect(skyConditions(world, 0, 0, false)).toMatchObject({ rain: 1, storm: 1, sunset: 1 });
-    expect(skyConditions(world, 6, 0, false)).toMatchObject({ rain: 0, snow: 1 });
-    expect(skyConditions(world, 5, 0, true)).toMatchObject({ rain: 0, snow: 0, storm: 0, sunset: 0 });
-    expect(skyConditions(world, 0, 1, false)).toMatchObject({ rain: 1, storm: 1, sunset: 0 });
+    expect(skyConditions(world, 0, false)).toMatchObject({ rain: 1, storm: 1, sunset: 1 });
+    expect(skyConditions(world, 0, true)).toMatchObject({ rain: 0, snow: 0, storm: 0, sunset: 0 });
+    expect(skyConditions(world, 1, false)).toMatchObject({ rain: 1, storm: 1, sunset: 0 });
     expect(world.localWeather).toEqual({ kind: 1, particles: 64 });
+    world.localWeather = { kind: 2, particles: 55 };
+    expect(skyConditions(world, 0, false)).toMatchObject({ rain: 0, snow: 1, storm: 0 });
+    world.localWeather = null;
+    expect(skyConditions(world, 0, false)).toMatchObject({ rain: 0, snow: 0, haze: 0 });
   });
 });
 describe('static draw groups', () => {

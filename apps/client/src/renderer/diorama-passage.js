@@ -1,40 +1,73 @@
-// A single path in both directions. Zero is the live isometric map, one
-// is the normal WebGL camera. Ease the turn on the shortest arc only after
-// the two views share the same centre. World coordinates never change.
+// One reversible path. Zero is the live isometric map, one is the normal
+// WebGL camera. Neither the player nor the 2D camera moves during the flight.
+import { TILE_HALF_W } from './iso.js';
+
+const ISO_YAW = -Math.PI / 4;
+const ISO_PITCH = -0.81;
 const clamp = (t) => Math.max(0, Math.min(1, t));
 function smooth(a, b, t) {
   const u = clamp((t - a) / (b - a));
   return u * u * (3 - 2 * u);
 }
-export function approach(t, first, zoom2d = 1, still = false) {
-  const turn = smooth(0.32, 0.926, t),
-    h = smooth(0.03, 0.94, t);
-  const orbit = still || !first;
-  const lift = orbit ? 0 : (1 - h) ** 2 * (16 / Math.sqrt(Math.max(0.5, zoom2d))) + 2 * (1 - h);
+function turnFromMap(yaw) {
+  return Math.atan2(Math.sin(yaw - ISO_YAW), Math.cos(yaw - ISO_YAW));
+}
+
+export function approach(t, first, zoom2d = 1, still = false, height = 768) {
+  if (still || !first) {
+    const fade = smooth(0, 1, t);
+    return {
+      lift: 0,
+      turn: 1,
+      scale: still ? 1 : 1 + 0.12 * fade,
+      opacity: fade,
+      ui: still ? fade : smooth(0.55, 1, t),
+      track: 0,
+    };
+  }
+  // At the handoff the two renderers agree on pixels per horizontal tile.
+  // cameraFrame uses a vertical focal length of 1.58 * zoom, in half-heights.
+  // A diagonal pair of UO axes spans sqrt(2) tiles across one 44px diamond.
+  const zoom = Math.max(0.5, zoom2d);
+  const gain = Math.min(4, (2.45 * (height / 768) ** 0.35) / Math.sqrt(zoom));
+  const scale = 1 + gain * smooth(0, 0.65, t);
+  const pixels = TILE_HALF_W * Math.SQRT2 * zoom * scale;
+  const depth = (height * 0.79 * 1.18) / pixels;
+  // Bound the starting rig inside the streamed neighbourhood. Compensate
+  // with the lens on very small screens and at the extremes of map zoom.
+  const distance = Math.min(21, Math.max(3.9, depth));
+  const lens = Math.min(2.45, Math.max(0.84, (1.18 * distance) / depth));
   return {
-    lift,
-    turn: orbit ? 1 : turn,
-    scale: still ? 1 : 1 + (first ? Math.min(3.35, 2.4 / Math.sqrt(zoom2d)) : 0.18) * smooth(0.005, 0.64, t),
-    opacity: orbit ? smooth(0, 1, t) : smooth(0.235, 0.558, t),
-    ui: still ? t : smooth(0.78, 1, t),
-    track: orbit ? 0 : smooth(0.019, 0.482, t),
+    lift: distance * (1 - smooth(0.39, 1, t)) ** 1.35,
+    turn: smooth(0.375, 0.97, t),
+    look: smooth(0.424, 0.735, t),
+    lens,
+    scale,
+    opacity: smooth(0.22, 0.465, t),
+    ui: smooth(0.825, 1, t),
+    track: smooth(0, 0.36, t),
   };
 }
+
 export function flightCamera({ eye, yaw, pitch, zoom }, flight) {
   if (!flight?.lift) return { eye, yaw, pitch, zoom };
-  const fixed = -Math.PI / 4;
-  const delta = Math.atan2(Math.sin(yaw - fixed), Math.cos(yaw - fixed));
-  const a = fixed + delta * flight.turn,
-    b = -0.81 + (pitch + 0.81) * flight.turn;
-  const radius = flight.lift * Math.cos(b);
+  const { lift, turn, look = turn, lens = 1.18 } = flight;
+  // Finish on the caller's unwrapped heading, including after several spins.
+  const heading = yaw - turnFromMap(yaw) * (1 - turn);
+  // Let the gaze rise ahead of the descending camera. The avatar passes
+  // below the lens before the renderer switches to the hands or saddle.
+  // Keep the eye above ground even when leaving while looking straight up.
+  const slope = -ISO_PITCH + 0.28 * look;
+  const radius = lift * Math.cos(slope);
+  const aim = ISO_PITCH * (1 - look) + pitch * look * (1 - smooth(0, 0.94, lift));
   return {
-    yaw: a,
-    pitch: b,
-    zoom: (1 - flight.turn) * 1.25 + zoom * flight.turn,
+    yaw: heading,
+    pitch: aim,
+    zoom: lens * (1 - turn) + zoom * turn,
     eye: {
-      x: eye.x - Math.sin(a) * radius,
-      z: eye.z + Math.cos(a) * radius,
-      y: eye.y - Math.sin(b) * flight.lift - (eye.mounted ? 0.94 : 0.67) * smooth(0.25, 2.9, flight.lift),
+      x: eye.x - Math.sin(heading) * radius,
+      z: eye.z + Math.cos(heading) * radius,
+      y: eye.y + Math.sin(slope) * lift - 0.14 * smooth(0, 4, lift),
     },
   };
 }
@@ -47,8 +80,8 @@ export function passage(root, stage, camera) {
   };
   let reverse = false,
     active = true,
-    start,
-    from = 0,
+    previous,
+    duration,
     t = 0;
   root.classList.add('d-passage');
   root.dataset.passage = 'loading';
@@ -60,20 +93,26 @@ export function passage(root, stage, camera) {
     delete root.dataset.passage;
     active = false;
   }
-  function frame(now, first, still) {
+  function frame(now, first, still, eye, yaw = ISO_YAW) {
     if (!active) return;
-    const duration = still ? 132 : !first ? 380 : reverse ? 920 : 1190;
-    start ??= now;
-    t = clamp(from + ((reverse ? -1 : 1) * Math.max(0, now - start)) / duration);
+    // Start on the first drawable frame, never at the start of asset loading.
+    // A cold shader compile or a suspended tab must not skip the whole arc.
+    const elapsed = Math.min(64, Math.max(0, now - (previous ?? now)));
+    previous = now;
+    duration ??= !first ? 340 : (reverse ? 880 : 1080) + (230 * Math.abs(turnFromMap(yaw))) / Math.PI;
+    t = clamp(t + ((reverse ? -1 : 1) * elapsed) / (still ? 132 : duration));
     if ((!reverse && t === 1) || (reverse && t === 0)) {
       restore();
       return;
     }
-    const p = approach(t, first, camera.zoom, still);
+    const p = approach(t, first, camera.zoom, still, window.innerHeight);
     if (still) Object.assign(stage.style, saved);
     else {
-      const x = camera.viewX + camera.viewW * 0.5;
-      const y = camera.viewY + camera.viewH * 0.5 - 34 * camera.zoom;
+      // The rider sits higher in both renderers. Include the 2D camera's
+      // manual peek offset so the zoom follows the avatar in a panned view.
+      const x = camera.viewX + camera.viewW * 0.5 + (camera._panOffsetX || 0) * camera.zoom;
+      const head = eye?.mounted ? 49 : 31;
+      const y = camera.viewY + camera.viewH * 0.5 + ((camera._panOffsetY || 0) - head) * camera.zoom;
       const dx = (window.innerWidth * 0.5 - x) * p.track,
         dy = (window.innerHeight * 0.5 - y) * p.track;
       stage.style.transformOrigin = `${x}px ${y}px`;
@@ -87,13 +126,16 @@ export function passage(root, stage, camera) {
   }
   function leave() {
     if (reverse) return;
-    if (!active) t = 1;
-    from = t;
-    start = undefined;
+    // On interruption preserve the exact last-composited frame. Only a
+    // completed arrival needs to re-establish a fully opaque starting point.
+    if (!active) {
+      t = 1;
+      root.style.setProperty('--d-view', '1');
+      root.style.setProperty('--d-ui', '1');
+      root.classList.add('d-passage');
+    }
+    previous = duration = undefined;
     reverse = active = true;
-    root.style.setProperty('--d-view', '1');
-    root.style.setProperty('--d-ui', '1');
-    root.classList.add('d-passage');
     root.dataset.passage = 'out';
   }
   return {

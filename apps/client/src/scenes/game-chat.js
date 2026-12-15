@@ -28,7 +28,8 @@ const MODES = [
 // so role and shard changes apply without rebuilding the input.
 export function createGameChat(getCommands, scene) {
   let stickyMode = MODES[0];
-  const wrap = document.createElement('div');
+  const wrap = document.createElement('form');
+  wrap.setAttribute('aria-label', 'Game chat');
   wrap.className = 'uo-panel uo-game-panel uo-chatbar';
   wrap.style.position = 'fixed';
   wrap.style.bottom = '8px';
@@ -37,6 +38,7 @@ export function createGameChat(getCommands, scene) {
 
   // Mode selector dropdown.
   const sel = document.createElement('select');
+  sel.setAttribute('aria-label', 'Chat channel');
   sel.className = 'uo-panel uo-chat-mode';
   for (const m of MODES) {
     const opt = document.createElement('option');
@@ -51,6 +53,7 @@ export function createGameChat(getCommands, scene) {
 
   const input = document.createElement('input');
   input.type = 'text';
+  input.setAttribute('aria-label', 'Message or command');
   input.placeholder = chatPlaceholder(stickyMode);
   input.className = 'uo-panel uo-chat-input';
   input.autocomplete = 'off';
@@ -59,18 +62,31 @@ export function createGameChat(getCommands, scene) {
   // History — Up/Down arrows scroll back through prior lines.
   /** @type {string[]} */
   const history = [];
-  let histIdx = -1, tabIdx = -1, lastTabSeed = '';
+  let histIdx = -1, tabIdx = -1, lastTabSeed = '', draft = '';
+  input.addEventListener('input', () => {
+    histIdx = tabIdx = -1;
+    lastTabSeed = '';
+  });
   input.addEventListener('keydown', (e) => {
+    // Keep game shortcuts from handling the same key after blur on submit.
+    e.stopPropagation();
+    if (e.isComposing || e.keyCode === 229) return;
+    if (e.key !== 'Tab') {
+      tabIdx = -1;
+      lastTabSeed = '';
+    }
     if (e.key === 'ArrowUp') {
       if (history.length === 0) return;
       e.preventDefault();
+      if (histIdx < 0) draft = input.value;
       histIdx = Math.min(history.length - 1, histIdx + 1);
       input.value = history[history.length - 1 - histIdx] ?? '';
       return;
     }
     if (e.key === 'ArrowDown') {
-      if (histIdx <= 0) { histIdx = -1; input.value = ''; return; }
+      if (histIdx < 0) return;
       e.preventDefault();
+      if (histIdx === 0) { histIdx = -1; input.value = draft; return; }
       histIdx--;
       input.value = history[history.length - 1 - histIdx] ?? '';
       return;
@@ -78,6 +94,7 @@ export function createGameChat(getCommands, scene) {
     if (e.key === 'Escape') {
       // Esc returns focus to the game viewport without sending.
       e.preventDefault();
+      histIdx = tabIdx = -1;
       input.value = '';
       try { input.blur(); } catch { /* detached */ }
       return;
@@ -92,7 +109,7 @@ export function createGameChat(getCommands, scene) {
       e.preventDefault();
       const cmds = getCommands();
       if (!cmds.length) return;
-      const cursor = v.slice(1).split(' ')[0].toLowerCase();
+      const cursor = tabIdx >= 0 ? lastTabSeed : v.slice(1).split(' ')[0].toLowerCase();
       // Cycle through matches across consecutive Tab presses.
       if (lastTabSeed !== cursor) { tabIdx = -1; lastTabSeed = cursor; }
       let matchCount = 0;
@@ -112,11 +129,15 @@ export function createGameChat(getCommands, scene) {
       input.setSelectionRange?.(end, end);
       return;
     }
-    // Any non-Tab key resets the tab-cycle so the next Tab starts
-    // fresh against the new prefix.
-    tabIdx = -1;
-    lastTabSeed = '';
     if (e.key !== 'Enter') return;
+    e.preventDefault();
+    if (!e.repeat) send();
+  });
+  wrap.addEventListener('submit', (e) => {
+    e.preventDefault();
+    send();
+  });
+  function send() {
     const raw = input.value;
     if (net?.tracePackets) {
       console.log(`[trace chat] Enter raw=${JSON.stringify(raw)} wsState=${net?.ws?.readyState}`);
@@ -124,6 +145,8 @@ export function createGameChat(getCommands, scene) {
     if (!raw.trim()) {
       // Empty enter just blurs back to game (lets the next Enter
       // re-activate via the viewport-level shortcut).
+      input.value = '';
+      histIdx = tabIdx = -1;
       try { input.blur(); } catch { /* detached */ }
       return;
     }
@@ -142,12 +165,13 @@ export function createGameChat(getCommands, scene) {
     if (history.length > 64) {
       history.splice(0, history.length - 64);
     }
-    histIdx = -1;
+    histIdx = tabIdx = -1;
+    draft = lastTabSeed = '';
     input.value = '';
     // Blur back to viewport so walk keys / hotkeys work immediately
     // and the next Enter re-opens the chat (CUO chat cadence).
     try { input.blur(); } catch { /* detached */ }
-  });
+  }
 
   wrap.appendChild(sel);
   wrap.appendChild(input);

@@ -27,7 +27,7 @@ import { targetManager } from './target-manager.js';
 import { auraManager } from './aura-manager.js';
 import { spellByName } from '../ui/gumps/spell-data.js';
 import { skillIdFromName } from '../shared/skill-ids.js';
-import { formatHotkeyCombo, normalizeHotkeyKey, parseHotkeyCombo } from '../shared/hotkey-combo.js';
+import { editingText, formatHotkeyCombo, normalizeHotkeyKey, parseHotkeyCombo } from '../shared/hotkey-combo.js';
 
 export const MacroAction = Object.freeze({
   None: 0,
@@ -368,8 +368,22 @@ class HotkeysManager {
   install() {
     if (this._installed) return;
     this._installed = true;
+    this._loadBindings();
+    // The world services start before GameScene binds the selected character.
+    bus.on('profile:bound', () => this._loadBindings());
+    bus.on('profile:reset', () => this._loadBindings());
+    window.addEventListener('keydown', (e) => this._onKey(e), true);
+    bus.on('combat:target', (info) => { this._lastTargetSerial = info.serial >>> 0; });
+  }
+
+  _loadBindings() {
+    this._bindings.clear();
+    this._chordArmed = null;
+    this._chordArmedUntil = 0;
     const saved = profile.get?.('hotkeys.bindings') ?? [];
+    if (!Array.isArray(saved)) return;
     for (const b of saved) {
+      if (!b) continue;
       if (b.chord && b.lead && b.next) {
         const leadFp = this._key(b.lead.key, b.lead.ctrl, b.lead.shift, b.lead.alt);
         const nextFp = this._key(b.next.key, b.next.ctrl, b.next.shift, b.next.alt);
@@ -382,8 +396,15 @@ class HotkeysManager {
       this._bindings.set(this._key(parsed.key, parsed.ctrl, parsed.shift, parsed.alt),
         { action: b.action | 0, args: b.args });
     }
-    window.addEventListener('keydown', (e) => this._onKey(e), true);
-    bus.on('combat:target', (info) => { this._lastTargetSerial = info.serial >>> 0; });
+  }
+
+  hasBinding({ key, ctrl, shift, alt }) {
+    const fp = this._key(key, ctrl, shift, alt);
+    if (this._bindings.has(fp)) return true;
+    for (const chord of this._bindings.keys()) {
+      if (chord.startsWith(`${fp}>>>`) || chord.endsWith(`>>>${fp}`)) return true;
+    }
+    return false;
   }
 
   bind(key, mods, action, args) {
@@ -441,8 +462,7 @@ class HotkeysManager {
     // own the keyboard even while focus is on body during a mode switch.
     if (globalThis.document?.querySelector?.('.uo-diorama') || ownsGumpKey(e)) return;
     // Don't intercept keys when typing into a DOM input (chat, console).
-    const t = e.target;
-    if (t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+    if (editingText(e.target) || editingText(globalThis.document?.activeElement)) return;
     const fp = this._key(e.key, e.ctrlKey, e.shiftKey, e.altKey);
     // 1) If a chord is armed, the next key must complete it. Either way,
     //    the chord state is consumed.

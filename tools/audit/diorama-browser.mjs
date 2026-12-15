@@ -1,5 +1,6 @@
 // Exercise the live scene through an isolated town and a one-time GM ticket.
 // Run with node tools/audit/diorama-browser.mjs from the repository root.
+// Add --controls for keyboard/chat checks and/or --passage for Ctrl+wheel.
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
@@ -23,7 +24,39 @@ const profile = process.argv.includes('--profile');
 const trammel = process.argv.includes('--trammel');
 const props = process.argv.includes('--props');
 const passage = process.argv.includes('--passage');
+const controls = process.argv.includes('--controls');
 const originals = process.argv.includes('--originals');
+
+// Drive the disposable shard's clock and UO weather packets, including
+// the negotiated timeline used for sunset. No local scene overrides.
+async function setClimate(name) {
+  const [hour, weather] = {
+    Day: [12, 254],
+    Night: [0, 254],
+    Sunset: [19, 254],
+    Rain: [12, 0],
+    Storm: [12, 1],
+    Snow: [12, 2],
+    'Gathering storm': [12, 3],
+  }[name];
+  const intensity = weather === 254 ? 0 : 65;
+  await lab.request('climate', { hour, weather, intensity });
+  await page.waitForFunction(
+    ({ hour, weather, intensity }) => {
+      const { world } = window.__uo;
+      const view = document.querySelector('.uo-diorama');
+      return (
+        Math.floor(world.skyClock?.hour) === hour &&
+        world.localWeather?.kind === weather &&
+        world.localWeather.particles === intensity &&
+        (world.lightLevel >= 12) === (hour === 0) &&
+        view?.classList.contains('night') === (hour === 0)
+      );
+    },
+    { hour, weather, intensity },
+    { timeout: 8500 },
+  );
+}
 
 async function join() {
   // Keep the sign-in origin expected by lab-join.js while serving every
@@ -145,6 +178,7 @@ async function face(deg, tilt = 0) {
 }
 async function walkTown(serial) {
   await visit('gate', '[fps');
+  await setClimate('Day');
   const view = page.locator('.uo-diorama');
   assert.equal(await view.getAttribute('data-mode'), 'eyes');
   const where = () => page.evaluate(() => [window.__uo.world.player.x, window.__uo.world.player.y]);
@@ -187,9 +221,9 @@ async function walkTown(serial) {
   console.log('Walk confirmed by shard', [x, y], pos);
   await face(315);
   await frame('street');
-  await page.keyboard.press('KeyL');
+  await setClimate('Night');
   await frame('street-night');
-  await page.keyboard.press('KeyL');
+  await setClimate('Day');
   await face(18, -25);
   await frame('facade');
   await face(180, 25);
@@ -259,7 +293,7 @@ async function encounters() {
   });
   await visit('gate', '[fps');
   await wait('[data-materials]');
-  assert.equal(await view.locator('select option').count(), 64);
+  assert.equal(await view.locator('.d-grimoire select option').count(), 64);
   console.log('Local art sheets', await view.getAttribute('data-materials'));
   assert.ok(Number(await view.getAttribute('data-materials')) > 0, 'Expected at least one local texture');
   assert.equal(Number(await view.getAttribute('data-originals')) > 0, originals);
@@ -320,7 +354,7 @@ async function encounters() {
 async function frame(name) {
   await page.mouse.move(2, 2);
   await page.waitForTimeout(550);
-  const status = await page.locator('.uo-diorama output').innerText();
+  const status = await page.locator('.uo-diorama output').textContent();
   await page.screenshot({ path: path.join(out, name + '.png') });
   if (
     ['moonwell', 'street-night', 'market-square', 'timber-house', 'saddle', 'eyes', 'lantern-house'].includes(
@@ -377,17 +411,27 @@ try {
     return batch && [batch[0][0], batch[1].length];
   });
   assert.deepEqual(decoded, [{ id: 0xb20, x: 2, y: 3, z: -3, hue: 14 }, 320]);
-  if (passage) {
-    const { checkPassage } = await import('./diorama-passage.mjs');
-    await checkPassage({ page, visit, openCamera, out });
+  if (controls || passage) {
+    if (controls) {
+      const { checkControls } = await import('./diorama-controls.mjs');
+      await checkControls({ page, visit, setClimate, out, originals });
+      if (!passage) {
+        const { checkChatGump } = await import('./diorama-controls.mjs');
+        await checkChatGump(page);
+      }
+    }
+    if (passage) {
+      const { checkPassage } = await import('./diorama-passage.mjs');
+      await checkPassage({ page, visit, openCamera, out });
+    }
     assert.deepEqual(errors, []);
   } else if (props) {
     const { surveyProps } = await import('./diorama-props.mjs');
-    await surveyProps({ page, openCamera, face, close, out, originals });
+    await surveyProps({ page, openCamera, face, close, setClimate, out, originals });
     assert.deepEqual(errors, []);
   } else if (trammel) {
     const { surveyTrammel } = await import('./diorama-trammel.mjs');
-    await surveyTrammel({ page, openCamera, face, close, out, originals });
+    await surveyTrammel({ page, openCamera, face, close, setClimate, out, originals });
     assert.deepEqual(errors, []);
   } else if (profile) {
     const { profileClient } = await import('./diorama-profile.mjs');
@@ -398,14 +442,15 @@ try {
     assert.deepEqual(errors, []);
   } else {
     await visit('gate');
+    await setClimate('Day');
     await frame('moonwell');
     await page.click('[data-eyes]');
     await frame('eyes');
     await page.keyboard.press('KeyH');
     await frame('eyes-clear');
-    await page.keyboard.press('KeyL');
+    await setClimate('Night');
     await frame('eyes-night');
-    await page.keyboard.press('KeyL');
+    await setClimate('Day');
     await page.keyboard.press('KeyH');
     await page.keyboard.press('KeyF');
     const origin = await page.evaluate(() => [window.__uo.world.player.x, window.__uo.world.player.y]);
@@ -420,9 +465,10 @@ try {
     await page.waitForTimeout(400);
     const rotated = await canvas.screenshot();
     assert(!before.equals(rotated), 'Drag did not change the view.');
-    await page.locator('.uo-diorama [data-night]').click();
+    await setClimate('Night');
     await frame('midnight');
-    assert(!rotated.equals(await canvas.screenshot()), 'Night mode did not change the view.');
+    assert(!rotated.equals(await canvas.screenshot()), 'Shard midnight did not change the view.');
+    await setClimate('Day');
     await close();
     assert.deepEqual(
       await page.evaluate(() => [window.__uo.world.player.x, window.__uo.world.player.y]),
@@ -467,11 +513,11 @@ try {
         await page.keyboard.press('KeyH');
         await face(304, -34);
         await frame('brick-house');
-        await page.keyboard.press('KeyL');
+        await setClimate('Night');
         await frame('lantern-row');
         await face(36, 7);
         await frame('lantern-house');
-        await page.keyboard.press('KeyL');
+        await setClimate('Day');
         await frame('timber-house');
         await page.keyboard.press('KeyH');
       }
@@ -489,7 +535,7 @@ try {
         await page.keyboard.press('KeyH');
         await face(348, -14);
         await frame('market-square');
-        await page.keyboard.press('KeyL');
+        await setClimate('Night');
         await frame('market-night');
         await page.keyboard.press('KeyH');
       }

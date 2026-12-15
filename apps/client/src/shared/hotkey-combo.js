@@ -1,3 +1,12 @@
+// Use the same choices in the settings picker and both camera modes.
+export const VIEW_HOTKEYS = ['F8', 'Shift+F8', 'Ctrl+F8', 'F7', 'F9', 'Off'];
+
+export function editingText(element) {
+  return !!element && (element.isContentEditable || element.tagName === 'INPUT'
+    || element.tagName === 'TEXTAREA' || element.tagName === 'SELECT'
+    || !!element.closest?.('[role="textbox"], [contenteditable="true"], [contenteditable=""]'));
+}
+
 const MOD_ALIASES = new Map([
   ['ctrl', 'ctrl'],
   ['control', 'ctrl'],

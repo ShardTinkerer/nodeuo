@@ -400,6 +400,7 @@ const DEFAULTS = Object.freeze({
   },
   // Audit #46 P2 — input + journal flags.
   input: {
+    viewHotkey: 'F8',
     mouseWheelZoom: true,
     rightClickMoves: true,
     dragWithAlt: true,

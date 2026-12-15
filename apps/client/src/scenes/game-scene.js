@@ -137,6 +137,8 @@ import { assets }        from '../assets/asset-manager.js';
 import { targetManager } from '../managers/target-manager.js';
 import { dragDrop } from '../managers/drag-drop.js';
 import { macroManager }  from '../managers/macro-manager.js';
+import { isViewHotkey } from '../managers/view-hotkey.js';
+import { editingText } from '../shared/hotkey-combo.js';
 import { useItemQueue }  from '../managers/use-item-queue.js';
 import { audio }          from '../managers/audio-manager.js';
 import { tooltips }       from '../managers/tooltip-manager.js';
@@ -289,15 +291,9 @@ export class GameScene extends Scene {
       // Default the profile flag to on so users who don't tweak
       // settings still get the zoom — just gated behind Ctrl.
       if (!e.ctrlKey) return;
-      if ((profile?.get?.('camera.wheelZoom') ?? true) === false) return;
+      if (profile.get('input.mouseWheelZoom') === false || profile.get('camera.wheelZoom') === false) return;
       if (e.deltaY < 0 && camera.atMaxZoom) {
-        if (!this._openingEyes && !this.opaqueView) {
-          this._openingEyes = true;
-          import('../ui/diorama.js').then(({ openDiorama }) => {
-            if (this.gc.scene === this && !targetManager.active && !document.querySelector('.uo-diorama'))
-              openDiorama(this, true);
-          }).catch((e) => console.warn('[3D] Camera unavailable', e)).finally(() => { this._openingEyes = false; });
-        }
+        this._requestFirstPerson();
       } else if (e.deltaY < 0) camera.zoomIn();
       else if (e.deltaY > 0) camera.zoomOut();
       e.preventDefault();
@@ -1732,16 +1728,7 @@ export class GameScene extends Scene {
     // Client audit #3 #3 — Alt-Tab / window blur swallows the keyup,
     // leaving the avatar marching forever. Clear held dirs on blur or
     // when the tab visibility flips off.
-    this._onBlur = () => {
-      if (this._heldDirs) this._heldDirs.clear();
-      this._heldDirsRun = false;
-      // Client audit #7 #2 — also clear mouse-hold (RMB-walk). Synthetic
-      // mouse-up never arrives on Alt-Tab so the avatar marched forever.
-      this._mouseHeld = false;
-      this._mouseShift = false;
-      this._peekPanActive = false;
-      camera.resetPan?.();
-    };
+    this._onBlur = () => this._releaseHeldMovement();
     window.addEventListener('blur', this._onBlur);
     this._onVisibilityChange = () => {
       if (document.hidden) this._onBlur();
@@ -1754,6 +1741,8 @@ export class GameScene extends Scene {
   }
 
   unload() {
+    this._openingEyes = null;
+    this._cancelAutowalk();
     this._director?.destroy();
     this._director = null;
     this._arcaneStage?.destroy();
@@ -3137,12 +3126,55 @@ export class GameScene extends Scene {
     this._sendMove(dir, run, now);
   }
 
-  // -------------------------------------------------------------------------
-  // Arrow-key fallback (until we wire targeting/chat properly).
+  _releaseHeldMovement() {
+    this._heldDirs?.clear();
+    this._heldDirsRun = false;
+    this._mouseHeld = this._mouseShift = this._mouseAutoRun = false;
+    this._peekPanActive = this._rmbPanActive = false;
+    camera.resetPan?.();
+  }
+
+  // Keyup and mouseup belong to 3D after the switch. Cancel pending 2D
+  // gestures and pathfinding without disturbing moves awaiting a server ACK.
+  releaseWorldInput() {
+    this._releaseHeldMovement();
+    this._cancelAutowalk();
+    this._onTouchEnd();
+    this._touchPinchDist = 0;
+    this._dragMobSerial = 0;
+    this._dragMobStart = null;
+    this._dragSelectActive = false;
+    this._dragSelectStart = this._dragSelectRect = null;
+    this._removeDragSelectOverlay();
+  }
+
+  _canEnterFirstPerson() {
+    return this.loaded && this.gc.scene === this && world.player && !this.opaqueView
+      && !targetManager.active && !dragDrop.isHolding() && !this._ui?.isModalOpen?.()
+      && !this._ui?.focused?.acceptKeyboardInput && !editingText(document.activeElement)
+      && !document.querySelector('.uo-diorama, dialog[open], [aria-modal="true"]:not([hidden])');
+  }
+
+  _requestFirstPerson() {
+    if (this._openingEyes || !this._canEnterFirstPerson()) return false;
+    const request = import('../ui/diorama.js');
+    this._openingEyes = request;
+    request.then(({ openDiorama }) => {
+      // The character can log out, start targeting or open chat during import.
+      if (this._openingEyes === request && this._canEnterFirstPerson()) openDiorama(this, true);
+    }).catch(e => console.warn('[3D] Camera unavailable', e)).finally(() => {
+      if (this._openingEyes === request) this._openingEyes = null;
+    });
+    return true;
+  }
 
   _onKey = (e) => {
-    if (e.__uoUiHandled || ownsGumpKey(e)) return;
-    if (document.activeElement instanceof HTMLInputElement) return;
+    if (e.__uoUiHandled || this.opaqueView?.isConnected || ownsGumpKey(e)) return;
+    if (editingText(e.target) || editingText(document.activeElement)) return;
+    if (isViewHotkey(e)) {
+      if (this._requestFirstPerson()) e.preventDefault();
+      return;
+    }
     if (e.key === 'Shift') {
       // Do not wait for an OS key repeat or another right click.
       if (this._heldDirs?.size) this._heldDirsRun = true;

@@ -6,6 +6,7 @@ import { Checkbox } from '../controls/checkbox.js';
 import { ScrollArea } from '../controls/scroll-area.js';
 import { Control } from '../control.js';
 import { profile } from '../../managers/profile-manager.js';
+import { VIEW_HOTKEYS } from '../../shared/hotkey-combo.js';
 import { clientPerformanceGovernor } from '../../shared/runtime-governor.js';
 import { recommendGraphicsSettings } from '../../shared/performance-advisor.js';
 import { BRASS, GOLD, IVORY, JADE, MUTED, SERIF, caption, diamond, drawFolio,
@@ -481,7 +482,8 @@ export function optionsCatalog() {
     [{ label: 'WebGL2 (compatible)', value: 'webgl' }, { label: 'WebGPU (experimental)', value: 'webgpu' }], 1);
 
   category('input', 'Input', 'Mouse, keyboard and drag-selection behaviour.', ['Mouse & keyboard', 'Drag & selection']);
-  tab.note = 'Hotkeys & macros: open Macros (Ctrl+M).';
+  tab.note = 'Your macros take priority over the 2D / 3D shortcut.';
+  picker('Switch 2D / 3D view', 'input.viewHotkey', VIEW_HOTKEYS);
   toggle('Use mouse-wheel zoom', 'input.mouseWheelZoom');
   toggle('Right-click moves', 'input.rightClickMoves');
   toggle('Drag with left + alt', 'input.dragWithAlt');

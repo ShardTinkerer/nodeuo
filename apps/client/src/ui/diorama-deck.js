@@ -112,14 +112,6 @@ export function createDeck(root, scene, world, assets, prepare) {
         hitUntil = performance.now() + 820;
       }
     }),
-    bus.on('message:journal', (m) => {
-      if (
-        root.classList.contains('first') &&
-        m?.text &&
-        (m.textType === 1 || m.serial === 0xffffffff || m.serial === world.player?.serial)
-      )
-        tell(m.text, 2800);
-    }),
   ];
   function examine() {
     const camera = prepare();

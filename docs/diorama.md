@@ -3,14 +3,20 @@
 ## Your first walk
 
 1. Open the NodeUO web client in a browser with WebGL 2 support and enter the game. In GM Land with the Town layout, type `[gmland gate`.
-2. Enter `[fps` and turn north towards the portal. Drag with the left mouse button to look around, or press **M** to look around without holding the button.
-3. Face east, walk a few tiles with **W**, then look northwest. Press **L** to see how the lamps and portal light up the square. Press **H** to hide the interface for a screenshot.
-4. Press **F** to see the town from above. Press it again to return to first person. **Esc** releases the mouse, closes an open chest or cancels targeting. Press **Esc** again to return to 2D.
-5. In chat, try `[gmland lamps`, `[gmland market` or `[gmland frost`. Enter `[fps` after each trip. On Lantern Row, look northwest to see the front of the house.
+2. Press **F8** and turn north towards the portal. Drag with the left mouse button to look around, or press **M** to look around without holding the button.
+3. Face east, walk a few tiles with **W**, then look northwest. After sunset the lamps and portal light up the square. Press **H** to hide the interface for a screenshot.
+4. Press **Enter**, type `[gmland market`, then press **Enter** again. The camera follows your character to the market. Try `[gmland lamps` or `[gmland frost` next.
+5. Press **F** to see the town from above. Press it again to return to first person. **F8** takes you back to 2D from either camera.
 
 The commands `[fps`, `[3d eyes` and `[3d fps` open the first-person view. Use `[3d` or `[diorama` to start in orbit view. The web client handles these commands locally, so you can also try them on other emulators. Commands starting with `[gmland` require NodeUO's test world.
 
-**Fly from 2D into first person.** Point at the game map, hold **Ctrl** and scroll up one step past maximum zoom. The camera moves in towards your character and turns to face the same direction. To reverse the transition, hold **Ctrl** in first person and scroll down past minimum zoom. You can also use `[fps` and **Esc**. The 2D gesture requires mouse wheel zoom to be enabled. It is inactive over game windows and while selecting a target. If you have enabled reduced motion in your system settings, the views crossfade without camera movement.
+**Fly between views.** Press **F8** to zoom toward your character, turn with their gaze and settle at eye level. Press it again to pull back, even during the approach. Choose a different shortcut or **Off** under **Options → Input → Switch 2D / 3D view**. Existing macros and key bindings take priority. Finish targeting, dragging an item or editing text before switching.
+
+**Mouse wheel.** Enable wheel zoom, point at the map, hold **Ctrl** and scroll up one step past maximum zoom. Reverse by holding **Ctrl** in first person and scrolling down past minimum zoom. The gesture ignores game windows. Reduced motion in the client or operating system replaces camera travel with a short crossfade.
+
+**Chat in either camera.** Press **Enter** or click **Chat**. Typing releases mouse look and stops movement. The same chat bar handles channel selection, line history and the shard's command catalogue in both 2D and 3D. Type `/where` to see your coordinates. Try **[** followed by `gml` and **Tab** on GM Land. Use **Esc** to discard the line. Commands that open a full game window, such as `[gmland`, return to 2D so you can use the window.
+
+**Weather and light.** Both cameras follow the shard's clock, lighting and weather. Staff can set conditions through GM Land's **Weather** tab. Rain and snow appear outdoors in first person.
 
 **The game keeps running.** Walking changes your character's position on the server. Switching views, looking around and rotating the diorama leave your character in place. Start in a safe area.
 
@@ -18,6 +24,9 @@ The commands `[fps`, `[3d eyes` and `[3d fps` open the first-person view. Use `[
 
 | Key or gesture | Action |
 | --- | --- |
+| **F8** | Enter first person from 2D or return to 2D from either 3D camera. |
+| **Enter**, **[**, **/** | Open chat, start a shard command or start a slash command. Press **Enter** to send. |
+| **↑**, **↓**, **Tab** in chat | Browse sent lines or complete a shard command. |
 | **W A S D** | Move relative to the camera in the eight UO directions. Your character may spend the first step turning. |
 | **Shift** + movement | Run according to the shard's rules. |
 | **E** | Use a nearby door when the prompt appears. The server checks access. |
@@ -31,9 +40,7 @@ The commands `[fps`, `[3d eyes` and `[3d fps` open the first-person view. Use `[
 | Mouse wheel or **+** and **−** | Zoom in or out. |
 | **M** or double-click | Capture or release the mouse in first person if the browser allows it. |
 | **F** | Switch between first person and orbit view. |
-| **L** | Preview day or night locally. |
-| **B** or **Sky** | Cycle through local previews of clear skies, sunset, fog, rain, storms and snow. Rain and snow appear outdoors in first person. |
-| **Reset** | Restore the default camera and the server's weather and lighting. |
+| **Reset** | Restore the camera position, angle and zoom. |
 | **Refresh** | Reload nearby scenery. |
 | **H** | Hide or show the interface. Double-clicking also restores hidden controls. |
 | **Esc** | Release the mouse, close a container, cancel targeting or return to the isometric view. |
@@ -69,7 +76,7 @@ The client interprets 2D data procedurally. Related creatures share skeletons, a
 
 The renderer combines procedural models with 32 KayKit models adapted to the client's materials. The [CC0 sources and licences](../apps/client/src/renderer/props/README.md) include optional instructions for rebuilding them. The client needs no external model downloads during play. For some unrecognised decorations, it builds simplified shapes from local artwork and dimensions.
 
-Each area allows up to 210,000 triangles for scenery, 60,000 for characters and 59,000 for moving parts and simplified decorations. The client samples up to 9,216 objects, 80 characters and 32 multis. The **ms mesh** counter covers data collection and geometry preparation on the CPU. Frame time and network latency are separate measurements.
+Each area allows up to 210,000 triangles for scenery, 60,000 for characters and 59,000 for moving parts and simplified decorations. The client samples up to 9,216 objects, 80 characters and 32 multis. The browser test’s **ms mesh** counter covers data collection and geometry preparation on the CPU. Frame time and network latency are separate measurements.
 
 ## Browser tests
 
@@ -81,6 +88,7 @@ The `--profile` option measures client performance in the isometric view, in eac
 
 ### Models and camera
 
+- `node tools/audit/diorama-browser.mjs --controls` checks the view shortcut, server lighting and weather, speech, command input, travel in both cameras and 2D chat history.
 - `node tools/audit/diorama-browser.mjs --passage` checks transitions in both directions with the mouse wheel, position preservation, **Esc** and reduced motion.
 - `node tools/audit/diorama-browser.mjs --props` opens a chest, checks the change in backpack gold, closes the chest and verifies the handoff to 2D. It then captures six locations on Trammel by day and night. Repeat with `--originals` if you have the pack.
 - `node tools/audit/diorama-coverage.mjs` checks geometry generation for each static art ID on Trammel. The report at `artifacts/diorama/coverage.json` includes occurrence counts and sample coordinates. Geometry checks cannot assess visual quality.
@@ -88,22 +96,22 @@ The `--profile` option measures client performance in the isometric view, in eac
 
 ### Trammel tour
 
-If you have permission to use `[go`, enter a command from the table followed by `[fps`. Use the compass to set your heading. Press **H** to hide the interface in first person. Press **Esc** to return to chat before moving to the next location.
+If you have permission to use `[go`, press **F8**, then **Enter** and type a command from the table. Use the compass to set your heading. Press **H** to hide the interface in first person. Press **Enter** to reopen chat for the next destination.
 
 | Location | Travel command | Heading and what to check |
 | --- | --- | --- |
 | Britain bridge | `[go 1406 1626 28` | 270°. Hold **W** until X = 1393. Check both gates and the change in elevation from 28 to 30. |
 | Courtyard | `[go 1385 1625 30` | 270°. Walk up the stairs. |
-| Docks | `[go 1488 1760 -2` | 63°. Look at the mooring lines and choose **Sky · Sunset**. |
+| Docks | `[go 1488 1760 -2` | 63°. Look at the mooring lines at sunset. |
 | Bank | `[go 1444 1698 0` | 300°. View the street during a storm. |
 | Bank interior | `[go 1439 1691 0` | 316°. Check the furnishings and ceiling. |
-| Yew | `[go 664 859 0` | 35°. Look up and select fog. |
+| Yew | `[go 664 859 0` | 35°. Look up through the canopy. |
 | Waterfall | `[go 1327 535 39` | 270°. Look down from the bridge. |
 | Wetlands | `[go 1208 2298 0` | 340°. Check the reeds by the hedge. |
 | Despise | `[go 1304 1081 0` | 270°. Approach the entrance. |
 | Deceit | `[go 5188 578 0` | 180°. Look at the light behind the gate and press **F** to change views. |
 | Despise cavern | `[go 5521 671 22` | 270°. Look at the vault and cobwebs. |
-| Smithy | `[go 1508 1467 0` | 0°. Look down at the anvils and press **L** to change the lighting. |
+| Smithy | `[go 1508 1467 0` | 0°. Look down at the anvils beside the forge. |
 | Fountain | `[go 1369 1657 30` | 5°. Inspect the basin and water jets. |
 | Wooden bridge | `[go 2690 2116 0` | 87°. Check the posts and ropes along the walkway. |
 | Kitchen | `[go 1505 1449 0` | 21°. Look at the grill and hearth. |

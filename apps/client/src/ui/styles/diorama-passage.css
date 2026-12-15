@@ -1,0 +1,32 @@
+/* Warm entries go straight from the map to the flight. Only show a status
+   after a short wait for a cold terrain build or shader compilation. */
+.uo-diorama.d-passage[data-passage='loading'] .d-wait {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100vw - 32px);
+  padding: 11px 20px;
+  border-color: #9e8659;
+  border-radius: 3px;
+  background: linear-gradient(110deg, #10282bf5, #0b181bf5);
+  box-shadow:
+    inset 0 0 0 2px #0a1619,
+    inset 0 0 0 3px #a585453b,
+    0 6px 24px #0006;
+  animation: diorama-wait 150ms ease-out 230ms backwards;
+}
+.uo-diorama.d-passage[data-passage='loading'] .d-wait::before {
+  content: '';
+  width: 18px;
+  height: 18px;
+  background: linear-gradient(135deg, #fff4bc 36%, #bf924d 66%);
+  clip-path: polygon(50% 0, 60% 40%, 100% 50%, 60% 60%, 50% 100%, 40% 60%, 0 50%, 40% 40%);
+}
+.uo-diorama.d-passage[data-passage='out'] .d-wait {
+  visibility: hidden;
+}
+@keyframes diorama-wait {
+  from {
+    opacity: 0;
+  }
+}

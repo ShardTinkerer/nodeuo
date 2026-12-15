@@ -67,6 +67,7 @@ function rowFor(scene, serial, fixed) {
   };
 }
 export function inspectWorld(scene, initial) {
+  bus.emit('world-inspector:open');
   dispose?.();
   const root = document.createElement('section');
   root.setAttribute('aria-label', 'World inspector');

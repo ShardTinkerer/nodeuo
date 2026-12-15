@@ -5,8 +5,6 @@
 // than being sent to the server as speech. Use cases:
 //
 //   /resync         — re-fetch the world block + nearby mobiles
-//   /lighten        — force overall light level brighter (cheat / dev)
-//   /darken         — force overall light level darker
 //   /where          — print client coordinates to the journal
 //   /version        — print client build info
 //   /help           — list all registered commands
@@ -136,12 +134,6 @@ class CommandManager {
     });
     this.register('resync', 'request a full world resync from the server', () => {
       bus.emit('command:resync');
-    });
-    this.register('lighten', 'force the world to full daylight (client-only)', () => {
-      bus.emit('command:overall-light', { level: 0 });
-    });
-    this.register('darken', 'force the world to night (client-only)', () => {
-      bus.emit('command:overall-light', { level: 28 });
     });
     this.register('credits', 'show the credits roll', () => {
       bus.emit('gump:credits');

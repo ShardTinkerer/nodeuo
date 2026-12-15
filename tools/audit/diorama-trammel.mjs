@@ -20,7 +20,7 @@ const sites = [
   ['despise-cave', 5521, 671, 22, 270, 5],
 ];
 
-export async function surveyTrammel({ page, openCamera, face, close, out, originals }) {
+export async function surveyTrammel({ page, openCamera, face, close, setClimate, out, originals }) {
   const dir = path.join(out, originals ? 'trammel-originals' : 'trammel');
   await mkdir(dir, { recursive: true });
   const report = [];
@@ -59,9 +59,9 @@ export async function surveyTrammel({ page, openCamera, face, close, out, origin
     await openCamera('[3d');
     await page.locator('.uo-diorama[data-materials]').waitFor();
     assert.equal(await view.getAttribute('data-origin'), [1, x, y].join(','));
-    if (await view.evaluate((el) => el.classList.contains('night'))) await page.keyboard.press('KeyL');
+    await setClimate('Day');
     await page.waitForTimeout(400);
-    const status = await view.locator('output').innerText();
+    const status = await view.locator('output').textContent();
     const meta = await page.evaluate(async () => {
       const { world, gc } = window.__uo;
       const { assets } = await import('/src/assets/asset-manager.js');
@@ -100,26 +100,25 @@ export async function surveyTrammel({ page, openCamera, face, close, out, origin
     await page.mouse.move(2, 2);
     await page.waitForTimeout(350);
     await shot('day');
-    if (['britain-bank', 'britain-docks', 'castle-bridge', 'castle-court', 'yew', 'despise'].includes(name)) {
-      const preset = {
-        'britain-bank': 5,
-        'britain-docks': 2,
-        'castle-bridge': 4,
-        'castle-court': 6,
-        yew: 3,
-        despise: 2,
-      }[name];
-      for (let i = 0; i < preset; i++) await page.keyboard.press('KeyB');
+    const climate = {
+      'britain-bank': 'Storm',
+      'britain-docks': 'Sunset',
+      'castle-bridge': 'Rain',
+      'castle-court': 'Snow',
+      yew: 'Gathering storm',
+      despise: 'Sunset',
+    }[name];
+    if (climate) {
+      await setClimate(climate);
       await page.waitForTimeout(450);
-      report.at(-1).climate = await view.getAttribute('data-sky');
+      report.at(-1).climate = climate;
       await shot('sky');
-      for (let i = preset; i < 7; i++) await page.keyboard.press('KeyB');
     }
-    await page.keyboard.press('KeyL');
+    await setClimate('Night');
     await page.waitForTimeout(350);
     await shot('night');
+    await setClimate('Day');
     if (name === 'castle-bridge') {
-      await page.keyboard.press('KeyL');
       await page.keyboard.down('w');
       try {
         await page.waitForFunction(() => window.__uo.world.player.x <= 1393, null, { timeout: 12300 });
@@ -145,7 +144,7 @@ export async function surveyTrammel({ page, openCamera, face, close, out, origin
   if (process.argv.includes('--water'))
     await writeFile(path.join(dir, 'water.json'), JSON.stringify(report, null, 2) + '\n');
   else if (!process.argv.includes('--bridge')) {
-    await castleEncounter({ page, openCamera, face, close, dir });
+    await castleEncounter({ page, openCamera, face, close, setClimate, dir });
     if (report.length) await writeFile(path.join(dir, 'report.json'), JSON.stringify(report, null, 2) + '\n');
   }
   for (const row of report) {
@@ -157,7 +156,7 @@ export async function surveyTrammel({ page, openCamera, face, close, out, origin
 // Only the disposable lab created by diorama-browser can reach this.
 // Exercise the real spawner + replication path rather than inserting
 // a local visual proxy into the client.
-async function castleEncounter({ page, openCamera, face, close, dir }) {
+async function castleEncounter({ page, openCamera, face, close, setClimate, dir }) {
   const send = async (line) => {
     const chat = page.locator('.uo-chat-input');
     await chat.fill(line);
@@ -178,7 +177,7 @@ async function castleEncounter({ page, openCamera, face, close, dir }) {
   const root = page.locator('.uo-diorama');
   await page.locator('.uo-diorama[data-materials]').waitFor();
   await face(270, -17);
-  if (await root.evaluate((el) => el.classList.contains('night'))) await page.keyboard.press('KeyL');
+  await setClimate('Day');
   await page.keyboard.press('KeyH');
   await page.waitForFunction(
     () => /\b[2-9] figures/.test(document.querySelector('.uo-diorama output').textContent),
@@ -187,7 +186,7 @@ async function castleEncounter({ page, openCamera, face, close, dir }) {
   );
   await page.waitForTimeout(400);
   await page.screenshot({ path: path.join(dir, 'dragon-day.png') });
-  console.log('Trammel dragon', await root.locator('output').innerText());
+  console.log('Trammel dragon', await root.locator('output').textContent());
   await page.keyboard.press('KeyH');
   await close();
 }

@@ -120,7 +120,7 @@ body:has(> .uo-diorama) #uo-system-cursor {
   font-size: 23px;
   margin-left: 6px;
 }
-.uo-diorama :is([aria-pressed='true'], [data-night]) {
+.uo-diorama :is([aria-pressed='true'], [aria-expanded='true']) {
   background: #205454;
   border-color: #76b9a2;
   color: #fff4d8;
@@ -222,15 +222,11 @@ body:has(> .uo-diorama) #uo-system-cursor {
   flex-wrap: wrap;
   justify-content: center;
 }
-.uo-diorama :is(output, .d-help) {
+.uo-diorama .d-help {
   font: 13px system-ui;
   color: #e5ebe2;
   display: block;
   margin: 10px auto 0;
-}
-.uo-diorama output {
-  color: #b6cdc8;
-  font-size: 12px;
 }
 .uo-diorama .d-vitals {
   font: 12px system-ui;
@@ -272,8 +268,7 @@ body:has(> .uo-diorama) #uo-system-cursor {
   --vital: #65c397;
 }
 .uo-diorama:not(.first) :is(.d-vitals, [data-look], .d-centre),
-.uo-diorama.clean :is(header, footer, .d-centre),
-.uo-diorama.first output {
+.uo-diorama.clean :is(header, footer, .d-centre) {
   display: none;
 }
 @media (max-width: 940px) {
@@ -293,8 +288,7 @@ body:has(> .uo-diorama) #uo-system-cursor {
 @media (max-width: 730px) {
   .uo-diorama .d-place svg,
   .uo-diorama .d-help,
-  .uo-diorama .d-vitals,
-  .uo-diorama output {
+  .uo-diorama .d-vitals {
     display: none;
   }
   .uo-diorama.first .d-lower {

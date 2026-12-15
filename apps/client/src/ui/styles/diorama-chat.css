@@ -1,0 +1,110 @@
+.uo-diorama .d-chat {
+  display: none;
+  width: min(580px, 100%);
+  text-align: left;
+  margin-bottom: 12px;
+  color: #fff3da;
+  font: 14px/1.48 system-ui, sans-serif;
+  overflow-wrap: anywhere;
+}
+.uo-diorama .d-chat.recent,
+.uo-diorama.chat-open .d-chat {
+  display: block;
+}
+.uo-diorama .d-chat-log {
+  padding: 5px 12px;
+  text-shadow: 0 1px 3px #000;
+  background: linear-gradient(90deg, #0d0e0eed 0%, #121412bc 80%, transparent);
+  border-left: 2px solid #bc955b;
+  max-height: 24vh;
+  overflow: hidden;
+}
+.uo-diorama .d-chat-log:empty,
+.uo-diorama:not(.chat-open) .d-chat-log > :nth-last-child(n + 4) {
+  display: none;
+}
+.uo-diorama:not(.chat-open) .d-chat-log > div {
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+  padding-right: 12%;
+}
+.uo-diorama .d-chat-log b {
+  color: #9ce0d2;
+  margin-right: 4px;
+}
+.uo-diorama .d-chat-log .system {
+  color: #ffe3aa;
+}
+.uo-diorama.chat-open .d-chat {
+  background: linear-gradient(105deg, #201e19f7, #111311f7);
+  border: 1px solid #aa8b56;
+  box-shadow: inset 0 0 0 2px #100f0e, 0 6px 20px #0008;
+  border-radius: 3px;
+  pointer-events: auto;
+  padding: 10px;
+  box-sizing: border-box;
+}
+.uo-diorama.chat-open .d-chat-log {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  user-select: text;
+  background: #080b0c88;
+  scrollbar-color: #9f865d #171612;
+}
+.uo-diorama .d-chat-hint {
+  display: flex;
+  gap: 14px;
+  align-items: baseline;
+  padding: 7px 3px;
+  color: #ded3bc;
+  font-size: 12px;
+}
+.uo-diorama .d-chat-hint b {
+  color: var(--gold);
+  font: 600 17px Georgia, serif;
+  margin-right: auto;
+}
+.uo-diorama .d-chat .uo-chatbar {
+  position: static !important;
+  display: grid;
+  grid-template-columns: minmax(78px, 21%) minmax(0, 1fr) auto;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: none;
+  box-shadow: none;
+}
+.uo-diorama .d-chat .uo-chatbar > * {
+  margin: 0;
+  box-shadow: none;
+}
+.uo-diorama .d-chat :is(input, select) {
+  min-width: 0;
+  color: #fff4d8;
+  background: #0c1112;
+  border: 1px solid var(--line);
+  padding: 5px;
+  font: inherit;
+  user-select: text;
+}
+.uo-diorama .d-chat :is(input, select):focus {
+  outline: 1px solid #92ccb9;
+  outline-offset: -1px;
+}
+.uo-diorama .d-chat input::placeholder {
+  color: #b6b6a7;
+}
+@media (max-width: 640px), (max-height: 560px) {
+  .uo-diorama.chat-open :is(.d-lower, .d-help),
+  .uo-diorama .d-chat-hint span:first-of-type {
+    display: none;
+  }
+  .uo-diorama .d-chat {
+    margin-bottom: 4px;
+  }
+  .uo-diorama .d-chat-hint {
+    gap: 6px;
+  }
+}

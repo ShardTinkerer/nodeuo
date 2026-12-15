@@ -30,7 +30,7 @@ import { world } from '../world/world.js';
 import { pinSelfWarLatch } from '../net/handlers.js';
 import { skillIdFromName } from '../shared/skill-ids.js';
 import { spellbookTypeFromKind } from '../shared/spellbook-types.js';
-import { formatHotkeyCombo, normalizeHotkeyKey, parseHotkeyCombo } from '../shared/hotkey-combo.js';
+import { editingText, formatHotkeyCombo, normalizeHotkeyKey, parseHotkeyCombo } from '../shared/hotkey-combo.js';
 
 const KEY = 'uo.macros';
 
@@ -625,16 +625,9 @@ class MacroManager {
   }
 
   _onKey = (e) => {
-    if (ownsGumpKey(e)) return;
-    // Audit #41 client P2 #26 — was: only blocked `HTMLInputElement`.
-    // Pixi TextInput, HTMLTextArea, and contenteditable divs all
-    // bypassed the gate → typing Tab in a chat input fired the
-    // war-mode macro mid-message. Mirror CUO's UIManager focus check.
-    const el = document.activeElement;
-    if (el instanceof HTMLInputElement) return;
-    if (el instanceof HTMLTextAreaElement) return;
-    if (el?.isContentEditable) return;
-    if (el?.tagName === 'INPUT' || el?.tagName === 'TEXTAREA') return;
+    // Document capture runs before a chat editor can stop propagation.
+    if (ownsGumpKey(e) || editingText(e.target) || editingText(document.activeElement)
+        || document.querySelector?.('.uo-diorama')) return;
     for (const m of this.macros) {
       if (!this._matches(m, e)) continue;
       e.preventDefault();

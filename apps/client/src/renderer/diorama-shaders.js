@@ -114,7 +114,7 @@ uniform sampler2DShadow shadowMap;
 uniform sampler2DArray occlusion;
 uniform float slices[12];
 uniform highp sampler2D contact;
-uniform float approach;
+uniform vec2 approach; // distance to the avatar, original eye elevation
 uniform int shadows;
 in vec3 p;
 in vec3 tint;
@@ -141,10 +141,12 @@ void main(){
  vec3 view=normalize(eye-p);
  float range=length(eye-p);
  // Fade through a roof or a tree between the isometric and eye cameras.
- // The window shrinks to zero before the first playable frame.
- if(approach>.55 && range<approach-.48){
+ // Ground near the bottom of the screen can be closer than the avatar.
+ // Never cut below the player's gaze when the camera rises above them.
+ float lift=approach.x;
+ if(lift>.55 && p.y>approach.y && range<lift-.48){
    vec2 axis=gl_FragCoord.xy/lens.w-vec2(lens.y/lens.x,1.)*.5;
-   float tunnel=smoothstep(.55,2.2,approach)*(.58+.16*smoothstep(.3,1.8,approach-range));
+   float tunnel=smoothstep(.55,2.2,lift)*(.58+.16*smoothstep(.3,1.8,lift-range));
    if(length(axis)<tunnel)discard;
  }
  vec3 wp=p+anchor;

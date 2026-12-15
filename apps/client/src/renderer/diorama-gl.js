@@ -325,7 +325,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
         gl.uniform1i(pass.lightCount, count);
         gl.uniform1i(pass.sheets, 0);
         gl.uniform1i(pass.contact, 2);
-        gl.uniform1f(pass.approach, view.flight?.lift || 0);
+        gl.uniform2f(pass.approach, view.flight?.lift || 0, eye?.y ?? 0);
         gl.uniform1i(pass.riding, 0);
         gl.uniform4fv(pass.flash, view.fx?.light ?? [0, 0, 0, 0]);
         gl.uniform1i(pass.shadowMap, 1);

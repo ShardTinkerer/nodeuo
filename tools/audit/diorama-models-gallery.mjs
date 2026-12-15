@@ -4,6 +4,13 @@
 import { readFile, writeFile, mkdir, copyFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import path from 'node:path';
+import { family } from '../../apps/client/src/renderer/diorama-species.js';
+
+const catalogue = JSON.parse(
+  await readFile(new URL('../../apps/scripts/src/data/config/monsters.json', import.meta.url), 'utf8'),
+);
+const bodyCount = new Set(catalogue.map(({ bodyId }) => bodyId)).size;
+const familyCount = new Set(catalogue.map(({ bodyId, name }) => family(bodyId, name)).filter(Boolean)).size;
 
 const root = path.resolve(import.meta.dirname, '../../artifacts'),
   out = path.join(root, 'NodeUO-Models');
@@ -120,7 +127,7 @@ for (const [key, label, title] of [
     label,
     title,
     meta: 'WebGL 2 · staged scene',
-    note: 'This scene was staged in the client renderer offline. The catalogue maps 833 creature definitions to 335 body IDs across 62 model families.',
+    note: `This scene was staged in the client renderer offline. The catalogue maps ${catalogue.length} creature definitions to ${bodyCount} body IDs across ${familyCount} model families.`,
     frames: { Study: [await shot(key)] },
   });
 for (const [key, label, dir, place] of [
@@ -162,7 +169,7 @@ for (const [key, label] of [
     label,
     title: label,
     meta: 'GM Land · Classic · Edge',
-    note: 'Captured on a temporary shard. Press E to use a door, U to interact with the object under the reticle and L to switch between day and night.',
+    note: 'Captured on a temporary shard. Press E to use a door and U to interact with the object under the reticle. The shard controls the time of day and weather.',
     frames: { Gameplay: [await shot(key, 'diorama')] },
   });
 }

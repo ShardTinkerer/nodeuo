@@ -2,7 +2,7 @@ import { mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
 
-export async function surveyProps({ page, openCamera, face, close, out, originals }) {
+export async function surveyProps({ page, openCamera, face, close, setClimate, out, originals }) {
   const dir = path.join(out, originals ? 'props-originals' : 'props');
   await mkdir(dir, { recursive: true });
   const view = page.locator('.uo-diorama');
@@ -29,11 +29,11 @@ export async function surveyProps({ page, openCamera, face, close, out, original
     await openCamera('[fps');
     await page.locator('.uo-diorama[data-materials]').waitFor();
     assert.equal(Number(await view.getAttribute('data-originals')) > 0, originals);
-    if (await view.evaluate((el) => el.classList.contains('night'))) await page.keyboard.press('KeyL');
+    await setClimate('Day');
     await face(yaw, pitch);
     await page.mouse.move(4, 4);
     await shot(name);
-    const status = await view.locator('output').innerText();
+    const status = await view.locator('output').textContent();
     console.log(name, status);
     assert.ok(!status.includes('Budget reached'));
   }
@@ -116,7 +116,7 @@ export async function surveyProps({ page, openCamera, face, close, out, original
     await visit(name, ...site);
     await page.keyboard.press('KeyH');
     await shot(name + '-day');
-    await page.keyboard.press('KeyL');
+    await setClimate('Night');
     await shot(name + '-night');
     await page.keyboard.press('KeyH');
     await close();

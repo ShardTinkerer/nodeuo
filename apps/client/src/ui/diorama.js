@@ -19,11 +19,15 @@ import { drawGesture } from '../renderer/diorama-gesture.js';
 import { createDioramaEffects } from '../renderer/diorama-effects.js';
 import { createDeck } from './diorama-deck.js';
 import { lootDrawer } from './diorama-loot.js';
-import { climates, skyConditions } from '../renderer/diorama-climate.js';
+import { mountDioramaChat } from './diorama-chat.js';
+import { isViewHotkey, viewHotkeyLabel } from '../managers/view-hotkey.js';
+import { skyConditions } from '../renderer/diorama-climate.js';
 import { flashAllowed } from '../renderer/atmosphere-settings.js';
 import { profile } from '../managers/profile-manager.js';
 import './styles/diorama.css';
 import './styles/diorama-deck.css';
+import './styles/diorama-chat.css';
+import './styles/diorama-passage.css';
 
 let current;
 const compass = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -31,8 +35,10 @@ const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
 const radians = Math.PI / 180;
 const facets = ['Felucca', 'Trammel', 'Ilshenar', 'Malas', 'Tokuno', 'Ter Mur'];
 export function openDiorama(scene, eyes = false) {
-  current?.();
   if (!world.player) return;
+  if (current?.scene === scene && current.switchView(eyes)) return;
+  current?.close();
+  scene.releaseWorldInput?.();
   const root = document.createElement('section');
   root.className = 'uo-diorama';
   root.tabIndex = -1;
@@ -49,6 +55,7 @@ export function openDiorama(scene, eyes = false) {
  <div><small data-realm></small><h2></h2></div></div>
  <div class="d-heading"><div data-bearing></div><i></i><b></b></div>
  <nav><button data-orbit title="Orbit view (F)">Diorama</button><button data-eyes title="First person (F)">First person</button>
+ <button data-chat aria-expanded="false" title="Chat and commands (Enter)">Chat</button>
  <button data-view aria-expanded="false">Camera</button><button data-close aria-label="Close 3D view" title="Exit (Esc)">×</button></nav></header>
  <div class="d-centre"><i></i><button data-door hidden>E · Door</button></div>
  <div class="d-wait" role="status">Surveying the area…</div>
@@ -56,14 +63,13 @@ export function openDiorama(scene, eyes = false) {
  <div><span>Health</span><meter min="0"></meter><b></b></div>
  <div><span>Mana</span><meter min="0"></meter><b></b></div>
  <div><span>Stamina</span><meter min="0"></meter><b></b></div>
- </div><div class="d-tools"><button data-night title="Preview local light (L)">Night</button>
- <button data-climate title="Preview local weather (B). Reset follows the server again.">Sky · Live</button>
+ </div><div class="d-tools">
  <button data-minus aria-label="Zoom out">−</button><button data-plus aria-label="Zoom in">+</button>
- <button data-reset title="Reset camera and use server light">Reset</button>
+ <button data-reset title="Reset camera">Reset</button>
  <button data-look title="Capture mouse (M)">Mouse look</button>
  <button data-refresh title="Reload nearby scenery">Refresh</button>
  <button data-hide title="Hide controls (H)">Hide UI</button></div></div>
- <div class="d-help"></div><output></output></footer>`;
+ <div class="d-help"></div><output hidden></output></footer>`;
   document.body.appendChild(root);
   const $ = (q) => root.querySelector(q),
     canvas = $('canvas'),
@@ -100,7 +106,6 @@ export function openDiorama(scene, eyes = false) {
   let yaw = 0,
     pitch = 0,
     zoom = 1,
-    light = null,
     night = 0,
     changed = true,
     actorsDue = 0,
@@ -118,8 +123,7 @@ export function openDiorama(scene, eyes = false) {
     effectsDue = 0,
     animationDue = 0;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  let sky = 0,
-    climate,
+  let climate,
     still = false,
     lastSky = '';
   const deck = createDeck(root, scene, world, assets, () =>
@@ -144,7 +148,24 @@ export function openDiorama(scene, eyes = false) {
     exit: close,
     enabled: () => first && !failed,
   });
+  const chat = mountDioramaChat(root, scene, () => {
+    walk.stop();
+    unlock();
+    grab = null;
+    loot.dismiss();
+    if (clean) hide();
+    root.classList.remove('view-open');
+    $('[data-view]').setAttribute('aria-expanded', 'false');
+  });
   const offs = [
+    'cinema:open',
+    'world-inspector:open',
+    'ui:admin:open',
+    'gump:credits',
+    'gump:inspector',
+    'gump:chat',
+    'gump:user-marker',
+    'gump:network-stats',
     'net:session-reset',
     'nodeuo:npc-dialog',
     'shop:buy',
@@ -166,6 +187,7 @@ export function openDiorama(scene, eyes = false) {
     if (scene.opaqueView === root) scene.opaqueView = null;
     current = null;
     for (const off of offs) off();
+    chat.dispose();
     loot.dispose();
     ui.abort();
     unlock();
@@ -178,7 +200,9 @@ export function openDiorama(scene, eyes = false) {
     root.remove();
   }
   function leave() {
-    if (closed || failed || !eye || !model || journey.exiting) return close();
+    if (closed || journey.exiting) return;
+    if (failed || !eye || !model) return close();
+    chat.dismiss();
     unlock();
     walk.stop();
     grab = null;
@@ -190,6 +214,7 @@ export function openDiorama(scene, eyes = false) {
   function error(e) {
     if (closed || failed) return;
     journey.restore();
+    chat.dismiss();
     failed = true;
     if (scene.opaqueView === root) scene.opaqueView = null;
     walk.stop();
@@ -200,9 +225,9 @@ export function openDiorama(scene, eyes = false) {
     root.classList.remove('clean');
   }
   function daylight() {
-    night = light ?? clamp(((world.lightLevel ?? 0) - 1) / 20, 0, 1);
+    night = clamp(((world.lightLevel ?? 0) - 1) / 20, 0, 1);
     still = reducedMotion.matches || profile.get('ui.reducedMotion') === true;
-    climate = skyConditions(world, sky, night, model?.underground);
+    climate = skyConditions(world, night, model?.underground);
     const signature = JSON.stringify(climate);
     if (signature !== lastSky) {
       changed = true;
@@ -210,26 +235,20 @@ export function openDiorama(scene, eyes = false) {
     }
     if (weather !== night) {
       root.classList.toggle('night', night > 0.5);
-      $('[data-night]').textContent = night > 0.5 ? 'Daylight' : 'Night';
       changed = true;
       weather = night;
     }
-  }
-  function setSky(next) {
-    sky = next;
-    if (sky === 2) light = 0;
-    $('[data-climate]').textContent = 'Sky · ' + climates[sky];
-    root.dataset.sky = climates[sky];
-    daylight();
-    changed = true;
   }
   function updateDeck() {
     root.classList.toggle('first', first);
     $('[data-orbit]').setAttribute('aria-pressed', String(!first));
     $('[data-eyes]').setAttribute('aria-pressed', String(first));
-    $('.d-help').textContent = first
-      ? 'WASD Move   ·   Shift Run   ·   M Mouse   ·   U Use   ·   Y Dismount   ·   1–4 Spell   ·   L Light   ·   B Sky   ·   F Orbit   ·   H Hide UI   ·   Esc Leave'
-      : 'Drag to orbit   ·   Scroll to zoom   ·   F   First person   ·   H   Hide UI   ·   Esc   Leave';
+    const shortcut = viewHotkeyLabel();
+    $('[data-close]').title = shortcut ? `Back to 2D (${shortcut} or Esc)` : 'Back to 2D (Esc)';
+    const controls = first
+      ? 'WASD Move · Shift Run · M Mouse · U Use · Y Dismount · 1–4 Spell · F Orbit'
+      : 'Drag to orbit · Scroll to zoom · F First person';
+    $('.d-help').textContent = `${controls} · Enter Chat · [ Commands · H Hide UI · ${shortcut || 'Esc'} 2D`;
     root.dataset.mode = first ? 'eyes' : 'orbit';
   }
   function reset() {
@@ -380,7 +399,7 @@ export function openDiorama(scene, eyes = false) {
       if (eye?.dead !== pos.dead || eye?.mounted !== pos.mounted) changed = true;
       eye = pos;
       if (journey.active) {
-        flight = journey.frame(now, first, still);
+        flight = journey.frame(now, first, still, pos, yaw);
         if (journey.exiting && !flight) return close();
         const show = !!(first && flight?.lift > (pos.mounted ? 1.54 : 0.92));
         if (show !== bodyVisible) {
@@ -466,7 +485,8 @@ export function openDiorama(scene, eyes = false) {
           gesture,
           horse: first && eye.mounted && !bodyVisible ? lastHorse : null,
         });
-        if (!journey.active) scene.opaqueView = root;
+        // Stop drawing the map as soon as the incoming flight fully covers it.
+        if (!journey.active || (!journey.exiting && flight?.opacity === 1)) scene.opaqueView = root;
         const motion = gesture ? fx.motion.kind : '';
         const fxActive = String(fx?.data.length > 0);
         if (root.dataset.motion !== motion) root.dataset.motion = motion;
@@ -498,30 +518,38 @@ export function openDiorama(scene, eyes = false) {
       /* drag works without mouse capture */
     }
   }
-  function toggleLight() {
-    light = night > 0.5 ? 0 : 1;
-    daylight();
-  }
   function useDoor() {
     if (!first || !model || !eye) return;
     const d = nearDoor(model, eye, yaw);
     if (d && world.items.has(d.serial)) scene._sendWorldUse(d.serial);
   }
   function keys(e) {
+    if (chat.owns(e.target)) return;
     e.stopImmediatePropagation();
     const down = e.type === 'keydown';
+    if (e.isComposing || e.keyCode === 229) return;
+    if (down && isViewHotkey(e)) {
+      e.preventDefault();
+      return leave();
+    }
     if (journey.active) {
       if (down && !e.repeat && e.key === 'Escape') leave();
       e.preventDefault();
       return;
     }
     if (down && (e.ctrlKey || e.altKey || e.metaKey)) return;
+    const enter = e.key === 'Enter' && !e.target?.matches?.('button,select');
+    if (down && (enter || e.key === '[' || e.key === '/')) {
+      e.preventDefault();
+      if (!e.repeat) chat.open(enter ? '' : e.key);
+      return;
+    }
     if (down && e.target?.tagName === 'SELECT' && e.key !== 'Tab') {
       if (e.key === 'Escape') {
         root.focus();
         return;
       }
-      if (!/^(Key[WASDCQRGUXVFLMHEBY]|Digit[1-4])$/.test(e.code)) return;
+      if (!/^(Key[WASDCQRGUXVFMHEY]|Digit[1-4])$/.test(e.code)) return;
       root.focus({ preventScroll: true });
     }
     if (first && !e.repeat && walk.key(e.code, down)) {
@@ -557,15 +585,27 @@ export function openDiorama(scene, eyes = false) {
       return;
     }
     if (e.code === 'KeyF') toggle(!first);
-    if (e.code === 'KeyL') toggleLight();
-    if (e.code === 'KeyB') setSky((sky + 1) % climates.length);
     if (e.code === 'KeyM') mouse();
     if (e.code === 'KeyH') hide();
     if (e.code === 'KeyE') useDoor();
   }
-  current = close;
+  current = {
+    scene,
+    close,
+    switchView(next) {
+      if (failed || journey.exiting) return false;
+      if (!journey.active && next !== first) toggle(next);
+      return true;
+    },
+  };
   bind(window, 'keydown', keys, true);
   bind(window, 'keyup', keys, true);
+  // Pointer clicks should not leave a button armed for the next Enter.
+  // Keyboard activation keeps its normal focus order.
+  bind(root, 'click', (e) => {
+    if (e.detail && !closed && root.contains(document.activeElement) &&
+        document.activeElement.matches('button') && !chat.active) root.focus({ preventScroll: true });
+  });
   bind(window, 'resize', () => {
     gpu?.resize();
     changed = true;
@@ -579,7 +619,9 @@ export function openDiorama(scene, eyes = false) {
   });
   // The isometric client accepts clicks on any canvas at document level.
   // Browsers dispatch compatibility mouse events even after pointer events.
-  root.oncontextmenu = (e) => e.preventDefault();
+  root.oncontextmenu = (e) => {
+    if (!chat.owns(e.target)) e.preventDefault();
+  };
   for (const type of [
     'pointerdown',
     'pointerup',
@@ -601,6 +643,7 @@ export function openDiorama(scene, eyes = false) {
   }
   canvas.onpointerdown = (e) => {
     if (journey.active || e.button !== 0) return;
+    if (chat.active) return chat.dismiss();
     root.focus({ preventScroll: true });
     if (document.pointerLockElement === canvas) {
       if (first) deck.pick();
@@ -627,7 +670,7 @@ export function openDiorama(scene, eyes = false) {
   };
   canvas.onwheel = (e) => {
     e.preventDefault();
-    if (journey.active) return;
+    if (journey.active || chat.active) return;
     if (e.ctrlKey && first && e.deltaY > 0 && zoom <= 0.76) return leave();
     scale(Math.exp(-clamp(e.deltaY, -150, 150) * 0.002));
   };
@@ -645,15 +688,8 @@ export function openDiorama(scene, eyes = false) {
     $('[data-view]').setAttribute('aria-expanded', String(show));
   };
   $('[data-door]').onclick = useDoor;
-  $('[data-night]').onclick = toggleLight;
-  $('[data-climate]').onclick = () => setSky((sky + 1) % climates.length);
   $('[data-hide]').onclick = hide;
-  $('[data-reset]').onclick = () => {
-    light = null;
-    setSky(0);
-    reset();
-    daylight();
-  };
+  $('[data-reset]').onclick = reset;
   $('[data-refresh]').onclick = () => {
     if (failed) return openDiorama(scene, first);
     stream?.refresh();

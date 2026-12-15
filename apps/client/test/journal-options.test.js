@@ -53,7 +53,9 @@ describe('Settings', () => {
     values.set('audio.combatMusic', false);
     const panel = active = new OptionsGump();
     const options = optionsCatalog().flatMap(tab => tab.rows);
-    expect(options).toHaveLength(251);
+    expect(options).toHaveLength(252);
+    expect(options.find(row => row.path === 'input.viewHotkey').options)
+      .toEqual(['F8', 'Shift+F8', 'Ctrl+F8', 'F7', 'F9', 'Off']);
     expect(options.find(row => row.path === 'graphics.atmosphereProfile').options.map(o => o.value))
       .toEqual(['auto', 'classic', 'enhanced', 'cinematic']);
     expect(options.filter(row => row.path === 'graphics.blackWhiteOnDeath')).toHaveLength(1);
