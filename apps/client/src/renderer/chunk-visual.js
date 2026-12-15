@@ -986,6 +986,7 @@ export class ChunkVisual {
     const sp = makeSprite(false);
     sp.zIndex = depthKey(wx, wy, z, LAYER_STATIC);
     sp._worldX = wx | 0; sp._worldY = wy | 0; sp._worldZ = z | 0; sp._uoKind = 'static';
+    sp._uoStaticArt = id;
     const mode = hue ? artworkHueMode(hue, tex, tex._uoGfxV2 && Boolean(flags & FLAG_PARTIAL_HUE)) : 0;
     if (mode && assets.huesTexture && assets.huesMeta) applyHueTo(sp, hue, mode, assets.huesTexture, assets.huesMeta.count,
       { premultiplied: Boolean(tex._uoGfxV2) });

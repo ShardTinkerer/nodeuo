@@ -28,6 +28,7 @@ function protocolConsent(state, payload) {
     return { ok: false, conflict: true, ...structuredClone(consent) };
   }
   consent.categories[category] = payload.granted === true;
+  if (category === 'diagnostics' && !consent.categories[category]) delete state.renderProbes;
   consent.revision++;
   return { ok: true, ...structuredClone(consent) };
 }

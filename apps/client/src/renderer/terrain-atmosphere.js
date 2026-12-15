@@ -14,6 +14,8 @@ import { SurfacePass } from './surface-pass.js';
 import { weatherCover } from './surface-projection.js';
 import { EchoReplay } from './echo-replay.js';
 import { Fixtures } from './fixtures.js';
+import { Wake } from './wake.js';
+import { Habitat } from './habitat.js';
 
 export function surfaceKind(id, meta) {
   const name = meta?.name || '';
@@ -21,6 +23,7 @@ export function surfaceKind(id, meta) {
   if (/swamp|marsh|bog/i.test(name)) return 'marsh';
   if ((meta?.flags & FLAG_WET) || (id >= 0xa8 && id <= 0xab) || /water/i.test(name)) return 'water';
   if (/snow/i.test(name) || (id >= 0x11a && id <= 0x11d)) return 'snow';
+  if (/sand|desert|dune/i.test(name)) return 'sand';
   if (/grass|forest|leaves|meadow/i.test(name) || (id >= 3 && id <= 6)) return 'grass';
   return '';
 }
@@ -39,6 +42,8 @@ export class TerrainAtmosphere {
     this.pass = tiles && mobiles ? new SurfacePass(tiles, mobiles) : null;
     this.echo = tiles?.parent ? new EchoReplay(tiles.parent) : null;
     this.fixtures = tiles?.parent ? new Fixtures(tiles) : null;
+    this.habitat = this.pass ? new Habitat(tiles,mobiles) : null;
+    this.wake = this.pass ? new Wake() : null;
     this.nextSample = this.nextFrame = 0;
     this.reduced = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
   }
@@ -85,6 +90,8 @@ export class TerrainAtmosphere {
       this.prints.length = 0;
       this.steps.length = 0;
       this.pass?.clear();
+      this.habitat?.clear();
+      this.wake?.clear();
       this.lastTick = now;
       this.nextSample = 0;
       this.last = null;
@@ -92,6 +99,8 @@ export class TerrainAtmosphere {
     }
     const map = p.map ?? world.mapId;
     if (map !== this.map) {
+      this.habitat?.clear();
+      this.wake?.clear();
       this.map = map;
       this.prints.length = 0;
       this.steps.length = 0;
@@ -104,6 +113,8 @@ export class TerrainAtmosphere {
     this.lastTick = now;
     this.pass?.tick(p,tier,rain,lightPoints.visibleLights,now);
     if (now >= this.nextSample || Math.abs(p.x-this.px) > 3 || Math.abs(p.y-this.py) > 3) this.sample(p, now, tier.radius);
+    this.habitat?.tick(p,tier,this.samples,this.pass,now,weather);
+    this.wake?.tick(this.pass,now,p,Math.min(2,Math.max(0,profile.get('graphics.waterIntensity')??1)));
     const previous = this.last;
     if (!previous || previous.x !== p.x || previous.y !== p.y) {
       if (previous && !p.isDead && !p.isFlying && Math.max(Math.abs(p.x-previous.x),Math.abs(p.y-previous.y)) === 1) {
@@ -180,5 +191,13 @@ export class TerrainAtmosphere {
         .fill({color:0x274159,alpha:.44*(1-(now-step.born)/5600)});
     }
   }
-  destroy() { this.fixtures?.destroy(); this.echo?.destroy(); this.pass?.destroy(); this.gfx.destroy(); world.sun = null; }
+  destroy() {
+    this.wake?.destroy();
+    this.habitat?.destroy();
+    this.fixtures?.destroy();
+    this.echo?.destroy();
+    this.pass?.destroy();
+    this.gfx.destroy();
+    world.sun = null;
+  }
 }

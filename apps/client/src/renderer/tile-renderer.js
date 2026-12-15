@@ -7,6 +7,7 @@
 // back-to-front draw order.
 
 import { Graphics, Text } from 'pixi.js';
+import { aheadChunks, checkStream } from './stream-health.js';
 import { CHUNK_SIZE } from '../world/map.js';
 import { TILE_W, TILE_H, TILE_HALF_W, TILE_HALF_H, worldToScreenX, worldToScreenY, screenToWorld,
          depthKey, LAYER_ITEM } from './iso.js';
@@ -432,7 +433,7 @@ export class TileRenderer {
     return scheduled;
   }
 
-  _scheduleDataPrefetch(cx, cy) {
+  _scheduleDataPrefetch(cx, cy, priority = 3) {
     const key = (cy << 16) | (cx & 0xffff);
     if (this.visuals.has(key) || this._prefetchDataKeys.has(key)) return false;
     this._prefetchDataKeys.add(key);
@@ -452,7 +453,7 @@ export class TileRenderer {
         assets.fetchBlock(cx + 1, cy + 1, facet),
         assets.fetchStatics(cx, cy, facet),
       ]).catch(() => {});
-    }, { priority: 3, owner: this });
+    }, { priority, owner: this });
     return true;
   }
 
@@ -526,6 +527,9 @@ export class TileRenderer {
   }
 
   _resetForFacetChange() {
+    this._healthSamples = [];
+    this._lastStride = null;
+    this.retentionWarning = null;
     this._roofTransitions.pending.clear();
     this._facetGeneration++;
     this._clearChunkPopulateQueue();
@@ -1578,6 +1582,16 @@ export class TileRenderer {
     // Chunks follow the projected camera, including footsteps and peeking.
     const px = (world?.player?.x ?? centerX) | 0;
     const py = (world?.player?.y ?? centerY) | 0;
+    checkStream(this, now, this.parent?.children?.length ?? this.items.size);
+    if (this._lastStride?.x !== px || this._lastStride?.y !== py) {
+      const meta = assets.mapMeta;
+      if (meta && this._streamFrameEma < 20 && world.player) {
+        const reach = Math.min(56, Math.max(12, Math.ceil(tileRadius) + 4));
+        for (const [cx, cy] of aheadChunks(this._lastStride, px, py, assets.activeFacet,
+          reach, meta.blocksWide, meta.blocksTall)) this._scheduleDataPrefetch(cx, cy, 2);
+      }
+      this._lastStride = { x: px, y: py, facet: assets.activeFacet };
+    }
     if (Number.isFinite(viewport?.centerScreenX) && Number.isFinite(viewport?.centerScreenY)) {
       const center = screenToWorld(viewport.centerScreenX, viewport.centerScreenY, viewport.centerZ);
       centerX = center.x;

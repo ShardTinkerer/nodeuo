@@ -29,6 +29,7 @@ import { acquireSprite, releaseSprite } from './sprite-pool.js';
 import { effectLifetimeMs } from './effect-timing.js';
 import { atmosphere, flashAllowed } from './atmosphere-settings.js';
 import { spellTrace, spellTraceColor } from './arcane-traces.js';
+import { ElementalEffects, elementOf } from './elemental-effects.js';
 import { profile } from '../managers/profile-manager.js';
 
 class ActiveEffect {
@@ -68,8 +69,9 @@ class ActiveEffect {
 
 export class EffectRenderer {
   /** @param {import('pixi.js').Container} parent */
-  constructor(parent) {
+  constructor(parent, tiles) {
     this.parent = parent;
+    this.elements = new ElementalEffects(parent, tiles);
     /** @type {ActiveEffect[]} */
     this.effects = [];
     this._effectPool = [];
@@ -118,6 +120,7 @@ export class EffectRenderer {
     for (const u of this._unsubs) u();
     this._unsubs.length = 0;
     for (const e of this.effects) this._destroyEffect(e, false);
+    this.elements.destroy();
     this.effects.length = 0;
     for (const h of this._halos.values()) this._releaseGraphics(h.g, false);
     this._halos.clear();
@@ -195,12 +198,15 @@ export class EffectRenderer {
 
   _destroyEffect(e, recycle = true) {
     if (!e) return;
+    this.elements.free(e);
     if (e.sprite) releaseSprite(e.sprite);
     e.sprite = null;
     this._releaseGraphics(e._lightning, recycle);
     this._releaseGraphics(e._drag, recycle);
     this._releaseGraphics(e._burst, recycle);
     this._releaseGraphics(e._trace, recycle);
+    this._releaseGraphics(e._element, recycle);
+    e._element = null;
     e._trace = null;
     this._releaseEffect(e, recycle);
   }
@@ -440,6 +446,7 @@ export class EffectRenderer {
     const rich = tier === 'cinematic';
     const flashes = flashAllowed();
     let traces = tier === 'classic' || this._quality() === 'low' ? 0 : (rich ? 10 : 4);
+    let elemental = traces && flashes ? (rich ? 6 : 3) : 0;
     for (let read = 0; read < this.effects.length; read++) {
       const eff = this.effects[read];
       eff.elapsed += dt * 1000;
@@ -596,7 +603,25 @@ export class EffectRenderer {
       const projY = worldToScreenY(wx, wy, wz);
       eff.sprite.position.set(projX, projY);
       eff.sprite.zIndex = depthKey(wx | 0, wy | 0, wz | 0, LAYER_EFFECT);
-      const tone = traces ? spellTraceColor(info.graphic) : null;
+      const kind = elemental && elementOf(info.graphic, info.hue);
+      if (kind) {
+        elemental--;
+        if (!eff._element) {
+          eff._element = this._acquireGraphics();
+          eff._element.eventMode = 'none';
+          eff._element.blendMode = 'add';
+          this.parent.addChild(eff._element);
+        }
+        eff._element.position.set(projX, projY);
+        eff._element.zIndex = eff.sprite.zIndex - .1;
+        if (!rich && eff._refraction) this.elements.free(eff);
+        this.elements.tint(eff, eff._element, kind, wx, wy, wz, rich);
+      } else if (eff._element) {
+        this.elements.free(eff);
+        this._releaseGraphics(eff._element);
+        eff._element = null;
+      }
+      const tone = traces ? spellTraceColor(info.graphic, info.hue) : null;
       if (tone) {
         traces--;
         if (!eff._trace) {

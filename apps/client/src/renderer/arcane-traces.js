@@ -6,7 +6,11 @@ const PALETTE = new Map([
   [0x374a,0xc389ff],[0x375a,0x96edff],[0x376a,0xffdf98],[0x3779,0x74ffe5],
   [0x379f,0xcdabff],[0x37c4,0xff9f61],[0x37cc,0x8ab4ff],
 ]);
-export const spellTraceColor = id => PALETTE.get(id);
+export function spellTraceColor(id, hue = 0) {
+  if (id === 0x36d4 && !hue) return 0xff9749;
+  if (id === 0x36d4 && (hue & 0xffff) === 0x80) return 0x94def9;
+  return PALETTE.get(id);
+}
 
 export function spellTrace(g, color, time, cinematic, dx, dy) {
   g.clear();

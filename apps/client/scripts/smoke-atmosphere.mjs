@@ -5,7 +5,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { chromium } from 'playwright';
 import { createServer } from 'vite';
-import { displayGump, weather, worldItemSA } from '@uo/protocol';
+import { closeGump, displayGump, weather, worldItemSA } from '@uo/protocol';
 import { develop, landscape, portrait } from '../../scripts/src/commands/system/_silverglass.js';
 import { activities } from '../src/ui/shard-activities.js';
 
@@ -100,6 +100,7 @@ try {
   assert.ok(await page.evaluate(()=>globalThis.__uo.gc.scene._weather.squall>0));
   await page.screenshot({path:resolve(out,mode+'-snow.png'),clip});
   await checkPhotography(page,mode,clip);
+  if (process.argv.includes('--director')) await checkDirector(page,mode,clip);
   await page.evaluate(data=>{
     const {net}=globalThis.__uo;
     net._handlers.get(0x4f)(Uint8Array.of(0x4f,15));
@@ -151,6 +152,61 @@ try {
   await server.close();
 }
 
+async function checkDirector(page,mode,clip) {
+  const panel = page.locator('.nu-director');
+  const button = name => panel.getByRole('button',{name,exact:true});
+  const original = await page.evaluate(async () => {
+    const {bus}=await import('/src/core/event-bus.js');
+    const {camera}=globalThis.__uo;
+    bus.emit('cinema:open');
+    return camera.zoom;
+  });
+  await panel.waitFor();
+  await panel.locator('select').selectOption('2');
+  await button('Close-up').click();
+  await page.waitForFunction(()=>globalThis.__uo.camera.zoom===2);
+  await page.evaluate(async () => {
+    const {bus}=await import('/src/core/event-bus.js');
+    const fire={type:3,sourceSerial:2,graphic:0x3709,lifetime:5000};
+    bus.emit('fx:graphic',fire);
+    bus.emit('fx:graphic',{...fire,sourceSerial:1,graphic:0x3728});
+    bus.emit('fx:graphic',{...fire,graphic:0x36cb,hue:0x47});
+  });
+  await page.waitForFunction(()=>{
+    const f=globalThis.__uo.gc.scene._effects.effects;
+    return f.some(e=>e._refraction?.visible) && f.some(e=>e._ember) && f.some(e=>e._element && e.info.hue===0x47);
+  });
+  await page.screenshot({path:resolve(out,mode+'-director.png')});
+  const photo=page.waitForEvent('download');
+  await button('Photo PNG').click();
+  await (await photo).saveAs(resolve(out,mode+'-photo.png'));
+  await button('Reset').click();
+  await button('Walk').click();
+  await page.waitForFunction(()=>globalThis.__uo.gc.scene._director.panel.walk?.shots.length===1);
+  await page.evaluate(()=>globalThis.__uo.camera.panBy(220,0));
+  await page.waitForFunction(()=>globalThis.__uo.gc.scene._director.panel.walk?.shots.length===2);
+  await page.evaluate(()=>globalThis.__uo.camera.resetPan());
+  await button('Keep in album').click();
+  await panel.getByText('Panorama saved in Album.').waitFor();
+  await button('Album').click();
+  await panel.locator('img').waitFor();
+  await button('View panorama 1').click();
+  await page.locator('dialog.nu-panorama img').waitFor();
+  await page.keyboard.press('Escape');
+  await page.locator('dialog.nu-panorama').waitFor({state:'detached'});
+  const panorama=page.waitForEvent('download');
+  await button('PNG').click();
+  await (await panorama).saveAs(resolve(out,mode+'-panorama.png'));
+  await button('Remove').click();
+  await button('Confirm').click();
+  await panel.getByText('Walk through a town',{exact:false}).waitFor();
+  await page.keyboard.press('Escape');
+  await panel.waitFor({state:'detached'});
+  assert.equal(await page.evaluate(()=>globalThis.__uo.camera.zoom),original);
+  await page.waitForFunction(()=>!globalThis.__uo.gc.scene._effects.effects.length);
+  await page.screenshot({path:resolve(out,mode+'-restored.png'),clip});
+}
+
 async function checkPhotography(page,mode,clip) {
   const folio = page.locator('dialog.vf-book');
   await page.evaluate(async () => {
@@ -175,7 +231,8 @@ async function checkPhotography(page,mode,clip) {
     await gc.scene._voyage.toggle();
   },activities.map(a=>({name:a.command})));
   const cards=folio.locator('.vf-offers button');
-  assert.equal(await cards.count(),activities.length);
+  // The legacy lab alias and gmland are deliberately one travel card.
+  assert.equal(await cards.count(),activities.filter(a=>a.command!=='lab').length);
   const narrow={width:375,height:720};
   await page.setViewportSize(narrow);
   await folio.getByText('History',{exact:true}).click();
@@ -227,14 +284,18 @@ async function checkPhotography(page,mode,clip) {
     await page.mouse.move(20,50);
     await page.screenshot({path:resolve(out,mode+'-'+kind+'.png'),clip:bounds});
   }
-  await page.evaluate(async data=>{
+  await page.evaluate(async ({data,close})=>{
     const {gc,net}=globalThis.__uo;
     const ui=gc.scene._ui;
-    ui.removeGump(ui.findGump(c=>c.isServerLayout && c.gumpSerial===0x53474c53));
+    const picture=c=>c.isServerLayout && c.gumpSerial===0x53474c53;
+    if (!ui.findGump(picture)) throw Error('Silverglass gump not open');
+    net._handlers.get(0xbf)(Uint8Array.from(close));
+    if (ui.findGump(picture)) throw Error('Server CloseGump did not remove the layout');
     const {handleNodeUOJsonMessage}=await import('/src/net/nodeuo-modern.js');
     handleNodeUOJsonMessage(net,{feature:'mods.channels',kind:'event',seq:7,
       payload:{namespace:'nodeuo.silverglass',data}});
-  },{...photo.scene,steps:Array.from({length:25},(_,i)=>[Math.floor(i/6),-1]),hue:1026});
+  },{data:{...photo.scene,steps:Array.from({length:25},(_,i)=>[Math.floor(i/6),-1]),hue:1026},
+    close:[...closeGump(0x53474c53)]});
   await page.waitForFunction(()=>{
     const echo=globalThis.__uo.gc.scene._terrainAtmosphere.echo;
     return echo.figure?._bodySprite?.visible && echo.node.alpha>.6 && performance.now()-echo.startTime>490;

@@ -164,3 +164,4 @@ export function travelRoad(world, ledger, write, now, freight) {
     world.mutationJournal?.markMetaDirty?.();
   }
 }
+export { itinerary as northRoad, update as showTraveller };

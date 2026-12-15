@@ -19,10 +19,10 @@ export function atmosphereTier(mode, device, pressure, reduce = false) {
 export function atmosphere() {
   const mode = profile.get('graphics.atmosphereProfile');
   return atmosphereTier(mode, clientRuntimeProfile.tier, clientPerformanceGovernor.level,
-    media?.matches || profile.get('graphics.localAtmosphere') === false);
+    media?.matches || profile.get('ui.reducedMotion') === true || profile.get('graphics.localAtmosphere') === false);
 }
 export function flashAllowed() {
-  return !media?.matches && profile.get('graphics.noFlicker') !== true;
+  return !media?.matches && profile.get('ui.reducedMotion') !== true && profile.get('graphics.noFlicker') !== true;
 }
 
 // Project away from the strongest visible fixture at night. Use its ground

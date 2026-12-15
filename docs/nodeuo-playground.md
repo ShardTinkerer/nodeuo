@@ -1,5 +1,7 @@
 # NodeUO · przewodnik po poligonie
 
+Zacznij od `[gmland studio`. [Studia i Atelier](atelier.md) prowadzą przez ogrody klimatyczne, inspektor, testy obciążenia i instalację pierwszego projektu.
+
 ## Pięć minut na początek
 
 1. Po [przygotowaniu klienta](../QUICKSTART.md) uruchom na Windows `tools\bats\run-all.bat`. W panelu [GM Land](http://127.0.0.1:2596/#gmland) wybierz **Start town** lub **Resume world**. Jeśli masz już sesję, **Refresh world** wczyta jej stan.

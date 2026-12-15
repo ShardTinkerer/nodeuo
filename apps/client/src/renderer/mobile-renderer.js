@@ -163,8 +163,12 @@ class MobileSprite {
       return;
     }
     const { w, h, cx, cy } = meta;
+    // Use the interpolated feet rather than the newest acknowledged tile.
+    // Otherwise the shadow flips one step early when crossing a torch.
+    const ox = mob?.offsetX || 0, oy = mob?.offsetY || 0;
     const sun = mob && atmosphere().shadows
-      ? shadowVector(world.sun, mob.x, mob.y, mob.z, mob.serial, lightPoints.visibleLights)
+      ? shadowVector(world.sun, mob.x + (oy + ox) / 44, mob.y + (oy - ox) / 44,
+        mob.z, mob.serial, lightPoints.visibleLights)
       : world.sun;
     const skew = h * (sun?.skew ?? .5);
     const botY = -cy - 10;

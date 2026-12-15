@@ -2,6 +2,9 @@ import { Worker } from 'node:worker_threads';
 
 // All inputs are server-side fixtures. A request can only name a scenario.
 export const loadProfiles = Object.freeze([
+  ...[100,500,1000].map(npcs => Object.freeze({
+    id: 'arena'+npcs, title:'Arena · '+npcs+' NPC', players:24, npcs, items:768, steps:64, side:96,
+  })),
   Object.freeze({ id: 'crossroads', title: 'Crossroads', players: 16, npcs: 64, items: 512, steps: 64, side: 96 }),
   Object.freeze({ id: 'market', title: 'Market day', players: 64, npcs: 200, items: 1536, steps: 80, side: 112 }),
   Object.freeze({ id: 'parade', title: 'Lantern parade', players: 160, npcs: 440, items: 3072, steps: 96, side: 112 }),

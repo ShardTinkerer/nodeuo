@@ -1,6 +1,8 @@
 // Terrain, statics and live land edits share one set of caches per map facet.
 import { bus } from '../core/event-bus.js';
 import { fetchBinary, fetchBinaryRange } from './asset-fetch.js';
+import { decodeStatics } from './static-block-codec.js';
+import { decodeStaticBatch } from './static-block-pool.js';
 
 const BASE = '/assets';
 const BLOCK_BYTES = 196; // 4-byte header + 64×3 LandTile
@@ -413,19 +415,7 @@ export class FacetAssets {
       slot.staticCache.set(block, []);
       return [];
     }
-    const items = [];
-    for (let i = 0; i + 7 <= size; i += 7) {
-      const x = dv.getUint8(offset + i + 2);
-      const y = dv.getUint8(offset + i + 3);
-      if (x >= 8 || y >= 8) continue;
-      items.push({
-        id:  dv.getUint16(offset + i + 0, true),
-        x,
-        y,
-        z:   dv.getInt8(offset + i + 4),
-        hue: dv.getUint16(offset + i + 5, true),
-      });
-    }
+    const items = decodeStatics(dv, offset, size);
     slot.staticCache.set(block, items);
     this._trimOldest(slot.staticCache, STATIC_BLOCK_CACHE_MAX);
     return items;
@@ -463,14 +453,14 @@ export class FacetAssets {
       } catch (e) {
         console.warn(`[assets] statics${facet | 0}.bin range failed`, e?.message ?? e);
       }
-      for (const row of group.rows) {
-        const items = dv
-          ? this._parseStaticBlock(slot, row.block, dv, row.offset - base, row.size)
-          : [];
-        if (!dv) slot.staticCache.set(row.block, items);
+      const decoded = await decodeStaticBatch(dv, group.rows, base);
+      for (const [index, row] of group.rows.entries()) {
+        const items = decoded?.[index] ?? (dv ? decodeStatics(dv, row.offset - base, row.size) : []);
+        if (dv) slot.staticCache.set(row.block, items);
         row.resolve(items);
         slot.staticLoads.delete(row.block);
       }
+      this._trimOldest(slot.staticCache, STATIC_BLOCK_CACHE_MAX);
     }));
     if (slot.staticPending.size && !slot.staticFlushQueued) {
       slot.staticFlushQueued = true;

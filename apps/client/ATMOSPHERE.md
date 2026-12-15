@@ -23,6 +23,26 @@ Przy krytycznym obciążeniu, systemowym ograniczeniu ruchu lub wyłączeniu **E
 
 Kod nie zmienia protokołu, prędkości ruchu, zasięgu wzroku ani reguł trafienia. Nie modyfikuje plików wyeksportowanych z gry.
 
+## Spacer na pięć minut
+
+1. W GM Land wpisz `[gmland lamps`, potem `[gmland weather`. Porównaj **Clear → Noon** i **Midnight**. Przejdź obok latarni i obserwuj cień przy stopach. Przełącz **Lamps off** i **Lamps on**. Oświetlenie uwzględnia położenie poruszającej się postaci między krokami.
+2. Wejdź w dzień do budynku z oknem. Na posadzce widać trzy smugi. W nocy ustaw lampę blisko okna i sprawdź jasny prostokąt po drugiej stronie. Druga ściana skraca smugę. Klient rozpoznaje okna po metadanych kafelków, w tym witraże.
+3. Podejdź do drzewa na trawie. Ruch postaci i widocznych NPC odchyla gałęzie i źdźbła, spod korony spadają liście. W pogodny dzień wypatruj promieni pod koronami. W deszczu albo o zmierzchu sprawdź dolinę między dwoma wzniesieniami. Na suchym piasku szukaj smug pyłu.
+4. Wpisz `[gmland harbor`. Na pokładzie użyj `[boat anchor raise` i `[boat forward 3`. Za rufą rozchodzą się dwie spienione smugi. Przy brzegu widać osobną linię piany. Zakończ przez `[boat stop` i `[boat anchor drop`. Kilwater korzysta ze standardowych komunikatów o ruchu łodzi `0xF6`. Starsze emulatory czasami przesyłają tylko nową pozycję obiektu.
+5. Otwórz `[gmland magic`. Sprawdź **Fireball** w nocy, **Hail Storm** nad grupą stworzeń i **Teleport** obok budynku. Kula niesie światło, grad rysuje kryształ na ziemi, a teleportacja załamuje obraz przy portalu. Klient odróżnia warianty po grafice i barwie efektu, m.in. dla trucizny i kuli ognia używających tego samego rysunku. Na innym shardzie wygląd zależy od wysyłanych efektów.
+
+Polecenia `[gmland…` i `[boat…` dotyczą serwera NodeUO. Na innych shardach można odwiedzić podobne miejsca i rzucić te same czary zwykłą drogą. Do wyświetlania sceny wystarczają lokalne pliki i standardowe dane UO.
+
+## Ujęcie i album
+
+- Wpisz `[film` lub otwórz **Folio → Studio → Director camera**. Rozwiń listę z napisem **Player**, aby śledzić widoczną postać w pobliżu. Kamera wraca do bohatera, gdy cel znika, zmienia mapę lub oddala się na więcej niż 18 pól.
+- **Close-up** i **Wide** uruchamiają płynny najazd lub odjazd po łuku. **Photo PNG** zapisuje aktualny kadr bez interfejsu i napisów. **Reset** przywraca dotychczasowe zbliżenie i główną postać.
+- **Walk** lub **Folio → Studio → Walk panorama** zaczyna spacer. Idź powoli wzdłuż ulicy. Ramka na podglądzie pokazuje ostatnie ujęcie. Najlepszy efekt daje stałe przybliżenie i płynny ruch w jednym kierunku. W razie przerwy w pokryciu wróć na skraj ostatniej klatki i wybierz **Resume**.
+- **Pause → Keep in album** zachowuje obraz w przeglądarce dla bieżącego profilu postaci. W **Album** kliknij miniaturę, aby otworzyć duży podgląd. Poruszaj się między zdjęciami strzałkami. **Esc** zamyka podgląd. Z poziomu albumu możesz pobrać PNG albo usunąć zdjęcie po potwierdzeniu. **Export PNG** działa również bez dostępu do IndexedDB. Album mieści sześć panoram. Eksportuj ważne zdjęcia przed usunięciem danych witryny.
+- **End walk** kończy panoramę. **Esc** zamyka kamerę. W razie niezapisanych klatek powtórz czynność w ciągu czterech sekund, żeby je odrzucić. Wylogowanie usuwa niezapisany spacer.
+
+Panorama łączy wyłącznie widoczne ujęcia tego samego świata. Pomija postacie, ich odbicia, pogodę i chwilowe efekty. Próbuje zapisać kolejny kadr najwyżej raz na 1,4 sekundy. Limit jednego spaceru wynosi 56 ujęć na płótnie 3072 × 2048. Czasowe zmiany dachów, pływających obiektów czy oświetlenia mogą pozostawić ślad w miejscu łączenia. Usługa działa lokalnie i nie publikuje zdjęć.
+
 ## Zdjęcia lokalne
 
 W **Folio → Studio** użyj **Make a postcard**. Obraz jest przechwytywany raz. Dobierz ramkę, wpisz podpis i zapisz PNG przed zamknięciem karty. **Save picture** zapisuje sam widok gry. Interfejs, nazwy postaci, wypowiedzi i znaczniki są pomijane. Do zapamiętania miejsca w przeglądarce służy **Travels**. Żaden z tych przycisków nie wysyła obrazu na serwer.
@@ -56,11 +76,11 @@ W **Folio → Shard** wyszukaj kartę według nazwy, opisu lub polecenia. Lista 
 Uruchom w katalogu `apps/client` po wyeksportowaniu zasobów. Skrypt przeglądarkowy uruchamia lokalny Vite i Edge. Opcjonalnie ustaw zmienną `BROWSER_CHANNEL` na zainstalowany kanał Playwright. Drugi przebieg wymaga lokalnej paczki Originals.
 
 ```sh
-pnpm exec vitest run test/atmosphere.test.js test/atmosphere-scenes.test.js test/shard-activities.test.js test/voyage.test.js
-node scripts/smoke-atmosphere.mjs
+pnpm exec vitest run test/living-atmosphere.test.js test/atmosphere.test.js test/atmosphere-scenes.test.js test/shard-activities.test.js test/voyage.test.js
+node scripts/smoke-atmosphere.mjs --director
 node scripts/smoke-atmosphere.mjs --originals
 ```
 
-Skrypt podaje gotowe pakiety do klienta bez logowania. Sprawdza scenę, światło w drzwiach, zamieć, podstawowe i ilustrowane gumpy, odtworzenie i usunięcie echa, listę aktywności także w wąskim oknie i eksport PNG. Zapisuje podglądy oraz próbkę muzyki w `artifacts/atmosphere`. Pomiar p95 obejmuje wyłącznie wywołania funkcji aktualizującej odbicia i cienie. Nie mierzy całości renderowania ani pracy GPU.
+Opcja `--director` sprawdza jeszcze ruch kamery, efekty magii, zdjęcie, łączenie klatek panoramy, zapis do albumu i usunięcie z niego. Skrypt podaje gotowe pakiety do klienta bez logowania. Sprawdza scenę, światło w drzwiach, zamieć, podstawowe i ilustrowane gumpy, odtworzenie i usunięcie echa, listę aktywności także w wąskim oknie i eksport PNG. Zapisuje podglądy oraz próbkę muzyki w `artifacts/atmosphere`. Pomiar p95 obejmuje wyłącznie wywołania funkcji aktualizującej odbicia i cienie. Nie mierzy całości renderowania ani pracy GPU.
 
 W katalogu `apps/server` uruchom `pnpm exec vitest run test/silverglass.test.js`. Test korzysta z rzeczywistych obiektów świata, mechanizmu celowania, aukcji i zapisu stanu. Połączenia graczy i odpowiedzi na gumpy są symulowane.

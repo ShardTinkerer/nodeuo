@@ -910,6 +910,7 @@ export function startBoatSystem(api) {
       ...(b.cannons ?? []).map((serial) => api.world.items.get(serial >>> 0)),
       api.world.mobiles.get(b.tillermanSerial >>> 0),
     ]);
+    api.world.events?.emit?.('boat:moved', { boat });
     return true;
   };
 

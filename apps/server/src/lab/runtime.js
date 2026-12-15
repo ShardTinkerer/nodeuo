@@ -5,6 +5,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { hashPassword } from '../net/accounts.js';
 import { createStaffAccess } from './staff-access.js';
 import { openWorkbench } from './workbench.js';
+import { climates } from './climates.js';
 import { isLabStaffLogin } from '../net/lab-identities.js';
 import { center, zones, zoneFor, prepareTown, supply } from './green-acres.js';
 import { greet, nearestStation, stationForUse } from './field-guide.js';
@@ -59,9 +60,25 @@ function teleport(ctx, mob, p) {
     throw Error('Cannot reach district.');
 }
 function go(ctx, mob, id) {
+  if (id === 'doorway') {
+    const serials=ctx.laboratory.townBuildings ?? [];
+    const anchor=serials.map(s=>ctx.world.items.get(s)).find(it=>it && !it.parent && it.map===1);
+    if(!anchor) throw Error('A furnished town is required.');
+    teleport(ctx,mob,{...anchor,z:(anchor.z??0)+7});
+    leaveHarbor(ctx,mob);
+    return;
+  }
   if (id === 'vault') {
     ctx.laboratory.vault.enter(mob);
     leaveHarbor(ctx, mob);
+    return;
+  }
+  const district = climates.find(c => c.id === id);
+  if (district) {
+    if(ctx.laboratory.layout==='field')throw Error('Climate gardens require the town layout.');
+    teleport(ctx, mob, { ...center,x:center.x+district.x,y:center.y+district.y });
+    leaveHarbor(ctx, mob);
+    mob.client.sendSystemMessage('GM Land / '+district.name+' · [gmland climates');
     return;
   }
   const pos = zoneFor(id);
@@ -204,6 +221,7 @@ export function createLabRuntime(ctx) {
     };
   }
   function action(op, data, location) {
+    if (op === 'atelier') return ctx.atelier.request(data);
     if (op === 'scenario') {
       if (running) throw Error('A script rehearsal is already running.');
       running = true;
@@ -470,6 +488,8 @@ export function createLabRuntime(ctx) {
         const tab = args[0]?.toLowerCase();
         if (!tab || tab === 'tour' || ['travel','creatures','houses','items','character','magic','weather','trials','systems','commands'].includes(tab))
           openWorkbench(ctx, state, { tab: tab === 'tour' ? 'systems' : tab });
+        else if (['studio','climates','gallery','materials','arena-test','showcase','compatibility'].includes(tab))
+          openWorkbench(ctx, state, {tab:'travel',studio:tab});
         else if (tab === 'guide') {
           const station = args[1] ? zoneFor(args[1].toLowerCase()) : nearestStation(sender, zones);
           if (!station) throw Error('Unknown district. Try [gmland guide or [gmland guide lamps.');
@@ -516,9 +536,11 @@ export async function attachLaboratory(ctx, servers) {
   ctx.laboratory = createLabRuntime(ctx);
   const marker = path.join(ctx.saveDir, 'green-acres.json');
   const layout = process.env.UO_LAB_LAYOUT;
+  ctx.laboratory.layout = layout;
   const previous = fs.existsSync(marker) ? JSON.parse(fs.readFileSync(marker, 'utf8')) : null;
   const plan = prepareTown(ctx, layout, previous);
   ctx.laboratory.guide = (plan ?? previous)?.guide;
+  ctx.laboratory.townBuildings = (plan ?? previous)?.buildings;
   ctx.laboratory.lamplighter = (plan ?? previous)?.lamplighter;
   if (plan) {
     ctx.scriptRuntime.api.persistence.saveWorldSync(ctx.world, ctx.saveDir);

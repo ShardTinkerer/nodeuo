@@ -1,0 +1,124 @@
+.uo-diorama {
+  position: fixed;
+  inset: 0;
+  z-index: 22000;
+  background: radial-gradient(ellipse at 50% 40%, #426669 0%, #1a3840 52%, #091822 95%);
+  color: #f1e7ca;
+  font: 14px/1.5 system-ui;
+  isolation: isolate;
+  outline: none;
+  pointer-events: auto;
+  user-select: none;
+  overflow: hidden;
+}
+.uo-diorama.night {
+  background: radial-gradient(ellipse at 48% 35%, #242f4a, #0b1528 64%, #060914);
+}
+.uo-diorama.night::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image:
+    radial-gradient(circle at 16% 26%, #c8dff685 0.7px, transparent 1.1px),
+    radial-gradient(circle at 65% 82%, #ffeda971 0.9px, transparent 1.2px);
+  background-size:
+    113px 129px,
+    213px 169px;
+  mask-image: linear-gradient(black, transparent 90%);
+}
+.uo-diorama canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  touch-action: none;
+  cursor: grab;
+}
+.uo-diorama canvas:active {
+  cursor: grabbing;
+}
+.uo-diorama header,
+.uo-diorama footer,
+.uo-diorama aside {
+  position: absolute;
+  pointer-events: none;
+  text-shadow: 0 2px 6px #000b;
+}
+.uo-diorama header {
+  left: 0;
+  right: 0;
+  top: 0;
+  padding: 24px 32px 42px;
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  background: linear-gradient(#04141ad9, transparent);
+}
+.uo-diorama header small {
+  color: #93d9c4;
+  letter-spacing: 3px;
+  font-weight: 700;
+}
+.uo-diorama h2 {
+  color: #ffebbe;
+  font: normal clamp(23px, 3.2vw, 40px) / 1.2 Georgia;
+  margin: 5px 0;
+}
+.uo-diorama aside {
+  right: 22px;
+  top: 94px;
+}
+.uo-diorama footer {
+  inset: auto 0 0;
+  padding: 46px 8px 18px;
+  text-align: center;
+  background: linear-gradient(transparent, #05131bed);
+}
+.uo-diorama footer div {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px;
+  margin: 9px auto;
+}
+.uo-diorama button {
+  pointer-events: auto;
+  font: 600 14px system-ui;
+  cursor: pointer;
+  padding: 9px 16px;
+  border: 1px solid #867960;
+  border-radius: 6px;
+  background: #10292e;
+  color: #ffe4ae;
+  min-height: 40px;
+}
+.uo-diorama [data-close] {
+  padding: 4px 13px;
+  font-size: 23px;
+}
+.uo-diorama [data-night] {
+  background: #205454;
+  border-color: #76b9a2;
+}
+.uo-diorama button:hover,
+.uo-diorama button:focus-visible {
+  background: #356569;
+  border-color: #ffdf91;
+}
+.uo-diorama :is(output, span) {
+  font: 13px system-ui;
+  color: #d9ebe9;
+}
+@media (max-width: 620px) {
+  .uo-diorama header {
+    padding: 10px 12px;
+  }
+  .uo-diorama button {
+    font-size: 12px;
+    padding: 8px;
+  }
+  .uo-diorama footer {
+    padding-bottom: 10px;
+  }
+}

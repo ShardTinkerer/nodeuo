@@ -9,11 +9,13 @@ import { stopCinematics } from '../net/nodeuo-modern.js';
 import { audio } from '../managers/audio-manager.js';
 import { artIds, scoreIds, lighthouseScene, chapterScenes, PackIndex, dictionaryFrom } from './voyage.js';
 import { camera } from '../renderer/camera.js';
+import { nameOverheadManager } from '../managers/name-overhead-manager.js';
+import { worldTextManager } from '../managers/world-text-manager.js';
 import { shardActivities } from './shard-activities.js';
 
 export class VoyageMedia {
   constructor(gc) { this.gc = gc; }
-  photo(small) {
+  photo(small, { panorama = false } = {}) {
     const { app, ui, scene } = this.gc;
     const restore=[];
     const hide=node=>{ if (node?.visible) { node.visible=false; restore.push(node); } };
@@ -23,16 +25,37 @@ export class VoyageMedia {
       hide(scene?._resizeHandle);
       hide(scene?._zoomInBtn);
       hide(scene?._zoomOutBtn);
+      hide(scene?._healthLines?.container);
+      for (const name of nameOverheadManager._labels.values()) hide(name.text);
+      for (const entry of worldTextManager._entries) hide(entry.text);
       for (const mobile of scene?._mobiles?.sprites?.values() ?? []) {
+        if (panorama) hide(mobile.container);
         hide(mobile._label);
         hide(mobile._aura);
+      }
+      if (panorama) {
+        // A mosaic is assembled over several seconds. Exclude people,
+        // their reflections and short-lived actors, labels and weather.
+        const air = scene?._terrainAtmosphere;
+        hide(air?.echo?.node);
+        for (const mesh of air?.pass?.mirrors ?? []) hide(mesh);
+        // Keep the actual lighting and darkness of every visited place.
+        hide(scene?._weather?._gfx);
+        hide(air?.gfx);
+        for (const pane of scene?._arcaneStage?.surfaces?.values() ?? []) hide(pane.node);
+        for (const fx of scene?._effects?.effects ?? []) {
+          for (const layer of ['sprite', '_trace', '_drag', '_lightning', '_burst', '_element', '_refraction']) hide(fx[layer]);
+        }
+        for (const halo of scene?._effects?._halos?.values() ?? []) hide(halo.g);
+        air?.habitat?.hideForCapture?.(hide);
       }
       for (const entry of scene?._worldText?.entries ?? []) hide(entry.node);
       app.render();
       const { viewX, viewY, viewW, viewH } = camera;
       const scale = app.renderer.resolution || 1;
       const image = document.createElement('canvas');
-      const ratio = small ? Math.min(360 / viewW, 218 / viewH) : scale;
+      const ratio = small ? Math.min(360 / viewW, 218 / viewH)
+        : panorama ? Math.min(scale, 840 / viewW, 560 / viewH) : scale;
       image.width = Math.max(1, Math.round(viewW * ratio));
       image.height = Math.max(1, Math.round(viewH * ratio));
       image.getContext('2d').drawImage(app.canvas, viewX * scale, viewY * scale,

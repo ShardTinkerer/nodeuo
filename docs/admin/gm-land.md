@@ -107,6 +107,8 @@ Proces potomny dostaje własne dane operatora oraz ograniczenia zapisu Node do b
 
 ## Kontrola
 
+Zobacz [porównywanie zrzutów ekranu](gm-land-images.md) oraz [kamerę i efekty otoczenia](../../apps/client/ATMOSPHERE.md).
+
 Limit inicjalizacji jednego skryptu na poligonie wynosi 1500 ms ze względu na odczyt świeżych kopii katalogów. Główny serwer zachowuje dotychczasowe ustawienia. Po nagłym zatrzymaniu procesu najpierw użyj **Resume world**. Zapisany stan wróci z ostatniej zatwierdzonej wersji. Niezapisane ruchy mogą przepaść. Zobacz [odzyskiwanie świata](../architecture/world-boot-recovery.md).
 
 `pnpm audit:gm-land` uruchamia osobny serwer, weryfikuje odpowiedzi TCP, logowanie WS, klasyczne gumpy, podstawowe działania administratora, zapis i odtworzenie oraz panel w przeglądarce. `node tools/audit/gm-land.mjs --render` dodatkowo loguje prawdziwego klienta webowego w Edge i zapisuje obrazy do `artifacts/gm-land`. Można wskazać inny kanał przeglądarki przez `BROWSER_CHANNEL`.

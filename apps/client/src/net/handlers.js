@@ -120,16 +120,21 @@ function _applyMobilePacketFields(m, info) {
 /** @param {import('./net-client.js').NetClient} net */
 export function registerHandlers(net) {
   const delayedDeathRemovals = new Map();
+  // Only an in-flight zlib decode needs a token. A newer open/close of
+  // the same layout must win even if it arrives in this network read.
+  const pendingGumps = new Map();
   const skillCache = new Map();
   let loginConfirmSerial = 0;
   let customHouseDecodeQueue = Promise.resolve();
   let customHouseSession = 0;
   bus.on('net:close', () => {
+    pendingGumps.clear();
     customHouseSession++;
     for (const timer of delayedDeathRemovals.values()) clearTimeout(timer);
     delayedDeathRemovals.clear();
   });
   bus.on('net:session-reset', () => {
+    pendingGumps.clear();
     for (const timer of delayedDeathRemovals.values()) clearTimeout(timer);
     delayedDeathRemovals.clear();
     skillCache.clear();
@@ -388,6 +393,11 @@ export function registerHandlers(net) {
   net.on(0x1D, (pkt) => {
     // RemoveEntity (5B) — opcode + u32 serial.
     const serial = ((pkt[1] << 24) | (pkt[2] << 16) | (pkt[3] << 8) | pkt[4]) >>> 0;
+    // ClassicUO DeleteObject ignores self-removals during a scene refresh.
+    // Keep an explicit 0xAF corpse → ghost handoff working on shards
+    // that replace the old player instance during death.
+    if (world.player && serial === (world.player.serial >>> 0)
+      && !(world.player.dead && corpseManager.exists(0, serial))) return;
     const dyingNpc = serial !== (world.player?.serial >>> 0)
       && corpseManager.exists(0, serial)
       && world.mobiles.get(serial)?.dead;
@@ -421,7 +431,9 @@ export function registerHandlers(net) {
     const oldParent = it.parent | 0;
     const oldX = it.x, oldY = it.y, oldMap = it.map ?? 1;
     applyWorldItemInfo(it, info);
-    it.multiId = info.type === 2 ? info.graphic : null;
+    // Legacy WorldItem folds the multi marker into the graphic field.
+    // The local multi catalogue uses the same zero-based IDs as 0xF3.
+    it.multiId = info.type === 2 ? (info.graphic & 0x3fff) : null;
     it.isCorpse = info.type === 1;
     // Audit #34 P1 #1 — `decodeWorldItem` only returns `type: 0 | 2`,
     // never 1, so the `info.type === 1` branch above never fires on
@@ -1410,8 +1422,13 @@ export function registerHandlers(net) {
         if (ext.payload.length >= 4) bus.emit('fastwalk:push', { key: u32(ext.payload, 0) });
         break;
       }
-      case 0x0004: bus.emit('gump:close-generic',
-        { gumpId: u32(ext.payload, 0), buttonId: u32(ext.payload, 4) }); break;
+      case 0x0004: {
+        if (ext.payload.length < 8) break;
+        const gumpId = u32(ext.payload, 0);
+        pendingGumps.delete(gumpId);
+        bus.emit('gump:close-generic', { gumpId, buttonId: u32(ext.payload, 4) });
+        break;
+      }
       case 0x0006: bus.emit('party:command',  { payload: ext.payload }); break;
       case 0x0008: bus.emit('player:map',     { mapId: ext.payload[0] | 0 }); break;
       case 0x000C: bus.emit('healthbar:close',{ serial: u32(ext.payload, 0) }); break;
@@ -1777,16 +1794,24 @@ export function registerHandlers(net) {
   // ---- Server-driven gumps ------------------------------------------------
 
   net.on(0xB0, (pkt) => {
-    try { bus.emit('gump:open', decodeOpenGump(pkt)); }
+    try {
+      const info = decodeOpenGump(pkt);
+      pendingGumps.delete(info.gumpSerial);
+      bus.emit('gump:open', info);
+    }
     catch (e) { console.error('[net] decodeOpenGump failed', e); }
   });
   net.on(0xDD, (pkt) => {
     const epoch = net.sessionEpoch.capture();
-    decodeCompressedGump(pkt)
+    const id = u32(pkt, 7);
+    const task = decodeCompressedGump(pkt);
+    pendingGumps.set(id, task);
+    return task
       .then((info) => {
-        if (net.sessionEpoch.valid(epoch)) bus.emit('gump:open', info);
+        if (pendingGumps.get(id) === task && net.sessionEpoch.valid(epoch)) bus.emit('gump:open', info);
       })
-      .catch((e) => console.error('[net] decodeCompressedGump failed', e));
+      .catch((e) => console.error('[net] decodeCompressedGump failed', e))
+      .finally(() => { if (pendingGumps.get(id) === task) pendingGumps.delete(id); });
   });
 
   // ---- Hardcoded gumps ----------------------------------------------------

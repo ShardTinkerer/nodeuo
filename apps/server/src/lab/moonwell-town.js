@@ -1,6 +1,7 @@
 // Additive town plan. Old saves retain their NPCs, player buildings, ground
 // items and inventories. The same coordinates are used for new settlements.
-export const townRevision = 3;
+import { plantClimates } from './climates.js';
+export const townRevision = 4;
 // In revision 2 the launcher could leave a completely empty building list.
 // Reuse the same footprints on fresh starts and on recovery. Occupied lots
 // get a nearby alternative only when founding a town or repairing that bug.
@@ -166,7 +167,7 @@ export function furnishTown(ctx, origin, zones, marker) {
   }
   // Only install this extension once. A missing catalogue may require a
   // separate housing retry, but never a second pass over existing scenery.
-  if ((marker.revision ?? 0) < townRevision) {
+  if ((marker.revision ?? 0) < 3) {
     const occupants = new Set(
       [...world.mobiles.values()].filter(onSite).map((m) => key(m.x - origin.x, m.y - origin.y)),
     );
@@ -191,6 +192,10 @@ export function furnishTown(ctx, origin, zones, marker) {
         const r = Math.abs(x) + Math.abs(y - 6);
         if (r <= 3 || y <= 5) garden(x, y, r === 3 ? 0x510 : r === 1 ? 0x50d : 0x511);
       }
+  }
+  if ((marker.revision ?? 0) < 4) {
+    const here=new Set([...world.mobiles.values()].filter(onSite).map(m=>key(m.x-origin.x,m.y-origin.y)));
+    plantClimates((x,y)=>free(x,y)&&!here.has(key(x,y)),place);
   }
   // Never replay the original scenery pass over a furnished town.
   if (oldTown) return { ...updated, created: (marker.created ?? 0) + created };

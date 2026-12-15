@@ -1,8 +1,26 @@
 import { gfxV2Catalog, originalArtCatalog, saveGraphicsVersion, usesGfxV2 } from './gfxv2.js';
-import { ORIGINALS_ROOT } from './original-art-index.js';
+import { ORIGINALS_ROOT, originalsRevision } from './original-art-index.js';
+
+const pending = new WeakMap();
+export function originalsStatus(manager) {
+  const revision = originalsRevision(manager._originalArt) ?? manager._loginOriginalsRevision;
+  return revision ? 'Originals ' + revision : 'Originals index unreadable or incompatible. Using Classic.';
+}
+
+// An explicit change to Originals may overlap the login click. Share that
+// read only while both probes still identify the same publication.
+function readIndex(manager, stamp) {
+  if (stamp && manager._originalArtStamp === stamp && manager._originalArtPromise) return manager._originalArtPromise;
+  const prior = pending.get(manager);
+  if (prior && prior.stamp === stamp) return prior.art;
+  const entry = { stamp, art: originalArtCatalog() };
+  pending.set(manager, entry);
+  entry.art.finally(() => { if (pending.get(manager) === entry) pending.delete(manager); });
+  return entry.art;
+}
 
 // The art index can exceed 80 MB. Check its headers before requesting even
-// the small support catalog, and leave the full download until sign-in.
+// the small support catalog. Download it only on explicit selection or login.
 export async function probeLoginGraphics() {
   const controller = new AbortController();
   let deadline;
@@ -40,13 +58,15 @@ export async function prepareLoginGraphics(manager, probe = probeLoginGraphics()
   const { catalog, stamp } = available;
   const revision = catalog.finishedAt ?? catalog.startedAt ?? '';
   if (manager._gfxV2Revision && manager._gfxV2Revision !== revision) return 'reload';
-  const art = stamp && manager._originalArtStamp === stamp && manager._originalArtPromise
-    ? manager._originalArtPromise : originalArtCatalog();
+  const art = readIndex(manager, stamp);
   const originals = await art;
   if (!originals) return 'classic';
-  if (manager._originalArt && manager._originalArt.updatedAt !== originals.updatedAt) return 'reload';
+  if (manager._originalArt && (manager._originalArt.updatedAt !== originals.updatedAt
+    || manager._originalArt.schemaVersion !== originals.schemaVersion
+    || (stamp && manager._originalArtStamp && manager._originalArtStamp !== stamp))) return 'reload';
   manager._gfxV2IndexPromise = Promise.resolve(catalog);
   manager._originalArtPromise = art;
+  manager._loginOriginalsRevision = originalsRevision(originals);
   manager._originalArtStamp = stamp;
   return 'originals';
 }

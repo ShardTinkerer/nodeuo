@@ -1,0 +1,134 @@
+.nu-director {
+  position: fixed;
+  z-index: 149;
+  overflow: auto;
+  max-height: 55vh;
+  box-sizing: border-box;
+  padding: 10px 12px;
+  border: 1px solid #cca760;
+  outline: 1px solid #171413;
+  outline-offset: 2px;
+  border-radius: 6px;
+  background: radial-gradient(ellipse at top left, #183739, transparent 56%), #091315f7;
+  color: #f3ead4;
+  font:
+    14px/1.35 system-ui,
+    sans-serif;
+  box-shadow:
+    inset 0 0 16px #04202277,
+    0 5px 16px #000b;
+}
+.nu-director strong {
+  font:
+    600 17px Georgia,
+    serif;
+  color: #ffe4a0;
+}
+.nu-director .dc-row {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+.nu-director :is(button, select) {
+  min-height: 32px;
+  padding: 4px 8px;
+  border: 1px solid #826e44;
+  border-radius: 4px;
+  background: linear-gradient(#1b292e, #0d161c);
+  color: #ffeec7;
+  font:
+    600 13px system-ui,
+    sans-serif;
+}
+.nu-director select {
+  max-width: 162px;
+  background: #080f14;
+  flex: 1;
+}
+.nu-director :is(button, select):is(:hover, :focus-visible),
+.nu-director .dc-accent {
+  border-color: #5cd2c2;
+  background: #154344;
+  color: white;
+}
+.nu-director output {
+  display: block;
+  margin-top: 6px;
+  text-align: center;
+  color: #c1e0df;
+}
+.nu-director .dc-detail:not(:empty) {
+  border-block: 1px solid #b5994d78;
+  padding: 7px 0;
+  margin-top: 8px;
+}
+.nu-director .dc-shelf {
+  display: flex;
+  gap: 12px;
+  overflow-x: auto;
+  text-align: center;
+}
+.nu-director article {
+  flex: 0 0 164px;
+}
+.nu-director img,
+.nu-director canvas {
+  background: #050912;
+  width: 164px;
+  height: 94px;
+  object-fit: contain;
+}
+.nu-director small {
+  display: block;
+  margin: 3px 0 6px;
+}
+.nu-director button + button {
+  margin-left: 2px;
+}
+.nu-director button.dc-thumbnail {
+  display: block;
+  padding: 0;
+  overflow: hidden;
+}
+.nu-director .dc-thumbnail img {
+  display: block;
+}
+.nu-panorama {
+  background: #071116;
+  color: #ffdf97;
+  border: 1px solid #ccac67;
+  border-radius: 6px;
+  padding: 10px;
+  font: 14px/1.5 system-ui, sans-serif;
+}
+.nu-panorama::backdrop {
+  background: #02080de6;
+}
+.nu-panorama img {
+  display: block;
+  max-width: 90vw;
+  max-height: 76vh;
+  margin: 0 auto;
+  object-fit: contain;
+}
+.nu-panorama div {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 10px;
+}
+.nu-panorama button {
+  padding: 7px 10px;
+  color: #fff5d5;
+  border-radius: 4px;
+  border: 1px solid #917440;
+  background: #132328;
+}
+.nu-panorama button:is(:hover, :focus-visible) {
+  background: #194542;
+  border-color: #69d7c9;
+}

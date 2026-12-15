@@ -41,7 +41,7 @@ describe('bounded classic movement replays', () => {
     registerPerformanceLabRoutes(routes, { world, lab, signal: controller.signal });
     const snapshot = routes.find(r => r.method === 'GET').run;
     const control = body => routes.find(r => r.method === 'POST').run({ body });
-    expect(snapshot().profiles).toHaveLength(3);
+    expect(snapshot().profiles.map(p=>p.id)).toEqual(expect.arrayContaining(['crossroads','market','parade','arena100','arena500','arena1000']));
     expect(control({ action: 'start', profile: '__proto__' }).error).toMatch(/listed/);
     expect(control({ action: 'start', profile: { id: 'parade' } }).error).toMatch(/listed/);
     expect(control({ action: 'invalid' }).error).toMatch(/start/);

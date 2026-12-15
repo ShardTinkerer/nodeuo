@@ -730,9 +730,14 @@ class LightPoints {
     const maxVisible = this._maxVisible || LIGHT_MAX_VISIBLE;
     const candidateSlots = this._collectCandidateSourceSlots(playerX, playerY, cullTiles, daylight);
     const candidateCount = candidateSlots.length;
+    const probe = this.inspectedTile;
+    if (probe) probe.result = 'no-source';
     for (let i = 0; i < candidateSlots.length; i++) {
       const sourceSlot = candidateSlots[i] | 0;
       const fixture = this._sourceSprites[sourceSlot];
+      const watch = probe && probe.x === this._sourceX[sourceSlot] && probe.y === this._sourceY[sourceSlot]
+        && probe.z === this._sourceZ[sourceSlot];
+      if (watch) probe.result = 'culled';
       if (fixture && (!fixture.parent || !fixture.visible || fixture.destroyed)) continue;
       const streetLamp = this._streetLampSlots.has(sourceSlot);
       let x = this._sourceX[sourceSlot];
@@ -778,7 +783,10 @@ class LightPoints {
       const playerZ = player.z | 0;
       const isPersonalAttached = !!attachedSerial && attachedSerial === (player.serial >>> 0);
       if (!isPersonalAttached && Math.abs((z | 0) - playerZ) > 10) continue;
-      if (slot >= maxVisible && !isPersonalAttached) continue;
+      if (slot >= maxVisible && !isPersonalAttached) {
+        if (watch) probe.result = 'budget';
+        continue;
+      }
 
       // Resolve the per-emitter texture. ClassicUO uses light.mul
       // entry indexed by `lightIndex` from tiledata (`AddLight` line
@@ -821,8 +829,10 @@ class LightPoints {
       // within the light's physical reach (a tile diagonal is 22√2 px).
       const inReach = !streetLamp || world.playerIndoors
         || 2 * ((x - playerX) ** 2 + (y - playerY) ** 2) <= radius ** 2;
-      if (_blockedAt(x, y, z, true)
+      const covered = _blockedAt(x, y, z, true);
+      if (covered
           || (inReach && useOcclusion && !isPersonalAttached && !_rayOcclusion(x, y, playerX, playerY, z, playerZ))) {
+        if (watch) probe.result = covered ? 'roof' : 'wall';
         blockedByOcclusion++;
         continue;
       }
@@ -897,6 +907,7 @@ class LightPoints {
       const spriteAlpha = this._intensity * (streetLamp ? 0.27 + 0.17 * alpha
         : alpha * (shade ? 0.92 : isPersonalAttached ? 0.28 : 0.36));
       if (spr.alpha !== spriteAlpha) spr.alpha = spriteAlpha;
+      if (watch) probe.result = daylight ? 'glass' : apertureCount >= LIGHT_MAX_APERTURES ? 'budget' : 'lit';
       slot++;
     }
     candidateSlots.length = 0;

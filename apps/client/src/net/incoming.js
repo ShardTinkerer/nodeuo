@@ -1583,22 +1583,29 @@ export async function decodeCompressedGump(pkt) {
   const y            = r.readU32();
   const cLayoutLen   = r.readU32();
   const layoutLen    = r.readU32();
+  if (cLayoutLen < 4) throw new RangeError('invalid packed layout size');
   const layoutBytes  = r.readBytes(cLayoutLen - 4);
   const textCount    = r.readU32();
-  const cTextLen     = r.readU32();
-  const textBufLen   = r.readU32();
-  const textBytes    = r.readBytes(cTextLen - 4);
+  // ServUO DisplayGumpPacked.WritePacked writes a single zero word for
+  // an empty section. ClassicUO also accepts the section being absent.
+  let textBytes, textBufLen;
+  if (textCount) {
+    const cTextLen = r.readU32();
+    textBufLen = r.readU32();
+    if (cTextLen < 4 || textCount > textBufLen / 2) throw new RangeError('invalid packed text size');
+    textBytes = r.readBytes(cTextLen - 4);
+  }
 
   const [layoutBuf, textBuf] = await Promise.all([
     inflate(layoutBytes, layoutLen),
-    inflate(textBytes,   textBufLen),
+    textCount ? inflate(textBytes, textBufLen) : null,
   ]);
 
   let layout = '';
   for (let i = 0; i < layoutBuf.length && layoutBuf[i] !== 0; i++) {
     layout += String.fromCharCode(layoutBuf[i]);
   }
-  const textLines = decodeUnicodeLines(textBuf, textCount);
+  const textLines = textCount ? decodeUnicodeLines(textBuf, textCount) : [];
   return { serverSerial, gumpSerial, x, y, layout, textLines };
 }
 

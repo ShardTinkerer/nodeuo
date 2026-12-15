@@ -1,5 +1,6 @@
 import { THEMES, ROLES, layoutSnapshot, restoreLayout, dictionaryFrom, hex, localPage, newPin, themeFor } from './voyage.js';
 import { profile } from '../managers/profile-manager.js';
+import { bus } from '../core/event-bus.js';
 import { startReplay } from './voyage-replay.js';
 import { searchActivities } from './shard-activities.js';
 import { finishes, paintPostcard } from './postcard.js';
@@ -276,6 +277,8 @@ export function openFolio(service, initial = 'Travels') {
       el(content,'p','Original music for the harbor, played with strings, harp, bells and a reed melody.');
       el(content,'h2','Capture the moment');
       const buttons = row(content);
+      button(buttons, 'Director camera', () => { close(); bus.emit('cinema:open'); });
+      button(buttons, 'Walk panorama', () => { close(); bus.emit('cinema:open', { panorama: true }); });
       button(buttons, 'Save picture', () => {
         try { media.photo(false).toBlob(blob => { if (blob) download(blob, 'NodeUO-' + Date.now() + '.png'); }); }
         catch { notify('Capture unavailable.'); }

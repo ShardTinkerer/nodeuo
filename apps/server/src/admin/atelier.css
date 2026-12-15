@@ -1,0 +1,181 @@
+#atelier {
+  --at-gold: #f5d399;
+  --at-mint: #88e2c7;
+  --at-line: #375252;
+  color: #d5e0dc;
+  max-width: 1340px;
+  margin: auto;
+  font: 14px/1.5 system-ui;
+}
+#atelier :is(header, .at-row, nav, .at-cue, .at-flow) {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+#atelier :is(header, section, aside, .at-flow > div, .at-cue) {
+  padding: 16px;
+  border: 1px solid var(--at-line);
+  border-radius: 8px;
+  background: #102026;
+}
+#atelier header {
+  justify-content: space-between;
+  padding: 20px 24px;
+  border-color: #967c55;
+  background:
+    repeating-linear-gradient(130deg, transparent 0 17px, #8cf3dd08 18px 19px),
+    linear-gradient(112deg, #20534a, #10222a 53%, #28273e);
+}
+#atelier h2,
+#atelier h3 {
+  margin: 4px 0;
+  color: var(--at-gold);
+  font:
+    600 24px Georgia,
+    serif;
+}
+#atelier h2 {
+  font-size: 34px;
+}
+#atelier header small {
+  color: #a7e7d4;
+  letter-spacing: 2px;
+}
+#atelier :is(nav, .at-row, .at-flow) {
+  margin: 12px 0;
+}
+#atelier nav {
+  border-bottom: 1px solid var(--at-line);
+  padding-bottom: 10px;
+}
+#atelier label {
+  display: grid;
+  gap: 5px;
+  color: #b1c8c0;
+  font-size: 13px;
+  min-width: 0;
+}
+#atelier :is(button, input, select) {
+  border-radius: 5px;
+  color: #eee9d9;
+  background: #102329;
+  border: 1px solid #41605d;
+  padding: 9px 11px;
+  font: inherit;
+  min-height: 37px;
+  box-sizing: border-box;
+  max-width: 100%;
+}
+#atelier input {
+  width: 100%;
+  background: #08191f;
+}
+#atelier button {
+  cursor: pointer;
+  font-weight: 600;
+  white-space: normal;
+}
+#atelier :is(button:hover, button.chosen) {
+  border-color: #7dc1b0;
+  background: #21574f;
+  color: #fbebc5;
+}
+#atelier :is(button[data-do='apply'], button[data-do='preview']) {
+  background: #e8c68a;
+  color: #202526;
+  border-color: #ffeebb;
+}
+#atelier button[data-do='main'].chosen,
+#atelier .warn {
+  color: #ffb19b;
+  border-color: #a75848;
+}
+#atelier .at-meta {
+  display: grid;
+  grid-template-columns: 1.6fr 2fr 1fr repeat(4, minmax(65px, 1fr)) auto;
+  gap: 8px;
+  align-items: end;
+}
+#atelier output {
+  display: block;
+  color: var(--at-mint);
+  margin: 10px 0;
+  overflow-wrap: anywhere;
+}
+#atelier #atelier-diff section {
+  background: #292c32;
+  border-color: #c49c64;
+  margin-bottom: 12px;
+}
+#atelier .at-split {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 238px;
+  gap: 16px;
+}
+#atelier .at-map {
+  background: radial-gradient(ellipse at center, #214947, #08181f 74%);
+}
+#atelier .at-compare {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 12px;
+}
+#atelier .at-compare > div {
+  background: #0d1b20;
+  padding: 12px;
+  border-radius: 6px;
+}
+#atelier canvas {
+  display: block;
+  width: 100%;
+  touch-action: none;
+  cursor: crosshair;
+}
+#atelier .at-tools {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-top: 12px;
+}
+#atelier .at-cue {
+  margin: 8px 0;
+  padding: 12px;
+  align-items: end;
+}
+#atelier .at-cue strong,
+#atelier .at-flow span {
+  color: var(--at-gold);
+  font-size: 22px;
+}
+#atelier .at-flow > div {
+  flex: 1;
+  display: grid;
+  gap: 8px;
+  min-height: 106px;
+  align-items: center;
+}
+#atelier .at-cue label {
+  flex: 0 1 98px;
+}
+#atelier .at-cue label:has(input[type='text']) {
+  flex: 1 1 240px;
+}
+#atelier :is(p, small) {
+  color: #afd0c7;
+  line-height: 1.6;
+}
+@media (max-width: 1150px) {
+  #atelier .at-meta {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+  }
+}
+@media (max-width: 880px) {
+  #atelier .at-meta {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  #atelier .at-split {
+    grid-template-columns: 1fr;
+  }
+}

@@ -5,6 +5,7 @@ import { serializeMobile } from '../world/persistence.js';
 import { inspectNpc, npcProfile } from '../lab/npc-trace.js';
 import { projectMarket } from '../lab/market-trial.js';
 import { getTemplate } from '../world/templates.js';
+import { unpackProject } from '../systems/atelier.js';
 
 export function rehearsalProfile(ctx, serial) {
   const m = ctx.world.mobiles.get(Number(serial));
@@ -61,6 +62,27 @@ export function registerLabRoutes(routes, ctx, { saveDir, scriptsDir, signal }) 
       return { error: error.message };
     }
   };
+  routes.push({
+    method: 'POST',
+    path: '/api/gm-land/atelier',
+    run: safe(async ({ body, session }) => {
+      if (session?.accessLevel !== 'Admin') throw Error('Admin access required.');
+      const { target, ...input } = body;
+      if (target === 'lab') {
+        const result = isLaboratory ? ctx.atelier.request(input) : await controller().request('atelier', input);
+        return input.op === 'status' ? { ...result, local: isLaboratory } : result;
+      }
+      if (isLaboratory) throw Error('Publish from the main server panel.');
+      if (target === 'publish' && ['preview','apply'].includes(input.op)) {
+        const pkg = await controller().request('atelier', { op: 'export', id: input.id });
+        const data = unpackProject(pkg);
+        if (input.destination) data.origin = input.destination;
+        return ctx.atelier.request({ op: input.op, data, hash: input.hash, revision: input.revision });
+      }
+      if (target !== 'main') throw Error('Choose a destination first.');
+      return ctx.atelier.request(input);
+    }),
+  });
   routes.push({
     method: 'GET',
     path: '/api/gm-land/status',

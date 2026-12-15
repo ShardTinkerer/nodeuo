@@ -4,7 +4,7 @@ import { activateDoor } from './ward-scenes.js';
 import { EffectKind, huedEffect, playSound } from '@uo/protocol';
 import { lineOfSight } from '../../world/los.js';
 
-const TYPES = new Set(['entry', 'step', 'phrase', 'melody', 'circle']);
+const TYPES = new Set(['entry', 'step', 'phrase', 'melody', 'circle', 'stage']);
 const DISTANCE = 2;
 const ageChoices = [5, 15, 30, 60, 120];
 const key = s => String(s ?? '').normalize('NFC').trim().replace(/\s+/gu, ' ').toLowerCase();

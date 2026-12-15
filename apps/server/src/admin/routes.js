@@ -175,6 +175,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, clientAppD
     { id:'runtime', title:'Systems API', icon:'runtime', kicker:'scripts, events, persistence, and admin', source:'docs/game-systems/runtime-api.md' },
     { id:'iso-world-editor', title:'ISO world editor', icon:'world', kicker:'terrain, statics, paths, prefabs, houses, and multis', source:'docs/admin/iso-world-editor.md' },
     { id:'director', title:'Director', icon:'world', kicker:'cinematics, NPCs, dialogue, quest diagnostics and exported tests', source:'docs/admin/director.md' },
+    { id:'atelier', title:'Atelier', icon:'world', kicker:'paint scenes, play cues, inspect visibility and deploy revisions', source:'docs/atelier.md' },
   ];
 
   const countFiles = (root, extension) => {

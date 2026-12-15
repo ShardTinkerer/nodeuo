@@ -4,6 +4,8 @@ import { assets } from '../assets/asset-manager.js';
 import { world } from '../world/world.js';
 import { acousticBarrier } from '../managers/world-acoustics.js';
 import { OPEN_OFFSETS_BY_PIECE } from './door-tile-index.js';
+import { staticEntry } from '../shared/tiledata.js';
+import { FLAG_WINDOW } from '../shared/tiledata-flags.js';
 
 // Art orientation order comes from housedata. Reverse the open swing so
 // light starts at the doorway, not at the relocated door leaf.
@@ -49,12 +51,23 @@ export function throughLight(door,p,lights,daylight,indoors,tiles,data) {
   return sign ? {sign,strength,color} : null;
 }
 
+export function windowOpening(t,meta,p,wall) {
+  if (!t || !meta || t.isRoof || t.sprite?.destroyed || t.sprite?.visible===false ||
+    (!(meta.flags & FLAG_WINDOW) && !/\bwindow\b|stained glass/i.test(meta.name??''))) return null;
+  const {x,y,z}=t;
+  const eastWest=Number(wall(x-1,y,t))+Number(wall(x+1,y,t));
+  const northSouth=Number(wall(x,y-1,t))+Number(wall(x,y+1,t));
+  const alongX=eastWest===northSouth ? Math.abs(x-p.x)>Math.abs(y-p.y) : northSouth>eastWest;
+  return {x,y,z,alongX,glass:/stained|colored|coloured/i.test(meta.name??'')};
+}
+
 // Scenery is sorted alongside the world. Floors catch the light; figures
 // crossing it and tree trunks in front of mist retain their original depth.
 export class Fixtures {
   constructor(tiles) {
     this.tiles=tiles;
     this.beams=[];
+    this.windows=[];
     this.mist=[];
     this.nextDoor=0;
     this.nextMist=0;
@@ -66,12 +79,62 @@ export class Fixtures {
     g.visible=true;
     return g.clear();
   }
+  glazing(p,tier,lights,now,indoor,rain) {
+    const {tiles}=this;
+    const wall=(x,y,t)=>blocked(tiles,x,y,t);
+    const r=Math.min(11,tier.radius), cap=tier.id==='cinematic'?8:4;
+    let used=0, count=0;
+    const scan=entries=>{
+      for (const t of entries??[]) {
+        if (count>=cap) break;
+        if (!t.id || Math.abs(t.z-p.z)>8 || Math.max(Math.abs(t.x-p.x),Math.abs(t.y-p.y))>r) continue;
+        const opening=windowOpening(t,staticEntry(assets.tiledata,t.id),p,wall);
+        if (!opening) continue;
+        const daylight=world.lightLevel<9 && world.lastRegionKind!=='dungeon' && world.lastRegionKind!=='cave';
+        const light=throughLight(opening,p,lights,daylight,indoor,tiles,assets);
+        if (!light) continue;
+        const {alongX,z}=opening;
+        const {sign}=light, power=Math.sqrt(Math.min(1,light.strength))*(rain?.48:1);
+        const drift=(world.sun?.skew||0)*sign*4;
+        // The three panes project onto separate floor tiles. Stop at
+        // the first wall, even if an adjacent room is also sunlit.
+        for(let i=1;i<=3;i++) {
+          const x=t.x+(alongX?sign*i:0), y=t.y+(alongX?0:sign*i);
+          if (blocked(tiles,x,y,t)) break;
+          const g=this.stamp(this.windows,used++,depthKey(x,y,z,LAYER_STATIC)+.55);
+          g.position.set(worldToScreenX(x,y),worldToScreenY(x,y,z));
+          g.rotation=alongX?Math.PI/4:Math.PI*.75;
+          const d=sign*15.56, width=6+i*.8, alpha=power*(.35-.085*i);
+          g.ellipse(0,drift*i,20,width*2.35).fill({color:light.color,alpha:alpha*.26});
+          for(let j=-1;j<=1;j++) {
+            const a=j*width+drift*i, b=a+drift+.8*j;
+            const color=opening.glass ? [0x98dafc,0xffcd85,0xf5a7c3][j+1] : light.color;
+            g.poly([-d,a-width*.36,d,b-width*.4,d,b+width*.4,-d,a+width*.36],true)
+              .fill({color,alpha});
+          }
+          const mote=now*.0017+i*47+t.x+t.y;
+          g.circle(12*Math.sin(mote),drift*i+7*Math.cos(mote*.7),.9).fill({color:0xfffae7,alpha:alpha*2.5});
+        }
+        count++;
+      }
+    };
+    if ((indoor && world.lightLevel<9) || lights?.length) {
+      scan(tiles._dynamicTallsInBox?.(p.x-r,p.y-r,p.x+r,p.y+r));
+      for(let x=(p.x-r)>>3;x<=((p.x+r)>>3)&&count<cap;x++) for(let y=(p.y-r)>>3;y<=((p.y+r)>>3);y++) {
+        const chunk=tiles.visuals?.get((y<<16)|x);
+        if(chunk?._active) scan(chunk._tallStatics);
+      }
+    }
+    this.windowSegments=used;
+    for(let i=used;i<this.windows.length;i++) this.windows[i].visible=false;
+  }
   tick(p,tier,lights,now,indoor,rain) {
     if (!tier.surfaces || !p) return this.clear();
     const rev=this.tiles._dynamicTallsRevision;
     if (this.revision!==rev || this.nextDoor<=now) {
       this.revision=rev;
       this.nextDoor=now+180;
+      this.glazing(p,tier,lights,now,indoor,rain);
       let used=0;
       const r=Math.min(9,tier.radius);
       const near=this.tiles._dynamicTallsInBox?.(p.x-r,p.y-r,p.x+r,p.y+r)??[];
@@ -123,12 +186,13 @@ export class Fixtures {
     for(let i=used;i<this.mist.length;i++) this.mist[i].visible=false;
   }
   clear() {
-    this.nextMist=this.nextDoor=this.litSegments=0;
+    this.nextMist=this.nextDoor=this.litSegments=this.windowSegments=0;
+    for(const g of this.windows) g.visible=false;
     for(const g of this.beams) g.visible=false;
     for(const g of this.mist) g.visible=false;
   }
   destroy() {
-    for(const g of [...this.beams,...this.mist]) g.destroy();
-    this.beams.length=this.mist.length=0;
+    for(const g of [...this.beams,...this.mist,...this.windows]) g.destroy();
+    this.beams.length=this.mist.length=this.windows.length=0;
   }
 }

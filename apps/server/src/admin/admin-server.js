@@ -473,6 +473,7 @@ export function startAdminServer(opts) {
         if (!DIRECTOR_MEDIA.has(name) && !new Set(['admin.css', 'admin-core.js', 'map-worker.js', 'studio-workbenches.js',
           'director.js', 'director.css', 'director-cast.js', 'director-checks.js', 'director-scenes.js', 'director-player.js',
           'gm-land.js', 'gm-land.css', 'encounter-studio.js', 'npc-lens.js',
+          'atelier.js', 'atelier.css',
           'movement-core.js', 'quest-playthrough.js', 'dialog-registry.js', 'walk-preview.js', 'walk-preview.css', 'landscape-brush.js',
           'performance-lab.js', 'performance-lab.css',
           'studio-gumps.js', 'studio-gumps.css', 'studio-gump-samples.json', 'script-studio/workspace.css', 'script-studio/workspace.js']).has(name)) {

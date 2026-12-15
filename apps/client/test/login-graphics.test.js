@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { initializeLogin } from '../src/assets/asset-initialization.js';
 import { initializeGfxV2 } from '../src/assets/gfxv2.js';
-import { prepareLoginGraphics, probeLoginGraphics } from '../src/assets/login-graphics.js';
+import { originalsStatus, prepareLoginGraphics, probeLoginGraphics } from '../src/assets/login-graphics.js';
 import { LoginScene, LoginSteps } from '../src/scenes/login-scene.js';
 import { assets } from '../src/assets/asset-manager.js';
 import { net } from '../src/net/net-client.js';
@@ -30,6 +30,16 @@ afterEach(() => {
 });
 
 describe('optional login graphics', () => {
+  it('shares a pending Originals read between an explicit choice and login and reports the publication', async () => {
+    const fetcher = installPack({ ...art, updatedAt: '2026-03-16T12:06:00Z' });
+    const manager = { graphicsVersion: 'originals' };
+    const probe = await probeLoginGraphics();
+    const result = await Promise.all([prepareLoginGraphics(manager, probe), prepareLoginGraphics(manager, probe)]);
+    expect(result).toEqual(['originals', 'originals']);
+    expect(originalsStatus(manager)).toBe('Originals v2 · 2026-03-16 12:06 UTC');
+    expect(fetcher.mock.calls.filter(([url, opts]) => url === artPath && opts.method !== 'HEAD')).toHaveLength(1);
+  });
+
   it.each([
     ['missing', { status: 404 }],
     ['not installed', { status: 204 }],

@@ -6,11 +6,13 @@ import { CheckerTrans } from './controls/checker-trans.js';
 import { lighthouseScene, themeFor } from './voyage.js';
 import { profile } from '../managers/profile-manager.js';
 import { decorateSilverglass } from './silverglass.js';
+import { decorateArcaneStage } from './arcane-stage-frame.js';
 import { decorateWorkbench, fitWorkbench, workbenchPage } from './gm-land-frame.js';
 
 // Only our standard chronicles use this skin. A shard override with a
 // different background or size keeps its authored layout and appearance.
 const volumes = new Map([
+  [0x46524e54, [604, 486, 80, 'seven-ports']],
   [0x41535452, [592, 468, 94, 'astral-archive']],
   [0x474d4c42, [530, 480, 88, 'green-acres']],
   [0x56455350, [520, 434, 74, 'vesper-night']],
@@ -65,6 +67,7 @@ function decorateArchive(children, base, brass, accent) {
   }
 }
 export function decorateChronicle(gump, info) {
+  if (info.gumpSerial === 0x41524353) return decorateArcaneStage(gump, info);
   const workbench = info.gumpSerial === 0x474d4c42 && gump.children[0]?.width === 610 &&
     info.textLines?.[0]?.startsWith('GM Land   /   ') && workbenchPage(gump.children);
   const volume = workbench ? [610, 500, 82, workbench.art] : volumes.get(info.gumpSerial);

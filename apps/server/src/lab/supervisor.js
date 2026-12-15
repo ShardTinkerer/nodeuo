@@ -49,6 +49,53 @@ async function copyTree(from, to) {
     },
   });
 }
+// An older GM Land fork may contain unpublished edits. Allow only new
+// entry points whose implementation lives on the current server. Updating
+// existing scripts still requires the explicit refresh-scripts action.
+const additionalScripts = [
+  ['commands', 'system', 'frontier', 'atlas.js'],
+  ['commands', 'housing', 'arcane-stage.js'],
+];
+async function safeEntry(file, directory) {
+  const stat = await fs.lstat(file).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (!stat) return false;
+  if (stat.isSymbolicLink() || (directory ? !stat.isDirectory() : !stat.isFile() || stat.nlink !== 1)
+      || (await fs.realpath(file)).toLowerCase() !== file.toLowerCase())
+    throw Error('Unsafe or linked GM Land script entry.');
+  return true;
+}
+async function ensureScriptDirectory(root, parts, create) {
+  if (!await safeEntry(root, true)) return null;
+  let current = root;
+  for (const part of parts) {
+    current = path.join(current, part);
+    if (!await safeEntry(current, true)) {
+      if (!create) return null;
+      // Check each component before descending. Never mkdir recursively
+      // through an unchecked junction in a user-editable script tree.
+      await fs.mkdir(current);
+      if (!await safeEntry(current, true)) throw Error('Missing GM Land script directory.');
+    }
+  }
+  return current;
+}
+async function addMissingScripts(source, scripts) {
+  for (const parts of additionalScripts) {
+    const parents = parts.slice(0, -1), name = parts.at(-1);
+    const origin = await ensureScriptDirectory(source, parents, false);
+    if (!origin) continue;
+    const from = path.join(origin, name);
+    if (!await safeEntry(from, false)) continue;
+    const destination = await ensureScriptDirectory(scripts, parents, true);
+    if (!destination) throw Error('Missing GM Land scripts.');
+    const to = path.join(destination, name);
+    if (await safeEntry(to, false)) continue;
+    await fs.copyFile(from, to, fs.constants.COPYFILE_EXCL);
+  }
+}
 const actions = new Set(['stop', 'start', 'reset', 'snapshot', 'restore', 'refresh-scripts', 'archive']);
 export class LabSupervisor {
   constructor({ saveDir, scriptsDir }) {
@@ -246,6 +293,7 @@ export class LabSupervisor {
     for (const dir of [runDir, scripts])
       if ((await fs.realpath(dir)).toLowerCase() !== dir.toLowerCase())
         throw Error('Unsafe linked GM Land directory.');
+    await addMissingScripts(this.source, scripts);
     const tcp = await freePort();
     if (this.disposed) return;
     this.pass = randomBytes(12).toString('hex');

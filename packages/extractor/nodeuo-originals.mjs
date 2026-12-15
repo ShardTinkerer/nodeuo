@@ -308,6 +308,10 @@ async function readShard(runtime, key, descriptor) {
   return shard.replacements;
 }
 
+// Read-only tools can stream and discard one validated shard at a time
+// instead of materialising the entire replacement catalogue.
+export { readManifest as readOriginalsManifest, readShard as readOriginalsShard };
+
 export async function readOriginalsIndex(runtime = defaultRuntime) {
   const { index } = await readManifest(runtime);
   if (index.schemaVersion === 1) return { ...index, counts: countRows(index.replacements) };

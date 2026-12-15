@@ -30,7 +30,7 @@ import {
 } from '../net/outgoing.js';
 import { assets } from '../assets/asset-manager.js';
 import { saveGraphicsVersion, usesGfxV2 } from '../assets/gfxv2.js';
-import { prepareLoginGraphics, probeLoginGraphics, restoreClassicGraphics } from '../assets/login-graphics.js';
+import { originalsStatus, prepareLoginGraphics, probeLoginGraphics, restoreClassicGraphics } from '../assets/login-graphics.js';
 import { world } from '../world/world.js';
 import { bodyForRace } from '../shared/bodies.js';
 import { LAYER_BEARD, LAYER_HAIR, LAYER_PANTS, LAYER_SHIRT } from '../shared/layers.js';
@@ -437,15 +437,31 @@ export class LoginScene extends Scene {
       <select id="m-graphics">
         <option value="classic">Classic · original graphics</option>
         <option value="originals">NodeUO Originals · 4×</option>
-      </select>`;
+      </select>
+      <small id="m-graphics-status" role="status" hidden></small>`;
     const graphics = field.querySelector('#m-graphics');
+    const status = field.querySelector('#m-graphics-status');
     graphics.value = assets.graphicsVersion;
-    graphics.addEventListener('change', () => {
+    graphics.addEventListener('change', async () => {
       const selected = graphics.value;
       saveGraphicsVersion(selected);
       if (selected !== assets.graphicsVersion && this._reloadForGraphicsChange()) return;
       assets.graphicsVersion = selected;
+      status.hidden = !usesGfxV2(selected);
+      if (status.hidden) return;
+      status.textContent = 'Checking Originals index…';
+      const mode = await prepareLoginGraphics(assets, available);
+      if (this._panel !== panel || graphics.value !== selected || this._checkingGraphics === panel) return;
+      if (mode === 'classic') {
+        restoreClassicGraphics(assets);
+        graphics.value = 'classic';
+        status.textContent = 'Originals index unreadable or incompatible. Using Classic.';
+      } else status.textContent = mode === 'reload' ? 'New Originals release detected. Reload on login.' : originalsStatus(assets);
     });
+    if (usesGfxV2(graphics.value) && assets._originalArt) {
+      status.hidden = false;
+      status.textContent = originalsStatus(assets);
+    }
     field.hidden = false;
   }
 

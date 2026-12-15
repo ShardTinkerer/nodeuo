@@ -8,6 +8,10 @@ This directory keeps documentation that is larger than the root quickstart.
 | --- | --- |
 | [../README.md](../README.md) | project overview, architecture, public repo rules |
 | [../QUICKSTART.md](../QUICKSTART.md) | shortest local setup path |
+| [atelier.md](atelier.md) | GM Land studios, client inspector, visual editor, module deployment and rollback |
+| [diorama.md](diorama.md) | optional WebGL 2 neighbourhood preview, limits and browser tests |
+| [game-systems/frontier.md](game-systems/frontier.md) | caravans, residents, settlements, herds and regattas |
+| [game-systems/arcane-stage.md](game-systems/arcane-stage.md) | programmable magic, private galleries, eras, astronomy and theatre |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | contribution rules and review checklist |
 | [../LICENSE](../LICENSE) | project license summary and SPDX identifier |
 | [../tools/README.md](../tools/README.md) | Windows/Linux launchers, ports, environment variables |

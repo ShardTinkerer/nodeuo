@@ -5,7 +5,7 @@ import { profile } from '../managers/profile-manager.js';
 import { landEntry, staticEntry } from '../shared/tiledata.js';
 import { FLAG_WET } from '../shared/tiledata-flags.js';
 import { camera } from './camera.js';
-import { depthKey, LAYER_LAND, worldToScreenX, worldToScreenY } from './iso.js';
+import { depthKey, LAYER_LAND, TILE_HALF_H, TILE_W, worldToScreenX, worldToScreenY } from './iso.js';
 import { shadowVector } from './atmosphere-settings.js';
 import { releaseTexture, retainTexture, spriteLeaseValid } from './sprite-pool.js';
 import { isOriginalsAcidPlane, isShorelineStatic } from './water-shoreline.js';
@@ -17,6 +17,15 @@ const UV = new Float32Array([0,0,1,0,0,1,1,1]);
 const valid = t => t.sprite?.visible && t.sprite.parent && !t.sprite.destroyed
   && (t.lease == null || spriteLeaseValid(t.sprite,t.lease));
 const distance = (x,y,p) => Math.max(Math.abs(x-p.x), Math.abs(y-p.y));
+
+function addSource(list,t,p,r) {
+  if(!t?.sprite?.anchor || t.isCeilingSurface || t.isTransparent) return;
+  const d=distance(t.x,t.y,p);
+  if(d<=r && (t.isRoof || t.isWall || t.height>=8 || t.sprite._lightId)) {
+    list.push({x:t.x,y:t.y,z:t.z,roof:t.isRoof,sp:t.sprite,lease:t.sprite._uoPoolGeneration,
+      owner:t.ownerSerial || 0,d});
+  }
+}
 
 function makePlane(parent, strip) {
   const size = strip ? 4*(SLICES+1) : 8;
@@ -60,6 +69,7 @@ export class SurfacePass {
     this.parent = tiles.parent;
     this.surfaces = new Map();
     this.sources = [];
+    this.moving = [];
     this.mirrors = [];
     this.shadows = [];
     this.shimmer = [];
@@ -80,6 +90,8 @@ export class SurfacePass {
     this.nextScan = 0;
     this.surfaces.clear();
     this.sources.length = 0;
+    this.moving.length = 0;
+    this.revision = null;
   }
   finish(mirrors, shadows) {
     for(let i=mirrors;i<this.mirrors.length;i++) hide(this.mirrors[i]);
@@ -124,16 +136,10 @@ export class SurfacePass {
         add(x,y,tile.z,depthKey(x,y,tile.z,LAYER_LAND)+.25,!wet);
       }
     }
-    const addSource=t=>{
-      if(!t?.sprite?.anchor || t.isCeilingSurface || t.isTransparent || distance(t.x,t.y,p)>r) return;
-      if(t.isRoof || t.isWall || t.height>=8 || t.sprite._lightId) {
-        this.sources.push({x:t.x,y:t.y,z:t.z,roof:t.isRoof,sp:t.sprite,lease:t.sprite._uoPoolGeneration,d:distance(t.x,t.y,p)});
-      }
-    };
     for(let cy=(p.y-r)>>3;cy<=(p.y+r)>>3;cy++) for(let cx=(p.x-r)>>3;cx<=(p.x+r)>>3;cx++){
       const chunk=this.tiles.visuals.get(key(cx,cy));
       if(!chunk?.ready || !chunk._active) continue;
-      for(const entry of chunk._tallStatics) addSource(entry);
+      for(const entry of chunk._tallStatics) addSource(this.sources,entry,p,r);
       if(!water) continue;
       for(const t of chunk._water) {
         if(distance(t.x,t.y,p)>r || isOriginalsAcidPlane(t.id) || isShorelineStatic(t.id)
@@ -141,8 +147,17 @@ export class SurfacePass {
         add(t.x,t.y,t.z,t.sprite.zIndex+.5,false,t.sprite);
       }
     }
-    for(const t of this.tiles._dynamicTallsInBox?.(p.x-r,p.y-r,p.x+r,p.y+r) ?? []) addSource(t);
     this.sources.sort((a,b)=>a.d-b.d);
+    this.scanMoving(p,r);
+  }
+  scanMoving(p,r) {
+    // Doors, moving multis and carried lights change independently of
+    // the land/water sample. Never re-scan 31 × 31 land tiles for one item.
+    this.moving.length=0;
+    this.revision=this.tiles._dynamicTallsRevision;
+    for (const t of this.tiles._dynamicTallsInBox?.(p.x-r,p.y-r,p.x+r,p.y+r) ?? [])
+      addSource(this.moving,t,p,r);
+    this.moving.sort((a,b)=>a.d-b.d);
   }
   project(sp, x, y, z, centerX, ground, intensity, start, max, now) {
     const tex=sp?.texture;
@@ -175,7 +190,9 @@ export class SurfacePass {
   }
   shadow(t, lights, i) {
     const sp=t.sp, tex=sp.texture;
-    const sun=shadowVector(world.sun,t.x,t.y,t.z,0,lights);
+    const ox=t.owner ? sp.x-worldToScreenX(t.x,t.y) : 0;
+    const oy=t.owner ? sp.y-worldToScreenY(t.x,t.y,t.z)-TILE_HALF_H : 0;
+    const sun=shadowVector(world.sun,t.x+(oy+ox)/TILE_W,t.y+(oy-ox)/TILE_W,t.z,t.owner,lights);
     if(!sun || !tex?.height || tex.destroyed) return false;
     const mesh=this.shadows[i] ?? (this.shadows[i]=makePlane(this.parent,false));
     const x=sp.x-sp.anchor.x*tex.width, y=sp.y+(1-sp.anchor.y)*tex.height-10;
@@ -192,6 +209,7 @@ export class SurfacePass {
     const cast=profile.get('experimental.enableShadows')!==false && profile.get('experimental.shadowsStatics')!==false;
     if(now>=this.nextScan || this.map!==(p.map??world.mapId) || this.tier!==tier || this.rain!==rain || this.water!==water
        || Math.abs(this.x-p.x)>2 || Math.abs(this.y-p.y)>2) this.scan(p,tier,rain,water,now);
+    else if(this.revision!==this.tiles._dynamicTallsRevision) this.scanMoving(p,tier.radius);
     let count=0, shadows=0;
     if(this.surfaces.size){
       const reflectMobile=(id,m)=>{
@@ -210,8 +228,12 @@ export class SurfacePass {
         if(id!==p.serial) reflectMobile(id,m);
       }
     }
-    for(const t of this.sources) {
+    // Merge the two distance-ordered lists under the same draw budget.
+    let a=0,b=0;
+    while(a<this.sources.length || b<this.moving.length) {
       if((!this.surfaces.size || count>=tier.mirrors) && (!cast || shadows>=tier.shadows)) break;
+      const t=b<this.moving.length && (a===this.sources.length || this.moving[b].d<=this.sources[a].d)
+        ? this.moving[b++] : this.sources[a++];
       if(!t.sp.visible || !t.sp.parent || !spriteLeaseValid(t.sp,t.lease)) continue;
       if(cast && !t.roof && shadows<tier.shadows && Math.abs(t.z-p.z)<8 && this.shadow(t,lights,shadows)) shadows++;
       if(this.surfaces.size && count<tier.mirrors)

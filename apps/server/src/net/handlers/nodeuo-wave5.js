@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { recordRenderProbe } from '../../systems/atelier.js';
 import { acceptNodeUORenegotiation } from './nodeuo-session.js';
 
 const traces = [];
@@ -82,6 +83,7 @@ function diagnosticTrace(state, payload) {
     return trace && trace.sessionId === state.id ? { ok: true, trace } : { ok: false, error: 'trace not found' };
   }
   const startedAt = Date.now();
+  if (payload.context?.feature === 'visibility') recordRenderProbe(state, payload.context.sample);
   const trace = {
     traceId: crypto.randomUUID(), sessionId: state.id, startedAt, durationMs: 0,
     context: {

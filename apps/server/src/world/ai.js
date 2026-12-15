@@ -519,7 +519,11 @@ export class AIScheduler {
             continue;
           }
         } else if (forceActive) {
+          // A target acquired in a sleeping sector must not wait up to
+          // four seconds for a cached proximity check before reacting.
+          if (binding.lod !== 'active') binding.nextEligibleAt = now;
           binding.lod = 'active';
+          mob._aiActiveUntil = now + 1000;
         }
         cadenceMs = binding.lod === 'background' ? 2000 : this.tickIntervalMs;
         if (now < (binding.nextEligibleAt ?? 0)) continue;

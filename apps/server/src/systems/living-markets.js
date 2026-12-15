@@ -22,6 +22,7 @@ const GOODS = [
   { name: 'wheat', art: 0x1ebd, kinds: 'baker provisioner butcher innkeeper barkeeper tavernkeeper fisherman' },
 ];
 const TRADES = new Map(GOODS.flatMap((good, i) => good.kinds.split(' ').map(k => [k, i])));
+export const marketTrade = kind => TRADES.get(kind);
 // Old stacks can have no definition. New stacks must identify the material,
 // since unrelated quest and scripted objects can share the same graphic.
 const RAW_MATERIALS = [
@@ -451,3 +452,4 @@ export function createMarkets({ world, dayNight }) {
     },
   };
 }
+export { book as marketBook, change as adjustMarket, write as reportMarket };

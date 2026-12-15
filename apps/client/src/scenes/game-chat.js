@@ -3,6 +3,7 @@ import { commandManager } from '../managers/command-manager.js';
 import { net } from '../net/net-client.js';
 import { buildPartyMessage, buildUnicodeSpeech } from '../net/outgoing.js';
 import { world } from '../world/world.js';
+import { bus } from '../core/event-bus.js';
 
 // Chat modes — mirrors CUO `SystemChatControl.ChatMode` enum.
 // Prefix-keyed: a leading character on the line picks the mode for
@@ -25,7 +26,7 @@ const MODES = [
 
 // The panel mounts after the chat bar. Read its current command list on Tab
 // so role and shard changes apply without rebuilding the input.
-export function createGameChat(getCommands) {
+export function createGameChat(getCommands, scene) {
   let stickyMode = MODES[0];
   const wrap = document.createElement('div');
   wrap.className = 'uo-panel uo-game-panel uo-chatbar';
@@ -126,7 +127,17 @@ export function createGameChat(getCommands) {
       try { input.blur(); } catch { /* detached */ }
       return;
     }
-    dispatchChat(raw, stickyMode);
+    if (/^\[film\s*$/i.test(raw)) bus.emit('cinema:open');
+    else if (scene && /^\[(?:diorama|3d)\s*$/i.test(raw)) {
+      import('../ui/diorama.js').then(({ openDiorama }) => {
+        if (wrap.isConnected) openDiorama(scene);
+      });
+    } else if (scene && /^\[inspectworld(?:\s+(?:0x[\da-f]+|\d+))?\s*$/i.test(raw)) {
+      const serial = Number(raw.trim().split(/\s+/)[1]) >>> 0;
+      import('../ui/world-inspector.js').then(({ inspectWorld }) => {
+        if (wrap.isConnected) inspectWorld(scene, serial);
+      });
+    } else dispatchChat(raw, stickyMode);
     history.push(raw);
     if (history.length > 64) {
       history.splice(0, history.length - 64);

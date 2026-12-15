@@ -122,7 +122,7 @@ export const SAVE_VERSION = CURRENT_SNAPSHOT_VERSION;
 // MOBILE_EXT_KEYS / ITEM_EXT_KEYS.
 
 const MOBILE_EXT_KEYS = [
-  '_nodeUOConsent', 'nodeUOCodex', 'nodeUOWorldLayer', '_dreamLog',
+  '_nodeUOConsent', 'nodeUOCodex', 'nodeUOWorldLayer', '_dreamLog', '_stagePlay', '_starChart',
   'definitionId', 'bodyId', 'kind', 'aiBehavior', 'tameable', 'tameMinSkill', 'tameMaxSkill',
   // Spawn anchor + home leash. Without these, a save round-trip
   // erases the AI's home tile and wandering monsters either drift
@@ -424,7 +424,7 @@ const MOBILE_EXT_KEYS = [
   // serial after a save round-trip would silently take over the slot
   // and the account would log in as the spawned NPC. `resolvePlayerMobile`
   // validates BOTH fields before accepting a binding.
-  'isPlayer', 'accountName', 'race', 'spellcraft', 'labWave',
+  'isPlayer', 'accountName', 'race', 'spellcraft', 'labWave', 'atelierKey',
   // Cross-restart activity tokens, completion counts, and earned titles.
   // Live instances are stored once in worldMeta; only personal progression
   // belongs on the mobile row.
@@ -489,7 +489,7 @@ const ITEM_EXT_KEYS = [
   'cannon', '_mountSerial', '_mountDx', '_mountDy',
   // ServUO multi/house placement metadata. Dynamic multis are authored as
   // item sets, so the brand/ACL/deed payload must survive saves.
-  '_multi', '_multiInstance', '_multiAnchor', '_multiHouseId', 'multiId',
+  '_multi', '_multiInstance', '_multiAnchor', '_multiHouseId', 'multiId', 'atelierKey',
   '_multiCollision', '_multiSurfaces', '_multiFootprint', '_multiBounds', '_multiBlueprintHash', '_multiComponentCount',
   '_multiAcl', '_multiOwner', '_multiName',
   '_customHouseId', '_customHouseKind', '_houseId', '_houseAclMode', '_movableBeforeLockdown', '_secureAddedLockdown', 'pairSerial',
@@ -921,6 +921,7 @@ export function serializeWorldMeta(world) {
     auctionHouse,
     gameSystems: world._gameSystemRuntime?.serialize?.() ?? world._persistedGameSystems ?? null,
     astral: world._astral ? structuredClone(world._astral) : null,
+    arcaneStage: world._arcaneStage ? structuredClone(world._arcaneStage) : null,
     // Keep the harbour clock, outcome ledger and pending contributors in
     // the same save generation as the prism, rewards and character rows.
     vesper: world._vesper ? structuredClone(world._vesper) : null,
@@ -928,6 +929,7 @@ export function serializeWorldMeta(world) {
     cityLoyalty: world._cityLoyalty?.serialize?.() ?? world._persistedCityLoyalty ?? null,
     harbourRumors: world._harbourRumors ? structuredClone(world._harbourRumors) : null,
     livingWorld: world._livingWorld ? structuredClone(world._livingWorld) : null,
+    atelier: world._atelier ? structuredClone(world._atelier) : null,
     museum: world._museum ? structuredClone(world._museum) : null,
     festivals: world._festivals ? structuredClone(world._festivals) : null,
     commissions: world._commissions ? structuredClone(world._commissions) : null,
@@ -1197,6 +1199,8 @@ export function restoreWorld(world, snap) {
   world._cityLoyalty?.load?.(null);
   world._harbourRumors = undefined;
   world._livingWorld = undefined;
+  world._atelier = undefined;
+  world._arcaneStage = undefined;
   world._museum = undefined;
   world._festivals = undefined;
   world._commissions = undefined;
@@ -1394,12 +1398,14 @@ export function restoreWorld(world, snap) {
     world._persistedHouses = snap.worldMeta.houses ?? null;
     world._persistedGameSystems = snap.worldMeta.gameSystems ?? null;
     world._astral = snap.worldMeta.astral?.version === 1 ? snap.worldMeta.astral : null;
+    world._arcaneStage = snap.worldMeta.arcaneStage?.version === 1 ? snap.worldMeta.arcaneStage : null;
     if (snap.worldMeta.vesper?.version === 1) world._vesper = structuredClone(snap.worldMeta.vesper);
     if (snap.worldMeta.councils?.version === 1) world._councils = structuredClone(snap.worldMeta.councils);
     if (world._cityLoyalty) world._cityLoyalty.load(snap.worldMeta.cityLoyalty);
     else world._persistedCityLoyalty = snap.worldMeta.cityLoyalty ?? null;
     if (snap.worldMeta.harbourRumors?.version === 1) world._harbourRumors = structuredClone(snap.worldMeta.harbourRumors);
     if (snap.worldMeta.livingWorld?.version === 1) world._livingWorld = structuredClone(snap.worldMeta.livingWorld);
+    if (snap.worldMeta.atelier?.version === 1) world._atelier = structuredClone(snap.worldMeta.atelier);
     if (snap.worldMeta.museum?.version === 1) world._museum = structuredClone(snap.worldMeta.museum);
     if (snap.worldMeta.festivals?.version === 1) world._festivals = structuredClone(snap.worldMeta.festivals);
     if (snap.worldMeta.commissions?.version === 1) world._commissions = structuredClone(snap.worldMeta.commissions);

@@ -55,6 +55,8 @@ import { UIManager } from '../ui/ui-manager.js';
 import { ownsGumpKey, uiManagerInstance } from '../ui/ui-manager-singleton.js';
 import { parseGumpLayout } from '../ui/gump-layout.js';
 import { VoyageService } from '../ui/voyage-service.js';
+import { DirectorCamera } from '../renderer/director-camera.js';
+import { ArcaneStage } from '../renderer/arcane-stage.js';
 import { decorateChronicle } from '../ui/chronicle-frame.js';
 import { collectSwitches, collectTextEntries } from '../ui/gump-responses.js';
 // Eager imports — frequently used (every session, often within first
@@ -324,7 +326,8 @@ export class GameScene extends Scene {
       globalThis.__profile = profile;
     } catch { /* SSR */ }
     this._mobiles = new MobileRenderer(this._worldLayer);
-    this._effects = new EffectRenderer(this._worldLayer);
+    this._arcaneStage = new ArcaneStage(this._worldLayer);
+    this._effects = new EffectRenderer(this._worldLayer, this._tiles);
     this._worldText = new WorldTextRenderer(this._worldLayer);
     // Lighting overlay mounts on the screen-space `worldOverlay` layer
     // (above the iso world, below all gumps). This keeps the dim
@@ -402,6 +405,7 @@ export class GameScene extends Scene {
       current.bringToFront(map);
       await map.showLocation(point);
     });
+    this._director = new DirectorCamera(this);
     const syncHouseContent = () => net.send(buildShowPublicHouseContent(profile.get('gameplay.showHouseContent') !== false));
     syncHouseContent();
     this._unsubs.push(bus.on('profile:changed', ({ path }) => {
@@ -640,6 +644,12 @@ export class GameScene extends Scene {
     this._sub('movement:reconciliation', (result) => this._onMovementReconciliation(result));
     this._sub('atmosphere:music', (info) => this._appendJournal(`[music] ${info.musicId}`));
     this._sub('gump:open',        (info) => this._onGumpOpen(info));
+    this._sub('gump:close-generic', ({ gumpId }) => {
+      // The server already closed its copy. Dispose the matching layout
+      // locally without generating another response or touching HUDs.
+      const gump = this._ui?.findGump(g => g.isServerLayout && g.gumpSerial === gumpId);
+      if (gump) this._ui.removeGump(gump);
+    });
     installStandardGumpEvents(this);
     this._sub('paperdoll:open',   (info) => {
       // Server's 0x88 carries `text` = "<name>, <title>" or just "<name>".
@@ -1736,6 +1746,10 @@ export class GameScene extends Scene {
   }
 
   unload() {
+    this._director?.destroy();
+    this._director = null;
+    this._arcaneStage?.destroy();
+    this._arcaneStage = null;
     this._voyage?.destroy();
     this._voyage = null;
     super.unload();
@@ -1920,6 +1934,7 @@ export class GameScene extends Scene {
     p.tickMoveStep(now);
     p.drainNextStep(now);
     camera.followWithOffset(p.x, p.y, p.z, p.offsetX, p.offsetY);
+    this._director?.tick(p, now);
     // Client perf round 2 #14: per-frame `setViewport(innerW, innerH)`
     // was pointless work — `resize(w, h)` already covers it on every
     // window resize via game-controller's `resize` listener.
@@ -1943,6 +1958,7 @@ export class GameScene extends Scene {
     this._mobiles.update(frameDt, now);
     this._lastMobileUpdateMs = performance.now() - mobileStartedAt;
     this._effects?.tick(frameDt, now);
+    this._arcaneStage?.tick(now);
     if (this._worldText?.hasActive?.()) this._worldText.tick(frameDt, now);
     // Dim rect tracks the gameplay viewport rect (managed by
     // camera.setViewport) rather than the full browser window — so the
@@ -2141,7 +2157,7 @@ export class GameScene extends Scene {
 
   _buildChat() {
     this._ensureDomUiStyles();
-    const { wrap, input } = createGameChat(() => this._cmdPanel?._commands ?? []);
+    const { wrap, input } = createGameChat(() => this._cmdPanel?._commands ?? [], this);
     this.gc.domMount(wrap);
     this._chatInput = input;
   }

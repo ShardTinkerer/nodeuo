@@ -8,6 +8,9 @@ import { config, validateConfig } from './config.js';
 import { resolveSaveDir } from './save-dir.js';
 import { createLivingWorld } from './systems/living-world.js';
 import { createAstralArchive } from './systems/astral-archive.js';
+import { createArcaneStage } from './systems/arcane-stage.js';
+import { createFrontier } from './systems/frontier-world.js';
+import { createAtelier } from './systems/atelier.js';
 import { attachLaboratory, labScripts, isLaboratory } from './lab/runtime.js';
 import { World } from './world/world.js';
 import { createWorldMutationJournal } from './world/mutation-journal.js';
@@ -737,6 +740,8 @@ every('living-caravans', 1_000, () => engineSystems.livingWorld.travel());
 engineSystems.astralArchive = createAstralArchive(world);
 every('living-world', 30_000, () => engineSystems.livingWorld.tick());
 const wards = new HouseWards({ world, houses, dayNight, guildRegistry });
+engineSystems.arcaneStage = createArcaneStage({ world, houses, dayNight, guildRegistry, wards });
+every('arcane-stage', 1000, () => engineSystems.arcaneStage.tick());
 every('house-wards', 1000, () => wards.tick());
 const sharedCtx = {
   wards,
@@ -801,6 +806,8 @@ const boats = boatsSystem.startBoatSystem({
 // running hull.
 sharedCtx.boats = boats;
 engineSystems.boatsRuntime = boats;
+engineSystems.frontier = createFrontier({ world, dayNight, houses, boats, lab: isLaboratory, ctx: sharedCtx });
+every('frontier-world', 1000, () => engineSystems.frontier.tick());
 
 // Wave 13: world-wide announcement on greater/lesser artifact drops.
 // Throttled to 5s per call so a champion spawn that drops two unique
@@ -921,6 +928,8 @@ const scriptRuntime = await loadScripts(scriptsDir, {
   log: (msg) => console.log(`[scripts] ${msg}`),
 });
 sharedCtx.scriptRuntime = scriptRuntime;
+sharedCtx.atelier = createAtelier(sharedCtx);
+every('world-atelier', 500, () => sharedCtx.atelier.tick());
 try {
   const hydrated = items.rehydrateWorldItemDefinitions(world);
   if (hydrated.fields > 0) {
@@ -1753,6 +1762,7 @@ const SHUTDOWN_DEADLINE_MS = Math.max(10_000,
 if (isLaboratory) await attachLaboratory(sharedCtx, { http_server, tcpServer, adminServer });
 function stopPeriodicSubsystems() {
   engineSystems.livingWorld.dispose?.();
+  engineSystems.frontier.dispose?.();
   try { gameSystems.dispose(); } catch (e) { console.error(`[uo-node] gameSystems.dispose failed: ${e.message}`); }
   nodeUOReplication.close();
   nodeUOWorldEventsUnsubscribe();

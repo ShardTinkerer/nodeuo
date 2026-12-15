@@ -143,6 +143,25 @@ async function checkWorkbench({ c, receive, messages, next, player }) {
   };
   await open();
   has('Travel to a district');
+  await click('Studios');
+  await click('Protocol bench');
+  has('Housing · standard gump');
+  await click('Housing · standard gump');
+  assert(!page.layout.includes('multipic'), 'Fallback must use the stock layout');
+  await open('gallery');
+  await click('View', {1:'0x375A', 2:'53'});
+  has('Art & motion');
+  await open('materials');
+  has('Sandstone');
+  await open('showcase');
+  has('Stop');
+  await click('Stop');
+  await open('climates');
+  send('Frost hollow');
+  await open();
+  assert.equal((await poll()).x, 5713);
+  send('Moonwell');
+  await open();
   await click('Field guide');
   has('Moonwell   ·   1 / 13');
   await click('Previous');
@@ -467,7 +486,8 @@ try {
   if (process.argv.includes('--render')) {
     current.close();
     const { renderLab } = await import('../../apps/client/scripts/smoke-live-green-acres.mjs');
-    await renderLab(lab);
+    const { compareRender, imageOptions } = await import('./gm-land-images.mjs');
+    await compareRender(() => renderLab(lab), imageOptions(process.argv.slice(2).filter(arg => arg !== '--walk')));
   }
   const marker = JSON.parse(
     await readFile(path.join(lab.root, lab.index.world, 'save/green-acres.json'), 'utf8'),

@@ -6,6 +6,7 @@ import { bindAccountCharacter } from '../net/account-characters.js';
 import { templateNames, getTemplate, spawn } from '../world/templates.js';
 import { zones } from './green-acres.js';
 import { nearestStation, stationNotes } from './field-guide.js';
+import { showStudio } from './exhibitions.js';
 
 const pages = [
   ['travel', 'Travel'],
@@ -44,6 +45,18 @@ const activities = [
   ['gate', 'relics', 'Archaeology'],
   ['gate', 'vesper', 'The last lighthouse'],
   ['build', 'house', 'House management'],
+  ['gate', 'frontier', 'Seven Ports'],
+  ['market', 'caravan', 'Merchant caravan'],
+  ['plains', 'settlement', 'Found a settlement'],
+  ['market', 'lives', 'Meet the residents'],
+  ['stables', 'wildlife', 'Wildlife reserve'],
+  ['harbor', 'regatta', 'Sailing regatta'],
+  [null, 'clockwork', 'Clockwork spells'],
+  [null, 'prism', 'Sunlit glass'],
+  [null, 'demesne', 'Hidden galleries'],
+  [null, 'epochs', 'Two epochs'],
+  [null, 'observatory', 'Observatory'],
+  [null, 'theatre', 'Player theatre'],
 ];
 const staff = (state) => hasAccess(state.account?.accessLevel, 'GM');
 const clean = (s) =>
@@ -190,7 +203,7 @@ export function openWorkbench(ctx, state, options = {}) {
   const pair = (i, label, callback, id = 101 + i) =>
     button(178 + (i % 2) * 207, 142 + Math.floor(i / 2) * 36, 201, label, callback, id);
   const heading = (msg) => put(176, 99, 414, msg, 53);
-  const illustrated = state.nodeUOProtocol?.json;
+  const illustrated = state.nodeUOProtocol?.json && !options.classic;
   const list = (items, label, activate, search = true) => {
     const q = clean(options.q).toLowerCase();
     const filtered = q ? items.filter((it) => label(it).toLowerCase().includes(q)) : items;
@@ -222,7 +235,9 @@ export function openWorkbench(ctx, state, options = {}) {
     put(311, 403, 155, `${p + 1} / ${total}   ·   ${filtered.length}`, 53);
     if (p + 1 < total) button(482, 402, 101, 'Next', () => again('', { p: p + 1 }), 62);
   };
-  if (station) {
+  if (tab==='travel' && options.studio) {
+    showStudio({options,ctx,m,state,open,again,button,pair,row,heading,input,list,put,act,move,run,allowed,canEdit,layout,illustrated,field});
+  } else if (station) {
     const n = zones.indexOf(station);
     const [intro, action, ...steps] = stationNotes[station.id];
     heading(`${station.name}   ·   ${n + 1} / ${zones.length}`);
@@ -234,7 +249,8 @@ export function openWorkbench(ctx, state, options = {}) {
     pair(12, 'Previous', () => guide(zones.at(n - 1).id));
     pair(13, 'Next', () => guide(zones[(n + 1) % zones.length].id));
   } else if (tab === 'travel') {
-    heading('Travel to a district');
+    put(176,99,225,'Travel to a district',53);
+    button(412,99,178,'Studios',()=>open('travel',{studio:'studio'}),65);
     zones.forEach((zone, i) => pair(i, zone.name, () => move(zone.id)));
     pair(13, 'Field guide', () => guide());
     put(178, 404, 405, ctx.laboratory.guide
@@ -464,7 +480,7 @@ export function openWorkbench(ctx, state, options = {}) {
       activities.filter(([, cmd]) => allowed(cmd)),
       (item) => item[2],
       ([zone, cmd]) => {
-        move(zone);
+        if(zone) move(zone);
         run(cmd);
       },
       false,

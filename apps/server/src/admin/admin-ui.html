@@ -8,6 +8,7 @@
 <link rel="stylesheet" href="/admin-assets/performance-lab.css" />
 <link rel="stylesheet" href="/admin-assets/director.css" />
 <link rel="stylesheet" href="/admin-assets/gm-land.css" />
+<link rel="stylesheet" href="/admin-assets/atelier.css" />
 <script src="/admin-assets/admin-core.js"></script>
 <style>
   * { box-sizing: border-box; }
@@ -151,6 +152,7 @@
   <button data-tab="scriptstudio" data-min-rank="4" style="color:#f0c878">Script Studio</button>
   <button data-tab="isoeditor" data-min-rank="3" style="color:#80ff80">World Editor</button>
   <button data-tab="director" data-min-rank="4">Director</button>
+  <button data-tab="atelier" data-min-rank="4">Atelier</button>
   <button data-tab="gmland" data-min-rank="3">GM Land</button>
   <button data-tab="ai-graphs" data-min-rank="3" style="color:#80d8ff">AI Graphs</button>
   <button data-tab="simulators" style="color:#ffd080">Simulators</button>
@@ -1953,6 +1955,11 @@ registerTab('gmland', async () => {
   const signal=AdminCore.viewSignal();
   const {mountLab}=await import('/admin-assets/gm-land.js');
   if (!signal.aborted) mountLab({root:document.getElementById('main'),signal,api,esc,confirmAccess});
+});
+registerTab('atelier', async () => {
+  const signal=AdminCore.viewSignal();
+  const {mountAtelier}=await import('/admin-assets/atelier.js');
+  if (!signal.aborted) mountAtelier({root:document.getElementById('main'),signal,api,esc,confirmAccess});
 });
 registerTab('director', async () => {
   const signal=AdminCore.viewSignal();

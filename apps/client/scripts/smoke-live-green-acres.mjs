@@ -196,6 +196,20 @@ export async function renderLab(lab) {
     });
     await page.waitForTimeout(1000);
     await page.screenshot({ path: out + '/town-wide.png' });
+    await page.evaluate(async () => {
+      const {inspectWorld}=await import('/src/ui/world-inspector.js');
+      inspectWorld(window.__uo.gc.scene,0);
+    });
+    await page.waitForSelector('.nodeuo-inspector output');
+    await page.waitForTimeout(700);
+    await page.screenshot({path:out+'/inspector.png'});
+    console.log('Inspector',await page.locator('.nodeuo-inspector output').innerText());
+    if(process.argv.includes('--walk')){
+      await page.click('[data-walk]');
+      await page.waitForFunction(()=>document.querySelector('.nodeuo-inspector footer')?.textContent.includes('18 samples'),null,{timeout:85000});
+      console.log(await page.locator('.nodeuo-inspector footer').innerText());
+    }
+    await page.click('.nodeuo-inspector [data-close]');
     await page.evaluate(async () => (await import('/src/renderer/camera.js')).camera.setZoom(1));
     // Test the actual clickable Map toolbar control with Commands expanded.
     await page.click('#uo-cmd-head');
@@ -242,6 +256,11 @@ export async function renderLab(lab) {
           }, id);
           await page.mouse.click(x, y);
         };
+        await clickControl(65);
+        await page.waitForFunction(() => window.labInfo.textLines.includes('Climate gardens'));
+        await page.screenshot({ path: out + '/studios.png' });
+        await clickControl(10);
+        await page.waitForFunction(() => window.labInfo.textLines.includes('Field guide'));
         await clickControl(114);
         await page.waitForFunction(() => window.labInfo.textLines[0].includes('Field guide'));
         await page.waitForTimeout(700);

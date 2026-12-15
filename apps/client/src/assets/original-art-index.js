@@ -3,6 +3,13 @@ import { imagegenShardKey } from './gfxv2-imagegen-index.js';
 export const ORIGINALS_ROOT = '/custom/nodeuo-originals/';
 export const ORIGINALS_FORMAT = 'nodeuo.original-art';
 export const ORIGINALS_SHARD_FORMAT = 'nodeuo.original-art-shard';
+export function originalsRevision(index) {
+  if (index?.format !== ORIGINALS_FORMAT || ![1, 2].includes(index.schemaVersion)) return null;
+  const updated = Date.parse(index.updatedAt);
+  const stamp = Number.isFinite(updated)
+    ? new Date(updated).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'undated';
+  return 'v' + index.schemaVersion + ' · ' + stamp;
+}
 export const ORIGINALS_PAPERDOLL_FIT_FORMAT = 'nodeuo.original-paperdoll-fit';
 export const ORIGINALS_PAPERDOLL_FIT_PATH = /^\/custom\/nodeuo-originals\/fits\/paperdoll-(\d{1,5})-[a-f0-9]{64}\.json$/;
 export const ORIGINALS_FILE = /^\/custom\/nodeuo-originals\/art\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+\.png$/i;

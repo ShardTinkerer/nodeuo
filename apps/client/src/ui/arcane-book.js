@@ -66,7 +66,7 @@ function passageFields(book,rule) {
 }
 
 const signals = { none:'Always while eligible',entry:'Approach',step:'Pressure plate',phrase:'Spoken words',
-  melody:'Play a melody',circle:'Gather a circle' };
+  melody:'Play a melody',circle:'Gather a circle',stage:'Clockwork · [clockwork' };
 const signalHints = {
   entry:'Approach within two tiles. Leave the circle and return to trigger it again.',
   step:'Stand on the sensor tile for one second. This illusion cannot harm the visitor.',
