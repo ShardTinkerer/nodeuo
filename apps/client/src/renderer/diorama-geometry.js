@@ -5,6 +5,7 @@ export const TRIANGLE_SIZE = 3 * STRIDE;
 
 export function createGeometry(budget = 170000, reuse = null) {
   const cap = budget * TRIANGLE_SIZE;
+  const owners = [];
   let data = reuse ?? new Float32Array(Math.min(cap, 8192 * TRIANGLE_SIZE));
   let end = 0,
     limited = false,
@@ -13,6 +14,17 @@ export function createGeometry(budget = 170000, reuse = null) {
     data[end++] = p[0];
     data[end++] = p[1];
     data[end++] = p[2];
+    if (m === 26 || m === 27) {
+      // Animated skins carry local UVs in the two scalar channels.
+      // Bake brightness into RGB so the stride stays at nine floats.
+      data[end++] = (((c >>> 16) & 255) * s) / 255;
+      data[end++] = (((c >>> 8) & 255) * s) / 255;
+      data[end++] = ((c & 255) * s) / 255;
+      data[end++] = p[3] ?? p[2] + p[0] * 0.74;
+      data[end++] = p[4] ?? p[1] - p[0] * 0.36;
+      data[end++] = m;
+      return;
+    }
     data[end++] = ((c >>> 16) & 255) / 255;
     data[end++] = ((c >>> 8) & 255) / 255;
     data[end++] = (c & 255) / 255;
@@ -25,7 +37,18 @@ export function createGeometry(budget = 170000, reuse = null) {
       limited = true;
       return;
     }
-    if (m === 2 || m === 18) animated = true;
+    if (
+      m === 2 ||
+      m === 18 ||
+      m === 19 ||
+      m === 23 ||
+      m === 28 ||
+      m === 29 ||
+      m === 30 ||
+      m === 32 ||
+      m === 33
+    )
+      animated = true;
     if (end + TRIANGLE_SIZE > data.length) {
       const next = new Float32Array(Math.min(cap, Math.max(TRIANGLE_SIZE, data.length * 2)));
       next.set(data);
@@ -81,6 +104,11 @@ export function createGeometry(budget = 170000, reuse = null) {
     get count() {
       return end / TRIANGLE_SIZE;
     },
+    // Keep ownership out of vertex attributes. Only live world items can be
+    // picked and the index is allocated once, after the final face count.
+    mark(start, serial) {
+      if (serial && start < end / TRIANGLE_SIZE) owners.push([start, end / TRIANGLE_SIZE, serial]);
+    },
     // reset() rewinds this array without clearing it. A section at the
     // exact same cursor is still intact, since geometry is append-only.
     // A changed layout falls through to normal drawing and budget checks.
@@ -102,11 +130,17 @@ export function createGeometry(budget = 170000, reuse = null) {
       return limited;
     },
     reset() {
+      owners.length = 0;
       end = 0;
       limited = false;
       animated = false;
     },
     finish() {
+      if (owners.length) {
+        const serials = new Uint32Array(end / TRIANGLE_SIZE);
+        for (const [from, to, serial] of owners) serials.fill(serial, from, to);
+        return { data: data.subarray(0, end), count: serials.length, limited, animated, serials };
+      }
       return { data: data.subarray(0, end), count: end / TRIANGLE_SIZE, limited, animated };
     },
   };

@@ -22,6 +22,7 @@ import { childrenOf } from '../../../_inventory.js';
 import { nearbyClients, nearbyMobiles, sendToClientsNear } from '../../../_spatial.js';
 import { itemBySerial, mobileBySerial } from '../../../_entities.js';
 import { normalizeSkillValue } from '../../../_rules.js';
+import { positionDoor } from '../../../_door-motion.js';
 
 /* ──────────────── switch (lever / stone / wall) ──────────────── */
 //
@@ -62,8 +63,7 @@ export function buildSwitch(api) {
       if (!xmlHandled && item._switchTargetSerial) {
         const target = itemBySerial({ world }, item._switchTargetSerial >>> 0);
         if (target?.door) {
-          target.door.isOpen = !target.door.isOpen;
-          target.itemId = target.door.isOpen ? target.door.openId : target.door.closedId;
+          positionDoor(api,target,!target.door.isOpen);
           _broadcast(api, world, target);
         }
       }
@@ -111,6 +111,8 @@ export function buildSecretDoor(_api) {
       item.movable = false;
       item.door = item.door ?? { isOpen: false, secret: true };
       item.door.secret = true;
+      item.door.closedId ??= item.itemId;
+      item.door.openId ??= item.door.closedId + 1;
       item._secretDetectedUntil = 0;
     },
     onUse(_world, item, user) {
@@ -140,17 +142,17 @@ export function buildSlidingDoor(api) {
       item.movable = false;
       item.door = item.door ?? { isOpen: false };
       item.door.sliding = true;
+      item.door.closedId ??= item.itemId;
+      item.door.openId ??= item.door.closedId + 1;
     },
     onWalkOn(world, item, mob) {
       if (item.door?.isOpen) return;
-      item.door.isOpen = true;
-      if (item.door.openId != null) item.itemId = item.door.openId;
+      positionDoor(api,item,true);
       _broadcast(api, world, item);
       // Auto-close after 5s.
       setTimeout(() => {
         if (!item.door?.isOpen) return;
-        item.door.isOpen = false;
-        if (item.door.closedId != null) item.itemId = item.door.closedId;
+        positionDoor(api,item,false);
         _broadcast(api, world, item);
       }, 5000);
       void mob;
@@ -171,6 +173,8 @@ export function buildPortcullis(_api) {
       item.movable = false;
       item.door = item.door ?? { isOpen: false };
       item.door.portcullis = true;
+      item.door.closedId ??= item.itemId;
+      item.door.openId ??= item.door.closedId;
     },
   };
 }

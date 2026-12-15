@@ -1,5 +1,15 @@
 import { rig, tint } from './diorama-craft.js';
 import { drawStatue } from './diorama-figures.js';
+import { drawMoorings, anchor } from './diorama-docks.js';
+import { detail, signs, signGraphic } from './diorama-interiors.js';
+import { dungeonProp } from './diorama-dungeon-props.js';
+import { drawWorkshop, workshopIndex } from './diorama-workshops.js';
+import { drawProp } from './diorama-props.js';
+import { drawEquipment } from './diorama-equipment.js';
+import { drawUndergrowth } from './diorama-undergrowth.js';
+import { drawRitual } from './diorama-rituals.js';
+import { drawSundries } from './diorama-sundries.js';
+import { eligible } from './diorama-relief.js';
 export { drawFigures, sampleFigure, swatch } from './diorama-figures.js';
 
 const iron = 0x303335,
@@ -108,18 +118,54 @@ function banner(g, o) {
     }
   }
 }
-export function drawLife(g, model, handled = new Set()) {
+export function drawLife(g, model, handled = new Set(), leaves, unlisted) {
   const trees = new Set();
+  const canopy = new Set();
+  for (const o of model.objects)
+    if (/tree|palm|cypress/.test(o.name) && !/leaves|needles/.test(o.name)) canopy.add(o.x * 128 + o.z);
+  const workshop = workshopIndex(model.objects);
+  const moorings = [],
+    boards = [];
   for (const o of model.objects) {
     if (g.full) break;
     if (handled.has(o)) continue;
+    const start = g.count;
     const { x, y, z, id, name = '' } = o;
     const n = mix(x + (model.ox ?? 0), z + (model.oz ?? 0));
-    if ((id >= 0xb20 && id <= 0xb25) || name === 'lamp post') lantern(g, o);
+    if (name === 'pier' || (name === 'rope' && id >= 0x3a6 && id <= 0x3a9)) moorings.push(o);
+    else if (name === 'anchor') anchor(g, o);
+    else if (signGraphic(o)) boards.push(o);
+    else if ((id >= 0xb20 && id <= 0xb25) || name === 'lamp post') lantern(g, o);
     else if (id === 0xf6c || /moongate/.test(name)) portal(g, o);
-    else if (/statue/.test(name)) drawStatue(g, o);
+    else if (name === 'sparkle' || name === 'light') {
+      const points = name === 'light' ? 1 : 9;
+      for (let j = 0; j < points; j++) {
+        const r = points === 1 ? 0.052 : 0.016 + (j % 3) * 0.008;
+        const dx = x + (points === 1 ? 0 : Math.sin(j * 2.39 + n) * 0.277),
+          dz = z + (points === 1 ? 0 : Math.cos(j * 2.39 + n) * 0.277);
+        const h = y + 0.117 + j * 0.128,
+          c = o.color ?? (points === 1 ? 0xffd277 : 0x9beee9);
+        g.cone(dx, h, dz, 0, r, r * 2, c, 4, 1, 18);
+        g.cone(dx, h + r * 2, dz, r, 0, r * 2, c, 4, 1, 18);
+      }
+    } else if (/statue/.test(name)) drawStatue(g, o);
     else if (/banner|flag$/.test(name)) banner(g, o);
-    else if (
+    else if (drawWorkshop(g, o, x * x + z * z <= 144, workshop) || drawEquipment(g, o, x * x + z * z <= 81)) {
+      // Flower garlands, Mushroom Hats and the Book of Bushido are gear.
+    } else if (name === 'yew tree' && id >= 0x12b6 && id <= 0x12c7) {
+      // The old art splits ONE yew into eight trunk slices and ten
+      // canopy slices. The four central collision pieces are consecutive
+      // along the isometric diagonal. Derive a stable centre from any
+      // one of these, even where a block boundary cuts through the tree.
+      if (id < 0x12b8 || id > 0x12bb) continue;
+      const shift = id - 0x12b9 - 0.5;
+      const a = x - shift,
+        b = z + shift,
+        k = a * 256 + b;
+      if (trees.has(k)) continue;
+      trees.add(k);
+      greatYew(g, a, y, b, mix(a + (model.ox ?? 0), b + (model.oz ?? 0)));
+    } else if (
       /tree|palm|cypress/.test(name) &&
       !/leaf|leaves|needles|potted|stump|blossom|sapling|small palm/.test(name)
     ) {
@@ -128,11 +174,32 @@ export function drawLife(g, model, handled = new Set()) {
         trees.add(k);
         tree(g, o, n);
       }
+    } else if (drawUndergrowth(g, o, n, canopy)) {
+      // Some canopy layers are already represented by the tree on this tile.
     } else if (/hedge|bush|fern|reed|flower|cactus|mushroom|potted|plant|small palm/.test(name))
       garden(g, o, n);
     else if (/pillar/.test(name)) g.box(x, y, z, 0.41, 1.29, 0.41, stone, 1, 4);
-    else furniture(g, o);
+    else if (
+      !drawProp(g, o, leaves) &&
+      !dungeonProp(g, o, n) &&
+      !drawRitual(g, o, x * x + z * z <= 121) &&
+      !detail(g, o, n) &&
+      !drawSundries(g, o, x * x + z * z <= 100)
+    ) {
+      furniture(g, o);
+      if (
+        unlisted &&
+        unlisted.length < 80 &&
+        g.count === start &&
+        (o.serial || x * x + z * z <= 144) &&
+        eligible(o)
+      )
+        unlisted.push(o);
+    }
+    if (o.serial) g.mark(start, o.serial);
   }
+  if (moorings.length) drawMoorings(g, moorings);
+  if (boards.length) signs(g, boards);
 }
 
 // A crown is a shallow mass of shaded leaves under several layers of
@@ -178,6 +245,57 @@ function sprays(tri, x, y, z, r, c, seed, near) {
           [p[0] - 0.21 * v * r, p[1] + 0.19 * r, p[2] + 0.21 * u * r],
           [p[0] - 0.12 * r * u, p[1] - 0.12 * r, p[2] - 0.12 * r * v],
           tint(col, 1.36),
+          19,
+        );
+      }
+    }
+  }
+}
+
+function greatYew(g, x, y, z, n) {
+  const { taper, link, tri } = rig(g, x, y, z, Math.PI / 4);
+  const bark = 0x59402b;
+  const near = x * x + z * z < 256;
+  taper(0, -0.15, 0, 1.87, 1.26, 1.24, 0.82, 1.91, bark, 20, 13, 0.11, -0.07);
+  taper(0.11, 1.74, -0.07, 1.24, 0.82, 0.83, 0.62, 3.8, bark, 20, 13, -0.31, 0.16);
+  for (let i = 0; i < 13; i++) {
+    const a = i * 2.399 + n;
+    const u = Math.cos(a),
+      v = Math.sin(a);
+    const root = [u * 1.78, 0.52, v * 1.15],
+      knee = [u * 2.42 - v * 0.32, 0.147, v * 1.71 + u * 0.36];
+    const c = tint(bark, 0.85 + 0.25 * Math.sin(i * 17));
+    link([u * 0.72, 3.68 + 0.54 * v, v * 0.46], root, 0.195, 0.44, c, 20, 6);
+    link(root, knee, 0.43, 0.25, c, 20, 6);
+    link(knee, [u * 3.21 - v * 0.09, -0.07, v * 2.88 + u * 0.33], 0.26, 0.067, c, 20, 6);
+    if (near) {
+      link(knee, [u * 2.72 - v * 0.91, -0.04, v * 1.93 + u * 0.98], 0.173, 0.012, c, 20);
+      link([u * 1.87, 0.69, v * 1.26], [knee[0], 0.35, knee[2]], 0.115, 0.085, 0x53502b, 10, 5);
+    }
+    const h = 3.12 + i * 0.25,
+      spread = 3.88 - i * 0.155;
+    const b = [u * 1.7, h + 0.94, v * 1.29];
+    const d = [u * spread, h + 1.23, v * spread * 0.93];
+    const tip = [u * (spread + 0.28) + v * 0.42, h + 2.42, v * (spread + 0.28) - u * 0.42];
+    const twig = [u * spread - v * 0.86, h + 1.816, v * spread + u * 0.91];
+    link([-0.11, h - 0.61, 0], b, 0.63 - i * 0.023, 0.392 - i * 0.012, bark, 20, 7);
+    link(b, d, 0.404 - i * 0.012, 0.211, bark, 20, 6);
+    link(d, tip, 0.217, 0.078, bark, 20, 6);
+    link(d, twig, 0.174, 0.059, bark, 20, 6);
+    const c1 = tint(0x596134, 0.72 + i * 0.031);
+    sprays(tri, ...tip, 1.79, c1, n + i * 0.131, near);
+    sprays(tri, ...twig, 1.52, tint(c1, 0.93), n + i * 0.076, near);
+    sprays(tri, b[0], h + 1.94, b[2], 1.934, c1, n + i * 0.181, near);
+    if (near && i % 3 !== 1) {
+      for (let j = 0; j < 4; j++) {
+        const q = twig[0] + j * 0.086,
+          p = twig[2] + j * 0.06;
+        const end = twig[1] - 0.65 - 0.71 * Math.sin(1 + j * 0.68 + i * 4) ** 2;
+        tri(
+          [q - 0.064, twig[1], p],
+          [q + 0.099, twig[1], p + 0.11],
+          [q - 0.08, end, p + 0.061],
+          0x526132,
           19,
         );
       }
@@ -358,7 +476,7 @@ function garden(g, o, n) {
 
 function furniture(g, o) {
   const { id, x, y, z, name = '' } = o;
-  const { block, taper, oval, link, quad } = rig(g, x, y, z, id % 2 && id !== 0x821 ? Math.PI * 0.5 : 0);
+  const { block, taper, oval, link } = rig(g, x, y, z, id % 2 && id !== 0x821 ? Math.PI * 0.5 : 0);
   if (/snowman/.test(name)) {
     oval(0, 0.51, 0, 0.51, 0.51, 0.51, 0xe4f6ff, 13, 8);
     oval(0, 1.055, 0, 0.367, 0.391, 0.367, 0xffffff, 13, 7);
@@ -381,24 +499,6 @@ function furniture(g, o) {
         block(i * 0.211 - 0.103, 0.08, 0, 0.037, 0.97, 0.037, c, 16);
         taper(i * 0.211 - 0.103, 1.038, 0, 0.049, 0.049, 0, 0, 0.129, c, 16, 5);
       }
-  } else if (/sign|board$/.test(name)) {
-    block(0, 0, 0, 0.134, 2.139, 0.134, oak, 3);
-    block(0.246, 1.934, 0, 1.112, 0.084, 0.144, oak, 3);
-    for (const s of [-1, 1]) {
-      block(0.361 + s * 0.249, 1.682, 0, 0.039, 0.266, 0.043, iron, 16);
-      block(0.361 + s * 0.355, 1.17, 0, 0.053, 0.545, 0.109, bronze, 16);
-    }
-    block(0.365, 1.212, 0, 0.73, 0.477, 0.094, oak, 3);
-    for (const d of [1.18, 1.662]) block(0.362, d, 0, 0.78, 0.067, 0.117, brass, 16);
-    for (const s of [-1, 1])
-      quad(
-        [0.191, 1.45, 0.056 * s],
-        [0.365, 1.623, 0.056 * s],
-        [0.537, 1.45, 0.056 * s],
-        [0.365, 1.269, 0.056 * s],
-        brass,
-        16,
-      );
   } else if (/barrel|keg|basket/.test(name)) {
     const fruit = name.includes('basket'),
       h = fruit ? 0.347 : 0.86;
@@ -426,7 +526,7 @@ function furniture(g, o) {
     block(0, 0.356, 0.388, 0.135, 0.174, 0.059, bronze, 16);
   } else if (/bench|chair|table|stool|throne/.test(name)) {
     const table = name.includes('table'),
-      seat = table ? 0.856 : 0.522;
+      seat = table ? (o.height || 6) / 7 - 0.117 : 0.522;
     for (const i of [-1, 1])
       for (const j of [-1, 1]) block(i * 0.341, 0, j * 0.238, 0.106, seat, 0.111, oak, 3);
     block(0, seat, 0, 0.995, 0.117, table ? 0.989 : 0.731, oak, 3);

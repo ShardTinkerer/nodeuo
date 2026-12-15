@@ -71,7 +71,7 @@ export const stationNotes = {
     'character',
     'Open the Field kit and use a lockpick.',
     'Target Practice lock 1, then try 2 and 3.',
-    'A GM can adjust Lockpicking in Character.',
+    'Six tiles west, try the unlocked market chest.',
   ],
   plains: [
     'Use the open meadow as a test site',

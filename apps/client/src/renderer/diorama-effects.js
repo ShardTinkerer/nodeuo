@@ -2,6 +2,8 @@
 // absolute shard coordinates until upload, including during terrain swaps.
 import { bus } from '../core/event-bus.js';
 import { gestureKind } from './diorama-figures.js';
+import { mobilePosition } from './diorama-walk.js';
+import { archeryItem } from './diorama-wardrobe.js';
 const TAU = Math.PI * 2;
 const colours = {
   fire: [1, 0.34, 0.055],
@@ -11,6 +13,7 @@ const colours = {
   arcane: [0.67, 0.43, 1],
   hit: [1, 0.47, 0.12],
   swing: [0.74, 0.72, 0.61],
+  archery: [1, 0.786, 0.524],
 };
 function palette(id) {
   if ([0x36bd, 0x36b0, 0x36e4, 0x36d4, 0x36fe, 0x3709, 0x398c].includes(id)) return 'fire';
@@ -26,12 +29,15 @@ export function createDioramaEffects(world, events = bus) {
     buffer = new Float32Array(2200 * 8);
   const point = (serial, x, y, z) => {
     const m = world.mobiles?.get(serial) ?? (world.player?.serial === serial ? world.player : null);
-    if (m?.hidden && m !== world.player) return null;
-    if (m) return [m.x, m.z / 7 + (m.isMounted ? 1.89 : 1.04), m.y];
+    if ((m?.hidden && m !== world.player) || (m?.map ?? world.mapId) !== world.mapId) return null;
+    if (m) {
+      const p = mobilePosition(m);
+      return [p.x, p.z / 7 + (m.isMounted || m.equipment?.has?.(25) ? 1.89 : 1.04), p.y];
+    }
     if (![x, y].every(Number.isFinite) || (!x && !y)) return null;
     return [x, (z ?? 0) / 7 + 0.6, y];
   };
-  function add(type, source, target, style, ms, follow) {
+  function add(type, source, target, style, ms, follow, delay = 0) {
     if (!source || !target || !world.player) return;
     if (
       Math.min(
@@ -42,20 +48,82 @@ export function createDioramaEffects(world, events = bus) {
     )
       return;
     if (queue.length >= 22) queue.shift();
-    queue.push({ type, source, target, style, ms, follow, start: performance.now(), map: world.mapId });
+    queue.push({
+      type,
+      source,
+      target,
+      style,
+      ms,
+      follow,
+      start: performance.now() + delay,
+      map: world.mapId,
+    });
   }
-  let gesture;
+  let gesture, attackTarget, incantation;
+  const isArcher = (m) => archeryItem(m?.equipment?.get?.(1)) || archeryItem(m?.equipment?.get?.(2));
+  function trail(attacker, defender, delay = 0) {
+    if (!attacker || !defender) return;
+    const a = point(attacker),
+      b = point(defender);
+    if (!a || !b) return;
+    // Swing and actor animation may announce the same release. Consume
+    // one visual cue without inventing a hit or sending any action.
+    const now = performance.now();
+    if (
+      queue.some(
+        (e) =>
+          e.type === 'archery' &&
+          e.follow === defender &&
+          e.start > now - 165 &&
+          e.source[0] === a[0] &&
+          e.source[2] === a[2],
+      )
+    )
+      return;
+    a[1] += 0.294;
+    add(
+      'archery',
+      a,
+      b,
+      'archery',
+      246 + Math.min(390, Math.hypot(a[0] - b[0], a[2] - b[2]) * 34),
+      defender,
+      delay,
+    );
+  }
   const clear = () => {
     queue.length = 0;
-    gesture = null;
+    gesture = attackTarget = incantation = null;
   };
   const offs = [
+    events.on('diorama:spell', ({ id }) => {
+      const tint = [5, 18, 28, 43, 51].includes(id)
+        ? 0xed973e
+        : [4, 11, 29, 59].includes(id)
+          ? 0x72d495
+          : [20, 39].includes(id)
+            ? 0x81b544
+            : [30, 42, 49].includes(id)
+              ? 0x8db6de
+              : 0xb798df;
+      incantation = { tint, until: performance.now() + 3600 };
+    }),
+    events.on('diorama:attack-target', (e) => {
+      attackTarget = e.serial;
+    }),
+    events.on('target:attack-changed', (e) => {
+      attackTarget = e?.serial;
+    }),
     events.on('fx:graphic', (e) => {
       if (!e || e.type === 4) return;
       const a = point(e.sourceSerial, e.sx, e.sy, e.sz),
         b = point(e.targetSerial, e.tx, e.ty, e.tz);
       const id = e.graphic & 65535;
       if (e.type === 0 && a && b) {
+        if ([0xf3f, 0x1bfb, 0x1bfe].includes(id) && e.targetSerial && e.sourceSerial) {
+          trail(e.sourceSerial, e.targetSerial);
+          return;
+        }
         const length = Math.hypot(a[0] - b[0], a[2] - b[2]);
         if (e.sourceSerial === world.player?.serial) a[1] += 0.31;
         add(
@@ -84,12 +152,37 @@ export function createDioramaEffects(world, events = bus) {
       const at = point(e.serial);
       if (e.amount > 0) add('hit', at, at, 'hit', 355);
     }),
-    events.on('combat:swing', (e) => add('swing', point(e.attacker), point(e.defender), 'swing', 245)),
+    events.on('combat:swing', (e) => {
+      const own = e.attacker === world.player?.serial;
+      if (own) attackTarget = e.defender;
+      const ranged = isArcher(own ? world.player : world.mobiles?.get(e.attacker));
+      if (ranged) trail(e.attacker, e.defender, 340);
+      else add('swing', point(e.attacker), point(e.defender), 'swing', 245);
+      if (own && !gesture)
+        gesture = {
+          kind: ranged ? 'archery' : 'attack',
+          map: world.mapId,
+          start: performance.now(),
+          ms: ranged ? 620 : 490,
+        };
+    }),
     events.on('anim:custom', (e) => {
       if (!world.player || e.serial !== world.player.serial || e.staticFrame != null) return;
       const kind = gestureKind(e.action);
-      if (kind)
-        gesture = { kind, map: world.mapId, start: performance.now(), ms: kind === 'cast' ? 780 : 490 };
+      if (kind) {
+        const now = performance.now();
+        gesture = {
+          kind,
+          map: world.mapId,
+          start: now,
+          ms: kind === 'cast' ? 780 : kind === 'archery' ? 620 : 490,
+        };
+        if (kind === 'archery') trail(e.serial, attackTarget, 365);
+        if (kind === 'cast' && incantation?.until > now) {
+          gesture.tint = incantation.tint;
+          incantation = null;
+        }
+      }
     }),
     events.on('player:teleported', clear),
     events.on('net:session-reset', clear),
@@ -116,14 +209,26 @@ export function createDioramaEffects(world, events = bus) {
         queue.splice(k, 1);
         continue;
       }
-      if (size >= buffer.length) continue;
+      if (size >= buffer.length || now < e.start) continue;
+      const target = e.follow ? point(e.follow) : e.target;
+      if (e.type === 'archery' && !target) continue;
       const a = local(e.source),
-        b = local((e.follow && point(e.follow)) || e.target);
+        b = local(target || e.target);
       const c = colours[e.style],
         fade = Math.min(1, (1 - t) * 4);
-      const at = e.type === 'bolt' ? mix(a, b, Math.min(1, t * 1.27)) : b;
+      const at =
+        e.type === 'bolt' ? mix(a, b, Math.min(1, t * 1.27)) : e.type === 'archery' ? mix(a, b, t) : b;
       if (reduced) {
         emit(at, c, 0.4, 0.6 * fade);
+        continue;
+      }
+      if (e.type === 'archery') {
+        for (let i = 0; i < 20; i++) {
+          const u = Math.max(0, t - i * 0.005);
+          const p = mix(a, b, u);
+          p[1] += 0.142 * Math.sin(Math.PI * u);
+          emit(p, i > 15 ? colours.swing : c, i === 0 ? 0.077 : 0.042, fade * (1 - i * 0.035));
+        }
         continue;
       }
       if (e.type !== 'swing' && !light[3])
@@ -139,6 +244,15 @@ export function createDioramaEffects(world, events = bus) {
           emit(p, c, 0.205 - i * 0.004, fade * (1 - i / 43) * 0.21);
         }
         emit(at, c, 0.91, fade * 0.35);
+        if (t > 0.77) {
+          const f = (t - 0.77) / 0.23;
+          for (let i = 0; i < 42; i++) {
+            const phi = i * 2.39996,
+              u = i / 21 - 1;
+            const d = f * (0.426 + 0.091 * Math.sin(i * 9));
+            emit([b[0] + Math.cos(phi) * d, b[1] + u * d, b[2] + Math.sin(phi) * d], c, 0.112, 0.692 * fade);
+          }
+        }
       } else if (e.type === 'storm') {
         for (let i = 0; i < 150; i++) {
           const y = i * 0.044,
@@ -173,13 +287,22 @@ export function createDioramaEffects(world, events = bus) {
               0.157,
               fade * 0.62,
             );
+            if (i % 2 === 0 && e.style === 'restore') {
+              const s = theta - 2.5 * t;
+              emit(
+                [at[0] + Math.cos(s) * 0.356, at[1] - 0.813 + 1.972 * (i / 104), at[2] + Math.sin(s) * 0.356],
+                c,
+                0.067,
+                fade * 0.588,
+              );
+            }
           }
       }
     }
     if (gesture && (reduced || gesture.map !== origin.map || now >= gesture.start + gesture.ms))
       gesture = null;
     const motion = gesture
-      ? { kind: gesture.kind, t: Math.max(0, (now - gesture.start) / gesture.ms) }
+      ? { kind: gesture.kind, t: Math.max(0, (now - gesture.start) / gesture.ms), tint: gesture.tint }
       : null;
     return { data: buffer.subarray(0, size), light, motion };
   }

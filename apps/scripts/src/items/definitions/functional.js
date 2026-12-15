@@ -310,9 +310,9 @@ functional({ id: 0x108F, name: 'Wall Switch', tagId: 'wall-switch',   script: 's
 // ---- Special doors -----------------------------------------------------
 // `script: 'door'` already exists in items/doors.js — we just enrol the
 // extended door variants ServUO ships separately.
-functional({ id: 0x0867, name: 'Secret Door',     tagId: 'secret-door',     script: 'secret-door', weight: 100, movable: false });
-functional({ id: 0x0866, name: 'Sliding Door',    tagId: 'sliding-door',    script: 'sliding-door', weight: 80,  movable: false });
-functional({ id: 0x0866, name: 'Portcullis',      tagId: 'portcullis',      script: 'portcullis',  weight: 200, movable: false });
+functional({ id: 0x0324, name: 'Secret Door',     tagId: 'secret-door',     script: 'secret-door', weight: 100, movable: false });
+functional({ id: 0x2A0F, name: 'Sliding Door',    tagId: 'sliding-door',    script: 'sliding-door', weight: 80,  movable: false });
+functional({ id: 0x06F5, name: 'Portcullis',      tagId: 'portcullis',      script: 'portcullis',  weight: 200, movable: false });
 
 // ---- Movement-impair tiles -------------------------------------------
 functional({ id: 0x3979, name: 'Acid Vine',     tagId: 'acid-vine',     script: 'acid-vine',     weight: 0, movable: false, immobile: true });

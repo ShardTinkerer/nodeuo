@@ -1,7 +1,12 @@
-import { canRenderWearables, isDeadBody } from '../shared/bodies.js';
+import { canRenderWearables, isDeadBody, raceForBody } from '../shared/bodies.js';
 import { staticEntry } from '../shared/tiledata.js';
 import { mobilePosition } from './diorama-walk.js';
 import { rig, tint } from './diorama-craft.js';
+import { bestiaryKind, drawBestiary, gargoyleFeatures } from './diorama-bestiary.js';
+import { mountInfoForItem } from '../shared/mount-data.js';
+import { motion } from './diorama-skeleton.js';
+import { armament, coiffure, cuirass, mantle, moonArc, roundel, tome } from './diorama-wardrobe.js';
+import { cameraSteed, crest, drawSteed, mountBody, mountColour, mountKind } from './diorama-steeds.js';
 
 const iron = 0x626461,
   brass = 0xb68f52,
@@ -25,11 +30,34 @@ export function swatch(assets, hue) {
 // UO animation groups are body-specific. Only use these for humanoids.
 export function gestureKind(action) {
   if ([16, 17, 'cast'].includes(action)) return 'cast';
-  return [9, 10, 11, 12, 13, 14, 18, 19, 26, 27, 28, 'attack', 'attackBow'].includes(action)
-    ? 'attack'
-    : null;
+  if ([18, 19, 27, 28, 'attackBow', 'attackXbow'].includes(action)) return 'archery';
+  return [9, 10, 11, 12, 13, 14, 26, 'attack'].includes(action) ? 'attack' : null;
 }
 
+const spellAnimation = new Set([
+  'dragon',
+  'demon',
+  'lich',
+  'wraith',
+  'elemental',
+  'orc',
+  'gargoyle',
+  'skeleton',
+  'ratman',
+  'lizardman',
+  'goblin',
+  'terathan',
+  'humanoid',
+  'gazer',
+  'wisp',
+]);
+function animationKind(species, humanoid, a) {
+  if (a === 'getHit' || (humanoid ? a === 20 : a === 13)) return 'hit';
+  if (humanoid) return gestureKind(a);
+  if (a === 'attack' || a === 'flyAttack' || a === 4 || a === 5 || a === 6) return 'attack';
+  if ((a === 12 || a === 'cast') && spellAnimation.has(species)) return 'cast';
+  return null;
+}
 export function sampleFigure(m, world, assets, origin, anim) {
   const p = mobilePosition(m);
   const body = m.body || m.bodyId || 0;
@@ -44,9 +72,13 @@ export function sampleFigure(m, world, assets, origin, anim) {
       const id = item.itemId ?? item.artId;
       const meta = staticEntry(assets?.tiledata, id);
       gear[layer] = { id, color: swatch(assets, item.hue), name: meta?.name?.toLowerCase() ?? '' };
+      if (layer === 25) gear[layer].body = mountInfoForItem(id)?.body ?? meta?.animId;
     }
   }
-  const action = humanoid && !ghost ? gestureKind(anim?.action) : null;
+  const species = humanoid ? undefined : bestiaryKind(body, m.name);
+  const action = ghost ? null : animationKind(species, humanoid, anim?.action);
+  const close = (p.x - origin.ox) ** 2 + (p.y - origin.oz) ** 2 <= 64;
+  const posed = action || (close && (gear[20] || gear[25] || species || raceForBody(body) === 'gargoyle'));
   const dir = (m.direction ?? m.dir ?? 0) & 7;
   // Match the projected travel rather than advancing an independent clock.
   const distance =
@@ -63,11 +95,13 @@ export function sampleFigure(m, world, assets, origin, anim) {
     hue: m.hue ?? 0,
     color: swatch(assets, m.hue),
     humanoid,
+    species,
     ghost,
     mounted: !!gear[25],
     gear,
     action,
-    frame: action ? anim.frame | 0 : 0,
+    frame: posed ? anim?.frame | 0 : 0,
+    frames: posed ? anim?._frameCount | 0 : 0,
     warMode: humanoid && !ghost && !!m.warMode,
     stride: p.moving ? Math.sin(distance * Math.PI) * (m.moveRunning ? 0.31 : 0.21) : 0,
   };
@@ -94,11 +128,13 @@ function humanoid(g, m, stone = false) {
     apron = eq[19];
   const wizard = hat?.id === 0x1718 || hat?.name?.includes('wizard');
   const metal = /plate|chain|ringmail|metal/.test(chest?.name);
+  const race = raceForBody(m.body);
+  const gargoyle = race === 'gargoyle' && !m.ghost && !stone;
   const skin = stone
     ? statue
     : m.ghost
       ? 0x739595
-      : (m.color ?? [0xde9b6b, 0xb87454, 0xbd8660, 0x875338][n % 4]);
+      : (m.color ?? (gargoyle ? 0x924e43 : [0xde9b6b, 0xb87454, 0xbd8660, 0x875338][n % 4]));
   const base = stone
     ? 0x838f89
     : m.ghost
@@ -113,11 +149,13 @@ function humanoid(g, m, stone = false) {
   const skirt = robe || eq[23] || m.ghost || stone;
   const cloth = stone ? 4 : metal ? 16 : 15;
   const feminine = [401, 606, 667].includes(m.body);
-  const shoulder = feminine ? 0.187 : 0.212;
+  const shoulder = feminine ? 0.178 : metal ? 0.229 : 0.208;
+  const waist = feminine ? 0.142 : 0.162;
   const near = m.x * m.x + m.z * m.z < 81;
-  const orc = orcs.has(m.body);
+  const pose = motion(m);
+  if (gargoyle) gargoyleFeatures(r, pose, skin, hair?.color ?? 0xb7a58c, near);
 
-  if (!m.ghost) {
+  if (!m.ghost && !m.centaur) {
     for (const side of [-1, 1]) {
       const hip = [side * 0.098, 0.89, -0.016],
         ride = m.mounted;
@@ -158,7 +196,7 @@ function humanoid(g, m, stone = false) {
     tri([-0.158, 0.196, 0.262], [0.158, 0.196, 0.262], [0, 0.91, 0.162], tint(c, 0.76), cloth);
   }
   taper(0, 0.76, 0, 0.216, 0.164, 0.16, 0.137, 0.187, tint(base, 0.92), cloth, 8);
-  taper(0, 0.9, 0, 0.162, 0.131, shoulder, 0.153, 0.388, base, cloth, 8);
+  taper(0, 0.9, 0, waist, 0.131, shoulder, 0.153, 0.388, base, cloth, 8);
   taper(0, 1.288, 0, shoulder, 0.153, 0.123, 0.105, 0.118, base, cloth, 8);
   if (apron) {
     quad(
@@ -171,24 +209,14 @@ function humanoid(g, m, stone = false) {
     );
     block(0, 0.784, 0.219, 0.248, 0.108, 0.021, hide, cloth);
   }
-  if (eq[20] || stone) {
-    const cape = eq[20]?.color ?? tint(base, 0.82);
-    quad(
-      [-0.21, 1.325, -0.12],
-      [0.21, 1.325, -0.12],
-      [0.368, 0.276, -0.327],
-      [-0.368, 0.276, -0.327],
-      cape,
-      cloth,
-    );
-    tri([-0.36, 0.28, -0.33], [0, 0.2, -0.44], [0, 1.312, -0.157], tint(cape, 0.9), cloth);
-  }
+  if (eq[20] || stone) mantle(r, m, pose, eq[20]?.color ?? tint(base, 0.82), stone);
+  if (!stone && !m.ghost && near && !robe && !apron) cuirass(r, base, metal, m);
   taper(0, 0.884, 0, 0.203, 0.158, 0.191, 0.157, 0.069, hide, cloth, 8);
   block(0, 0.895, 0.151, 0.071, 0.047, 0.029, edge, stone ? 4 : 16);
   if (!stone && !m.ghost && !m.mounted) block(0.171, 0.781, 0.08, 0.093, 0.15, 0.12, hide, 3);
   // A diagonal strap follows the upper body, with a folded collar and
   // weathered seams. Keep the arms and bracers on the same joint chain.
-  if (!m.ghost && !stone) {
+  if (!m.ghost && !stone && !metal) {
     for (const s of [-1, 1]) {
       const l = [-0.122, 1.301, s * 0.148],
         r = [-0.078, 1.334, s * 0.153];
@@ -203,12 +231,25 @@ function humanoid(g, m, stone = false) {
   }
   taper(0, 1.363, 0, 0.172, 0.137, 0.098, 0.094, 0.084, tint(base, 0.68), cloth, 8);
   const staff = [eq[1], eq[2]].find((t) => /staff|crook|wand/.test(t?.name));
+  const tool = armament(eq);
+  const archer = tool === 'archery' || m.action === 'archery';
+  const shield = /shield|buckler/.test(eq[2]?.name);
   const spell = m.action === 'cast';
-  const attack = m.action === 'attack';
-  const reach = attack ? 0.23 * Math.sin((m.frame ?? 0) * 0.62) : 0;
+  const attack = m.action === 'attack' || m.action === 'archery';
+  const reach = attack ? 0.23 * pose.wave : -0.076 * pose.recoil;
+  const drawHand = archer && attack ? [0.063, 1.35 + 0.061 * pose.attack, 0.404 - 0.192 * pose.attack] : null;
   for (const side of [-1, 1]) {
     const arm = side * shoulder;
-    const raised = spell || attack || m.warMode || m.mounted || stone || (side === 1 && staff);
+    const raised =
+      archer ||
+      shield ||
+      spell ||
+      attack ||
+      m.action === 'hit' ||
+      m.warMode ||
+      m.mounted ||
+      stone ||
+      (side === 1 && staff);
     const elbow = [
       arm * 1.28,
       spell ? 1.285 : attack ? 1.198 : 1.074,
@@ -221,7 +262,13 @@ function humanoid(g, m, stone = false) {
           spell ? 0.379 : attack ? 0.436 - reach * 0.45 : 0.376,
         ]
       : [arm * 1.316, 0.828, 0.102 - side * step];
-    const shoulderColor = metal ? iron : tint(base, 1.095);
+    if (drawHand) {
+      wrist[0] = side > 0 ? drawHand[0] : -0.067;
+      wrist[1] = drawHand[1] + 0.011;
+      wrist[2] = side > 0 ? drawHand[2] - 0.062 : 0.506;
+      if (side > 0) elbow[2] -= 0.218 * pose.attack;
+    }
+    const shoulderColor = eq[8]?.color ?? (metal ? tint(base, 1.175) : tint(base, 1.095));
     link([arm, 1.339, 0], elbow, 0.092, 0.069, base, cloth, 6);
     link(elbow, wrist, 0.069, 0.046, tint(base, 0.91), cloth, 6);
     taper(arm, 1.265, 0.004, 0.119, 0.132, 0.093, 0.092, 0.113, shoulderColor, cloth, 7, 0, -0.013);
@@ -242,6 +289,10 @@ function humanoid(g, m, stone = false) {
     );
     const band = elbow.map((a, i) => a * 0.47 + wrist[i] * 0.53);
     link(band, wrist, 0.072, 0.054, hide, stone ? 4 : 3, 6);
+    if (side === -1 && archer)
+      moonArc(r, palm, 1, attack ? pose.attack : 0, (eq[2] ?? eq[1])?.color, drawHand);
+    if (side === -1 && shield) roundel(r, palm, eq[2]?.color ?? iron);
+    if (side === 1 && tool === 'book') tome(r, palm, eq[1]?.color);
     if (side === 1 && staff) {
       const p = [palm[0], palm[1], palm[2] + 0.011],
         q = [p[0] + 0.046, p[1] + 0.741, p[2] + 0.131];
@@ -257,15 +308,32 @@ function humanoid(g, m, stone = false) {
   taper(0, 1.557, 0.016, 0.096, 0.108, 0.094, 0.113, 0.104, skin, flesh, 8, 0, -0.01, 0);
   taper(0, 1.661, 0.006, 0.094, 0.113, 0.057, 0.082, 0.062, skin, flesh, 8, 0, -0.009);
   const lip = stone ? hide : tint(skin, 0.54);
-  const eye = m.ghost ? 0xb7e1d3 : stone ? 0x49534c : 0x241d19;
-  const elf = m.body === 605 || m.body === 606;
+  const eye = m.ghost ? 0xb7e1d3 : stone ? 0x49534c : gargoyle ? 0xe9a544 : 0x241d19;
+  const elf = race === 'elf';
   for (const s of [-1, 1]) {
     const a = [s * 0.017, 1.598, 0.119],
       b = [s * 0.054, 1.602, 0.107];
     tri(a, b, [s * 0.037, 1.584, 0.116], tint(skin, 0.78), flesh);
-    tri(a, b, [s * 0.036, 1.605, 0.12], eye, m.ghost ? 1 : 0);
+    tri(a, b, [s * 0.036, 1.605, 0.12], eye, m.ghost || gargoyle ? 1 : 0);
     if (near) {
-      tri(a, b, [s * 0.036, 1.595, 0.121], eye, m.ghost ? 1 : 0);
+      // A low cheek plane catches light independently of the eye socket.
+      if (!m.mounted) {
+        tri(
+          [s * 0.038, 1.578, 0.116],
+          [s * 0.082, 1.581, 0.066],
+          [s * 0.065, 1.537, 0.083],
+          tint(skin, 1.082),
+          flesh,
+        );
+        tri(
+          [s * 0.037, 1.578, 0.116],
+          [s * 0.064, 1.538, 0.083],
+          [s * 0.029, 1.544, 0.115],
+          tint(skin, 0.93),
+          flesh,
+        );
+      }
+      tri(a, b, [s * 0.036, 1.595, 0.121], eye, m.ghost || gargoyle ? 1 : 0);
       tri([s * 0.039, 1.603, 0.122], [s * 0.049, 1.603, 0.12], [s * 0.041, 1.598, 0.123], 0xdfdcca);
       tri([s * 0.012, 1.607, 0.121], [s * 0.064, 1.617, 0.107], [s * 0.036, 1.617, 0.124], hairColor);
       tri(
@@ -293,7 +361,6 @@ function humanoid(g, m, stone = false) {
       flesh,
     );
     tri([s * 0.019, 1.552, 0.117], [0, 1.555, 0.144], [0, 1.546, 0.12], tint(skin, 0.65), flesh);
-    if (orc) link([s * 0.043, 1.5, 0.098], [s * 0.037, 1.551, 0.145], 0.014, 0, 0xbaa98c, 0, 4);
     if (beard || stone) {
       const c = beard?.color ?? hairColor;
       tri([0, 1.544, 0.121], [s * 0.058, 1.51, 0.118], [s * 0.013, 1.527, 0.129], c);
@@ -346,9 +413,31 @@ function humanoid(g, m, stone = false) {
       for (const s of [-1, 1])
         tri([s * 0.094, 1.632, 0.109], [s * 0.111, 1.626, -0.084], [s * 0.104, 1.463, 0.066], c, 16);
       tri([-0.013, 1.623, 0.148], [0.013, 1.623, 0.148], [0, 1.535, 0.151], c, 16);
+      if (/plate|close|bascinet/.test(hat?.name)) {
+        for (const s of [-1, 1]) {
+          quad(
+            [s * 0.113, 1.591, 0.089],
+            [0, 1.584, 0.157],
+            [0, 1.449, 0.134],
+            [s * 0.087, 1.469, 0.077],
+            c,
+            16,
+          );
+          for (let i = 0; i < 3; i++) {
+            const t = i * 0.025;
+            tri(
+              [s * 0.036, 1.555 - t, 0.142],
+              [s * 0.076, 1.555 - t, 0.119],
+              [s * 0.039, 1.548 - t, 0.144],
+              0x221f1a,
+            );
+          }
+        }
+        link([0, 1.616, 0.15], [0, 1.459, 0.137], 0.009, 0.008, edge, 16, 5);
+      }
     }
-  } else if (hair) {
-    const long = /long|ponytail|braid/.test(hair.name);
+  } else if (hair && !coiffure(r, hair, hairColor, pose)) {
+    const long = /long/.test(hair.name) || hair.id === 0x203c;
     taper(0, 1.629, -0.013, 0.111, 0.145, 0.085, 0.097, 0.097, hairColor, 0, 9);
     taper(0, 1.726, -0.013, 0.085, 0.097, 0, 0, 0.028, hairColor, 0, 9, -0.031);
     taper(0, long ? 1.28 : 1.503, -0.093, 0.082, 0.041, 0.107, 0.068, long ? 0.389 : 0.166, hairColor, 0, 7);
@@ -379,13 +468,16 @@ function humanoid(g, m, stone = false) {
 
 // Near-camera horse is rendered in camera space. World yaw is independent
 // of look direction, so the neck cannot intersect the camera on a turn.
-export function drawHorseView(g, tick = 0, hue) {
+export function drawHorseView(g, tick = 0, hue, item) {
+  const body = mountBody(item),
+    c = hue ?? mountColour(body);
+  if (cameraSteed(g, item, tick, c)) return;
   const phase = tick * 0.011;
   const rise = Math.sin(phase) * 0.021,
     sway = Math.sin(phase * 0.5) * 0.021;
-  const r = rig(g, sway, -2.548 + rise, -0.314, Math.PI, 1.08);
-  const c = hue ?? 0x795039;
+  const r = rig(g, sway, -2.548 + rise, -0.314, Math.PI, 1.08, true);
   horseHead(r, c, true, true);
+  crest(r, body, true);
   // Taper the mane toward the saddle in the near field of view.
   for (let i = 0; i < 18; i++) {
     const u = i / 18;
@@ -415,11 +507,11 @@ export function drawHorseView(g, tick = 0, hue) {
 function horseHead({ link, oval, quad, tri, taper }, coat, ride, close) {
   const mane = tint(coat, 0.365),
     muzzle = tint(coat, 0.577);
-  link([0, 1.129, 0.416], [0, 1.734, 0.799], 0.271, 0.133, coat, 0, 8);
-  link([0, 1.134, 0.236], [0, 1.76, 0.683], 0.129, 0.085, mane, 0, 6);
-  oval(0, 1.736, 0.842, 0.151, 0.193, 0.191, coat, 0, 8);
-  link([0, 1.771, 0.908], [0, 1.462, 1.186], 0.147, 0.096, coat, 0, 8);
-  oval(0, 1.46, 1.181, 0.112, 0.103, 0.119, muzzle, 0, 6);
+  link([0, 1.129, 0.416], [0, 1.734, 0.799], 0.271, 0.133, coat, 27, 8);
+  link([0, 1.134, 0.236], [0, 1.76, 0.683], 0.129, 0.085, mane, 27, 6);
+  oval(0, 1.736, 0.842, 0.151, 0.193, 0.191, coat, 27, 8);
+  link([0, 1.771, 0.908], [0, 1.462, 1.186], 0.147, 0.096, coat, 27, 8);
+  oval(0, 1.46, 1.181, 0.112, 0.103, 0.119, muzzle, 27, 6);
   tri([-0.041, 1.868, 1.009], [0.041, 1.868, 1.009], [0, 1.499, 1.264], tint(coat, 1.41));
   for (const s of [-1, 1]) {
     const ear = [s * 0.082, 1.841, 0.768];
@@ -452,7 +544,7 @@ function horseHead({ link, oval, quad, tri, taper }, coat, ride, close) {
   }
   for (let i = 0; i < 5; i++) {
     const u = i * 0.024 - 0.051;
-    link([u, 1.871, 0.799], [u + 0.04, 1.797 + 0.025 * Math.sin(i), 1.004], 0.039, 0.005, mane, 0, 4);
+    link([u, 1.871, 0.799], [u + 0.04, 1.797 + 0.025 * Math.sin(i), 1.004], 0.039, 0.005, mane, 27, 4);
   }
 }
 
@@ -463,8 +555,8 @@ function equine(r, m, coat, ride) {
   const step = m.stride ?? 0;
   // The barrel narrows behind the forelegs; the croup slopes over
   // the hocks. Two diagonal pairs share each phase of the trot.
-  oval(0, 0.944, 0, 0.341, 0.387, 0.784, coat, 0, 8);
-  oval(0, 1.021, -0.507, 0.327, 0.357, 0.351, coat, 0, 7);
+  oval(0, 0.944, 0, 0.341, 0.387, 0.784, coat, 27, 8);
+  oval(0, 1.021, -0.507, 0.327, 0.357, 0.351, coat, 27, 7);
   for (const s of [-1, 1])
     for (const end of [-1, 1]) {
       const offset = s * end * step,
@@ -473,9 +565,9 @@ function equine(r, m, coat, ride) {
       const thigh = [s * 0.181, 0.699, 0.36 * end + offset * 0.36 + (rear ? 0 : 0.062)];
       const joint = [s * 0.188, 0.416, 0.506 * end + offset * 0.59];
       const heel = [s * 0.196, 0.117 + Math.max(0, offset * 0.377), 0.503 * end + offset];
-      link(hip, thigh, 0.172, 0.107, coat, 0, 5);
-      link(thigh, joint, 0.106, 0.064, coat, 0, 5);
-      link(joint, heel, 0.063, 0.048, stocking, 0, 5);
+      link(hip, thigh, 0.172, 0.107, coat, 27, 5);
+      link(thigh, joint, 0.106, 0.064, coat, 27, 5);
+      link(joint, heel, 0.063, 0.048, stocking, 27, 5);
       taper(
         heel[0],
         heel[1] - 0.118,
@@ -506,8 +598,10 @@ function equine(r, m, coat, ride) {
       link([s * 0.309, 1.278, 0.036], [s * 0.391, 0.981, -0.061], 0.024, 0.024, leather, 3, 4);
     }
   }
-  horseHead(r, coat, ride, false);
-  if (m.body === 122) link([0, 1.861, 0.947], [0, 2.31, 1.221], 0.058, 0, brass, 16, 6);
+  if (m.body !== 101) {
+    horseHead(r, coat, ride, false);
+    crest(r, ride ? mountBody(m.gear?.[25]) : m.body);
+  }
   for (let i = 0; i < 4; i++) {
     const p = [(i - 1.5) * 0.042, 1.198, -0.726],
       q = [p[0] + step * 0.18, 0.75, -0.964];
@@ -525,113 +619,21 @@ function equine(r, m, coat, ride) {
   }
 }
 
-const horses = new Set([200, 204, 226, 228, 220, 218, 219, 210, 116, 122, 0x317, 0x78, 0x84]);
-const flying = new Set([12, 59, 46, 60, 61, 62, 103, 104, 89, 106, 180, 197, 0x2cc]);
-function beast(g, m, ride = false) {
-  const id = m.body,
-    horse = ride || horses.has(id),
-    sheep = id === 207 || id === 223;
-  const cow = [216, 232, 233].includes(id),
-    deer = [234, 237].includes(id);
-  const canine = [217, 23, 25, 34, 98, 99, 225, 250].includes(id);
-  const bear = [167, 211, 212, 213].includes(id);
-  const dragon = !ride && flying.has(id),
-    rabbit = id === 205,
-    bird = id === 208 || id === 6 || id === 5;
-  const scale = horse
-    ? 1
-    : cow
-      ? 0.93
-      : deer
-        ? 0.78
-        : sheep
-          ? 0.63
-          : dragon
-            ? 1.67
-            : rabbit
-              ? 0.28
-              : bird
-                ? 0.32
-                : bear
-                  ? 0.84
-                  : 0.54;
-  const r = rig(g, m.x, m.y, m.z, Math.PI - ((m.dir ?? 0) * Math.PI) / 4, scale);
-  const { taper, oval, link, tri } = r;
-  const pelt =
-    (ride ? m.gear?.[25]?.color : m.color) ??
-    (sheep || id === 122
-      ? 0xc0ad8e
-      : cow
-        ? 0xae977a
-        : dragon
-          ? 0x455b4a
-          : horse
-            ? 0x795039
-            : canine
-              ? 0x94816e
-              : 0x86614a);
-  if (horse) return equine(r, m, pelt, ride);
-  const skin = tint(pelt, 0.78),
-    dark = tint(pelt, 0.39),
-    step = m.stride ?? 0;
-  if (bird) {
-    oval(0, 0.82, 0, 0.49, 0.5, 0.75, pelt);
-    oval(0, 1.42, 0.51, 0.29, 0.29, 0.29, pelt);
-    link([0, 1.4, 0.74], [0, 1.39, 1.15], 0.12, 0, brass);
-    for (const s of [-1, 1]) link([0.19 * s, 0.67, 0], [0.19 * s, 0, 0], 0.07, 0.05, brass);
-    return;
-  }
-  const foot = cow || deer ? 0x39251f : dark;
-  for (const i of [-1, 1])
-    for (const j of [-1, 1]) {
-      const h = [i * 0.219, 0.895, j * 0.48];
-      const k = [i * 0.235, 0.465, j * 0.454 + step * i * j * 0.53];
-      const f = [i * 0.233, 0.135, j * 0.51 + step * i * j];
-      link(h, k, 0.144, 0.084, pelt, 0, 6);
-      link(k, f, 0.083, 0.051, skin, 0, 6);
-      taper(f[0], 0, f[2] + 0.025, 0.105, 0.129, 0.072, 0.088, 0.155, foot, 0, 6);
-    }
-  oval(0, 0.911, 0, cow ? 0.44 : 0.37, sheep ? 0.49 : 0.363, 0.799, pelt, 0, 9);
-  const height = deer || dragon ? 1.69 : 1.324;
-  link([0, 1.032, 0.446], [0, height, 0.812], 0.322, 0.179, skin, 0, 7);
-  oval(0, height, 0.826, 0.216, 0.224, 0.254, pelt);
-  const muzzleY = height - 0.108,
-    muzzleZ = 1.12;
-  link([0, height, 0.9], [0, muzzleY, muzzleZ], 0.198, 0.149, pelt, 0, 7);
-  oval(0, muzzleY, muzzleZ, 0.158, 0.138, 0.139, dark);
-  for (const i of [-1, 1]) {
-    link(
-      [i * 0.102, height + 0.11, 0.792],
-      [i * (cow ? 0.448 : 0.207), height + (rabbit ? 0.81 : cow ? 0.186 : 0.391), 0.646],
-      0.109,
-      0,
-      skin,
-    );
-    oval(i * 0.156, height + 0.055, 0.978, 0.041, 0.039, 0.037, 0x211c1c, 0, 4);
-    if (cow || dragon || deer)
-      link([i * 0.148, height + 0.129, 0.784], [i * 0.349, height + 0.458, 0.592], 0.072, 0, 0xffdb91);
-    if (deer) link([i * 0.276, height + 0.315, 0.665], [i * 0.562, height + 0.632, 0.718], 0.05, 0, 0xfcdcac);
-    if (cow) oval(i * 0.316, 1.027, i * 0.193, 0.11, 0.226, 0.312, 0x553f38);
-    if (dragon) {
-      const wing = [i * 1.35, 1.97, -0.21];
-      link([i * 0.29, 1.17, 0.23], wing, 0.092, 0.043, dark);
-      for (let j = 0; j < 4; j++) {
-        const u = j / 4,
-          v = u + 0.25;
-        const edge = (k) => [i * (0.25 + 1.52 * k), 1.04 + 0.48 * k, -1.16 + 0.38 * k];
-        tri(wing, edge(u), edge(v), j % 2 ? pelt : skin);
-        link(wing, edge(u), 0.04, 0.014, dark);
-      }
+function steed(g, m, ride = false, body = m.body) {
+  const id = ride ? mountBody(m.gear?.[25]) : body;
+  const r = rig(g, m.x, m.y, m.z, Math.PI - ((m.dir ?? 0) * Math.PI) / 4, 1, true);
+  const coat = (ride ? m.gear?.[25]?.color : m.color) ?? mountColour(id);
+  if (!drawSteed(r, m, id, coat, ride)) equine(r, m, coat, ride);
+  if (!ride && (body === 291 || body === 292)) {
+    r.link([-0.294, 1.281, -0.094], [0.294, 1.281, -0.094], 0.143, 0.143, 0x765034, 3, 7);
+    for (const s of [-1, 1]) {
+      r.block(s * 0.337, 0.799, -0.091, 0.283, 0.447, 0.586, 0x745037, 3);
+      if (!m.low)
+        for (const z of [-0.282, 0.094]) r.block(s * 0.339, 0.789, z, 0.308, 0.494, 0.048, 0x362a21, 3);
+      r.block(s * 0.491, 1.082, -0.091, 0.036, 0.049, 0.043, brass, 16);
     }
   }
-  const end = dragon ? [0.24, 0.31, -2.16] : canine ? [0.13, 1.491, -1.218] : [0.06, 0.61, -1.038];
-  link([0, 1.065, -0.596], [0, 0.94, -0.893], 0.119, 0.09, dark);
-  link([0, 0.94, -0.893], end, 0.097, 0.032, dark);
-  if (sheep)
-    for (let i = 0; i < 8; i++)
-      oval(0.27 * Math.cos(i), 1.16, 0.524 * Math.sin(i), 0.21, 0.221, 0.24, pelt, 0, 5);
 }
-
 export function drawStatue(g, o) {
   g.box(o.x, o.y, o.z, 0.88, 0.204, 0.88, 0x727d7b, 1, 4);
   g.box(o.x, o.y + 0.204, o.z, 0.727, 0.384, 0.727, 0x909a91, 1, 4);
@@ -653,7 +655,7 @@ function distantPerson(g, m) {
     : ((eq[22] ?? eq[13] ?? eq[17] ?? eq[5])?.color ?? colours[(m.serial >>> 0) % colours.length]);
   const h = ride ? 0.85 : 0;
   if (ride) {
-    const coat = eq[25]?.color ?? 0x795039;
+    const coat = eq[25]?.color ?? mountColour(mountBody(eq[25]));
     oval(0, 0.962, 0, 0.359, 0.393, 0.794, coat, 0, 6);
     link([0, 1.1, 0.397], [0, 1.76, 0.842], 0.256, 0.146, coat, 0, 6);
     link([0, 1.764, 0.84], [0, 1.439, 1.231], 0.167, 0.088, coat, 0, 6);
@@ -715,95 +717,53 @@ function drawFigure(g, m, distant) {
   if (m.humanoid ?? (canRenderWearables(m.body) || isDeadBody(m.body))) {
     if (distant) distantPerson(g, m);
     else {
-      if (m.mounted) beast(g, m, true);
+      if (m.mounted) steed(g, m, true);
       humanoid(g, m);
     }
-  } else if (!creature(g, m)) beast(g, m);
+  } else {
+    const kind = m.species ?? bestiaryKind(m.body);
+    if (kind === 'centaur') {
+      steed(g, m, false, 200);
+      const yaw = Math.PI - ((m.dir ?? 0) * Math.PI) / 4;
+      const p = {
+        ...m,
+        y: m.y + 0.422,
+        z: m.z + 0.534 * Math.cos(yaw),
+        x: m.x + 0.534 * Math.sin(yaw),
+        gear: { 11: { name: 'long hair', color: 0x493227 } },
+        centaur: true,
+      };
+      if (distant) {
+        const r = rig(g, p.x, p.y, p.z, yaw);
+        r.link([0, 0.792, 0], [0, 1.343, 0], 0.168, 0.233, 0x694834, 15, 6);
+        r.oval(0, 1.512, 0, 0.113, 0.171, 0.133, m.color ?? 0xba8159, 17, 5);
+        for (const s of [-1, 1])
+          r.link([0.219 * s, 1.286, 0], [0.252 * s, 1.166, 0.344], 0.081, 0.059, 0x7f5234, 15, 5);
+      } else humanoid(g, p);
+    } else if (kind === 'humanoid') {
+      if (distant) distantPerson(g, m);
+      else humanoid(g, m);
+    } else if (kind && kind === mountKind(m.body))
+      steed(g, distant && m.body === 291 ? { ...m, low: true } : m);
+    else if (kind === 'scaled') steed(g, m, false, 794);
+    else drawBestiary(g, m, distant, kind);
+  }
 }
 export function drawFigures(g, people, ends, section) {
-  const crowded = people.length > 34;
+  const crowded = people.length > 28;
   const order = crowded ? [...people].sort((a, b) => range2(a) - range2(b)) : people;
-  const fullCount = crowded ? Math.max(8, Math.floor(70 - people.length * 0.775)) : people.length;
+  // Reserve one simplified silhouette per actor before spending the rest
+  // of the 60k stream on nearby faces, wings, mount tack and clothing.
+  // Fixed estimates avoid changing a cached actor's LOD on a pose change.
+  let spare = 60000 - people.length * 660;
   for (let i = 0; i < order.length; i++) {
     const m = order[i];
     if (g.full) break;
-    const distant = i >= fullCount && !m.self;
+    const detail = m.mounted ? 1390 : 810;
+    const distant = crowded && detail > spare && !m.self;
+    if (!distant) spare -= detail;
     if (section) section(m, distant, () => drawFigure(g, m, distant));
     else drawFigure(g, m, distant);
     ends?.push({ serial: m.serial, end: g.count });
   }
-}
-
-const orcs = new Set([7, 17, 18, 53, 55, 138, 140, 181, 182, 189]);
-const undead = new Set([3, 24, 26, 50, 57, 79, 146, 147, 148, 153, 154, 155]);
-const giants = new Set([1, 2, 29, 75, 76, 83, 135, 193]);
-const elementals = new Set([13, 14, 15, 16, 107, 108, 109, 111, 112, 113, 158, 161, 162, 163, 164, 166]);
-function creature(g, m) {
-  const { body: id, x, y, z } = m;
-  const orc = orcs.has(id),
-    giant = giants.has(id),
-    ghost = undead.has(id);
-  if (orc || giant || ghost) {
-    humanoid(g, {
-      ...m,
-      gear: {},
-      size: giant ? 1.45 : orc ? 1.08 : 1,
-      color: m.color ?? (orc ? 0x809058 : giant ? 0xbc956d : 0x9cae84),
-      ghost,
-    });
-    return true;
-  }
-  if (id === 58 || id === 165) {
-    const { oval } = rig(g, x, y, z);
-    oval(0, 1.21, 0, 0.19, 0.25, 0.19, m.color ?? 0x89e2f1, 18);
-    for (let i = 0; i < 6; i++)
-      oval(0.29 * Math.cos(i), 0.91 + i * 0.096, 0.29 * Math.sin(i), 0.038, 0.052, 0.038, 0xdfffff, 1, 4);
-    return true;
-  }
-  if (elementals.has(id)) {
-    const { oval } = rig(g, x, y, z);
-    const c =
-      m.color ??
-      { 13: 0xbad2e9, 14: 0x967043, 15: 0xfa823a, 16: 0x468abb, 161: 0x8dd3f2, 162: 0x46aa64, 163: 0xc2d6e8 }[
-        id
-      ] ??
-      0x9c937b;
-    for (let i = 0; i < 9; i++) {
-      const r = 0.14 + 0.032 * i;
-      oval(
-        0.083 * Math.cos(2 * i),
-        0.198 + i * 0.189,
-        0.094 * Math.sin(2 * i),
-        r,
-        r * 0.81,
-        r,
-        tint(c, 0.87 + 0.04 * i),
-        id === 15 ? 18 : 4,
-        6,
-      );
-    }
-    oval(0, 2.14, 0, 0.246, 0.263, 0.236, c, 4);
-    for (const s of [-1, 1]) {
-      oval(s * 0.094, 2.165, 0.212, 0.049, 0.034, 0.035, 0xffbb60, 1, 4);
-      oval(s * 0.552, 1.603, 0, 0.271, 0.245, 0.209, c, 4, 6);
-      oval(s * 0.677, 1.132, 0.125, 0.192, 0.248, 0.18, c, 4, 6);
-    }
-    return true;
-  }
-  if (id === 20 || id === 28 || id === 48) {
-    const { oval, link } = rig(g, x, y, z, Math.PI - ((m.dir ?? 0) * Math.PI) / 4);
-    const color = m.color ?? (id === 20 ? 0x9ba9b6 : 0x613530);
-    oval(0, 0.381, -0.195, 0.372, 0.352, 0.456, color);
-    oval(0, 0.292, 0.37, 0.242, 0.232, 0.298, color);
-    for (const i of [-1, 1]) {
-      oval(i * 0.083, 0.351, 0.648, 0.051, 0.041, 0.045, 0xff713b, 1, 4);
-      for (let j = 0; j < 4; j++) {
-        const joint = [i * 0.674, 0.567, j * 0.34 - 0.53];
-        link([i * 0.098, 0.34, 0], joint, 0.057, 0.044, color);
-        link(joint, [i * 0.962, 0, j * 0.461 - 0.712], 0.044, 0, color);
-      }
-    }
-    return true;
-  }
-  return false;
 }

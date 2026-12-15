@@ -1,7 +1,7 @@
 // Additive town plan. Old saves retain their NPCs, player buildings, ground
 // items and inventories. The same coordinates are used for new settlements.
 import { plantClimates } from './climates.js';
-export const townRevision = 4;
+export const townRevision = 5;
 // In revision 2 the launcher could leave a completely empty building list.
 // Reuse the same footprints on fresh starts and on recovery. Occupied lots
 // get a nearby alternative only when founding a town or repairing that bug.
@@ -196,6 +196,28 @@ export function furnishTown(ctx, origin, zones, marker) {
   if ((marker.revision ?? 0) < 4) {
     const here=new Set([...world.mobiles.values()].filter(onSite).map(m=>key(m.x-origin.x,m.y-origin.y)));
     plantClimates((x,y)=>free(x,y)&&!here.has(key(x,y)),place);
+  }
+  // The guild's unlocked sample chest is separate from the three skill
+  // checks. Leave houses, player items and characters in older saves alone.
+  if ((marker.revision ?? 0) < 5) {
+    const here = new Set([...world.mobiles.values()].filter(onSite).map(m => key(m.x-origin.x,m.y-origin.y)));
+    const clear = (x,y) => free(x,y) && !here.has(key(x,y));
+    if (clear(-56,42) && clear(-55,42)) {
+      const box = place(-56,42,0xe42,{name:'The night market',gumpId:0x49});
+      for (const [i,itemId] of [0xeed,0xf0c,0x100f,0xf26,0xef4].entries()) {
+        world.createItem({parent:box.serial, itemId, amount:i===0?37:1,gridX:30+i*25,gridY:58});
+        created++;
+      }
+      for (const [y,itemId] of [[40,0x99a],[41,0xf0d],[43,0x9c7],[44,0xb1a]]) {
+        if(!clear(-56,y))continue;
+        place(-56,y,0xb34);
+        place(-56,y,itemId,{z:6});
+      }
+      for(const [x,y,id] of [[-56,39,0xe77],[-56,45,0xe3c],[-57,40,0xb20],[-57,44,0xb20],
+        [-57,42,0x1589],[-58,40,0xcf8],[-58,44,0xcf8]]) {
+        if(clear(x,y))place(x,y,id,id===0xb20?{light:1}:{});
+      }
+    }
   }
   // Never replay the original scenery pass over a furnished town.
   if (oldTown) return { ...updated, created: (marker.created ?? 0) + created };

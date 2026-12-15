@@ -10,6 +10,8 @@ This directory keeps documentation that is larger than the root quickstart.
 | [../QUICKSTART.md](../QUICKSTART.md) | shortest local setup path |
 | [atelier.md](atelier.md) | GM Land studios, client inspector, visual editor, module deployment and rollback |
 | [diorama.md](diorama.md) | WebGL 2 first-person exploration, diorama, controls and browser tests |
+| [3d-studio.md](3d-studio.md) | previewing models, importing static GLB files, publishing overrides and restoring defaults |
+| [Trammel 3D audit](audits/trammel-3d-2026-12-15.md) | terrain, architecture, movement and lighting checks with Classic and Originals |
 | [game-systems/frontier.md](game-systems/frontier.md) | caravans, residents, settlements, herds and regattas |
 | [game-systems/arcane-stage.md](game-systems/arcane-stage.md) | programmable magic, private galleries, eras, astronomy and theatre |
 | [../CONTRIBUTING.md](../CONTRIBUTING.md) | contribution rules and review checklist |

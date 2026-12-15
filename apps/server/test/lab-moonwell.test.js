@@ -30,6 +30,19 @@ function fixture() {
 }
 
 describe('GM Land · Moonwell', () => {
+  it('adds a usable night market once without overwriting an occupied guild stall', () => {
+    const ctx = fixture();
+    const site = at(-56,42);
+    const updated = prepareTown(ctx,'town',{revision:4});
+    const [chest] = groundAt(ctx.world,site);
+    expect(chest).toMatchObject({itemId:0xe42,gumpId:0x49,movable:false});
+    expect([...items.childrenOf(ctx.world,chest.serial)].map(i=>i.itemId)).toEqual([0xeed,0xf0c,0x100f,0xf26,0xef4]);
+    expect(prepareTown(ctx,'town',updated)).toBeNull();
+    const occupied=fixture();
+    const original=occupied.world.createItem({...site,itemId:0xe40});
+    prepareTown(occupied,'town',{revision:4});
+    expect(groundAt(occupied.world,site)).toEqual([original]);
+  });
   it('leaves a fresh field empty and never decorates a field with existing player work', () => {
     const ctx = fixture();
     const { world } = ctx;

@@ -1,5 +1,6 @@
 import { staticEntry, landEntry, isNoDrawStatic } from '../shared/tiledata.js';
 import { sampleBuilding, buildingHints } from './diorama-buildings.js';
+import { unnamedArt } from './diorama-relief.js';
 import { sampleFigure, swatch } from './diorama-life.js';
 export { buildDiorama } from './diorama-mesh.js';
 
@@ -42,7 +43,7 @@ function* nearbyObjects(world, { ox, oz, map, half }) {
 
 // Keep scalar values because the client mutates item instances in place.
 // The spatial revision also changes when unrelated objects move off camera.
-const visibleFields = ['serial', 'itemId', 'multiId', 'x', 'y', 'z', 'hue'];
+const visibleFields = ['serial', 'itemId', 'multiId', 'x', 'y', 'z', 'hue', 'amount'];
 export function sameScenery(world, origin, previous) {
   let i = 0;
   for (const item of nearbyObjects(world, origin)) {
@@ -70,7 +71,7 @@ export function sampleNeighbourhood(
   const ground = [],
     objects = [],
     houses = [];
-  const half = Math.max(6, Math.min(20, radius | 0));
+  const half = Math.max(6, Math.min(25, radius | 0));
   const origin = { map, ox, oz, height, half };
   const near = (x, z) => Math.abs(x - ox) <= half && Math.abs(z - oz) <= half;
   const y = (h) => ((h ?? height) - height) / 7;
@@ -88,20 +89,29 @@ export function sampleNeighbourhood(
         known: !!t,
       });
     }
+  let truncated = false;
   const seen = new Map(),
     hints = new Map();
-  function add(id, x, z, h, hue, serial) {
-    if (!id || !near(x, z) || objects.length >= 6000 || isNoDrawStatic(assets.tiledata, id)) return;
+  function add(id, x, z, h, hue, serial, amount) {
+    if (!id || !near(x, z) || isNoDrawStatic(assets.tiledata, id)) return;
+    if (objects.length >= 9216) {
+      truncated = true;
+      return;
+    }
     const row = staticEntry(assets.tiledata, id);
     const key = [x, z, h, id].join('/');
     if (!row) return;
     // A dynamic door may occupy the exact tile and graphic in statics.
     // Keep the live serial so the opening is still interactive.
     if (seen.has(key)) {
-      if (serial) seen.get(key).serial = serial;
+      if (serial) Object.assign(seen.get(key), { serial, amount, hue, color: swatch(assets, hue) });
       return;
     }
-    if (!hints.has(id)) hints.set(id, buildingHints(id, assets));
+    if (!hints.has(id)) {
+      const hint = buildingHints(id, assets);
+      if (!row.name && unnamedArt(assets, id)) hint.unnamed = true;
+      hints.set(id, hint);
+    }
     objects.push({
       id,
       x: x - ox,
@@ -110,14 +120,17 @@ export function sampleNeighbourhood(
       hue,
       color: swatch(assets, hue),
       serial,
+      amount,
       name: row.name?.toLowerCase() ?? '',
       height: row.height ?? 0,
       flags: row.flags ?? 0,
+      layer: row.layer ?? 0,
       ...hints.get(id),
     });
     seen.set(key, objects.at(-1));
   }
-  // Keep deterministic block ordering for identical snapshots.
+  // Live targets and nearby blocks take priority over distant statics in
+  // unusually dense cities. The old west-to-east cutoff lost whole streets.
   const pending = [];
   for (const item of nearbyObjects(world, origin)) {
     if (capture) for (const field of visibleFields) capture.push(item[field]);
@@ -128,21 +141,32 @@ export function sampleNeighbourhood(
       if (h) houses.push(h);
     }
   }
+  for (const item of pending) add(item.itemId, item.x, item.y, item.z, item.hue, item.serial, item.amount);
   let gaps = 0;
+  const blocks = [];
   for (let cx = (ox - half) >> 3; cx <= (ox + half) >> 3; cx++)
     for (let cz = (oz - half) >> 3; cz <= (oz + half) >> 3; cz++) {
-      const entries = assets.staticsAt(cx, cz, map);
-      if (entries == null) gaps++;
-      for (const a of entries ?? []) add(a.id, cx * 8 + a.x, cz * 8 + a.y, a.z, a.hue);
+      blocks.push({ cx, cz, d: (cx * 8 + 3.5 - ox) ** 2 + (cz * 8 + 3.5 - oz) ** 2 });
     }
-  for (const item of pending) add(item.itemId, item.x, item.y, item.z, item.hue, item.serial);
+  for (const { cx, cz } of blocks.sort((a, b) => a.d - b.d)) {
+    const entries = assets.staticsAt(cx, cz, map);
+    if (entries == null) gaps++;
+    for (const a of entries ?? []) add(a.id, cx * 8 + a.x, cz * 8 + a.y, a.z, a.hue);
+  }
   return {
     ...origin,
+    truncated,
     objects,
     people: includePeople ? samplePeople(scene, world, assets, origin) : [],
     ground,
     houses,
     gaps,
+    underground:
+      world.lastRegionKind === 'dungeon' ||
+      world.lastRegionKind === 'crypt' ||
+      ground.some((t) => t.x === 0 && t.z === 0 && t.name === 'cave') ||
+      objects.filter((o) => Math.abs(o.x) < 10 && Math.abs(o.z) < 10 && o.name.startsWith('dungeon '))
+        .length >= 3,
     night: world.lightLevel >= 12,
   };
 }

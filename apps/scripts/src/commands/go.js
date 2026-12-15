@@ -179,7 +179,9 @@ export default function register(api) {
       const next = {
         x: dest.x & 0xffff,
         y: dest.y & 0xffff,
-        z: (dest.z | 0) & 0xff,
+        // World coordinates and JSON updates use signed Z. Only the classic
+        // packet writer should pack a negative elevation into a byte.
+        z: (dest.z << 24) >> 24,
         map: typeof dest.map === 'number' ? dest.map | 0 : sender.map,
       };
       if (!api.game?.mobile?.teleport?.(sender, next, { state: ctx.state, refresh: true })) {

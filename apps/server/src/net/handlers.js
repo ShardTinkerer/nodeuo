@@ -112,7 +112,7 @@ import {
 import { attackLimiter } from './attack-limiter.js';
 import { equipmentWindow, equipmentFor } from './handlers/equipment-visibility.js';
 import { sceneryItems, updateSceneryWindow } from './handlers/scenery-window.js';
-import { canQueryMobile, clientUpdateRange, hidesPublicInterior, MAX_UPDATE_RANGE, queryTarget } from './handlers/query-visibility.js';
+import { canQueryMobile, clientUpdateRange, facingDoor, hidesPublicInterior, MAX_UPDATE_RANGE, queryTarget } from './handlers/query-visibility.js';
 import { handleChatAction, handleChatOpen } from './handlers/conference.js';
 import { handleMenuResponse, handleTipRequest } from './handlers/menus.js';
 import { handleMahjong } from './handlers/mahjong.js';
@@ -819,9 +819,11 @@ function handleTextCommand(state, pkt) {
       // physical spellbook item.
       openOwnedSpellbookByType(state, body[0] ?? 0);
       break;
-    case 0x58: // Open door
-      // Doors aren't implemented as interactive statics yet.
+    case 0x58: { // Open door via the usual 0x06 script, key and house checks.
+      const serial = facingDoor(state, DIRECTION_DELTAS[state.mobile.direction & 7]);
+      if (serial != null) handleUseSerial(state, serial);
       break;
+    }
     case 0x27: // ClassicUO Send_CastSpellFromBook: "<id> <book serial>"
     case 0x56: {
       // Both legacy forms start with the one-based spell number.
@@ -3318,7 +3320,7 @@ function handlePickUp(state, pkt) {
   //     allowed — the client just dragged it off their own paperdoll. Without
   //     this branch the item fell into the "container that isn't open" check
   //     below and was rejected with bounce(0x02), which is what made
-  //     unequipping silently fail ("nei da sie zdjac ubrania").
+  //     unequipping silently fail.
   //   - Container: must have that container open.
   const isWornBySelf = item.parent === state.mobile.serial && (item.layer ?? 0) > 0;
   // Enforce player capacity as well as per-container capacity. The old

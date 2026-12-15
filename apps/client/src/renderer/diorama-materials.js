@@ -1,5 +1,5 @@
-// Original seamless material sheets. R = albedo, G = relief, B = flecks.
-// Seven reusable fallback tiles fit in 2.5 MB including mip levels.
+// Seamless material sheets. R = albedo, G = relief, BA = colour bias.
+// Ten reusable fallback tiles fit in 3.4 MB including mip levels.
 // The same seed gives stable grain across map updates.
 import { localArtSheets } from './diorama-local-art.js';
 const N = 256;
@@ -61,7 +61,7 @@ function generate(index) {
         tile(x + 0.5, y + 0.5, w - 1, h - 1, r, tint, index);
         if (x < 0) tile(x + 0.5 + N, y + 0.5, w - 1, h - 1, r, tint, index);
       }
-  } else if (index === 6) {
+  } else if (index >= 6) {
     ctx.fillStyle = rgb(182, 140);
     ctx.fillRect(0, 0, N, N);
     for (let i = 0; i < 7300; i++) {
@@ -80,13 +80,13 @@ function generate(index) {
     const n = random() - 0.5;
     bytes[i] = index === 0 ? random() * 255 : bytes[i] + n * 23;
     bytes[i + 1] = index === 0 ? random() * 255 : bytes[i + 1] + n * 12;
-    bytes[i + 2] = random() * 255;
+    bytes[i + 2] = 128;
   }
   return new Uint8Array(bytes.buffer);
 }
 let sheets;
 export function bindMaterials(gl) {
-  sheets ??= Array.from({ length: 7 }, (_, i) => generate(i));
+  sheets ??= Array.from({ length: 10 }, (_, i) => generate(i));
   const tex = gl.createTexture();
   gl.activeTexture(gl.TEXTURE0);
   gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
@@ -99,8 +99,8 @@ export function bindMaterials(gl) {
   return tex;
 }
 
-export async function upgradeMaterials(gl, tex, signal, atlas) {
-  const layers = await localArtSheets(sheets, N, signal, atlas);
+export async function upgradeMaterials(gl, tex, signal, atlas, pack) {
+  const layers = await localArtSheets(sheets, N, signal, atlas, pack);
   if (!layers.length || signal?.aborted || gl.isContextLost() || !gl.isTexture(tex)) return 0;
   const previous = gl.getParameter(gl.TEXTURE_BINDING_2D_ARRAY);
   gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
@@ -111,5 +111,6 @@ export async function upgradeMaterials(gl, tex, signal, atlas) {
   } finally {
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, previous);
   }
+  pack?.used?.(layers.filter((s) => s.original).length);
   return layers.length;
 }

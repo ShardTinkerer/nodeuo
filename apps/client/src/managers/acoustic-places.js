@@ -1,15 +1,16 @@
-import { staticEntry } from '../shared/tiledata.js';
+import { landEntry, staticEntry } from '../shared/tiledata.js';
 
 // Ordinary emulators need not identify their inns, halls or towns. Sample
 // only cached art within earshot and keep no list of nearby game objects.
 export function surveyPlace(player,assets,tiles,indoors,region) {
   if (region==='underwater') return region;
-  let crypt=0, trees=0, pillars=0, ale=0, seats=0, urban=0, altar=0, guild=0, books=0;
+  let crypt=0, trees=0, pillars=0, ale=0, seats=0, urban=0, altar=0, guild=0, books=0, vaults=0;
   let budget=1800;
   const inspect=(id,x,y,z)=>{
     if(Math.max(Math.abs(x-player.x),Math.abs(y-player.y))>6 || Math.abs(z-player.z)>13) return;
     const name=staticEntry(assets?.tiledata,id)?.name;
     if (!name) return;
+    if (/dungeon (wall|arch)/i.test(name)) vaults++;
     if (/\b(?:crypt|sarcophagus|coffin|tomb|tombstone|grave|gravestone)\b/i.test(name)) crypt++;
     if (/\b(?:tree|leaves|cedar|oak|willow|cypress)\b/i.test(name)) trees++;
     if (/\b(?:column|pillar|archway|pew|throne)\b/i.test(name)) pillars++;
@@ -35,6 +36,8 @@ export function surveyPlace(player,assets,tiles,indoors,region) {
   }
   if(crypt && (indoors||crypt>1||region==='dungeon')) return 'crypt';
   if(region) return region;
+  const ground=assets?.landAt?.(player.x,player.y,player.map);
+  if(vaults>=3 || (ground && /^cave$/i.test(landEntry(assets?.tiledata,ground.id)?.name))) return 'dungeon';
   if(guild) return 'guild';
   if(altar) return 'shrine';
   if(indoors && ale && (seats>=2 || ale>=3)) return 'tavern';

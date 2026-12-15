@@ -1,17 +1,44 @@
 import { createGeometry } from './diorama-geometry.js';
-import { drawTerrain, drawPaths, contactField } from './diorama-ground.js';
+import { lightField } from './diorama-light-field.js';
+import { drawObjectOverrides, drawActorOverride } from './diorama-overrides.js';
+import { drawTerrain, drawPaths, contactField, terrainField } from './diorama-ground.js';
 import { drawBuildings } from './diorama-buildings.js';
 import { drawLife, drawFigures } from './diorama-life.js';
+import { workshopLamp } from './diorama-workshops.js';
+import { furnishingLight } from './diorama-furnishings.js';
 
 export function sceneLamps(objects) {
-  return objects
-    .filter((o) => [0xb20, 0xb22, 0xb24, 0xf6c, 0x1fd4, 0xfb1, 0xa15, 0xa18, 0xa1a, 0xa1d].includes(o.id))
-    .map((o) => {
+  const lights = [];
+  for (const o of objects) {
+    const forge = workshopLamp(o) ?? furnishingLight(o);
+    if (forge) lights.push(forge);
+    else if (o.name === 'light' && o.flags & 0x800000)
+      lights.push({ x: o.x, y: o.y + 0.22, z: o.z, magic: false });
+    else if (o.flags & 0x800000 && /^(?:campfire|embers|candle|cande?labra|lantern)$/.test(o.name)) {
+      const lift = /cande?labra/.test(o.name)
+        ? Math.max(0.69, (o.height || 0) / 7)
+        : o.name === 'candle'
+          ? 0.4
+          : 0.54;
+      lights.push({ x: o.x, y: o.y + lift, z: o.z, magic: false });
+    } else if (
+      [0xb20, 0xb22, 0xb24, 0xf6c, 0x1fd4].includes(o.id) ||
+      ((o.flags == null || o.flags & 0x800000) && [0xa07, 0xa0c, 0xa15, 0xa1a, 0xa1d].includes(o.id))
+    ) {
       const magic = o.id === 0xf6c || o.id === 0x1fd4;
-      return { x: o.x, y: o.y + (o.id >= 0xb20 && o.id <= 0xb24 ? 2.6 : magic ? 1.6 : 1), z: o.z, magic };
-    })
+      const torch = o.id === 0xa07 || o.id === 0xa0c;
+      lights.push({
+        x: o.x,
+        y: o.y + (o.id >= 0xb20 && o.id <= 0xb24 ? 2.6 : magic ? 1.6 : torch ? 0.55 : 1),
+        z: o.z,
+        magic,
+      });
+    }
+  }
+  return lights
     .sort((a, b) => a.x * a.x + a.z * a.z - (b.x * b.x + b.z * b.z))
-    .slice(0, 48);
+    .slice(0, 48)
+    .map((lamp, index) => ({ ...lamp, index }));
 }
 // Workers construct the neighbourhood once per streamed region. Actor
 // geometry lives on a separate stream and never invalidates the static mesh.
@@ -19,20 +46,32 @@ export function buildDiorama(model, includePeople = true) {
   const start = performance.now();
   const g = createGeometry(210000);
   const missing = drawTerrain(g, model);
-  const handled = drawBuildings(g, model);
-  drawPaths(g, model, handled);
-  drawLife(g, model, handled);
-  if (includePeople) drawFigures(g, model.people);
+  const scenery = drawObjectOverrides(g, model);
+  const doorLeaves = includePeople ? undefined : [];
+  const unlisted = includePeople ? undefined : [];
+  const handled = drawBuildings(g, scenery, doorLeaves);
+  drawPaths(g, scenery, handled);
+  drawLife(g, scenery, handled, doorLeaves, unlisted);
+  if (includePeople) {
+    const render = model.overrides?.body?.size
+      ? (actor, distant, draw) => drawActorOverride(g, actor, distant, model.overrides) || draw()
+      : undefined;
+    drawFigures(g, model.people, undefined, render);
+  }
   const lamps = sceneLamps(model.objects);
   const result = g.finish();
   return {
     ...result,
+    doorLeaves,
+    unlisted,
     missing,
     lights: lamps.length,
+    shade: lightField(model, lamps),
     contact: contactField(model),
+    field: terrainField(model),
     lamps,
     ms: performance.now() - start,
-    limited: result.limited || model.objects.length >= 6000,
+    limited: result.limited || !!model.truncated,
   };
 }
 
@@ -42,7 +81,10 @@ export function actorStream() {
   // The packed vertex array doubles as the cache. Neither actor geometry
   // nor a second copy of the full crowd needs to be allocated.
   let previous = [];
-  return (people, first) => {
+  let lastOverrides;
+  return (people, first, overrides) => {
+    if (lastOverrides !== overrides) previous = [];
+    lastOverrides = overrides;
     g.reset();
     const ends = [],
       next = [];
@@ -55,7 +97,10 @@ export function actorStream() {
       // position, even for an in-place mutation with no serial change.
       const key = JSON.stringify(actor);
       const match = old && old.distant === distant && old.key === key;
-      const span = g.section(match && old.span, draw);
+      const span = g.section(
+        match && old.span,
+        () => drawActorOverride(g, actor, distant, overrides) || draw(),
+      );
       if (span !== old?.span) {
         if (old?.span.end !== span.end) resized = true;
         dirtyStart = Math.min(dirtyStart, span.start);

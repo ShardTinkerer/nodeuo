@@ -1,4 +1,5 @@
 import { bus } from '../core/event-bus.js';
+import { loadDioramaOverrides, workerModels } from './diorama-overrides.js';
 import { sampleNeighbourhood, buildDiorama, sameScenery } from './diorama-model.js';
 
 export function needsOrigin(origin, player, map, range = 4) {
@@ -36,6 +37,7 @@ export function createSceneStream({ scene, world, assets, custom, apply, onError
   const invalidate = () => {
     dirty = true;
   };
+  const overrides = loadDioramaOverrides(invalidate);
   const offs = ['house:design', 'facet:changed', 'chunk:invalidate'].map((name) => bus.on(name, invalidate));
   function finish(value) {
     if (waiter) {
@@ -61,7 +63,7 @@ export function createSceneStream({ scene, world, assets, custom, apply, onError
       return new Promise((resolve) => {
         waiter = { resolve, timer: setTimeout(stopWorker, 6000) };
         try {
-          worker.postMessage(model);
+          worker.postMessage(workerModels(model));
         } catch {
           stopWorker();
         }
@@ -75,7 +77,7 @@ export function createSceneStream({ scene, world, assets, custom, apply, onError
     pending = true;
     dirty = false;
     try {
-      const half = 18;
+      const half = 25;
       await warm(assets, world, half);
       if (closed || !world.player) return;
       revision = world._itemSpatialRevision;
@@ -85,6 +87,7 @@ export function createSceneStream({ scene, world, assets, custom, apply, onError
           includePeople: false,
           capture: previous,
         });
+      model.overrides = overrides.value;
       const preparation = performance.now() - start;
       const result = await background(model);
       if (closed || !world.player) return;
@@ -119,12 +122,14 @@ export function createSceneStream({ scene, world, assets, custom, apply, onError
   return {
     tick,
     refresh() {
+      overrides.reload();
       dirty = true;
       last = -Infinity;
       tick(performance.now());
     },
     destroy() {
       closed = true;
+      overrides.destroy();
       stopWorker();
       for (const off of offs) off();
       origin = null;

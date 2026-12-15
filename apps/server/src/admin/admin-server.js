@@ -23,7 +23,7 @@ import crypto from 'node:crypto';
 import zlib from 'node:zlib';
 import { Readable, pipeline } from 'node:stream';
 import { fileURLToPath } from 'node:url';
-import { studioBundle } from './script-studio/bundle.js';
+import { modelStudioBundle, studioBundle } from './script-studio/bundle.js';
 import { buildHandlers } from './routes.js';
 import { safeJoin } from './route-helpers.js';
 import { resolveAdminCharacters } from './admin-characters.js';
@@ -86,7 +86,7 @@ function requiredRank(method, pathname) {
   if (pathname === '/api/preferences' || pathname === '/api/operations/client-metrics') return 1;
   // Match the Script Studio page, including source search, backups and drafts.
   // Activation can run the module with the same authority as the server.
-  if (pathname.startsWith('/api/script-studio/')) return 4;
+  if (pathname.startsWith('/api/script-studio/') || pathname.split('/').filter(Boolean).join('/') === 'api/studio/client-models') return 4;
   if (pathname.startsWith('/api/performance-lab/')) return 4;
   if (pathname.startsWith('/api/quests/player/') || pathname==='/api/quests/dialogs') return 4;
   if (executesCode(method, pathname) || pathname.startsWith('/api/accounts')) return 4;
@@ -448,6 +448,14 @@ export function startAdminServer(opts) {
         return;
       }
 
+      if (req.method === 'GET' && (req.url === '/model-studio' || req.url?.startsWith('/model-studio?'))) {
+        const session = readSession(req);
+        if (!session) { res.writeHead(302, { location: '/login' }); res.end(); return; }
+        if (accessRank(session.accessLevel) < 4) { res.writeHead(403); res.end('Admin access is required for 3D Studio.'); return; }
+        sendCachedStatic(req, res, path.join(HERE, 'model-studio.html'), 'text/html; charset=utf-8');
+        return;
+      }
+
       if (req.method === 'GET' && (req.url === '/script-studio' || req.url === '/script-studio.html' || req.url?.startsWith('/script-studio?'))) {
         const session = readSession(req);
         if (!session) { res.writeHead(302, { location: '/login' }); res.end(); return; }
@@ -473,7 +481,7 @@ export function startAdminServer(opts) {
         if (!DIRECTOR_MEDIA.has(name) && !new Set(['admin.css', 'admin-core.js', 'map-worker.js', 'studio-workbenches.js',
           'director.js', 'director.css', 'director-cast.js', 'director-checks.js', 'director-scenes.js', 'director-player.js',
           'gm-land.js', 'gm-land.css', 'encounter-studio.js', 'npc-lens.js',
-          'atelier.js', 'atelier.css',
+          'atelier.js', 'atelier.css', 'model-studio.js', 'model-studio.css',
           'movement-core.js', 'quest-playthrough.js', 'dialog-registry.js', 'walk-preview.js', 'walk-preview.css', 'landscape-brush.js',
           'performance-lab.js', 'performance-lab.css',
           'studio-gumps.js', 'studio-gumps.css', 'studio-gump-samples.json', 'script-studio/workspace.css', 'script-studio/workspace.js']).has(name)) {
@@ -482,8 +490,8 @@ export function startAdminServer(opts) {
         if (name !== 'admin.css' && !readSession(req)) {
           res.writeHead(401); res.end('unauthorized'); return;
         }
-        if (name==='script-studio/workspace.js') {
-          const {code,etag}=await studioBundle();
+        if (name==='script-studio/workspace.js' || name==='model-studio.js') {
+          const {code,etag}=await (name==='model-studio.js' ? modelStudioBundle() : studioBundle());
           res.setHeader('etag',etag);
           res.setHeader('cache-control','private, no-cache');
           if (req.headers['if-none-match']===etag) { res.writeHead(304); res.end(); return; }
@@ -730,7 +738,7 @@ export function startAdminServer(opts) {
         const needed = requiredRank(req.method, u.pathname);
         if (process.env.UO_LAB_CHILD === '1' && req.method !== 'GET' &&
             ['/api/assets/', '/api/nodeuo/releases', '/api/studio/server-source',
-             '/api/studio/client-gump','/api/studio/profiles','/api/operations/tests'].some(prefix=>u.pathname.startsWith(prefix))) {
+             '/api/studio/client-gump','/api/studio/client-models','/api/studio/profiles','/api/operations/tests'].some(prefix=>u.pathname.startsWith(prefix))) {
           json(res, 403, { error: 'Shared assets and releases are read only in GM Land.' });
           return;
         }

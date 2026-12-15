@@ -8,9 +8,9 @@
 import { nearbyClients } from '../../_spatial.js';
 
 const DOORS = [
-  { name: 'door-wood',  closed: 0x0675, open: 0x0676 },
-  { name: 'door-metal', closed: 0x0685, open: 0x0686 },
-  { name: 'door-iron',  closed: 0x0695, open: 0x0696 },
+  { name: 'door-wood',  closed: 0x06B5, open: 0x06B6 },
+  { name: 'door-metal', closed: 0x0675, open: 0x0676 },
+  { name: 'door-iron',  closed: 0x06C5, open: 0x06C6 },
 ];
 
 /**

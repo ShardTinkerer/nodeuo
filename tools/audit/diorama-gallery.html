@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NodeUO · {{TITLE}}</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#eae5da;background:radial-gradient(ellipse at 68% -45%,#29413f 0,#101d20 46%,#091014 80%);min-height:100vh;font:15px/1.48 system-ui,sans-serif}
+main{width:96%;max-width:1840px;margin:auto;padding:16px 0 34px}
+header,.row,nav,.nav,.sets,footer{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+header,.row,footer{justify-content:space-between}
+header{padding:0 0 14px;border-bottom:1px solid #88744977}
+.brand{display:flex;align-items:center;gap:12px;font:24px Georgia,serif;color:#f6cb83}
+.brand span{border-left:1px solid #97754588;padding-left:14px;color:#afd2c7;font:600 11px system-ui;letter-spacing:2px;text-transform:uppercase}
+svg{width:33px;height:33px}
+button,a{font:500 14px/1.25 system-ui;color:#cedbd9;border-radius:4px;text-decoration:none}
+button{background:none;border:1px solid transparent;cursor:pointer;padding:9px 12px}
+button[aria-pressed=true]{color:#ffdc95;border-color:#94794c;background:#c8953e1a}
+button:hover,a:hover{color:white;background:#fff1}button:focus-visible,a:focus-visible{outline:2px solid #83ebce}
+#places{margin:14px 0;gap:4px}#places button{background:#121f23;border-color:#2d4144}
+#places button[aria-pressed=true]{color:#c6ffeb;background:#1a3b37;border-color:#58998c}
+#places button:hover{border-color:#cec6aa}h1{font:normal clamp(26px,2.4vw,36px)/1.2 Georgia;margin:0;color:#f6eddc}
+.row{margin:13px 0;gap:12px}
+code{display:inline-block;font:13px ui-monospace,Consolas,monospace;color:#8fdac7;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:6px;user-select:all}
+#stage{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px}
+figure{margin:0;min-width:0}figure img{display:block;width:100%;border:1px solid #8e7547;border-radius:5px;box-shadow:0 9px 24px #0005}
+figcaption{display:flex;align-items:baseline;justify-content:space-between;margin:0 0 6px;font-weight:600;color:#f9d496}
+figcaption a{color:#98b2b4;font-size:12px}
+figure a{display:block}
+#stage.single{grid-template-columns: minmax(0,1fr);max-width:1210px;margin:auto}
+footer{padding-top:18px;align-items:start;gap:18px}
+p{margin:0;max-width:78ch;color:#becbc7}
+#hint{font-size:13px;color:#89a7aa;margin-top:9px}
+[hidden]{display:none}
+@media(max-width:850px){#stage{grid-template-columns:minmax(0,1fr)}button{padding:7px 8px;font-size:13px}.brand{margin-bottom:5px}main{width:93%}}
+</style>
+<main>
+<header>
+<div class="brand"><svg viewBox="0 0 50 50" fill="none" stroke="#e9bf7c"><circle cx="25" cy="25" r="18"/><path d="M25 1 29 21 49 25 29 29 25 49 21 29 1 25 21 21Z" fill="#192b30"/><path d="M25 1 25 25 21 21Z M49 25 25 25 29 29Z M25 49 25 25 21 29Z M1 25 25 25 21 21Z" fill="#e9bf7c"/></svg>NodeUO<span>World in 3D</span></div>
+<nav id="sections" aria-label="Section"></nav></header>
+<nav id="places" aria-label="Scene"></nav>
+<div class="row"><div><h1></h1><code></code></div>
+<nav id="modes" aria-label="View"></nav></div>
+<div id="stage"></div>
+<footer><div><p id="note"></p><p id="hint">← → Change scenes · Click an image to open it at full size</p></div><div id="size" class="sets"></div></footer>
+</main>
+<script>
+const {sections,data}=/*GALLERY*/{};
+const el=id=>document.getElementById(id);
+let section=0,index=0,mode='',single=0;
+function tabs(id,names,current,change){
+ const area=el(id);
+ area.replaceChildren();
+ names.forEach((s,i)=>{
+ const b=document.createElement('button');
+ b.textContent=s;
+ b.setAttribute('aria-pressed',String(i===current));
+ b.onclick=()=>change(i);
+ area.append(b);
+ });
+}
+function render(){
+ const places=data.filter(p=>p.section===section);
+ const current=places[index];
+ const list=Object.keys(current.frames);
+ if(!list.includes(mode))mode=list[0];
+ const pair=current.frames[mode],two=pair.length>1;
+ const labels=mode==='Before and after'?['Before','After · Classic']:['Classic','Originals'];
+ tabs('sections',sections,section,i=>{section=i;index=single=0;mode='';render()});
+ for(let i=0;i<sections.length;i++)el('sections').children[i].hidden=!data.some(p=>p.section===i);
+ tabs('places',places.map(s=>s.label),index,i=>{index=i;render()});
+ tabs('modes',list,list.indexOf(mode),i=>{mode=list[i];render()});
+ el('modes').hidden=list.length<2;
+ tabs('size',['Side by side',...labels],single,i=>{single=i;render()});
+ el('size').hidden=!two;
+ document.querySelector('h1').textContent=current.title;
+ document.querySelector('code').textContent=current.meta;
+ el('note').textContent=current.note;
+ const stage=el('stage');stage.replaceChildren();
+ stage.classList.toggle('single',!two||!!single);
+ pair.forEach((path,i)=>{
+ if(two&&single&&single!==i+1)return;
+ const figure=document.createElement('figure'),caption=document.createElement('figcaption');
+ caption.textContent=two?labels[i]:sections[section];
+ const open=document.createElement('a');open.href=path;open.target='_blank';open.rel='noopener';open.textContent='Full size ↗';caption.append(open);
+ figure.append(caption);
+ if(path.endsWith('.mp4')){
+   const video=document.createElement('video');video.controls=true;video.muted=true;video.playsInline=true;video.autoplay=true;video.loop=true;video.src=path;video.style.width='100%';figure.append(video);
+ }else{
+   const link=open.cloneNode(false),img=document.createElement('img');img.alt=current.title+' · '+(two?labels[i]:mode);img.src=path;link.append(img);figure.append(link);
+ }
+ stage.append(figure);
+ });
+}
+document.addEventListener('keydown',e=>{
+ if(e.altKey||e.ctrlKey||e.metaKey||e.target.tagName==='VIDEO')return;
+ const n=el('places').children.length;
+ if(e.key==='ArrowRight'||e.key==='ArrowLeft'){index=(index+n+(e.key==='ArrowRight'?1:-1))%n;render()}
+});
+render();
+</script></html>

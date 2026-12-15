@@ -5,6 +5,8 @@ import { buildStatusRequest } from '../net/outgoing.js';
 import { MAGERY_SPELLS as MAGERY } from '../ui/gumps/spell-data.js';
 import { STRIDE, TRIANGLE_SIZE } from './diorama-geometry.js';
 import { BATCH, indexMesh } from './diorama-index.js';
+import { archeryItem } from './diorama-wardrobe.js';
+import { bus } from '../core/event-bus.js';
 
 export { MAGERY };
 
@@ -65,19 +67,75 @@ const dead = (m) => !!(m?.isDead || m?.dead || m?.ghost);
 const mounted = (m) => !dead(m) && !!(m?.isMounted || m?.equipment?.has?.(25));
 
 export function createDioramaActions(scene, world) {
-  let model, scenery, actors, ends, visible, serial, ground;
+  let model, scenery, actors, ends, visible, serial, ground, subject, doors, leaves;
+  const fixtures = new Map();
+  const bySerial = new Map();
   let lastQuery = -Infinity;
   const queried = new Map();
   function setScene(next, mesh) {
     model = next;
     scenery = indexMesh(mesh);
-    actors = serial = ground = null;
+    scenery.serials = mesh.serials;
+    doors = leaves = null;
+    actors = serial = ground = subject = null;
+    fixtures.clear();
+    bySerial.clear();
+    // Only serial-bearing items can be used via double click. A static
+    // decoration with identical art is still just scenery.
+    for (const o of next.objects ?? []) {
+      if (!o.serial) continue;
+      bySerial.set(o.serial, o);
+      const key = o.x * 128 + o.z;
+      const bucket = fixtures.get(key);
+      if (bucket) bucket.push(o);
+      else fixtures.set(key, [o]);
+    }
+  }
+  function liveItem(o) {
+    if (!o || model.map !== world.mapId) return;
+    const item = world.items?.get(o.serial);
+    if (
+      !item ||
+      item.parent ||
+      item.hidden ||
+      item.flags & 0x80 ||
+      item.itemId !== o.id ||
+      (item.map ?? world.mapId) !== world.mapId ||
+      item.x !== model.ox + o.x ||
+      item.y !== model.oz + o.z ||
+      Math.abs((item.z ?? 0) - model.height - 7 * o.y) > 0.01
+    )
+      return;
+    return item;
+  }
+  function fixture(x, y, z) {
+    // Use only the first actual triangle hit. A more distant object must
+    // never win a proximity search through a doorway or behind a wall.
+    const bucket = fixtures.get(Math.round(x) * 128 + Math.round(z));
+    let closest,
+      score = Infinity;
+    for (const o of bucket ?? []) {
+      const reach = Math.max(Math.abs(o.x - x), Math.abs(o.z - z));
+      const height = Math.max(0.31, (o.height ?? 0) / 7);
+      if (reach > 0.483 || y < o.y + 0.012 || y > o.y + height + 0.23 || !liveItem(o)) continue;
+      const d = Math.abs(y - o.y - height * 0.5) + reach;
+      if (d < score) {
+        score = d;
+        closest = o;
+      }
+    }
+    return closest;
   }
   function setActors(people, mesh) {
     actors = indexMesh(mesh, actors);
     ends = mesh.ends;
     visible = new Set(people.filter((p) => !p.self).map((p) => p.serial));
-    serial = ground = null;
+    serial = ground = subject = null;
+  }
+  function setDoors(mesh) {
+    doors = indexMesh(mesh, doors);
+    leaves = mesh.ends;
+    subject = null;
   }
   function mobile() {
     if (!serial || !visible.has(serial) || serial === world.player?.serial || model.map !== world.mapId)
@@ -98,6 +156,7 @@ export function createDioramaActions(scene, world) {
     const player = world.player;
     return {
       serial,
+      kind: 'mobile',
       name: m.name || 'Unknown',
       hp: m.hp,
       hpMax: m.hpMax,
@@ -106,17 +165,25 @@ export function createDioramaActions(scene, world) {
     };
   }
   function aim(eye, yaw, pitch) {
-    serial = ground = null;
+    serial = ground = subject = null;
     if (eye && world.player && model && model.map === world.mapId) {
       const dx = Math.sin(yaw) * Math.cos(pitch),
         dy = Math.sin(pitch),
         dz = -Math.cos(yaw) * Math.cos(pitch);
       const surface = intersect(scenery, eye, dx, dy, dz);
-      const actor = intersect(actors, eye, dx, dy, dz, surface?.t);
+      const door = intersect(doors, eye, dx, dy, dz, surface?.t);
+      const actor = intersect(actors, eye, dx, dy, dz, door?.t ?? surface?.t);
       if (actor) serial = ends.find((row) => row.end > actor.face)?.serial;
+      else if (door) subject = leaves.find((row) => row.end > door.face)?.object;
+      else if (surface) {
+        const exact = scenery.serials?.[surface.face];
+        subject = exact
+          ? bySerial.get(exact)
+          : fixture(eye.x + dx * surface.t, eye.y + dy * surface.t, eye.z + dz * surface.t);
+      }
       // Do not leak a ground pick through a creature when the user aims
       // at a mobile, even if it despawns before the input is dispatched.
-      if (!actor && surface?.floor) {
+      if (!actor && !door && !subject && surface?.floor) {
         const x = Math.round(eye.x + dx * surface.t),
           z = Math.round(eye.z + dz * surface.t);
         const h = model.half;
@@ -127,9 +194,21 @@ export function createDioramaActions(scene, world) {
         }
       }
     }
-    const m = mobile();
+    const m = mobile(),
+      item = liveItem(subject);
+    const eq = world.player?.equipment;
     return {
-      target: m ? inspect(m) : null,
+      target: m
+        ? inspect(m)
+        : item
+          ? {
+              kind: 'item',
+              serial: subject.serial,
+              name: item.name || subject.name || 'Object',
+              distance: Math.max(Math.abs(item.x - world.player.x), Math.abs(item.y - world.player.y)),
+            }
+          : null,
+      archery: archeryItem(eq?.get?.(1)) || archeryItem(eq?.get?.(2)),
       ground,
       prompt: targetManager.active
         ? (['object', 'position', 'multi'][targetManager.cursorType] ?? null)
@@ -143,7 +222,8 @@ export function createDioramaActions(scene, world) {
     const p = world.player;
     if (!p) return 'No character in the world.';
     const tm = targetManager;
-    const m = mobile();
+    const m = mobile(),
+      item = liveItem(subject);
     if (kind === 'cancel') {
       if (!tm.active) return 'No target requested.';
       tm.cancel();
@@ -160,8 +240,11 @@ export function createDioramaActions(scene, world) {
         tm.pickEntity({ serial, x: m.x, y: m.y, z: m.z, graphic: m.body });
         return 'Targeted ' + (m.name || 'creature') + '.';
       }
-      if (tm.cursorType !== CursorType.Position)
-        return 'Aim at a character or use the isometric view for items.';
+      if (kind === 'pick' && item) {
+        tm.pickEntity({ serial: subject.serial, x: item.x, y: item.y, z: item.z, graphic: item.itemId });
+        return 'Targeted ' + (item.name || subject.name || 'object') + '.';
+      }
+      if (tm.cursorType !== CursorType.Position) return 'Aim at a character or an object.';
       if (!ground || model.map !== world.mapId) return 'Aim down at visible ground.';
       tm.pickPosition(ground.x, ground.y, ground.z);
       return 'Targeted ground.';
@@ -178,7 +261,11 @@ export function createDioramaActions(scene, world) {
       return 'Dismount requested.';
     }
     if (kind === 'use') {
-      if (!m) return 'Aim at a character or mount.';
+      if (item) {
+        scene._sendWorldUse(subject.serial);
+        return 'Using ' + (item.name || subject.name || 'object') + '.';
+      }
+      if (!m) return 'Aim at a character, mount or object.';
       scene._sendWorldUse(serial);
       return 'Interacting with ' + (m.name || 'creature') + '.';
     }
@@ -187,12 +274,14 @@ export function createDioramaActions(scene, world) {
       if (!m || dead(m)) return 'Aim at a living target.';
       if (!p.warMode) macroManager.run([{ kind: 'toggle-war' }]);
       tm.setLastTarget(serial);
+      bus.emit('diorama:attack-target', { serial });
       return 'Attack requested.';
     }
     if (kind === 'cast') {
       const spell = MAGERY.find((s) => s.id === Number(spellId));
       if (!spell) return 'Choose a Magery spell.';
       macroManager.run([{ kind: 'cast', arg: String(spell.id) }]);
+      bus.emit('diorama:spell', { id: spell.id });
       return spell.name + ' requested.';
     }
     return 'Unknown action.';
@@ -200,10 +289,11 @@ export function createDioramaActions(scene, world) {
   return {
     setScene,
     setActors,
+    setDoors,
     aim,
     perform,
     clearActors() {
-      actors = serial = ground = null;
+      actors = serial = ground = subject = null;
     },
   };
 }

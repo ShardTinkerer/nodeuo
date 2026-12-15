@@ -36,7 +36,8 @@ describe('Local 3D neighbourhood', () => {
     const model = snapshot();
     expect(model.ground).toHaveLength(18 * 18);
     expect(model.ground.find((t) => t.x === -1 && t.z === 0).y).toBe(1);
-    expect(model.objects.map((t) => t.id)).toEqual([0xb20, 0x500]);
+    // Interactive items precede static decorations when a region hits its cap.
+    expect(model.objects.map((t) => t.id)).toEqual([0x500, 0xb20]);
     expect(model.houses).toMatchObject([{ w: 5, d: 5, x: -6, z: -6 }]);
     expect(model.people).toHaveLength(1);
   });

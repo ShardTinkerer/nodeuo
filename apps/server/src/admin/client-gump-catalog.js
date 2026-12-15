@@ -139,8 +139,12 @@ function restore(file, bytes) {
 // file. Publish all encodings together, without touching unrelated bundles
 // or the incremental build manifest. The next build can simply recopy it.
 export function syncClientGumpBuild(source) {
+  return syncClientCatalogueBuild(source, FILE);
+}
+export function syncClientCatalogueBuild(source, name) {
+  if (name !== FILE && name !== 'client-models.json') throw Error('Unsupported client catalogue.');
   const dist = path.resolve(path.dirname(source), '../dist');
-  const target = path.join(dist, FILE);
+  const target = path.join(dist, name);
   const manifest = path.join(dist, '.nodeuo-public-assets.json');
   const staged = new Map();
   const replaced = new Map();
@@ -151,7 +155,7 @@ export function syncClientGumpBuild(source) {
       return { updated: false, reason: 'no-local-build' };
     }
     const { schema, files } = JSON.parse(fs.readFileSync(manifest, 'utf8'));
-    if (schema !== 1 || typeof files?.[FILE] !== 'string') return { updated: false, reason: 'unmanaged-build' };
+    if (schema !== 1 || typeof files?.[name] !== 'string') return { updated: false, reason: 'unmanaged-build' };
     const bytes = fs.readFileSync(source);
     staged.set(target, stage(target, bytes));
     for (const ext of ['.br', '.gz']) {

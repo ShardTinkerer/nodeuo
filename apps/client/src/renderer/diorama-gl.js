@@ -1,6 +1,9 @@
 import { bindMaterials, upgradeMaterials } from './diorama-materials.js';
 import * as shader from './diorama-shaders.js';
 import { STRIDE } from './diorama-geometry.js';
+import { visibleGroups } from './diorama-visibility.js';
+import { contactPainter } from './diorama-ground.js';
+import { flightCamera } from './diorama-passage.js';
 
 // The lens uses the same north (+UO X east, +UO Y south) as movement.
 export function cameraFrame({ first, yaw, pitch, zoom, eye }, w, h) {
@@ -18,7 +21,7 @@ export function cameraFrame({ first, yaw, pitch, zoom, eye }, w, h) {
     lens: [f / aspect, f, first ? 0 : 0.16 * Math.min(1, aspect), h],
   };
 }
-export function mountMesh(canvas, onMaterials = () => {}, atlas) {
+export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
   const gl = canvas.getContext('webgl2', {
     alpha: true,
     antialias: true,
@@ -64,6 +67,15 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas) {
       'contact',
       'riding',
       'flash',
+      'cells',
+      'cavern',
+      'climate',
+      'gust',
+      'bolt',
+      'economy',
+      'occlusion',
+      'slices[0]',
+      'approach',
     ];
     return {
       handle,
@@ -104,10 +116,12 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas) {
         if (end > start)
           gl.bufferSubData(gl.ARRAY_BUFFER, start * data.BYTES_PER_ELEMENT, data, start, end - start);
       },
-      draw() {
+      draw(groups) {
         if (count) {
           gl.bindVertexArray(vao);
-          gl.drawArrays(gl.TRIANGLES, 0, count);
+          if (groups)
+            for (const { start, count: vertices } of groups) gl.drawArrays(gl.TRIANGLES, start, vertices);
+          else gl.drawArrays(gl.TRIANGLES, 0, count);
         }
       },
     };
@@ -118,6 +132,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas) {
     const sky = program(shader.skyVertex, shader.skyFragment);
     const halos = program(shader.haloVertex, shader.haloFragment);
     const particles = program(shader.particleVertex, shader.particleFragment);
+    const weather = program(shader.weatherVertex, shader.weatherFragment);
     const fxVao = own(gl.createVertexArray(), gl.deleteVertexArray);
     const fxBuffer = own(gl.createBuffer(), gl.deleteBuffer);
     gl.bindVertexArray(fxVao);
@@ -128,6 +143,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas) {
     }
     const horse = stream(true);
     const hands = stream(true);
+    const doors = stream(true);
     const terrain = stream(false),
       actors = stream(true);
     const sheets = own(bindMaterials(gl), gl.deleteTexture);
@@ -137,6 +153,22 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas) {
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, 256, 256);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    const cells = own(gl.createTexture(), gl.deleteTexture);
+    const occlusion = own(gl.createTexture(), gl.deleteTexture);
+    gl.activeTexture(gl.TEXTURE4);
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, occlusion);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8, 48, 48, 48);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+    gl.activeTexture(gl.TEXTURE3);
+    gl.bindTexture(gl.TEXTURE_2D, cells);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, 64, 64);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     const shadow = own(gl.createTexture(), gl.deleteTexture),
@@ -164,8 +196,41 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas) {
       height = 0,
       limit = 1920;
     const lampData = new Float32Array(12 * 4);
+    const slices = new Float32Array(12);
+    let underground = false,
+      groups;
+    let baseContact,
+      footprintKey = '';
+    const contactData = new Uint8Array(256 * 256),
+      stampFoot = contactPainter(contactData);
     function setScene(model, mesh) {
+      baseContact = mesh.contact;
+      footprintKey = '';
       terrain.upload(mesh.data);
+      groups = mesh.groups;
+      if (mesh.shade) {
+        gl.activeTexture(gl.TEXTURE4);
+        gl.bindTexture(gl.TEXTURE_2D_ARRAY, occlusion);
+        gl.texSubImage3D(
+          gl.TEXTURE_2D_ARRAY,
+          0,
+          0,
+          0,
+          0,
+          48,
+          48,
+          mesh.lamps.length,
+          gl.RED,
+          gl.UNSIGNED_BYTE,
+          mesh.shade,
+        );
+      }
+      underground = !!model.underground;
+      if (mesh.field) {
+        gl.activeTexture(gl.TEXTURE3);
+        gl.bindTexture(gl.TEXTURE_2D, cells);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, mesh.field);
+      }
       if (mesh.contact) {
         gl.activeTexture(gl.TEXTURE2);
         gl.bindTexture(gl.TEXTURE_2D, contact);
@@ -175,8 +240,27 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas) {
       lamps = mesh.lamps;
       anchor = [model.ox, model.height / 7, model.oz];
     }
-    function setActors(mesh) {
+    function setActors(mesh, people) {
       actors.upload(mesh.data, mesh.dirtyStart, mesh.dirtyEnd);
+      if (baseContact && people) {
+        const key = people.map((m) => [m.x, m.y, m.z, m.mounted, m.ghost, m.body].join('/')).join('|');
+        if (key !== footprintKey) {
+          footprintKey = key;
+          contactData.set(baseContact);
+          for (const m of people) {
+            if (m.ghost || Math.abs(m.y) > 1.3) continue;
+            const large = m.mounted || /dragon|giant|bear|troll|horse/.test(m.species);
+            stampFoot(m.x, m.z, large ? 1.14 : m.humanoid ? 0.609 : 0.71, 196);
+          }
+          gl.activeTexture(gl.TEXTURE2);
+          gl.bindTexture(gl.TEXTURE_2D, contact);
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 256, gl.RED, gl.UNSIGNED_BYTE, contactData);
+        }
+      }
+      dirty = true;
+    }
+    function setDoors(mesh) {
+      doors.upload(mesh.data);
       dirty = true;
     }
     function resize() {
@@ -195,9 +279,18 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas) {
     function render(view) {
       const { first, night, eye, time, dead } = view;
       if (!width) resize();
-      const cam = cameraFrame(view, width, height);
+      const cam = cameraFrame(
+        view.flight?.lift ? { ...view, ...flightCamera(view, view.flight) } : view,
+        width,
+        height,
+      );
       gl.enable(gl.DEPTH_TEST);
-      if (hasShadow && dirty && night < 0.995) {
+      const { rain = 0, snow = 0, haze = 0, sunset = 0, storm = 0 } = view.climate ?? {};
+      const low = limit < 1400;
+      const bolt =
+        view.flashes && storm > 0.7 ? Math.max(0, 1 - Math.abs((time % 14700) - 8400) / 360) * 0.38 : 0;
+      const values = [rain, snow, haze, sunset];
+      if (hasShadow && dirty && night < 0.995 && !underground) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
         gl.viewport(0, 0, mapSize, mapSize);
         gl.clear(gl.DEPTH_BUFFER_BIT);
@@ -205,6 +298,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas) {
         gl.uniform3fv(depth.anchor, anchor);
         gl.uniform1i(depth.sheets, 0);
         terrain.draw();
+        doors.draw();
         actors.draw();
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         dirty = false;
@@ -218,6 +312,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas) {
       }
       for (let i = 0; i < count; i++) {
         const l = lamps[i];
+        slices[i] = l.index ?? 0;
         lampData.set([l.x, l.y, l.z, +l.magic], i * 4);
       }
       function usePass(pass) {
@@ -230,14 +325,23 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas) {
         gl.uniform1i(pass.lightCount, count);
         gl.uniform1i(pass.sheets, 0);
         gl.uniform1i(pass.contact, 2);
+        gl.uniform1f(pass.approach, view.flight?.lift || 0);
         gl.uniform1i(pass.riding, 0);
         gl.uniform4fv(pass.flash, view.fx?.light ?? [0, 0, 0, 0]);
         gl.uniform1i(pass.shadowMap, 1);
         gl.uniform1i(pass.immersed, +first);
         gl.uniform1i(pass.ghost, +!!dead);
-        gl.uniform1i(pass.shadows, +hasShadow);
+        gl.uniform1i(pass.shadows, +(hasShadow && !underground));
+        gl.uniform1i(pass.cells, 3);
+        gl.uniform1i(pass.occlusion, 4);
+        gl.uniform1fv(pass['slices[0]'], slices);
+        gl.uniform1i(pass.cavern, +underground);
+        gl.uniform1i(pass.economy, +low);
+        gl.uniform4fv(pass.climate, values);
+        gl.uniform1f(pass.gust, view.still ? 0 : 0.45 + rain + storm);
+        gl.uniform1f(pass.bolt, bolt);
         gl.uniform1f(pass.night, night);
-        gl.uniform1f(pass.time, time / 1000);
+        gl.uniform1f(pass.time, view.still ? 0 : time / 1000);
       }
       if (first) {
         gl.disable(gl.DEPTH_TEST);
@@ -247,7 +351,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas) {
         gl.enable(gl.DEPTH_TEST);
       }
       usePass(solid);
-      terrain.draw();
+      terrain.draw(first && groups ? visibleGroups(groups, cam) : null);
+      doors.draw();
       actors.draw();
       if (first && view.horse) {
         gl.uniform1i(solid.riding, 1);
@@ -260,11 +365,19 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas) {
         hands.draw();
       }
       const points = view.fx?.data;
-      if (count || points?.length) {
+      const instances =
+        first && !view.still
+          ? Math.floor((low ? 0.45 : 1) * (underground ? 190 : rain * 2200 + snow * 1200))
+          : 0;
+      if (count || points?.length || instances) {
         gl.bindVertexArray(null);
         gl.depthMask(false);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE);
+        if (instances) {
+          usePass(weather);
+          gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, instances);
+        }
         if (count) {
           usePass(halos);
           gl.drawArrays(gl.POINTS, 0, count);
@@ -280,7 +393,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas) {
         gl.depthMask(true);
       }
     }
-    upgradeMaterials(gl, sheets, lifetime.signal, atlas)
+    upgradeMaterials(gl, sheets, lifetime.signal, atlas, pack)
       .catch(() => 0)
       .then((n) => {
         if (!lifetime.signal.aborted) onMaterials(n);
@@ -288,6 +401,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas) {
     return {
       setScene,
       setActors,
+      setDoors,
       render,
       resize,
       release,

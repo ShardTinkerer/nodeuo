@@ -64,6 +64,68 @@ const last = () => new DataView(sent.mock.lastCall[0].buffer);
 const prompt = (cursorType) => tm.setFromServer({ cursorType, cursorId: 0x1234, flag: 2 });
 
 describe('first-person native actions', () => {
+  it('uses the exact owner of a projecting prop or moving leaf and honours nearer surfaces', () => {
+    const serial = 0x40000017;
+    const o = { serial, x: 1, y: 0, z: -2, id: 0x6a6, name: 'door' };
+    const item = { serial, x: 51, y: 58, z: -12, map: 1, itemId: o.id };
+    world.items.set(serial, item);
+    try {
+      const g = createGeometry();
+      g.box(0, 0, -2, 0.2, 2, 0.1, 0);
+      g.mark(0, serial);
+      const mesh = g.finish();
+      actions.setScene({ ...model, objects: [o] }, mesh);
+      expect(aim().target).toMatchObject({ serial });
+      const leaves = { ...mesh, ends: [{ end: mesh.count, object: o }] };
+      scenery();
+      actions.setDoors(leaves);
+      expect(aim().target).toMatchObject({ serial });
+      actions.perform('use');
+      expect(use).toHaveBeenCalledWith(serial);
+      item.parent = 1;
+      expect(aim().target).toBeNull();
+      item.parent = 0;
+      scenery(true);
+      actions.setDoors(leaves);
+      expect(aim().target).toBeNull();
+      expect(sent).not.toHaveBeenCalled();
+    } finally {
+      world.items.delete(serial);
+    }
+  });
+
+  it('uses and targets a live object at the surface hit, rejecting occluded or moved objects', () => {
+    const serial = 0x40000013;
+    const o = { serial, x: 0, y: 0, z: -2, name: 'chest', height: 7, id: 0xe40 };
+    const item = { serial, x: 50, y: 58, z: -12, map: 1, itemId: o.id };
+    world.items.set(serial, item);
+    try {
+      const g = createGeometry();
+      g.box(0, 0, -2, 0.82, 1, 0.75, 0);
+      const look = () => actions.aim(eye, 0, -0.441);
+      actions.setScene({ ...model, objects: [o] }, g.finish());
+      expect(look().target).toMatchObject({ kind: 'item', name: 'chest', serial });
+      expect(sent).not.toHaveBeenCalled();
+      actions.perform('use');
+      expect(use).toHaveBeenCalledWith(serial);
+      actions.perform('attack');
+      expect(sent).not.toHaveBeenCalled();
+      prompt(CursorType.Object);
+      actions.perform('pick');
+      expect(codes()).toEqual([0x6c]);
+      expect(last().getUint32(7)).toBe(serial);
+      expect(last().getUint16(17)).toBe(o.id);
+      item.x++;
+      actions.perform('use');
+      expect(use).toHaveBeenCalledTimes(1);
+      item.x--;
+      g.box(0, 0, -1, 1, 2, 0.17, 0);
+      actions.setScene({ ...model, objects: [o] }, g.finish());
+      expect(look().target).toBeNull();
+    } finally {
+      world.items.delete(serial);
+    }
+  });
   it('aims at the nearest visible mesh without selecting or attacking it', () => {
     expect(aim().target).toMatchObject({ name: 'Aria', serial: 2, hp: 50, hpMax: 70, distance: 3 });
     npc.hp = 34;

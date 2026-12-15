@@ -104,9 +104,19 @@ export function buildRoof(g, tiles) {
       }
     return [x, (count ? sum / count : y) + 0.21, z];
   }
-  function edge(a, b, colour, material) {
-    const low = (p) => point(p[0], p[1] - 0.14, p[2]);
-    g.quad(a, b, low(b), low(a), colour, 0.78, material);
+  const lower = ([x, y, z]) => [x, y - 0.14, z];
+  function edge(a, b, detailed) {
+    g.quad(a, b, lower(b), lower(a), timber, 0.78, wood);
+    if (!detailed) return;
+    // Narrow verge board following each sloped end of the roof. A
+    // world-aligned offset keeps the mitres together at the corners.
+    const dx = b[0] - a[0],
+      dz = b[2] - a[2],
+      d = 0.063 / Math.hypot(dx, dz);
+    const board = (p, v) => point(p[0] - dz * d, p[1] + v, p[2] + dx * d);
+    g.quad(a, b, board(b, 0.012), board(a, 0.012), timber, 0.92, wood);
+    g.quad(board(a, 0.012), board(b, 0.012), board(b, -0.192), board(a, -0.192), timber, 0.87, wood);
+    g.quad(lower(a), lower(b), board(b, -0.192), board(a, -0.192), timber, 0.62, wood);
   }
   const joined = cottageRoof(g, tiles, cells);
   for (const t of tiles) {
@@ -121,18 +131,46 @@ export function buildRoof(g, tiles) {
       near(x + 1, z, y, 0.95),
       near(x, z - 1, y, 0.95),
     ];
-    const lower = ([x, y, z]) => [x, y - 0.14, z];
+    const detailed = x * x + z * z < 400;
+    const ridgeX = neighbors[0]?.y < y && neighbors[2]?.y < y;
+    const ridgeZ = neighbors[1]?.y < y && neighbors[3]?.y < y;
+    // A ridge tile extends its peak to both edges of the tile. Four
+    // triangles sharing just its centre would leave a hole beneath
+    // the cap at the eave and a dip at every seam down the ridge.
+    if (ridgeX !== ridgeZ) {
+      const axis = ridgeX ? 0 : 1;
+      const a = ring[axis],
+        b = ring[(axis + 1) % 4],
+        q = ring[(axis + 2) % 4],
+        e = ring[(axis + 3) % 4];
+      const mid = (p, r) => point((p[0] + r[0]) * 0.5, y + 0.21, (p[2] + r[2]) * 0.5);
+      const front = mid(b, q),
+        back = mid(e, a);
+      for (const [u, v, w, r] of [
+        [a, b, front, back],
+        [back, front, q, e],
+      ]) {
+        g.quad(u, v, w, r, c, 0.98, m);
+        g.quad(lower(r), lower(w), lower(v), lower(u), timber, 0.76, wood);
+      }
+      if (!neighbors[(axis + 1) % 4]) {
+        edge(b, front, detailed);
+        edge(front, q, detailed);
+      }
+      if (!neighbors[(axis + 3) % 4]) {
+        edge(e, back, detailed);
+        edge(back, a, detailed);
+      }
+      g.box(x - 0.5, y + 0.13, z - 0.5, ridgeX ? 0.19 : 1, 0.16, ridgeX ? 1 : 0.19, timber, 1, wood);
+      continue;
+    }
     for (let i = 0; i < 4; i++) {
       const a = ring[i],
         b = ring[(i + 1) % 4];
       g.face(a, b, centre, c, 0.98, m);
       g.face(lower(b), lower(a), lower(centre), timber, 0.76, wood);
-      if (!neighbors[i]) edge(a, b, timber, wood);
+      if (!neighbors[i]) edge(a, b, detailed);
     }
-    if (neighbors[0]?.y < y && neighbors[2]?.y < y)
-      g.box(x - 0.5, y + 0.14, z - 0.5, 0.19, 0.16, 1, timber, 1, wood);
-    if (neighbors[1]?.y < y && neighbors[3]?.y < y)
-      g.box(x - 0.5, y + 0.14, z - 0.5, 1, 0.16, 0.19, timber, 1, wood);
   }
   // Wall endpoints use half-tile coordinates. Sample at the corresponding
   // roof centre to finish the gable up to the underside of that panel.

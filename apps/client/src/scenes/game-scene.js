@@ -290,7 +290,15 @@ export class GameScene extends Scene {
       // settings still get the zoom — just gated behind Ctrl.
       if (!e.ctrlKey) return;
       if ((profile?.get?.('camera.wheelZoom') ?? true) === false) return;
-      if (e.deltaY < 0) camera.zoomIn();
+      if (e.deltaY < 0 && camera.atMaxZoom) {
+        if (!this._openingEyes && !this.opaqueView) {
+          this._openingEyes = true;
+          import('../ui/diorama.js').then(({ openDiorama }) => {
+            if (this.gc.scene === this && !targetManager.active && !document.querySelector('.uo-diorama'))
+              openDiorama(this, true);
+          }).catch((e) => console.warn('[3D] Camera unavailable', e)).finally(() => { this._openingEyes = false; });
+        }
+      } else if (e.deltaY < 0) camera.zoomIn();
       else if (e.deltaY > 0) camera.zoomOut();
       e.preventDefault();
     };

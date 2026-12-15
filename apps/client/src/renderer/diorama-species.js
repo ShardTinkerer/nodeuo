@@ -1,0 +1,113 @@
+import { canRenderWearables, isDeadBody } from '../shared/bodies.js';
+import { mountKind } from './diorama-steeds.js';
+
+// Only presentation data. UO clients receive a body and sometimes a name,
+// never a stable monster definition. Keep the table independent of server code.
+export const bodyFamilies = {
+  dragon: [12, 46, 59, 60, 61, 62, 103, 104, 106, 172, 180, 197, 718, 826, 1417, 1419, 1422],
+  demon: [9, 10, 38, 40, 43, 74, 149, 174, 308, 318, 713, 784, 785, 792],
+  troll: [53, 54, 55, 267, 305, 306, 314, 315],
+  orc: [7, 17, 18, 138, 140, 181, 182, 189, 245, 253, 255, 764, 765, 766, 767, 770, 771, 772, 773],
+  skeleton: [50, 56, 57, 78, 146, 147, 148, 309, 637],
+  elemental: [
+    13, 14, 15, 16, 107, 108, 109, 110, 111, 112, 113, 131, 158, 159, 161, 162, 163, 164, 166, 260, 300, 720,
+    790,
+  ],
+  serpent: [21, 52, 89, 90, 92, 150, 192, 287, 732, 734, 1293],
+  golem: [76, 86, 752, 756, 757, 768, 829, 1248],
+  ogre: [1, 75, 83, 135, 193, 241, 256, 259, 304],
+  ettin: [2],
+  ape: [29],
+  gargoyle: [4, 67, 130, 722, 753, 754, 755],
+  goblin: [270, 307, 334, 723, 724, 733, 776, 779],
+  ratman: [42, 142, 143],
+  minotaur: [262, 263, 280, 281],
+  lizardman: [33, 35, 36, 87, 738],
+  harpy: [30, 73, 123],
+  headless: [31],
+  humanoid: [41, 125, 175, 176, 184, 247, 258, 264, 266, 271, 777, 1246, 1247],
+  centaur: [101],
+  wisp: [58, 128, 165, 273, 574, 692],
+  wraith: [26, 252, 310, 316, 740, 970],
+  lich: [24, 79, 830],
+  zombie: [3, 153, 155],
+  mummy: [154],
+  spider: [11, 20, 28, 157, 173, 728, 735, 736, 737, 1424],
+  terathan: [70, 71, 72, 152],
+  scorpion: [48, 717],
+  crab: [1511],
+  ant: [781, 782, 783, 805, 806, 807, 1402, 1403, 1404],
+  beetle: [242, 244, 302, 714, 787],
+  wolf: [23, 25, 34, 98, 99, 199, 217, 225, 246, 250, 719, 739, 1423],
+  bear: [167, 211, 212, 213],
+  cat: [63, 64, 127, 201, 214, 251, 1254, 1416, 1426],
+  rat: [215, 238, 278, 279],
+  rabbit: [205],
+  bull: [216, 232, 233, 248, 715, 726],
+  goat: [88, 209, 1425],
+  deer: [234, 237],
+  sheep: [207, 223],
+  boar: [203, 290],
+  chicken: [95, 208, 1026],
+  bird: [5, 6, 254, 832],
+  bat: [39, 317, 1294],
+  reptile: [202, 206, 716, 730, 1289, 1290, 1291, 1407, 1415],
+  toad: [80, 81, 82, 196, 240],
+  walrus: [221],
+  dolphin: [151],
+  hydra: [249, 265],
+  gazer: [22, 778],
+  tentacle: [8, 66, 77, 129, 303, 312, 313, 721, 741, 1244],
+  slime: [51, 94, 261, 319, 775, 789],
+  treant: [45, 47, 301, 780],
+  mimic: [729],
+};
+const groups = new Map();
+for (const [kind, ids] of Object.entries(bodyFamilies)) for (const id of ids) groups.set(id, kind);
+
+// Ambiguous server variants. Only consult the name for IDs where it is
+// informative. Do not retain arbitrary NPC or player names in the stream.
+const overrides = {
+  2: [[/juka|guard/i, 'humanoid']],
+  3: [[/shaman/i, 'humanoid']],
+  4: [[/golem|molten stone/i, 'golem']],
+  7: [[/crow/i, 'bird']],
+  18: [[/bone/i, 'skeleton']],
+  51: [[/dragon/i, 'scaled']],
+  53: [[/cobra/i, 'serpent']],
+  54: [[/rat|chitter|scratch/i, 'ratman']],
+  89: [[/dragonkin/i, 'dragon']],
+  127: [[/pixie/i, 'wisp']],
+  147: [[/tentacle/i, 'tentacle']],
+  149: [
+    [/octopus/i, 'tentacle'],
+    [/piranha/i, 'dolphin'],
+  ],
+  154: [[/banshee/i, 'wraith']],
+  157: [
+    [/rot|eater|bile|toxin|mutation|putref|plague|rifter/i, 'slime'],
+    [/tendrils/i, 'tentacle'],
+  ],
+  204: [
+    [/parrot/i, 'bird'],
+    [/automaton/i, 'golem'],
+  ],
+  205: [
+    [/tree|tangle/i, 'treant'],
+    [/quagmire/i, 'slime'],
+  ],
+  208: [
+    [/crocodile/i, 'reptile'],
+    [/drake/i, 'dragon'],
+  ],
+  243: [[/yeti/i, 'ape']],
+  308: [[/flies/i, 'beetle']],
+  728: [[/medusa/i, 'lizardman']],
+  730: [[/gargoyle/i, 'gargoyle']],
+  738: [[/ant\b/i, 'ant']],
+};
+export function family(body, name) {
+  if (name && overrides[body]) for (const [rx, key] of overrides[body]) if (rx.test(name)) return key;
+  if (canRenderWearables(body) || isDeadBody(body)) return 'person';
+  return groups.get(body) ?? mountKind(body);
+}

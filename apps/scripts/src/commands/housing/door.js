@@ -1,137 +1,41 @@
-// `[door spawn` admin command — drops a runtime BaseDoor item at the
-// player's feet. Doors are toggleable on double-click (0x06 useReq):
-// closed ↔ open. ServUO's `BaseDoor` ships ~24 art pairs (oak/iron/bar/
-// gate/etc.); for MVP we expose 4 representative kinds.
-//
-//   wood     0x0675 (closed)  ↔ 0x0676 (open)
-//   iron     0x0824 (closed)  ↔ 0x0825 (open)
-//   stone    0x086E (closed)  ↔ 0x086F (open)
-//   gate     0x080B (closed)  ↔ 0x080C (open)
-//
-// Each door carries a `door = { closedId, openId, isOpen }` payload
-// the use-handler reads to swap art. ServUO additionally has facing
-// (north/south/east/west), keying / lock state, and auto-close timers
-// — out of scope for this MVP but the data shape allows easy extension.
+// [door <kind> [facing] [key] spawns a runtime door. Both the graphic
+// and its position are sent using normal world item updates.
 
 import {
   getAclLevel, bumpVisit,
   ACL_FRIEND, ACL_OWNER,
 } from '../../items/behaviors/house-acl.js';
 import { childrenOf, findBackpack } from '../../_inventory.js';
-import { moveItem } from '../../_movement.js';
+import { doorPieceFor, positionDoor, ELVEN, MOON } from '../../_door-motion.js';
 import { allItems, nearbyClients, sendToClientsNear } from '../../_spatial.js';
 import { itemBySerial } from '../../_entities.js';
 import { createItem } from '../../_items.js';
-// PHASE BF: each door material has FOUR (closedId, openId) pairs — one
-// per facing direction. Real UO art has these adjacent in tiledata:
-//   facing  closed  open
-//   south   N+0     N+1   (door swings south, hinge on east jamb)
-//   east    N+2     N+3
-//   south2  N+4     N+5   (other-handed south door)
-//   east2   N+6     N+7
-// We expose a `facing` shorthand the spawn command resolves; auto-pick
-// scans neighbouring tiles for walls and chooses the door direction that
-// matches the gap (E if east tile is empty, S if south tile is empty).
-const DOOR_FACINGS = {
-  south:  { closedOff: 0, openOff: 1 },
-  east:   { closedOff: 2, openOff: 3 },
-  south2: { closedOff: 4, openOff: 5 },
-  east2:  { closedOff: 6, openOff: 7 },
-};
+// A classic family has eight pairs, not four. Rotating a doorway
+// by 90 degrees advances by eight graphics. Elven art is split across
+// two ranges. Its four graphics are listed explicitly in facing order.
+const DOOR_FACINGS = { south: 0, east: 1, south2: 2, east2: 3 };
 const DOOR_KINDS = {
-  // Item id at slot 0 of each kind's 8-id run. Real UO ranges (verified
-  // against ServUO `Scripts/Items/Doors/Doors.cs`):
-  //   0x0675..0x067C wood (light)            BaseHouseDoor / GenericHouseDoor
-  //   0x06A5..0x06AC dark wood               DarkWoodHouseDoor
-  //   0x0824..0x082B metal/iron              MetalDoor
-  //   0x0839..0x0840 metal short             MetalDoor short
-  //   0x0866..0x086D bar door                BarDoor
-  //   0x086E..0x0875 stone                   StonePillar / GenericHouseDoor
-  //   0x09AD..0x09B4 strong wood             StrongWoodDoor
-  //   0x080B..0x0812 iron gate (large)       IronGate
-  //   0x0901..0x0908 light wood gate          LightWoodGate
-  //   0x084C..0x0853 rattan                  RattanDoor
-  //   0x0890..0x0897 elven (curved)           ElvenDoor
-  //   0x2FE2..0x2FE9 elven secret             ElvenSecretDoor
-  //   0x4AD2..0x4AD9 medium stone             MediumStoneDoor
-  // We point baseId at the SOUTH-closed slot of each 8-id run.
-  wood:        { baseId: 0x0675, name: 'wooden door' },
+  wood:        { baseId: 0x06B5, name: 'wooden door' },
   darkwood:    { baseId: 0x06A5, name: 'dark wooden door' },
-  iron:        { baseId: 0x0824, name: 'iron door'   },
-  metalshort:  { baseId: 0x0839, name: 'metal door'  },
-  bar:         { baseId: 0x0866, name: 'bar door'    },
-  stone:       { baseId: 0x086E, name: 'stone door'  },
-  strongwood:  { baseId: 0x09AD, name: 'strong wooden door' },
-  gate:        { baseId: 0x080B, name: 'iron gate'   },
-  lightgate:   { baseId: 0x0901, name: 'light wooden gate' },
-  rattan:      { baseId: 0x084C, name: 'rattan door' },
-  elven:       { baseId: 0x0890, name: 'elven door'  },
-  elvensecret: { baseId: 0x2FE2, name: 'elven secret door', secret: true },
-  medstone:    { baseId: 0x4AD2, name: 'medium stone door' },
-  // Portcullis is a single-image vertical lift, no facing variants. We
-  // synthesise an 8-id run that maps every facing to the same closed/open
-  // pair so the existing facing math keeps working.
-  portcullis:  { baseId: 0x0357, openId: 0x0358, name: 'portcullis', portcullis: true },
+  iron:        { baseId: 0x0675, name: 'iron door' },
+  metalshort:  { baseId: 0x06C5, name: 'metal door' },
+  bar:         { baseId: 0x1FED, name: 'bar door' },
+  stone:       { baseId: 0x0324, name: 'stone door' },
+  strongwood:  { baseId: 0x06E5, name: 'strong wooden door' },
+  gate:        { baseId: 0x0824, name: 'iron gate' },
+  lightgate:   { baseId: 0x0839, name: 'light wooden gate' },
+  rattan:      { baseId: 0x0695, name: 'rattan door' },
+  elven:       { closed: ELVEN, name: 'elven door' },
+  elvensecret: { closed: MOON, name: 'elven secret door', secret: true },
+  medstone:    { baseId: 0x0354, name: 'medium stone door' },
+  portcullis:  { closed: [0x06F5, 0x06F6, 0x06F5, 0x06F6], name: 'portcullis', portcullis: true },
 };
 
 const AUTO_CLOSE_MS = 30_000;
 
-/** Per-piece OPEN offset (applied closed → open, reversed on close).
- *  Indexed by our `housedata.json` pieceIdx (NOT ServUO's m_DoorData
- *  index). Wood category-0 pieces[] order:
- *    [0x679, 0x67b, 0x675, 0x677, 0x67d, 0x67f, 0x681, 0x683]
- *  while ServUO `m_DoorData` orders them:
- *    [0x675, 0x677, 0x679, 0x67b, 0x67d, 0x67f, 0x681, 0x683]
- *  → housedata's pieces[0..3] are SHUFFLED vs ServUO. Pieces 4..7
- *  match. The table below applies the ServUO `Offsets[]` value
- *  through the housedata permutation, so opening door A (pieceIdx 2,
- *  closedId 0x675 = ServUO WestCCW idx 0) gets the canonical
- *  (-1,+1) swing instead of the (-1,0) value the old aligned-with-
- *  ServUO table produced. Doors swinging too far exposed this off-by-one row in the
- *  housedata vs ServUO indexing.
- *
- *  housedata pieceIdx → ServUO facing → offset:
- *    0  WestCW  (0x679 → ServUO idx 2)  → (-1,  0)
- *    1  EastCCW (0x67b → ServUO idx 3)  → (+1, -1)
- *    2  WestCCW (0x675 → ServUO idx 0)  → (-1, +1)
- *    3  EastCW  (0x677 → ServUO idx 1)  → (+1, +1)
- *    4  SouthCW (0x67d → ServUO idx 4)  → (+1, +1)
- *    5  SouthCCW(0x67f → ServUO idx 5)  → (+1, -1)
- *    6  NorthCW (0x681 → ServUO idx 6)  → ( 0,  0)
- *    7  NorthCCW(0x683 → ServUO idx 7)  → ( 0, -1)
- */
-const OPEN_OFFSETS = [
-  { dx: -1, dy:  0 },  // 0 — WestCW  (housedata pieces[0] = 0x679)
-  { dx:  1, dy: -1 },  // 1 — EastCCW (housedata pieces[1] = 0x67b)
-  { dx: -1, dy:  1 },  // 2 — WestCCW (housedata pieces[2] = 0x675)
-  { dx:  1, dy:  1 },  // 3 — EastCW  (housedata pieces[3] = 0x677)
-  { dx:  1, dy:  1 },  // 4 — SouthCW (housedata pieces[4] = 0x67d)
-  { dx:  1, dy: -1 },  // 5 — SouthCCW(housedata pieces[5] = 0x67f)
-  { dx:  0, dy:  0 },  // 6 — NorthCW (housedata pieces[6] = 0x681)
-  { dx:  0, dy: -1 },  // 7 — NorthCCW(housedata pieces[7] = 0x683)
-];
-
-/** Resolve the open-swing offset for a door's closed graphic. We MUST
- *  use the housedata `pieceIdx` (0..7 inside the 8-piece run) because
- *  `(closedId & 7) >> 1` only matches the canonical pair-index when the
- *  run starts at a multiple of 8 — which most retail UO door runs do
- *  NOT (wood 0x0675 has `& 7 = 5`, darkwood 0x06A5 has `& 7 = 5`, light
- *  gate 0x0901 has `& 7 = 1`, …). With a real pieceIdx each hinge
- *  variant picks its own offset per ServUO canon.
- *  @param {number} closedId
- *  @param {{ pieceIdx: number } | null | undefined} info
- */
-function getDoorOpenOffset(closedId, info) {
-  if (info && Number.isFinite(info.pieceIdx)) {
-    return OPEN_OFFSETS[info.pieceIdx & 7] ?? { dx: 0, dy: 0 };
-  }
-  // No housedata — fall back to (closedId & 7) which only works for
-  // runs starting at a multiple of 8 but is better than no offset.
-  return OPEN_OFFSETS[(closedId | 0) & 7] ?? { dx: 0, dy: 0 };
-}
-
 export default function register(api) {
   if (!api.commands || !api.protocol || !api.items) return () => {};
+  const doorPiece = (id) => doorPieceFor(api,id);
 
   const scopedApi = (world) => ({
     ...api,
@@ -142,12 +46,12 @@ export default function register(api) {
 
   api.commands.register({
     name: 'door',
-    help: '[door <wood|iron|stone|gate> [south|east|south2|east2] — spawn at feet.',
+    help: '[door <' + Object.keys(DOOR_KINDS).join('|') + '> [south|east|south2|east2] [key] — spawn at feet.',
     access: 'Admin',
     run(ctx) {
       const kind = String(ctx.args[0] ?? 'wood').toLowerCase();
       const cfg = DOOR_KINDS[kind];
-      if (!cfg) {
+      if (!Object.hasOwn(DOOR_KINDS, kind)) {
         ctx.state.sendSystemMessage(`Unknown door. Try: ${Object.keys(DOOR_KINDS).join(', ')}`);
         return;
       }
@@ -157,16 +61,14 @@ export default function register(api) {
       // the south neighbour. Default 'south' covers freestanding doors.
       const wantedFacing = String(ctx.args[1] ?? '').toLowerCase();
       let facing;
-      if (DOOR_FACINGS[wantedFacing]) {
+      if (Object.hasOwn(DOOR_FACINGS, wantedFacing)) {
         facing = wantedFacing;
       } else {
         facing = autoDetectFacing(api, ctx.sender) ?? 'south';
       }
-      const off = DOOR_FACINGS[facing];
-      // Portcullis ignores facing — single closed/open pair. Other doors
-      // use the 8-id facing layout.
-      const closedId = cfg.portcullis ? cfg.baseId : (cfg.baseId + off.closedOff);
-      const openId   = cfg.portcullis ? cfg.openId : (cfg.baseId + off.openOff);
+      const index = DOOR_FACINGS[facing];
+      const closedId = cfg.closed?.[index] ?? cfg.baseId + [0,8,2,10][index];
+      const openId = cfg.portcullis ? closedId : closedId + 1;
       const mob = ctx.sender;
       // Optional 3rd arg: lock keyId (any number). Locked doors can't be
       // opened without `[key <keyId>` in inventory; matches ServUO
@@ -210,50 +112,24 @@ export default function register(api) {
   // open/close swap without us hand-curating a graphic table.
   const autoBindDoor = (item) => {
     if (item.door) return item.door;
-    // UO door art convention: every category ships 8 CLOSED graphics
-    // (one per facing/hinge), and the OPEN graphic of each is at
-    // `closedId + 1` per ServUO `BaseDoor.cs`. Housedata's
-    // `doorPiece(itemId)` only knows the CLOSED variants — looking up
-    // an already-open graphic returns null. The previous parity-
-    // based heuristic `(pieceIdx & 1) === 1` is wrong because
-    // `pieceIdx` is the index into the 8-entry CLOSED facings array,
-    // not a closed/open flag.
-    //
-    // Correct flow (audit 2026-05-19):
-    //   1. If `doorPiece(itemId)` resolves → itemId IS the closed
-    //      graphic; door state = closed.
-    //   2. Else try `doorPiece(itemId - 1)` → itemId is the OPEN
-    //      graphic of the previous index; door state = open.
-    //   3. Else if `script === 'door'` → fall back to "even is closed"
-    //      heuristic (handles dev-spawned doors with no housedata).
-    //   4. Else: not a door, return null.
-    let info = api.housedata?.doorPiece?.(item.itemId);
-    let closedId, openId, isOpenInitially;
-    if (info) {
-      closedId = item.itemId;
-      openId   = closedId + 1;
-      isOpenInitially = false;
-    } else {
-      const candClosed = (item.itemId | 0) - 1;
-      const candInfo = api.housedata?.doorPiece?.(candClosed);
-      if (candInfo) {
-        info = candInfo;
-        closedId = candClosed;
-        openId   = item.itemId;
-        isOpenInitially = true;
-      } else if (item.script === 'door') {
-        const evenId = (item.itemId & 1) === 0 ? item.itemId : (item.itemId - 1);
-        closedId = evenId;
-        openId   = evenId + 1;
-        isOpenInitially = (item.itemId & 1) === 1;
-      } else {
-        return null;
-      }
+    const id = item.itemId;
+    if ((id === 0x6f5 || id === 0x6f6) && item.script === 'door') {
+      item.door = {closedId:id, openId:id, isOpen:false, portcullis:true};
+      return item.door;
     }
+    let info = doorPiece(id);
+    let isOpenInitially = false;
+    if (!info) {
+      info = doorPiece(id - 1);
+      if (!info && item.script !== 'door') return null;
+      isOpenInitially = info ? true : (id & 1) === 1;
+    }
+    const closedId = id - Number(isOpenInitially);
+    const openId = closedId + 1;
     item.door = {
       closedId, openId, isOpen: isOpenInitially,
       // pieceIdx range 0..7, two slots per facing (hinge L / hinge R).
-      facing: info ? ['south','east','north','west'][(info.pieceIdx >> 1) & 3] : null,
+      facing: info ? ['north','south','east','west'][(info.pieceIdx >> 1) & 3] : null,
     };
     return item.door;
   };
@@ -309,7 +185,7 @@ export default function register(api) {
     // clicked separately. The fix pairs
     // by housedata pieceIdx parity instead — leaves whose pieceIdx
     // ^ 1 == partner's pieceIdx form a mirror.
-    const ourInfo = api.housedata?.doorPiece?.(item.door.closedId);
+    const ourInfo = doorPiece(item.door.closedId);
     const ourPiece = ourInfo?.pieceIdx;
     for (const it of candidates) {
       if (it === item) continue;
@@ -325,9 +201,10 @@ export default function register(api) {
       // leaves are an XOR-1 pair (i.e. consecutive within the
       // 8-piece run). This is how every wood/iron/stone double-door
       // in canon UO is laid out.
-      const theirInfo = api.housedata?.doorPiece?.(it.door?.closedId ?? it.itemId);
+      const theirInfo = doorPiece(it.door?.closedId ?? it.itemId);
       if (Number.isFinite(ourPiece) && Number.isFinite(theirInfo?.pieceIdx)
           && ourInfo.category === theirInfo.category
+          && (ourPiece < 4 ? dx === 1 : dy === 1)
           && (ourPiece ^ 1) === theirInfo.pieceIdx) {
         item.door.linkSerial = it.serial;
         if (it.door) it.door.linkSerial = item.serial;
@@ -336,7 +213,7 @@ export default function register(api) {
       // Fallback for doors without housedata (single-leaf custom
       // spawns, dev placements): same facing string + adjacency.
       const partnerFacing = it.door?.facing ?? autoBindDoor(it)?.facing;
-      if (partnerFacing && item.door.facing && partnerFacing === item.door.facing) {
+      if (!ourInfo && !theirInfo && partnerFacing && item.door.facing && partnerFacing === item.door.facing) {
         item.door.linkSerial = it.serial;
         if (it.door) it.door.linkSerial = item.serial;
         return it;
@@ -349,26 +226,7 @@ export default function register(api) {
    *  + worldItemSA broadcast so `doorHook` and `findDoorPartner`-driven
    *  pair toggles share one code path. */
   const applyToggle = (world, item, open) => {
-    const door = item.door;
-    const next = { x: item.x, y: item.y, z: item.z, map: item.map };
-    door.isOpen = !!open;
-    item.itemId = door.isOpen ? door.openId : door.closedId;
-    const info = api.housedata?.doorPiece?.(door.closedId);
-    const offset = getDoorOpenOffset(door.closedId, info);
-    if (door.isOpen) {
-      if (door.closedX == null) {
-        door.closedX = item.x;
-        door.closedY = item.y;
-        door.closedZ = item.z;
-      }
-      next.x = door.closedX + offset.dx;
-      next.y = door.closedY + offset.dy;
-    } else if (door.closedX != null) {
-      next.x = door.closedX;
-      next.y = door.closedY;
-      if (door.closedZ != null) next.z = door.closedZ;
-    }
-    moveItem(api, item, next);
+    positionDoor(scopedApi(world),item,open);
     const wi = api.protocol?.worldItemSA?.({
       serial: item.serial, itemId: item.itemId, hue: item.hue,
       amount: 1, x: item.x, y: item.y, z: item.z, flags: 0x00,
@@ -443,7 +301,11 @@ export default function register(api) {
       const partner = findDoorPartner(world, item);
       if (partner) {
         if (!partner.door) autoBindDoor(partner);
-        if (partner.door && partner.door.isOpen !== wantOpen
+        const acl = partner._multi != null && partner._multiAcl;
+        const access = user?.client?.account?.accessLevel ?? 'Player';
+        const allowed = (!acl || acl.isPublic || getAclLevel(user,acl,access) >= ACL_FRIEND)
+          && (!partner.door?.locked || !partner.door.keyId || userHasKey(api,user,partner.door.keyId));
+        if (partner.door && partner.door.isOpen !== wantOpen && allowed
             && (!wantOpen || api.ctx?.wards?.doorPermitted?.(partner,user)!==false)) {
           partner._doorPairToggleInFlight = true;
           try { applyToggle(world, partner, wantOpen); }
@@ -575,10 +437,8 @@ function userHasKey(api, mob, keyId) {
  * runtime door registry — both the static disk wall and a freshly
  * spawned door count as "wall here"). The rule:
  *
- *   wall E + wall W → door panel runs N-S → facing 'east'
- *   wall N + wall S → door panel runs E-W → facing 'south'
- *   wall E only     → door hinge on east → 'east'
- *   wall S only     → door hinge on south → 'south'
+ *   wall E or W → door panel runs E-W → facing 'south'
+ *   wall N or S → door panel runs N-S → facing 'east'
  *   nothing → default 'south'
  *
  * Static "wall-ish" detection: any static with FLAG_IMPASSABLE on the
@@ -603,7 +463,7 @@ function autoDetectFacing(api, mob) {
   const w = wallish(-1, 0);
   const n = wallish(0, -1);
   const s = wallish(0, 1);
-  if (e || w) return 'east';
-  if (n || s) return 'south';
+  if (e || w) return 'south';
+  if (n || s) return 'east';
   return null;
 }

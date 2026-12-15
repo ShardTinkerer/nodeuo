@@ -27,6 +27,46 @@ afterEach(() => {
 });
 
 describe('Local diorama material sources', () => {
+  it('shares replacement decodes, falls back layer by layer and never bleeds Originals into Classic', async () => {
+    const manager = {
+      index: { updatedAt: 1 },
+      resolve: vi.fn(async (path) =>
+        path.includes('/04') && /040[67]/.test(path)
+          ? { w: 64, h: 64, scale: 4, file: '/custom/nodeuo-originals/art/map.png' }
+          : { w: 64, h: 64, scale: 4, file: 'https://remote.invalid/path.png' },
+      ),
+    };
+    const close = vi.fn();
+    vi.stubGlobal('createImageBitmap', async () => ({ width: 256, height: 256, close }));
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('tile', { headers: { 'Content-Type': 'image/png' } })),
+    );
+    vi.stubGlobal('document', {
+      createElement: () => ({
+        getContext: () => ({
+          clearRect() {},
+          drawImage() {},
+          getImageData() {
+            return { data: pixels(4) };
+          },
+        }),
+      }),
+    });
+    const sheets = Array.from({ length: 10 }, () => new Uint8Array(64));
+    const selected = () => localArtSheets(sheets, 4, null, manifest, manager);
+    const result = await selected();
+    expect(result.map((r) => r.original)).toEqual([true, false, false, false, false, false]);
+    expect(await selected()).toBe(result);
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      '/custom/nodeuo-originals/art/map.png',
+      '/assets/texmap-atlas-02.png',
+    ]);
+    expect(close).toHaveBeenCalledTimes(2);
+    expect((await localArtSheets(sheets, 4, null, manifest)).some((l) => l.original)).toBe(false);
+    manager.index.updatedAt = 2;
+    expect(await selected()).not.toBe(result);
+  });
   it('uses the single best page and rejects invalid regions and unexpected paths', () => {
     const plan = texmapPlan({
       ...manifest,
@@ -117,7 +157,7 @@ describe('Local diorama material sources', () => {
     };
     const signal = new AbortController().signal;
     expect(bindMaterials(gl)).toBe(tex);
-    expect(gl.texSubImage3D).toHaveBeenCalledTimes(7);
+    expect(gl.texSubImage3D).toHaveBeenCalledTimes(10);
     gl.texSubImage3D.mockClear();
     fetchJsonOptional.mockResolvedValueOnce(null).mockResolvedValue(manifest);
     expect(await upgradeMaterials(gl, tex, signal)).toBe(0);

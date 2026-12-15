@@ -136,6 +136,9 @@ export class Camera {
     const i = ZOOM_STEPS.indexOf(this.zoom);
     this.zoom = ZOOM_STEPS[Math.min(ZOOM_STEPS.length - 1, (i < 0 ? 3 : i) + 1)];
   }
+  get atMaxZoom() {
+    return this.zoom === ZOOM_STEPS[ZOOM_STEPS.length - 1];
+  }
   zoomOut() {
     const i = ZOOM_STEPS.indexOf(this.zoom);
     this.zoom = ZOOM_STEPS[Math.max(0, (i < 0 ? 3 : i) - 1)];

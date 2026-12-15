@@ -1,7 +1,22 @@
 // Classic serial-based queries must see the same facet, layer and real
 // object as the requesting player. A remembered serial isn't visibility.
 import { inRange, inWorldLayer, clientUpdateRange } from '../../world/visibility.js';
+import { lineOfSight } from '../../world/los.js';
 export { clientUpdateRange, MAX_UPDATE_RANGE } from '../../world/visibility.js';
+
+// 0x12/0x58 supplies a direction implicitly, without an item serial.
+// Only a door at the character's own level can be the target.
+export function facingDoor(state, [dx, dy]) {
+  const m = state.mobile;
+  if (m.dead || m.isDead || m.ghost) return;
+  const world = state.ctx.world;
+  for (const serial of world.sectors.itemSerialsAt(m.map, m.x + dx, m.y + dy)) {
+    const it = world.items.get(serial);
+    if (!it || it.parent || it.hidden || (!it.door && it.script !== 'door')) continue;
+    if (it.z + (it.height || 20) <= m.z || it.z >= m.z + 16) continue;
+    if (queryTarget(state, serial) === it && lineOfSight(m.map, m, it)) return serial;
+  }
+}
 
 // 0xFB is a per-viewer presentation preference. It must never grant access
 // to a private house, override a veil, or hide the building itself.

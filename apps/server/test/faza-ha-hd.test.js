@@ -100,6 +100,20 @@ describe('Chivalry tithing cost parity', () => {
 });
 
 describe('[go landmark library (PHASE HB)', () => {
+  it('keeps negative dock elevations signed in the world before packet encoding', async () => {
+    const { default: register } = await import('../../scripts/src/commands/go.js');
+    const commands = { register: vi.fn() };
+    const teleport = vi.fn(() => true);
+    register({ commands, game: { mobile: { teleport } } });
+    const [go] = commands.register.mock.calls[0];
+    const sender = { map: 1, z: 0 };
+    const state = { sendSystemMessage: vi.fn() };
+    go.run({ sender, state }, ['1488', '1760', '-2']);
+    expect(teleport).toHaveBeenCalledWith(
+      sender, { x: 1488, y: 1760, z: -2, map: 1 }, { state, refresh: true },
+    );
+  });
+
   it('exports 60+ canonical destinations', async () => {
     const mod = await import('../../scripts/src/commands/go.js');
     const locs = mod._LOCATIONS_FOR_TEST;

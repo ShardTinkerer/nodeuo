@@ -150,6 +150,7 @@
   <button data-tab="studio" data-min-rank="3" style="color:#f0c878">Content Studio</button>
   <button data-tab="assets" data-min-rank="3" style="color:#7ed39a">Assets</button>
   <button data-tab="scriptstudio" data-min-rank="4" style="color:#f0c878">Script Studio</button>
+  <button data-tab="modelstudio" data-min-rank="4" style="color:#f0c878">3D Studio</button>
   <button data-tab="isoeditor" data-min-rank="3" style="color:#80ff80">World Editor</button>
   <button data-tab="director" data-min-rank="4">Director</button>
   <button data-tab="atelier" data-min-rank="4">Atelier</button>
@@ -241,7 +242,7 @@ function activate(name) {
   }
   // External workbenches have their own history entry. Retain the current
   // shell location so that Back does not immediately redirect again.
-  if (['studio', 'scriptstudio', 'docs'].includes(name)) return tabs[name]();
+  if (['studio', 'scriptstudio', 'modelstudio', 'docs'].includes(name)) return tabs[name]();
   activeView = name;
   if (name !== 'logs' && logTimer) { clearInterval(logTimer); logTimer = null; }
   if (name !== 'animations' && animTimer) { clearInterval(animTimer); animTimer = null; }
@@ -1951,6 +1952,7 @@ registerTab('assets', () => renderEmbeddedWorkbench({
 // interactions. studio.html already exposes a persistent "← Admin" return.
 registerTab('studio', () => { location.assign('/studio'); });
 registerTab('scriptstudio', () => { location.assign('/script-studio'); });
+registerTab('modelstudio', () => { location.assign('/model-studio'); });
 registerTab('gmland', async () => {
   const signal=AdminCore.viewSignal();
   const {mountLab}=await import('/admin-assets/gm-land.js');

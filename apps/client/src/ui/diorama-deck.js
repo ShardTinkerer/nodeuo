@@ -7,6 +7,7 @@ const keys = {
   KeyX: 'attack',
   KeyC: 'cast',
   KeyU: 'use',
+  KeyY: 'dismount',
   KeyQ: 'pick',
   KeyG: 'ground',
   KeyR: 'self',
@@ -20,21 +21,30 @@ function icon(node, assets, spell) {
     (assets.gumpAtlas.atlasW * 32) / meta.w + 'px ' + (assets.gumpAtlas.atlasH * 32) / meta.h + 'px';
   node.style.backgroundPosition = (-meta.u * 32) / meta.w + 'px ' + (-meta.v * 32) / meta.h + 'px';
 }
+function sigil(name) {
+  const paths = {
+    war: 'M12 2 4 5v6q0 7 8 11 8-4 8-11V5Z M12 6v12 M8 10l4 4 4-4',
+    attack: 'M12 2v5m0 10v5M2 12h5m10 0h5 M12 4a8 8 0 1 1-0.01 0 M9 12l3-3 3 3-3 3Z',
+    cast: 'M12 2 9 9l-7 3 7 3 3 7 3-7 7-3-7-3Z M12 8v8M8 12h8 M4 4l1 1M20 20l-1-1M4 20l1-1M20 4l-1 1',
+    use: 'M6 17 2 12q-1-2 2-2l3 2V5q0-3 3-1v6-7q1-2 3 0v7-6q1-1 3 1v6-4q2-1 3 1v6l-3 5v2H8v-2Z',
+  };
+  return '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="' + paths[name] + '"/></svg>';
+}
 export function createDeck(root, scene, world, assets, prepare) {
   const api = createDioramaActions(scene, world);
   const bar = document.createElement('div');
   bar.className = 'd-actions';
-  bar.innerHTML = `<button data-act="war" title="Toggle war mode (V)"><kbd>V</kbd><b>Peace</b></button>
- <button data-act="attack" title="Attack the character under the reticle (X)"><kbd>X</kbd>Attack</button>
+  bar.innerHTML = `<button data-act="war" title="Toggle war mode (V)"><kbd>V</kbd>${sigil('war')}<b>Peace</b></button>
+ <button data-act="attack" title="Attack the character under the reticle (X)"><kbd>X</kbd>${sigil('attack')}<b>Attack</b></button>
  <div class="d-grimoire"><div class="d-quick"></div>
  <select aria-label="Magery spell"></select></div>
- <button data-act="cast" title="Cast selected spell (C)"><kbd>C</kbd>Cast</button>
- <button data-act="use" title="Use a character, mount or dismount (U)"><kbd>U</kbd><b>Use</b></button>`;
+ <button data-act="cast" title="Cast selected spell (C)"><kbd>C</kbd>${sigil('cast')}<b>Cast</b></button>
+ <button data-act="use" title="Use a character, mount or dismount (U)"><kbd>U</kbd>${sigil('use')}<b>Use</b></button>`;
   root.querySelector('.d-lower').insertBefore(bar, root.querySelector('.d-tools'));
   const centre = root.querySelector('.d-centre');
   centre.insertAdjacentHTML(
     'beforeend',
-    `<div class="d-reticle"></div><div class="d-subject" hidden><b></b><small></small><meter min="0"></meter></div>`,
+    `<div class="d-reticle"></div><div class="d-hit" hidden></div><div class="d-subject" hidden><b></b><small></small><meter min="0"></meter></div>`,
   );
   const ui = document.createElement('div');
   ui.className = 'd-feedback';
@@ -82,6 +92,8 @@ export function createDeck(root, scene, world, assets, prepare) {
     last = null,
     flashUntil = 0;
   const notice = $('.d-notice');
+  const hit = $('.d-hit');
+  let hitUntil = 0;
   function tell(msg, ms = 2300) {
     if (!msg) return;
     notice.textContent = String(msg).slice(0, 170);
@@ -94,7 +106,11 @@ export function createDeck(root, scene, world, assets, prepare) {
         tell('−' + e.amount + ' health', 1150);
         root.classList.add('d-hurt');
         flashUntil = performance.now() + 280;
-      } else if (e.serial === last?.target?.serial) tell(last.target.name + '   −' + e.amount, 1100);
+      } else if (e.serial === last?.target?.serial && e.amount > 0) {
+        hit.hidden = false;
+        hit.textContent = '−' + e.amount;
+        hitUntil = performance.now() + 820;
+      }
     }),
     bus.on('message:journal', (m) => {
       if (
@@ -113,13 +129,17 @@ export function createDeck(root, scene, world, assets, prepare) {
   function act(kind) {
     const state = examine();
     if (!state) return;
-    if (kind === 'use' && state.mounted) kind = 'dismount';
+    if (kind === 'use' && state.mounted && !state.target) kind = 'dismount';
     tell(api.perform(kind, +select.value));
   }
   for (const button of root.querySelectorAll('[data-act]')) button.onclick = () => act(button.dataset.act);
   function update(now) {
     const state = examine();
     if (!state) return;
+    if (hitUntil && now >= hitUntil) {
+      hit.hidden = true;
+      hitUntil = 0;
+    }
     if (expires && now >= expires) {
       notice.textContent = '';
       expires = 0;
@@ -129,21 +149,44 @@ export function createDeck(root, scene, world, assets, prepare) {
       flashUntil = 0;
     }
     last = state;
-    const { target: t, war, mounted, prompt, flag } = state;
-    const key = [t?.serial, t?.name, t?.hp, t?.hpMax, t?.distance, war, mounted, prompt, flag].join('/');
+    const { target: t, war, mounted, prompt, flag, archery } = state;
+    const key = [
+      t?.serial,
+      t?.name,
+      t?.hp,
+      t?.hpMax,
+      t?.distance,
+      t?.kind,
+      archery,
+      war,
+      mounted,
+      prompt,
+      flag,
+    ].join('/');
     if (key === stamp) return;
     stamp = key;
     root.dataset.mounted = String(mounted);
     root.dataset.war = String(war);
-    root.dataset.aim = String(t?.serial ?? 0);
+    const item = t?.kind === 'item';
+    root.dataset.aim = String(item ? 0 : (t?.serial ?? 0));
+    root.dataset.item = String(item ? t.serial : 0);
+    root.dataset.archery = String(archery);
     root.dataset.prompt = prompt || '';
     centre.classList.toggle('aimed', !!t);
     $('[data-act=war] b').textContent = war ? 'War' : 'Peace';
-    $('[data-act=use] b').textContent = mounted ? 'Dismount' : 'Use';
+    $('[data-act=attack] b').textContent = archery ? 'Shoot' : 'Attack';
+    $('[data-act=use] b').textContent = mounted && !t ? 'Dismount' : 'Use';
+    $('[data-act=use]').title = mounted
+      ? 'Use target (U) · Dismount (Y)'
+      : 'Use a person, object or mount (U)';
     $('.d-subject').hidden = !t;
     if (t) {
       $('.d-subject b').textContent = t.name;
-      $('.d-subject small').textContent = t.distance + ' ' + (t.distance === 1 ? 'tile' : 'tiles');
+      $('.d-subject small').textContent =
+        t.distance +
+        ' ' +
+        (t.distance === 1 ? 'tile' : 'tiles') +
+        (item ? '  ·  U to use' : t.hpMax ? '  ·  ' + (t.hp ?? 0) + ' / ' + t.hpMax : '');
       const hp = $('.d-subject meter');
       hp.hidden = !t.hpMax;
       hp.max = t.hpMax || 1;
@@ -184,6 +227,8 @@ export function createDeck(root, scene, world, assets, prepare) {
     },
     reset() {
       api.clearActors();
+      hitUntil = 0;
+      hit.hidden = true;
       stamp = '';
       last = null;
       root.classList.remove('d-hurt');

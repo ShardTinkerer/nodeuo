@@ -98,6 +98,74 @@
   padding-bottom: 2px;
   color: #dcaa68;
 }
+.uo-diorama .d-actions button[data-act] {
+  position: relative;
+  min-width: 78px;
+  padding: 6px 8px;
+  gap: 5px;
+  background-image: radial-gradient(ellipse at 50% 30%, #5d513680, transparent 70%);
+  background-color: #26241ef2;
+}
+.uo-diorama .d-actions button[data-act]:is(:focus-visible, :hover) {
+  background-color: #635139;
+}
+.uo-diorama .d-actions [data-act] kbd {
+  position: absolute;
+  right: 4px;
+  top: 4px;
+  border: 0;
+  font-size: 11px;
+}
+.uo-diorama .d-actions [data-act] svg {
+  width: 24px;
+  height: 24px;
+  fill: none;
+  stroke: #e7bf7e;
+  stroke-width: 1.55;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+  filter: drop-shadow(0 1px 2px #100900);
+}
+.uo-diorama .d-actions [data-act='cast'] svg {
+  stroke: #8ad0c8;
+}
+.uo-diorama[data-archery='true'] .d-actions [data-act='attack'] svg {
+  stroke: #c3df96;
+}
+.uo-diorama[data-war='true'] .d-actions [data-act='war'] svg {
+  stroke: #ffd3b1;
+}
+.uo-diorama.first:not([data-item='0']) .aimed .d-reticle {
+  border-color: #a1daa3;
+  box-shadow: 0 0 6px #9dc79d;
+}
+.uo-diorama .d-hit {
+  position: absolute;
+  top: -44px;
+  left: 26px;
+  white-space: nowrap;
+  font:
+    bold 21px Georgia,
+    serif;
+  color: #ffb48c;
+  text-shadow:
+    0 2px 3px #160900,
+    0 0 5px #240704;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .uo-diorama .d-hit:not([hidden]) {
+    animation: d-hit-rise 0.83s ease-out both;
+  }
+}
+@keyframes d-hit-rise {
+  from {
+    transform: translateY(12px);
+  }
+  to {
+    transform: translateY(-21px);
+    opacity: 0.28;
+  }
+}
 .uo-diorama[data-war='true'] [data-act='war'] {
   color: #ffdcbb;
   border-color: #b65335;
@@ -249,13 +317,15 @@
   .uo-diorama.first .d-actions {
     flex-wrap: wrap;
   }
-  .uo-diorama .d-actions button {
+  .uo-diorama .d-actions button,
+  .uo-diorama .d-actions button[data-act] {
     min-width: 55px;
     padding: 4px;
   }
 }
 @media (max-height: 550px) {
   .uo-diorama .d-quick,
+  .uo-diorama .d-actions [data-act] svg,
   .uo-diorama .d-help {
     display: none;
   }

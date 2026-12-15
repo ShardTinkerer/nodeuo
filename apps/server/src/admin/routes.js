@@ -19,6 +19,7 @@ import { invalidateLosCache } from '../world/los.js';
 import { simulateCombat } from '../systems/combat-simulator.js';
 import { registerQuestDebugRoutes } from './quest-debugger.js';
 import { spellPreview } from './studio-spell-preview.js';
+import { modelRoutes } from './model-catalogue.js';
 import { registerPlayerTrace } from './player-quest-trace.js';
 import { validateDialogue } from '../systems/quests/dialog-store.js';
 import { animationBodySnapshot, animationFramePng, validateMonsterAnimations } from './animation-catalog.js';
@@ -1477,6 +1478,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, clientAppD
     },
   });
 
+  routes.push(...modelRoutes({ clientRoot, saveDir }));
   routes.push({
     method: 'GET', path: '/api/studio/client-gump-definitions',
     run: () => {

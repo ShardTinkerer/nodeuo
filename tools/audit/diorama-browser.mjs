@@ -20,6 +20,10 @@ const lab = new LabSupervisor({
 let browser, vite, page;
 const play = process.argv.includes('--play');
 const profile = process.argv.includes('--profile');
+const trammel = process.argv.includes('--trammel');
+const props = process.argv.includes('--props');
+const passage = process.argv.includes('--passage');
+const originals = process.argv.includes('--originals');
 
 async function join() {
   // Keep the sign-in origin expected by lab-join.js while serving every
@@ -31,12 +35,17 @@ async function join() {
   });
   // The public client must work with Classic alone even on a developer
   // machine with the optional artwork installed.
-  await page.route('**/custom/nodeuo-originals/**', (route) => route.fulfill({ status: 404 }));
-  await page.addInitScript(() => {
-    if (location.origin === 'http://localhost:5173') {
-      localStorage.setItem('uo.viewport.v2', JSON.stringify({ w: 1380, h: 720 }));
-    }
-  });
+  if (!originals)
+    await page.route('**/custom/nodeuo-originals/**', (route) => route.fulfill({ status: 404 }));
+  await page.addInitScript(
+    (set) => {
+      if (location.origin === 'http://localhost:5173') {
+        localStorage.setItem('uo.graphicsVersion', set);
+        localStorage.setItem('uo.viewport.v2', JSON.stringify({ w: 1380, h: 720 }));
+      }
+    },
+    originals ? 'originals' : 'classic',
+  );
   const session = {
     token: randomUUID(),
     account: 'diorama',
@@ -44,7 +53,7 @@ async function join() {
     created: Date.now(),
     freshUntil: Date.now() + 300_000,
   };
-  const role = play ? 'Admin' : 'GM';
+  const role = play || trammel || props ? 'Admin' : 'GM';
   const { adminPort, ticket } = await lab.launch(session, () => role, 'game');
   await page
     .goto(`http://127.0.0.1:${adminPort}/login#gmLaunch=${ticket}`, { waitUntil: 'commit' })
@@ -58,7 +67,11 @@ async function join() {
   await page.click('#cc-next');
   await page.click('#cc-next');
   await page.click('#cc-finish');
-  await page.waitForFunction(() => window.__uo?.world?.player?.serial && window.__uo.gc.scene?._ui);
+  await page.waitForFunction(
+    () => window.__uo?.world?.player?.serial && window.__uo.gc.scene?._ui,
+    undefined,
+    { timeout: 90000 },
+  );
   const serial = await page.evaluate(() => window.__uo.world.player.serial);
   await lab.request('poll');
   assert.equal(lab.info.players.find((p) => p.serial === serial)?.role, role);
@@ -248,10 +261,8 @@ async function encounters() {
   await wait('[data-materials]');
   assert.equal(await view.locator('select option').count(), 64);
   console.log('Local art sheets', await view.getAttribute('data-materials'));
-  assert.ok(
-    Number(await view.getAttribute('data-materials')) > 0,
-    'Expected at least one local Classic texture',
-  );
+  assert.ok(Number(await view.getAttribute('data-materials')) > 0, 'Expected at least one local texture');
+  assert.equal(Number(await view.getAttribute('data-originals')) > 0, originals);
   await face(90, 133);
   await command('[mounts horse');
   await wait(':not([data-aim="0"])[data-aim]');
@@ -334,7 +345,13 @@ try {
   vite = await createServer({ root, server: { host: '127.0.0.1', port: 0, watch: null, hmr: false } });
   await vite.listen();
   browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge' });
-  page = await browser.newPage({ viewport: { width: 1440, height: 940 }, deviceScaleFactor: 1 });
+  page = await browser.newPage({
+    viewport: { width: 1440, height: 940 },
+    deviceScaleFactor: 1,
+    ...(passage
+      ? { recordVideo: { dir: path.join(out, 'passage'), size: { width: 1152, height: 752 } } }
+      : {}),
+  });
   if (profile) await page.addInitScript(() => performance.setResourceTimingBufferSize(12000));
   page.setDefaultTimeout(45_000);
   const errors = [];
@@ -360,7 +377,19 @@ try {
     return batch && [batch[0][0], batch[1].length];
   });
   assert.deepEqual(decoded, [{ id: 0xb20, x: 2, y: 3, z: -3, hue: 14 }, 320]);
-  if (profile) {
+  if (passage) {
+    const { checkPassage } = await import('./diorama-passage.mjs');
+    await checkPassage({ page, visit, openCamera, out });
+    assert.deepEqual(errors, []);
+  } else if (props) {
+    const { surveyProps } = await import('./diorama-props.mjs');
+    await surveyProps({ page, openCamera, face, close, out, originals });
+    assert.deepEqual(errors, []);
+  } else if (trammel) {
+    const { surveyTrammel } = await import('./diorama-trammel.mjs');
+    await surveyTrammel({ page, openCamera, face, close, out, originals });
+    assert.deepEqual(errors, []);
+  } else if (profile) {
     const { profileClient } = await import('./diorama-profile.mjs');
     await profileClient(page, visit, openCamera, close, out);
     assert.deepEqual(errors, []);

@@ -24,6 +24,7 @@ import { AIScheduler } from '../src/world/ai.js';
 import { runtimeGovernor } from '../src/systems/runtime-governor.js';
 import { CommandRegistry } from '../src/net/commands.js';
 import { createItem } from '../src/world/items.js';
+import { addUseItemHook } from '../src/world/templates.js';
 import { queryTarget } from '../src/net/handlers/query-visibility.js';
 import registerGuildbook from '../../scripts/src/commands/guild/guildbook.js';
 import registerQuestbook from '../../scripts/src/commands/quest/questbook.js';
@@ -75,6 +76,34 @@ function loginCF() {
 }
 
 describe('classic login, session lifecycle and acknowledgements', () => {
+  it('resolves a 0x12/0x58 door macro to the visible door directly ahead through standard use', () => {
+    const { world, mobile, send } = session();
+    const use = vi.fn(() => true);
+    const remove = addUseItemHook(use);
+    const door = (x,y,z, visible=true) => {
+      const item=createItem(world,{x,y,z,map:1,itemId:0x675});
+      item.door={isOpen:false};
+      item.visible=visible;
+      return item;
+    };
+    try {
+      mobile.direction = 0x82;
+      door(100,99,0);
+      door(101,100,20);
+      door(101,100,0,false);
+      door(102,100,0);
+      const macro = Buffer.from([0x12,0,5,0x58,0]);
+      send(macro);
+      expect(use).not.toHaveBeenCalled();
+      const front=door(101,100,0);
+      send(macro);
+      expect(use).toHaveBeenCalledTimes(1);
+      expect(use.mock.calls[0][1]).toBe(front);
+      mobile.dead=true;
+      send(macro);
+      expect(use).toHaveBeenCalledTimes(1);
+    } finally { remove(); }
+  });
   it('accepts a split variable-length CF, relays, fires login/logout once and returns a held item to the spatial index', () => {
     const { ctx, mobile, packets, send, state, world, opcodes } = session({ active: false });
     const events = [];

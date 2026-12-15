@@ -1,9 +1,10 @@
 # NodeUO
 
-NodeUO is an Ultima Online shard and browser client built with Node.js and
-PixiJS. Run a persistent world, play from a browser or a compatible desktop
-client, and build quests, NPCs and houses from the web admin panel. **GM Land**
-gives staff and invited testers a separate world for trying changes.
+NodeUO is an Ultima Online shard and browser client built with Node.js,
+PixiJS and WebGL 2. Explore the same world in **isometric 2D and first-person
+3D**, or connect with a compatible desktop client. Build quests, NPCs and
+houses from the web admin panel. **GM Land** gives staff and invited testers
+a separate world for trying changes.
 
 [Screenshots](#screenshots) · [Run locally](#run-locally) · [Try GM Land](#try-gm-land) · [First person](#play-in-first-person) · [Connections](#connections-and-compatibility) · [Artwork](#artwork-and-extraction) · [Script API](docs/server-scripting.md) · [All guides](docs/README.md)
 
@@ -13,15 +14,43 @@ gives staff and invited testers a separate world for trying changes.
 
 **Moonwell after dark.** In a GM Land town, enter `[gmland gate`, then
 `[fps`. Walk a few tiles east, turn northwest and press **L** to change
-the lighting. Press **H** for a clear view. Each screenshot opens at full size.
+the lighting. Press **H** to hide the controls. Click any screenshot for the full view.
+
+### From the map to first person
+
+Hold **Ctrl** over the map and scroll one step past maximum zoom to move
+the camera down to your character's eye level. Scroll back out with **Ctrl**
+or press **Esc** to return to 2D. [View the controls](#play-in-first-person)
+or [follow the Trammel tour](docs/diorama.md#trammel-tour).
 
 | Classic · Moonwell in the browser | Diorama · The same square in 3D |
 | --- | --- |
 | [![Moonwell in the isometric browser client](docs/screenshots/moonwell-classic.png)](docs/screenshots/moonwell-classic.png) | [![The same square from above in WebGL 2](docs/screenshots/moonwell-orbit.jpg)](docs/screenshots/moonwell-orbit.jpg) |
+| **Britain** · Across the castle bridge | **Trammel** · Above the falls |
+| [![First-person view across a wooden bridge through the open castle arch](docs/screenshots/britain-bridge.jpg)](docs/screenshots/britain-bridge.jpg) | [![A waterfall seen over the railing of a bridge on Trammel](docs/screenshots/trammel-falls.jpg)](docs/screenshots/trammel-falls.jpg) |
+| **Britain** · The smithy at night | **GM Land** · Looting a chest in 3D |
+| [![Anvils and chain mail lit by three forges](docs/screenshots/britain-smithy.jpg)](docs/screenshots/britain-smithy.jpg) | [![An open wooden chest with coins, a potion and the Take controls](docs/screenshots/market-chest.jpg)](docs/screenshots/market-chest.jpg) |
+
+### Creatures and 3D Studio
+
+The bestiary image shows a staged encounter in the client renderer. In
+[3D Studio](docs/3d-studio.md), you can preview a dragon in the admin panel
+before publishing a model override.
+
+| Bestiary · Crimson dragon | 3D Studio · Model preview |
+| --- | --- |
+| [![A crimson dragon spreading its wings between two fires](docs/screenshots/crimson-dragon.jpg)](docs/screenshots/crimson-dragon.jpg) | [![Dragon preview with material, scale and rotation controls](docs/screenshots/3d-studio.jpg)](docs/screenshots/3d-studio.jpg) |
+
+<details>
+<summary>More screenshots of riding, night lighting and the admin tools</summary>
+
 | **First person** · From the saddle | **Lantern Row** · A timber house at night |
+| --- | --- |
 | [![First-person riding view with the spell and combat controls](docs/screenshots/saddle.jpg)](docs/screenshots/saddle.jpg) | [![Moonlight and warm light on a timber house](docs/screenshots/lantern-row.jpg)](docs/screenshots/lantern-row.jpg) |
 | **Atelier** · Painting a test world | **Spell Studio** · Checking a cast before publishing |
 | [![Atelier map editor with a path, trees and lanterns](docs/screenshots/atelier.png)](docs/screenshots/atelier.png) | [![Spell Studio evaluating the skill check for a spell](docs/screenshots/spell-studio.png)](docs/screenshots/spell-studio.png) |
+
+</details>
 
 ## What you can do
 
@@ -31,7 +60,7 @@ the lighting. Press **H** for a clear view. Each screenshot opens at full size.
   chat, targeting, macros, vendors and server-supplied windows called *gumps*.
 - **Explore in 3D.** Enter `[fps` for first person or `[3d` for a diorama
   in a WebGL 2 browser. Both use the current game session. In first person
-  you can move, use doors, attack, cast Magery spells and ride mounts.
+  you can move, open doors, loot chests, attack, cast Magery spells and ride mounts.
   **The world keeps running.** The server checks actions and movement.
   Geometry, materials and character models are approximations. Return to
   the isometric view for the full interface and house editing.
@@ -136,26 +165,38 @@ GM Land at `[gmland gate` or `[gmland lamps`.
 
 | Action | Controls |
 | --- | --- |
+| Fly between 2D and first person | Hold **Ctrl** over the world and scroll up one step past maximum zoom. Reverse past minimum zoom in first person or press **Esc**. The client respects reduced motion. |
 | Walk or run | **W A S D** relative to the camera. Hold **Shift** to run. |
 | Look around | Drag, use the arrow keys or press **M** for mouse look. Scroll to zoom. |
-| Open a door or interact | **E** uses a nearby door. **U** interacts with the character under the reticle, mounts an adjacent tame horse or dismounts. |
+| Open a door or interact | **E** uses a nearby door. **U** interacts with a character or world item under the reticle or mounts a tame animal. **Y** dismounts. |
 | Fight | Aim at a living target and press **X**. Toggle war mode with **V**. |
 | Choose a spell | **1–4** select Heal, Magic Arrow, Fireball or Lightning. The spell menu lists all 64 Magery spells. |
 | Cast | Press **C** and wait for the targeting prompt. Use **Q** or click for the centre reticle, **R** for yourself or **G** for visible ground when allowed. |
-| Change the view | **F** switches cameras, **L** previews local lighting and **H** hides the interface. |
-| Return to the game interface | **Esc** releases the mouse, cancels targeting, then exits on successive presses. Use **×** to finish targeting an item in 2D. |
+| Change the view | **F** switches cameras, **L** previews local lighting, **B** cycles weather and **H** hides the interface. **Camera → Reset** restores live conditions. |
+| Loot a nearby chest | Aim at the chest within two tiles and press **U**. **Take** moves a stack into your backpack. **Open in 2D** switches to the full container window. |
+| Return to the game interface | **Esc** releases the mouse, closes the container, cancels targeting, then exits on successive presses. Use **×** to finish targeting an item in 2D. |
 
 For a quick ride in GM Land, enter `[mounts horse` as an Admin in an
 open area, then `[fps`. Look down to the east and press **U** when the
 horse's name appears. Try `[gmland arena` and **Creatures** for combat.
-The [3D guide](docs/diorama.md) includes a walkthrough in Polish.
+To try the market chest in the Town layout, go to `[gmland thieves`,
+walk four tiles west, enter `[fps` and look west and down at the chest.
+The [3D guide](docs/diorama.md) includes a route through Trammel with
+coordinates and camera directions for the bridge, waterfall and smithy.
 
-The renderer uses the installed Classic texture atlas for surface detail
-and falls back to procedural materials where a texture is unavailable.
-It builds the meshes locally and leaves the extracted files untouched.
-The private Originals pack is optional. Creatures and equipment have
-stylised models, and different mounts share a horse model. Inventory,
-house placement and server windows use the isometric interface.
+The renderer builds geometry from the live map, static objects, structures
+and characters. It derives nine surface materials from the selected set.
+Missing Originals textures fall back to Classic and then to procedural
+materials. Both views use the same world data and movement rules.
+The 3D view uses articulated creature families and stylised mounts.
+Doors, gates and chest lids follow server state. Full inventory management,
+house placement and trade windows use the isometric interface. The client
+combines procedural models and [32 adapted CC0 props by Kay Lousberg](apps/client/src/renderer/props/README.md).
+These ship with the 3D module and work without the optional Originals pack.
+
+Administrators can use [3D Studio](docs/3d-studio.md) to preview models,
+import bounded static GLB geometry, assign appearances by art, multi or
+body ID, and restore the defaults. Published geometry is public.
 
 ## Connections and compatibility
 
@@ -332,6 +373,10 @@ Browser audits need local game data and the browser specified by the audit.
 | [Client performance audit](docs/audits/client-performance-2026-12-15.md) | `pnpm client:perf-smoke`, `pnpm client:profile`, `node tools/audit/diorama-browser.mjs --profile` |
 | GM Land, [3D](docs/diorama.md) and authoring | `pnpm audit:gm-land`, `pnpm audit:diorama`, `pnpm audit:script-studio` |
 | First-person riding, spells and combat with Classic assets | `node tools/audit/diorama-browser.mjs --play` |
+| 2D to first person and back | `node tools/audit/diorama-browser.mjs --passage` |
+| Loot and scenery | `node tools/audit/diorama-browser.mjs --props`, optionally with `--originals`. Run `node tools/audit/diorama-coverage.mjs` to check geometry coverage on local Trammel statics. |
+| Trammel map comparison | Run `node tools/audit/diorama-browser.mjs --trammel`, repeat with `--originals` if installed, then run `node tools/audit/diorama-gallery.mjs` to generate `artifacts/NodeUO-3D/index.html`. |
+| [3D Studio](docs/3d-studio.md) | `node tools/audit/model-studio.mjs` checks the WebGL preview, GLB import, publishing and restoring defaults in a temporary directory. |
 | Seven Ports | `pnpm audit:voyage` |
 | Asset conversion preview | `pnpm --filter @uo/extractor run ktx2:dry-run` |
 | Reference comparisons | `pnpm audit:servuo`, `pnpm audit:servuo:map:check`, `pnpm audit:classicuo:map:check` |

@@ -9,8 +9,16 @@ import {
   FLAG_DOOR,
   FLAG_SURFACE,
   FLAG_BRIDGE,
+  FLAG_IMPASSABLE,
+  FLAG_NOSHOOT,
 } from '../shared/tiledata-flags.js';
-import { OPEN_OFFSETS_BY_PIECE } from './door-tile-index.js';
+import { drawArches, masonryAxis, merlon, openingTrim } from './diorama-masonry.js';
+import { drawFloors } from './diorama-floors.js';
+import { doorHints, threshold, doorStyle } from './diorama-door-catalogue.js';
+import { drawDoor } from './diorama-doors.js';
+import { collectFountain, drawFountains, drawWell } from './diorama-fountains.js';
+import { exterior, drawExterior } from './diorama-outdoors.js';
+import { crossing, drawCrossings } from './diorama-crossings.js';
 import { buildShip, buildRoof } from './diorama-roofs.js';
 import { drawLife } from './diorama-life.js';
 
@@ -22,7 +30,6 @@ const WOOD = 3,
   METAL = 16;
 const beam = 0x5e3a29,
   timber = 0x8c5937,
-  iron = 0x394251,
   brass = 0xd6a44e;
 const stairTables = new WeakMap();
 
@@ -45,10 +52,8 @@ function stairTable(assets) {
 
 export function buildingHints(id, assets) {
   const role = assets.houseRole?.(id);
-  const closed = assets.doorPiece?.(id);
-  const open = !closed && assets.doorPiece?.(id - 1);
-  const info = closed || open;
-  if (info) return { role: 'door', doorIndex: info.pieceIdx & 7, doorOpen: Boolean(open) };
+  const door = doorHints(id, assets);
+  if (door) return door;
   const symbol = assets.suppInfo?.(id)?.symbol;
   // See suppinfo.txt. 'o' is an end post. 'v' contains
   // both sides of the south-east corner.
@@ -101,6 +106,7 @@ export function sampleBuilding(item, assets, { ox, oz, height }, custom) {
       // supplied a leaf. Never invent the state of a movable door.
       if (hint.role === 'door')
         openings.push({
+          id,
           x: x + dx,
           z: z + dz,
           y: y + dy / 7,
@@ -185,7 +191,9 @@ const level = (t) => Math.round(t.y * 7);
 const pos = (t) => key(t.x, t.z) + ',' + level(t);
 
 function style(t) {
-  if (/log|wood|boards|timber|plank|hide|bamboo/.test(t.name)) return [timber, WOOD];
+  if (/dungeon/.test(t.name)) return [0x716d65, STONE];
+  if (/paver|cobblestone|flagstone/.test(t.name)) return [/dark/.test(t.name) ? 0x786f65 : 0xaba18f, 11];
+  if (/log|wood|boards|timber|plank|hide|bamboo|^deck$/.test(t.name)) return [timber, WOOD];
   if (/brick/.test(t.name)) return [0xb7694c, BRICK];
   if (/plaster|stucco/.test(t.name) || (t.id >= 0x1ff && t.id <= 0x20d)) return [0xe8cda1, PLASTER];
   if (/sandstone/.test(t.name)) return [0xd9b47a, STONE];
@@ -196,20 +204,59 @@ function style(t) {
 
 function kind(t, house, surface) {
   if (t.support) return 'support';
-  if (t.role === 'stair' && t.stair >= 0 && t.stair < 4) return 'stairs';
   const f = t.flags | 0,
     n = t.name || '';
+  if (t.role === 'door' || f & FLAG_DOOR || /\bdoor\b|^portcullis$/.test(n)) return 'door';
+  if (n === 'fountain') return 'fountain';
+  if (/^(?:well$|wishing[_ ]well|well_)/.test(n)) return 'well';
+  if (exterior(n, t.id)) return 'outdoor';
+  // Several classic planks have both the Wall and Surface bits. They
+  // must be laid horizontally, even when they are one Z unit thick.
+  if (/^(?:wooden (?:bridge|planks?|logs)|deck|gang plank)$/.test(n) && t.height <= 3) return 'floor';
+  if (crossing(t)) return 'crossing';
+  // The number of corners differs between staircase families. The
+  // final solid block is not always the thirteenth piece in stairs.txt.
+  if (
+    f & FLAG_BRIDGE &&
+    f & FLAG_SURFACE &&
+    t.height === 10 &&
+    (t.role === 'stair' || /^(stone|wood|marble|sandstone)$/.test(n))
+  )
+    return 'support';
+  if (t.role === 'stair' && t.stair >= 0 && t.stair < 4) return 'stairs';
   // Props on the map may carry structural tile flags for collision.
+  if (
+    /torch|carpet|floor cracks|wall painting|wall sconce|wall hanging|portrait|wall candle|wall shelf|wall mounted|wall lamp|tapestry|wall shield|bookshelf|bookcase/.test(
+      n,
+    )
+  )
+    return null;
   if (!house && /signpost|fence|hitching post|iron gate|statue|lantern|lamp post|banner|moongate/.test(n))
     return null;
   if (f & FLAG_ROOF || t.role === 'roof' || /roof|shingle/.test(n)) return 'roof';
-  if (t.role === 'door' || f & FLAG_DOOR || /\bdoor\b/.test(n)) return 'door';
   if (/signpost/.test(n)) return 'post';
   if (f & FLAG_WINDOW || /window/.test(n)) return 'window';
-  if (/arch\b|archway/.test(n)) return 'arch';
+  // 0x88/89 are named "stone wall" but are passable lintels between
+  // arch ends. They must never block the passage under a castle bridge.
+  if (
+    /\barch(?:way)?\b/.test(n) ||
+    (f & FLAG_WALL &&
+      !(f & (FLAG_IMPASSABLE | FLAG_NOSHOOT)) &&
+      (t.id === 0x88 || t.id === 0x89 || t.id === 0x171 || t.id === 0x172) &&
+      /wall/.test(n))
+  )
+    return 'arch';
   if (/stairs|steps/.test(n) || (t.role === 'stair' && t.stair !== 12 && f & FLAG_BRIDGE)) return 'stairs';
   if (/banister|railing/.test(n)) return 'rail';
-  if (f & FLAG_WALL || t.role === 'wall' || /wall|column|pillar|foundation/.test(n)) return 'wall';
+  if (
+    t.height === 0 &&
+    (t.role === 'floor' || f & FLAG_SURFACE) &&
+    /floor|paver|plank|boards/.test(n) &&
+    f & FLAG_WALL
+  )
+    return 'floor';
+  if (f & FLAG_WALL || t.role === 'wall' || /wall|column|pillar|foundation|buttress|battlement/.test(n))
+    return 'wall';
   if (
     (house || t.y > surface + 0.12 || /wooden boards|planks/.test(n)) &&
     (t.role === 'floor' ||
@@ -221,20 +268,16 @@ function kind(t, house, surface) {
   return null;
 }
 
-// A moving door must supersede any baked copy at the closed threshold.
-// Hinge offsets follow the actual eight graphics, not even/odd art IDs.
-function threshold(t) {
-  const offset = t.doorOpen ? OPEN_OFFSETS_BY_PIECE[t.doorIndex] : null;
-  return offset ? { ...t, x: t.x - offset.dx, z: t.z - offset.dy } : t;
-}
-
 // Test reach against the live UO item, but aim at the opening. A swung
 // door can be beside the camera when the player looks through its frame.
 export function nearDoor(model, eye, yaw) {
   let best = null,
     score = Infinity;
   for (const o of model.objects) {
-    if (o.role !== 'door' || !o.serial || Math.abs(o.y - eye.y + (eye.mounted ? 2.45 : 1.6)) > 1.5) continue;
+    if (o.role !== 'door' || !o.serial) continue;
+    const level = o.y - eye.y + (eye.mounted ? 2.45 : 1.6);
+    const raised = o.doorLift && Math.abs(level - 20 / 7) < 1;
+    if (!raised && Math.abs(level) > 1.5) continue;
     if (Math.max(Math.abs(o.x - Math.round(eye.x)), Math.abs(o.z - Math.round(eye.z))) > 2) continue;
     const tile = threshold(o);
     const dx = tile.x - eye.x,
@@ -245,54 +288,30 @@ export function nearDoor(model, eye, yaw) {
     const d = dist + 0.42 * (1 - facing);
     if (d < score) {
       score = d;
-      best = o;
+      best = raised ? { ...o, doorOpen: true } : o;
     }
   }
   return best;
 }
 function orientation(t, walls) {
+  const axis = masonryAxis(t);
+  if (axis) return axis;
   if (t.axis) return t.axis;
   if (t.doorIndex != null) return t.doorIndex < 4 ? 'x' : 'z';
-  if (/pillar|column|post/.test(t.name)) return 'post';
-  const alongX = Number(walls.has(key(t.x - 1, t.z))) + Number(walls.has(key(t.x + 1, t.z)));
-  const alongZ = Number(walls.has(key(t.x, t.z - 1))) + Number(walls.has(key(t.x, t.z + 1)));
+  if (/pillar|column|post|buttress/.test(t.name)) return 'post';
+  const has = (x, z) => Number(walls.has(pos({ x, y: t.y, z })));
+  const alongX = has(t.x - 1, t.z) + has(t.x + 1, t.z);
+  const alongZ = has(t.x, t.z - 1) + has(t.x, t.z + 1);
   if (alongX === alongZ) return t.id & 1 ? 'z' : 'x';
   return alongX > alongZ ? 'x' : 'z';
 }
 
-function floor(g, t) {
-  const [colour, material] = style(t);
-  const { x, z, y } = t;
-  const h = t.height > 0 ? (t.height / 7) * (t.flags & FLAG_BRIDGE ? 0.5 : 1) : 0;
-  const base = h ? y : y - 0.115;
-  const top = y + h;
-  // No hidden vertical faces between adjacent zero-height pieces.
-  if (h) g.box(x, base, z, 1, h, 1, colour, 0.9, material);
-  else
-    g.quad(
-      [x - 0.5, top, z - 0.5],
-      [x - 0.5, top, z + 0.5],
-      [x + 0.5, top, z + 0.5],
-      [x + 0.5, top, z - 0.5],
-      colour,
-      0.96,
-      material,
-    );
-  g.quad(
-    [x - 0.5, base, z - 0.5],
-    [x + 0.5, base, z - 0.5],
-    [x + 0.5, base, z + 0.5],
-    [x - 0.5, base, z + 0.5],
-    colour,
-    0.68,
-    material,
-  );
-}
 function stair(g, t) {
   const [colour, material] = style(t);
   // The first four pieces in stairs.txt rise N/E/S/W. Examples in
   // multi.mul also contain flared stair ends on a south entrance.
-  const side = t.stair >= 0 && t.stair < 4 ? t.stair : 0;
+  // Without stairs.txt, the two high tiledata bits encode N/E/W/S.
+  const side = t.stair >= 0 && t.stair < 4 ? t.stair : [0, 1, 3, 2][t.flags >>> 30];
   const length = Math.max(2, t.height || 5) / 7;
   for (let i = 0; i < 3; i++) {
     const across = side & 1;
@@ -312,7 +331,7 @@ function stair(g, t) {
   }
 }
 
-function panel(g, t, axis, part, { roofHeight, neighbours, originPhase }) {
+function panel(g, t, axis, part, { roofHeight, neighbours, originPhase, walls, doors, doorLeaves }) {
   const along = axis === 'x';
   const x = t.x + (along ? 0 : 0.5),
     z = t.z + (along ? 0.5 : 0),
@@ -329,6 +348,9 @@ function panel(g, t, axis, part, { roofHeight, neighbours, originPhase }) {
   };
   const plaster = material === PLASTER;
   const wood = plaster || material === WOOD;
+  const brick = material === BRICK;
+  const trim = brick ? 0xc1aa87 : 0x9e9789;
+  const detailed = t.x * t.x + t.z * t.z < 529;
   // Fill both gable ends under pitched roofs, including the back face
   // that the 2D isometric art can leave completely open.
   if (h >= 2) {
@@ -350,50 +372,82 @@ function panel(g, t, axis, part, { roofHeight, neighbours, originPhase }) {
     }
   }
   if (part === 'door') {
-    const hinge = t.doorIndex & 1 ? 1 : -1;
-    const swing = t.doorIndex & 2 ? 1 : -1;
-    const cyan = /metal|iron/.test(t.name) ? 0x555962 : 0x476965;
-    for (const s of [-1, 1]) block(s * 0.46, 0, 0, 0.09, h, 0.31, beam, WOOD);
-    block(0, h - 0.23, 0, 1, 0.23, 0.31, beam, WOOD);
-    block(0, h - 0.1, 0, 1.22, 0.13, 0.43, timber, WOOD);
-    if (t.frameOnly) return;
-    // A leaf and its hardware rotate together. The opening remains empty
-    // when the server relocates a swung door to the neighbouring tile.
-    const leaf = (u, v, w, width, height, depth, c, m) => {
-      if (t.doorOpen) block(hinge * (0.405 + w), v, swing * (0.42 - hinge * u), depth, height, width, c, m);
-      else block(u, v, w, width, height, depth, c, m);
-    };
-    leaf(0, 0.01, 0, 0.83, h - 0.24, 0.09, cyan, style(t)[1]);
-    for (const b of [0.25, h - 0.65]) leaf(0, b, 0, 0.84, 0.105, 0.122, iron, METAL);
-    for (const u of [-0.36, 0.36]) leaf(u, 0.11, 0, 0.055, h - 0.34, 0.104, beam, WOOD);
-    leaf(-hinge * 0.25, h * 0.43, 0, 0.095, 0.16, 0.19, brass, METAL);
+    drawDoor(g, { ...t, x, y, z, h, along, colour, material, style: doorStyle(t) }, block, doorLeaves);
     return;
   }
   if (part === 'rail') {
-    block(0, 0.72, 0, 1, 0.1, 0.13, beam, WOOD);
-    for (const u of [-0.42, 0, 0.42]) block(u, 0, 0, 0.07, 0.72, 0.07, timber, WOOD);
+    const height = Math.max(0.74, Math.min(1.34, h));
+    const railColour = wood ? beam : colour;
+    block(0, height, 0, 1, 0.1, 0.15, railColour, material);
+    block(0, 0.041, 0, 1, 0.098, 0.134, railColour, material);
+    for (const u of [-0.375, -0.125, 0.125, 0.375]) {
+      block(u, 0.138, 0, 0.063, height - 0.138, 0.073, railColour, material);
+      if (detailed) block(u, 0.23, 0, 0.095, 0.152, 0.094, railColour, material);
+    }
     return;
   }
-  if (part === 'arch') {
-    block(0, h - 0.32, 0, 1, 0.32, 0.32, colour, material);
+  if (/arrow loop/.test(t.name)) {
+    block(0, 0, 0, 1, h * 0.36, 0.42, colour, material);
+    block(0, h * 0.74, 0, 1, h * 0.26, 0.42, colour, material);
+    for (const i of [-1, 1]) block(i * 0.286, h * 0.36, 0, 0.428, h * 0.38, 0.42, colour, material);
     return;
   }
   const framed = part === 'window' && h > 1.3;
   if (framed) {
     const sill = h * 0.33,
       glazing = h * 0.47;
-    block(0, 0, 0, 1, sill, 0.2, colour, material);
-    block(0, sill + glazing, 0, 1, h - sill - glazing, 0.2, colour, material);
+    block(0, 0, 0, 1, sill, wood ? 0.2 : 0.295, colour, material);
+    block(0, sill + glazing, 0, 1, h - sill - glazing, wood ? 0.2 : 0.295, colour, material);
     for (const u of [-0.44, 0.44]) block(u, sill, 0, 0.125, glazing, 0.22, beam, WOOD);
     block(0, sill, 0, 0.76, glazing, 0.06, 0xffce81, WINDOW);
     block(0, sill, 0, 0.055, glazing, 0.15, beam, WOOD);
     block(0, sill + glazing * 0.55, 0, 0.78, 0.067, 0.15, beam, WOOD);
-    block(0, sill - 0.08, 0, 1, 0.1, 0.4, timber, WOOD);
-    block(0, sill + glazing - 0.04, 0, 1, 0.12, 0.32, beam, WOOD);
+    block(0, sill - 0.08, 0, 1.075, 0.1, 0.46, wood ? timber : trim, wood ? WOOD : PLASTER);
+    block(0, sill + glazing - 0.04, 0, 1.075, 0.12, 0.39, wood ? beam : trim, wood ? WOOD : PLASTER);
+    if (!wood && detailed) {
+      for (const u of [-0.46, 0.46]) block(u, sill, 0, 0.117, glazing, 0.338, trim, PLASTER, 0.96);
+      block(0, sill + glazing + 0.08, 0, 0.183, 0.105, 0.412, trim, PLASTER, 1.08);
+      block(0, 0, 0, 1, 0.24, 0.373, colour, material, 0.69);
+    }
   } else {
     const foundation = t.height === 5 && part === 'wall';
-    block(0, 0, 0, 1, foundation ? 1 : h, foundation ? 0.34 : 0.2, colour, material);
-    if (foundation) block(0, 0.8, 0, 1, 0.14, 0.4, 0xb4a28a, STONE);
+    const masonry = !wood && (material === STONE || material === BRICK);
+    block(0, 0, 0, 1, h, foundation ? 0.34 : masonry ? 0.295 : 0.2, colour, material);
+    if (foundation)
+      block(0, h - 0.09, 0, 1, 0.09, 0.433, brick ? trim : colour, brick ? PLASTER : material, 1.12);
+    if (masonry && h >= 2) {
+      block(0, 0, 0, 1, 0.24, 0.373, colour, material, 0.69);
+      if (part === 'wall' && detailed && !/dungeon/.test(t.name)) {
+        const k = (i, v = 0) => pos({ x: t.x + (along ? i : 0), y: y + v, z: t.z + (along ? 0 : i) });
+        if (!walls.has(k(1))) {
+          // A bank or keep can have a plain opening without door
+          // graphics. Add a reveal only under an actual upper wall and
+          // leave the entire floor passage free, including live doors.
+          for (let gap = 1; gap <= 3; gap++) {
+            if (doors.has(k(gap)) || !walls.has(k(gap, h))) break;
+            if (!walls.has(k(gap + 1))) continue;
+            if (adjacent(gap + 1)) openingTrim(gap, h, block, point, g, trim);
+            break;
+          }
+        }
+        if (t.axis === 'both') {
+          for (let i = 0; i < 7; i++) {
+            const w = (i % 2 === 0) === along ? 0.443 : 0.248;
+            block(
+              0.5 - w / 2 + 0.134,
+              (h * i) / 7,
+              0,
+              w,
+              h / 7 - 0.014,
+              0.349,
+              trim,
+              PLASTER,
+              i % 2 ? 0.87 : 1,
+            );
+          }
+        }
+      }
+    }
   }
   if (h < 2) return;
   if (wood) {
@@ -413,7 +467,17 @@ function panel(g, t, axis, part, { roofHeight, neighbours, originPhase }) {
       }
     }
   }
-  block(0, h - 0.14, 0, 1, 0.14, 0.31, wood ? beam : colour, wood ? WOOD : material, 0.82);
+  block(
+    0,
+    h - 0.14,
+    0,
+    1,
+    0.14,
+    wood ? 0.31 : 0.359,
+    wood ? beam : brick ? trim : colour,
+    wood ? WOOD : brick ? PLASTER : material,
+    0.82,
+  );
 }
 
 // A few scenery multis contribute just one visible component. These are
@@ -448,13 +512,18 @@ function fixture(g, t) {
   return true;
 }
 
-export function drawBuildings(g, model) {
+export function drawBuildings(g, model, doorLeaves) {
   const handled = new Set(),
     walls = new Set(),
     neighbours = new Map(),
     doors = new Map(),
+    fountains = new Map(),
+    outside = [],
+    crossings = [],
     parts = [],
     props = [],
+    arches = [],
+    floors = [],
     roofs = [];
   const levels = new Map(model.ground.map((t) => [key(t.x, t.z), t.y]));
   const sorted = new Set();
@@ -465,6 +534,27 @@ export function drawBuildings(g, model) {
       return;
     }
     if (!house) handled.add(t);
+    if (part === 'crossing') {
+      crossings.push(t);
+      return;
+    }
+    if (part === 'outdoor') {
+      const family = exterior(t.name, t.id);
+      if (family === 'ruin') walls.add(pos(t));
+      outside.push({ t, part: family });
+      return;
+    }
+    if (part === 'fountain') {
+      collectFountain(fountains, t);
+      return;
+    }
+    if (part === 'door') {
+      const at = threshold(t),
+        p = pos(at),
+        old = doors.get(p);
+      if (!old || old.frameOnly || t.serial || (!old.serial && t.doorOpen)) doors.set(p, at);
+      return;
+    }
     const token = pos(t) + ',' + t.id;
     if (sorted.has(token)) return;
     sorted.add(token);
@@ -472,13 +562,15 @@ export function drawBuildings(g, model) {
       roofs.push(t);
       return;
     }
-    if (part === 'door') {
-      const at = threshold(t),
-        p = pos(at);
-      if (!doors.has(p) || doors.get(p).frameOnly || t.serial || t.doorOpen) doors.set(p, at);
+    if (part === 'wall' || part === 'window' || part === 'arch' || part === 'rail') walls.add(pos(t));
+    if (part === 'arch') {
+      arches.push(t);
       return;
     }
-    if (part === 'wall' || part === 'window' || part === 'arch') walls.add(key(t.x, t.z));
+    if (part === 'floor') {
+      floors.push(t);
+      return;
+    }
     if (part === 'wall') neighbours.set(pos(t), t);
     parts.push({ t, part, house });
   }
@@ -502,21 +594,63 @@ export function drawBuildings(g, model) {
     }
   }
   for (const t of model.objects) visit(t, false);
+  if (crossings.length) {
+    // Grass and flowers share some of Trammel's ramp tiles. They sit
+    // below the ramp in the original sprite order, not through its face.
+    const ramps = new Set();
+    for (const t of crossings) if (t.name === 'wooden ramp') ramps.add(pos(t));
+    if (ramps.size)
+      for (const t of model.objects)
+        if (!t.serial && !t.height && /flower|grass|fern/.test(t.name) && ramps.has(pos(t))) handled.add(t);
+  }
+  // Portcullises use the same graphic at Z and Z + 20. A live raised
+  // grate must displace its baked copy, not leave a second closed gate.
+  for (const t of doors.values()) {
+    if (!t.doorLift || !t.serial) continue;
+    const below = pos({ ...t, y: t.y - 20 / 7 });
+    const baked = doors.get(below);
+    if (baked?.doorLift && baked.id === t.id && !baked.serial) doors.delete(below);
+  }
+  if (model.underground) {
+    // Close the vertical gap between the spring line and the vault.
+    // Use the ceiling material so the overhead cutaway also hides it.
+    for (const t of model.objects) {
+      if (t.height !== 22 || !/^dungeon (wall|arch)/.test(t.name)) continue;
+      const axis = orientation(t, walls),
+        h = t.y + t.height / 7;
+      const w = axis === 'x' || axis === 'both',
+        d = axis === 'z' || axis === 'both';
+      if (w || axis === 'post')
+        g.box(t.x + (w ? 0 : 0.5), h, t.z + 0.5, w ? 1 : 0.27, 1.19, 0.28, 0x766c62, 0.83, 25);
+      if (d) g.box(t.x + 0.5, h, t.z, 0.28, 1.19, 1, 0x766c62, 0.83, 25);
+    }
+  }
+  drawArches(g, arches, (t) => orientation(t, walls), style);
+  if (floors.length) drawFloors(g, floors, style, levels, model);
   const roofHeight = buildRoof(g, roofs);
-  const context = { roofHeight, neighbours, originPhase: (model.ox ?? 0) + (model.oz ?? 0) };
+  const context = {
+    roofHeight,
+    neighbours,
+    walls,
+    doors,
+    doorLeaves,
+    originPhase: (model.ox ?? 0) + (model.oz ?? 0),
+  };
   for (const t of doors.values()) panel(g, t, orientation(t, walls), 'door', context);
   for (const { t, part, house } of parts) {
     if (part === 'support') {
       const [color, material] = style(t);
-      g.box(t.x, t.y, t.z, 1, t.height / 7, 1, color, 0.93, material);
+      g.box(t.x, t.y, t.z, 1, t.height / (t.flags & FLAG_BRIDGE ? 14 : 7) - 0.003, 1, color, 0.93, material);
+      continue;
+    }
+    if (part === 'well') {
+      const start = g.count;
+      drawWell(g, t, t.x * t.x + t.z * t.z < 196);
+      if (t.serial) g.mark(start, t.serial);
       continue;
     }
     if (part === 'stairs') {
       stair(g, t);
-      continue;
-    }
-    if (part === 'floor') {
-      floor(g, t);
       continue;
     }
     if (part === 'post') {
@@ -531,15 +665,25 @@ export function drawBuildings(g, model) {
     // of the sloped roof already provides a more exact closure here.
     if (t.height === 3 && roofHeight(t.x, t.y, t.z) != null) continue;
     const axis = orientation(t, walls);
-    if (axis === 'post') {
+    if (t.id >= 0x2ce && t.id <= 0x2d9 && t.name === 'stone wall') {
+      const [color, material] = style(t);
+      merlon(g, t, axis, color, material);
+    } else if (axis === 'post') {
       const [c, m] = style(t),
-        width = /pillar|column/.test(t.name) ? 0.35 : 0.24;
-      g.box(t.x + 0.5, t.y, t.z + 0.5, width, (t.height || 20) / 7, width, c, 1, m);
+        width = /pillar|column|buttress/.test(t.name) ? 0.47 : 0.285;
+      const h = (t.height || 20) / 7;
+      g.box(t.x + 0.5, t.y, t.z + 0.5, width, h, width, c, 1, m);
+      if (h >= 2)
+        for (const v of [0, h - 0.19])
+          g.box(t.x + 0.5, t.y + v, t.z + 0.5, width + 0.19, 0.19, width + 0.19, c, 0.87, m);
     } else if (axis === 'both') {
       panel(g, t, 'x', part, context);
       panel(g, t, 'z', part, context);
     } else panel(g, t, axis, part, context);
   }
+  if (fountains.size) drawFountains(g, fountains);
+  if (crossings.length) drawCrossings(g, crossings, levels, model.underground);
+  if (outside.length) drawExterior(g, outside, model, (t) => orientation(t, walls));
   if (props.length) drawLife(g, { ...model, objects: props });
   return handled;
 }

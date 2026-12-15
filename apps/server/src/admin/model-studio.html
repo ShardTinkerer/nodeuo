@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>3D Studio · NodeUO</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/admin-assets/model-studio.css" />
+    <script type="module" src="/admin-assets/model-studio.js"></script>
+  </head>
+  <body>
+    <header>
+      <a class="brand" href="/" title="Return to administration">
+        <svg viewBox="0 0 42 46" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
+          <path d="M21 2 39 12v21L21 44 3 33V12L21 2ZM3 12l18 11 18-11M21 23v21" />
+          <path d="m21 8 9 5-9 5-9-5zm-13 12 8 5v10l-8-5zm26 0-8 5v10l8-5z" fill="#77c7bc" stroke="none" />
+        </svg>
+        <span>NodeUO<small>Administration</small></span>
+      </a>
+      <h1>3D Studio</h1>
+      <span id="state" role="status">Reading catalogue…</span>
+      <a class="return" href="/">← Admin</a>
+    </header>
+    <main>
+      <aside class="library">
+        <section>
+          <h2>UO reference</h2>
+          <form id="lookup">
+            <label for="kind">Object family</label>
+            <select id="kind"></select>
+            <label for="id">Graphic ID · decimal or hex</label>
+            <div class="row">
+              <input id="id" maxlength="6" required value="0x0B20" spellcheck="false" /><button type="submit">
+                Open
+              </button>
+            </div>
+          </form>
+          <div class="reference">
+            <img alt="" id="art" hidden />
+            <div><strong id="reference">0x0B20</strong><small id="category">Item / static</small></div>
+          </div>
+        </section>
+        <section>
+          <h2>Examples</h2>
+          <div id="examples" class="rows"></div>
+        </section>
+        <section class="catalogue">
+          <h2>Published <span id="total"></span></h2>
+          <input
+            type="search"
+            id="search"
+            aria-label="Filter published models"
+            placeholder="Find by model or ID"
+          />
+          <div id="list" class="rows"></div>
+        </section>
+      </aside>
+      <section class="gallery">
+        <div class="topbar row">
+          <div class="tabs">
+            <button id="stock" aria-pressed="false">Default</button>
+            <button id="custom" aria-pressed="true">Override</button>
+          </div>
+          <select id="light" aria-label="Stage lighting">
+            <option value="0">Daylight</option>
+            <option value="0.56" selected>Twilight</option>
+            <option value="1">Midnight</option>
+          </select>
+          <button id="reset" title="Reset camera">Fit view</button>
+        </div>
+        <div class="stage">
+          <canvas
+            tabindex="0"
+            aria-label="Interactive 3D preview. Drag to rotate or use the arrow keys. Use the wheel or plus and minus to zoom."
+          ></canvas>
+          <div class="caption">
+            <small id="mode">Preview</small>
+            <h3 id="title"></h3>
+          </div>
+          <div class="error" role="alert" hidden id="preview-error"></div>
+          <div class="stats"><span id="triangles"></span><span id="extent"></span></div>
+        </div>
+        <div class="foot">
+          <span>Drag to orbit · Scroll to zoom</span>
+          <select id="pose" hidden aria-label="Preview pose">
+            <option value="idle">Idle pose</option>
+            <option value="walk">Walking</option>
+            <option value="attack">Attacking</option>
+            <option value="hit">Taking a hit</option>
+          </select>
+          <span>WebGL 2 · Classic</span>
+        </div>
+        <div id="feedback" role="status">
+          Preview an example or load a graphic ID. Publishing changes only this web client’s 3D view.
+        </div>
+      </section>
+      <aside class="inspector">
+        <section>
+          <h2>Model</h2>
+          <select id="shape" aria-label="Replacement model"></select>
+          <button id="import">↑ Import local GLB</button>
+          <input type="file" id="upload" accept=".glb" hidden />
+          <details>
+            <summary>GLB requirements</summary>
+            <p>
+              Static GLB 2.0, up to 2 MiB. Use flat materials and up to 2,400 triangles, or 800 for a body.
+              Remove textures, animations and compression. The longest dimension becomes one tile.
+            </p>
+            <p>
+              Only coordinates, faces and base colours are published. Use models you can distribute. Distant
+              crowds, ghosts and riders keep their default rigs.
+            </p>
+          </details>
+        </section>
+        <section>
+          <h2>Surface</h2>
+          <div id="materials"></div>
+          <div class="swatches">
+            <label for="color">Tint</label>
+            <div id="palette"></div>
+            <input type="color" value="#98754c" id="color" />
+          </div>
+        </section>
+        <section>
+          <h2>Transform</h2>
+          <div id="sliders"></div>
+        </section>
+        <section class="actions">
+          <button class="primary" id="publish" disabled>Publish override</button>
+          <button id="restore" disabled>Restore default</button>
+          <small
+            >Changes apply to this ID across all maps. Use Refresh in the 3D view after publishing.</small
+          >
+        </section>
+      </aside>
+    </main>
+    <dialog id="confirm">
+      <form method="dialog">
+        <h3 id="question"></h3>
+        <p id="detail"></p>
+        <div class="row">
+          <button value="cancel" autofocus>Cancel</button
+          ><button class="primary" value="accept" id="accept">Publish</button>
+        </div>
+      </form>
+    </dialog>
+  </body>
+</html>

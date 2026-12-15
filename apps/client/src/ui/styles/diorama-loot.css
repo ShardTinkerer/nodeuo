@@ -1,0 +1,93 @@
+.uo-diorama .d-loot {
+  position: absolute;
+  right: clamp(10px, 2.2vw, 40px);
+  top: 45%;
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  width: min(315px, 88vw);
+  max-height: 65vh;
+  z-index: 6;
+  background: linear-gradient(125deg, #243535fa, #0a1a1cf7 64%);
+  color: #eceddf;
+  padding: 15px 17px;
+  border: 1px solid #d5b674;
+  border-radius: 8px;
+  box-shadow:
+    0 12px 45px #000b,
+    inset 0 0 0 3px #142322,
+    inset 0 0 0 4px #b58f554d;
+}
+.uo-diorama .d-loot[hidden] {
+  display: none;
+}
+.d-loot-head,
+.d-loot-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.d-loot h3 {
+  margin: 0;
+  color: #ffdf9d;
+  font:
+    600 23px/1.26 Georgia,
+    serif;
+  overflow-wrap: anywhere;
+}
+.d-loot-head small {
+  letter-spacing: 0.24em;
+  font: 600 10px system-ui;
+  color: #91d6c6;
+}
+.d-loot-list {
+  overflow: auto;
+  scrollbar-color: #b49868 #0a1616;
+  margin: 12px 0;
+  padding: 7px 0;
+  border-block: 1px solid #c39b5954;
+}
+.d-loot-row {
+  display: flex;
+  gap: 11px;
+  align-items: center;
+  padding: 5px 0;
+}
+.d-loot-row div {
+  flex: 1;
+  min-width: 0;
+}
+.d-loot-row b {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 14px;
+}
+.d-loot-row small,
+.d-loot-foot span {
+  font-variant-numeric: tabular-nums;
+  color: #c5b590;
+}
+.uo-diorama .d-loot button {
+  padding: 7px 12px;
+}
+.uo-diorama .d-loot button:disabled {
+  opacity: 0.42;
+}
+.uo-diorama .d-loot-row canvas {
+  position: static;
+  width: 42px;
+  height: 42px;
+  cursor: default;
+  border: 1px solid #987f51a1;
+  background: radial-gradient(#655a40aa, #071418);
+  border-radius: 5px;
+}
+@media (max-height: 680px) {
+  .uo-diorama .d-loot {
+    top: 48%;
+    max-height: 60vh;
+  }
+}
