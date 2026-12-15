@@ -1,580 +1,354 @@
 # NodeUO
 
-A modern Node.js Ultima Online shard, browser client, compatibility bridge,
-asset pipeline, and administration suite. NodeUO preserves the classic binary
-UO boundary while adding an independently negotiated JSON protocol for features
-shared only by the NodeUO server and client.
+NodeUO is an Ultima Online shard and browser client built with Node.js and
+PixiJS. Run a persistent world, play from a browser or a compatible desktop
+client, and build quests, NPCs and houses from the web admin panel. **GM Land**
+gives staff and invited testers a separate world for trying changes.
 
-**Current release: `v1.1.0` · NodeUO JSON protocol package: `2.1.0`**
+[Screenshots](#screenshots) · [Run locally](#run-locally) · [Try GM Land](#try-gm-land) · [First person](#play-in-first-person) · [Connections](#connections-and-compatibility) · [Artwork](#artwork-and-extraction) · [Script API](docs/server-scripting.md) · [All guides](docs/README.md)
 
-This repository does not include game files. You generate runtime assets
-locally from your own legal Ultima Online Classic installation.
+## Screenshots
 
-The [Seven Ports guide (PL)](docs/game-systems/seven-ports.md) covers the
-Folio, player campaigns, house magic and Director. Run `pnpm audit:voyage`
-for focused checks of these systems.
+[![Moonwell at night in the browser, with lanterns lighting the portal square](docs/screenshots/moonwell-night.jpg)](docs/screenshots/moonwell-night.jpg)
 
-## Release 1.1
+**Moonwell after dark.** In a GM Land town, enter `[gmland gate`, then
+`[fps`. Walk a few tiles east, turn northwest and press **L** to change
+the lighting. Press **H** for a clear view. Each screenshot opens at full size.
 
-The 1.1 release hardens classic TCP login, streamed packet decoding, admin
-permissions, graceful shutdown and desktop service management. Client menus
-also gain corrected submenus, responsive toolbar layout and bounded UI caches.
-See the [release audit](docs/release-1.1.0-audit.md) for verification and the
-remaining interoperability test requirements.
+| Classic · Moonwell in the browser | Diorama · The same square in 3D |
+| --- | --- |
+| [![Moonwell in the isometric browser client](docs/screenshots/moonwell-classic.png)](docs/screenshots/moonwell-classic.png) | [![The same square from above in WebGL 2](docs/screenshots/moonwell-orbit.jpg)](docs/screenshots/moonwell-orbit.jpg) |
+| **First person** · From the saddle | **Lantern Row** · A timber house at night |
+| [![First-person riding view with the spell and combat controls](docs/screenshots/saddle.jpg)](docs/screenshots/saddle.jpg) | [![Moonlight and warm light on a timber house](docs/screenshots/lantern-row.jpg)](docs/screenshots/lantern-row.jpg) |
+| **Atelier** · Painting a test world | **Spell Studio** · Checking a cast before publishing |
+| [![Atelier map editor with a path, trees and lanterns](docs/screenshots/atelier.png)](docs/screenshots/atelier.png) | [![Spell Studio evaluating the skill check for a spell](docs/screenshots/spell-studio.png)](docs/screenshots/spell-studio.png) |
 
-## Release 1.0
+## What you can do
 
-NodeUO 1.0 is the first tagged, end-to-end release of the complete workspace:
+- **Play in the browser.** The isometric client streams map chunks, animates
+  characters and scenery, hides roofs indoors, and renders local lighting.
+  It includes character creation, equipment and paperdolls, maps, journal,
+  chat, targeting, macros, vendors and server-supplied windows called *gumps*.
+- **Explore in 3D.** Enter `[fps` for first person or `[3d` for a diorama
+  in a WebGL 2 browser. Both use the current game session. In first person
+  you can move, use doors, attack, cast Magery spells and ride mounts.
+  **The world keeps running.** The server checks actions and movement.
+  Geometry, materials and character models are approximations. Return to
+  the isometric view for the full interface and house editing.
+- **Run a shard.** The server manages movement, visibility, combat, skills,
+  magic, crafting, trade, pets, guilds, parties, death and resurrection.
+  Scripts supply encounters, quests, vendors, housing, boats and world events.
+- **Create in the game.** Compose a spell in the [Arcane Codex](docs/arcane-codex.md),
+  share a scroll or attach rules to objects in a house. Draft a
+  [building plan](docs/letters-and-plans.md), follow residents in
+  [living towns](docs/game-systems/living-towns.md) or run a campaign with the
+  [Folio and Director](docs/game-systems/seven-ports.md). Feature availability
+  depends on the shard and negotiated client capabilities.
+- **Author and operate.** In the admin panel, inspect accounts and entities,
+  manage saves, edit content and gumps, inspect NPC behaviour, simulate
+  quests and compare performance captures. The [world editor](docs/admin/iso-world-editor.md)
+  handles map layers, prefabs and rollback. Script Studio offers source
+  editing, visual rules, usage search and an integrated API reference.
 
-- a server-authoritative shard with SQLite WAL persistence, spatial indexes,
-  scripting, AI, combat, crafting, skills, magic, housing, boats, quests,
-  vendors, death, ghosts, and world-generation workflows;
-- a PixiJS browser client with the classic UO experience plus negotiated
-  NodeUO interfaces, including visual-novel NPC interaction;
-- standard-client interoperability in both directions through the untouched UO
-  binary protocol and the TCP/WebSocket bridge;
-- one hundred persistent game-system definitions, including six dedicated
-  enhanced engines and Classic UO gump fallbacks for the other ninety-four;
-- a consolidated admin suite with Content Studio, documentation, asset tools,
-  live operations, and the transactional ISO world editor;
-- bounded caches, batched persistence and broadcasts, atomic editor mutations,
-  rollback paths, performance budgets, and automated compatibility audits.
+## Run locally
 
-Application releases follow semantic versioning from the root `package.json`.
-The private `@uo/nodeuo-protocol` package is versioned independently because
-its schema evolves without changing the product or classic UO wire version.
-See [CHANGELOG.md](CHANGELOG.md) for release notes.
+Use Node.js `>=22.23` and pnpm `9.12.0`. The repository pins Node `24.18.0`
+in `.nvmrc` and `.node-version`. Install pnpm globally or run `corepack enable`
+if Corepack is available.
 
-## Public Repository Status
+**Bring your own licensed Ultima Online Classic installation.** Game data is
+excluded from Git. Point `UO_SRC` at the folder containing the MUL/UOP files.
+Run the following commands from the repository root, replacing the example
+path with yours.
 
-This project is prepared for public source distribution.
-
-- Project code is licensed as `AGPL-3.0-or-later`.
-- Modified versions that are distributed or offered as a network service must
-  make the corresponding source code available to the community under the same
-  license terms.
-- The repository must not contain Ultima Online client files, generated assets,
-  world saves, accounts, passwords, shard secrets, or private player data.
-- Contribution rules are documented in `CONTRIBUTING.md`.
-- The full license text is in `LICENSE`.
-
-## What Is In This Repository
-
-| Area | Technology | Role |
-| --- | --- | --- |
-| Server | Node.js, ESM, `ws` | Shard runtime, world state, accounts, persistence, scripts, gameplay systems |
-| Client | Vite, PixiJS v8, WebGL | Browser UO client for the project WebSocket flow and bridge flow |
-| Scripts | JavaScript ESM + Script API | Commands, items, mobiles, NPCs, AI, skills, spells, quests, spawns |
-| Extractor | Node.js + `sharp` | MUL/UOP to PNG/JSON/bin assets, optional KTX2/Basis output |
-| Control Panel | Electron | Start/stop server, client, bridge, extractor, tools, and logs |
-| Bridge | Node.js TCP/WebSocket | Browser client to raw TCP ServUO/RunUO/OSI-style shard |
-
-## Current Direction
-
-The priority is functional coverage against ServUO and ClassicUO behavior
-without copying their architecture one-to-one. Reference projects are used for
-parity, protocol behavior, and bug fixing; the runtime design should stay
-native to this repository.
-
-Main rules:
-
-- `apps/server` owns the engine and world indexes.
-- `apps/scripts` owns gameplay content.
-- Scripts should use high-level `api.game`, `api.lifecycle`, `api.systems`,
-  `_inventory`, `_movement`, `_spatial`, and registry helpers.
-- The client preserves UO behavior, but rendering, cache, UI, and the asset
-  pipeline are built for the web.
-- PNG assets are always the fallback path. `.ktx2` is an optional faster path
-  for VRAM/decode if you generate it with `toktx`.
-- `templates/` is optional local reference material for audits and bug fixes,
-  not runtime code. It is Git-ignored; see
-  [reference source setup](docs/reference-sources.md) before running parity audits.
-
-## Repository Layout
-
-```text
-apps/
-  client/         Vite + PixiJS browser client
-  server/         shard, world engine, net handlers, persistence, systems
-  scripts/        gameplay content and server scripting API consumers
-  bridge/         WebSocket <-> raw TCP bridge for external shards
-  control-panel/  Electron launcher with logs and tool buttons
-
-packages/
-  protocol/       UO binary protocol, packets, Huffman/shared helpers
-  extractor/      asset pipeline: MUL/UOP -> client assets
-
-tools/
-  run-control-panel.bat  main Windows GUI launcher
-  run-control-panel.sh   main Linux/macOS GUI launcher
-  bats/                  Windows command launchers
-  sh/                    Linux/macOS command launchers
-  audit/                 ServUO/ClassicUO audits and coverage maps
-
-docs/
-  README.md              documentation index
-  server-scripting.md    guide for the current server Script API
-
-templates/
-  ClassicUO/ServUO local reference code, ignored by Git
-
-saves/
-  world.sqlite            world and account database (SQLite WAL)
-  auxiliary JSON files    houses, map edits and small subsystem state
-```
-
-## Requirements
-
-- Node.js `>=22.23` (Node `24.18.0` LTS recommended; pinned in `.nvmrc` / `.node-version`)
-- pnpm `9.12.0` through Corepack or a global install
-- Windows `.bat` launchers or Linux/macOS `.sh` launchers
-- A local Ultima Online Classic installation for asset extraction
-- Optional Khronos KTX-Software (`toktx`) for `.ktx2` generation
-
-Basic check:
+### Windows PowerShell
 
 ```powershell
-node -v
-corepack enable
-pnpm -v
+pnpm install
+$env:UO_SRC = "C:\Program Files (x86)\Electronic Arts\Ultima Online Classic"
+node packages/extractor/extract.js --src "$env:UO_SRC" --out apps/client/public/assets
+.\tools\bats\run-all.bat
 ```
 
-## Quick Start
+### Linux and macOS
 
-Recommended Windows path:
-
-```powershell
-tools\run-control-panel.bat
-```
-
-Recommended Linux/macOS path:
-
-```bash
+```sh
+pnpm install
 chmod +x tools/run-control-panel.sh tools/sh/*.sh
-tools/run-control-panel.sh
+export UO_SRC="/path/to/Ultima Online Classic"
+node packages/extractor/extract.js --src "$UO_SRC" --out apps/client/public/assets
+tools/sh/run-all.sh
 ```
 
-The Control Panel can:
+For a graphical setup, run `tools\run-control-panel.bat` on Windows or
+`tools/run-control-panel.sh` on Linux or macOS. The Electron Control Panel
+manages extraction, dependencies, services, ports and logs. The web admin
+panel manages the running shard.
 
-- install the dependencies needed to start the Electron launcher;
-- start the server, browser client, bridge, admin panel, and extractor;
-- run project install/update actions;
-- check and install KTX2/`toktx` tooling;
-- stream service logs in one window.
+### First login
 
-Terminal path for Linux/macOS:
+1. Open the [web admin panel](http://127.0.0.1:2596/). The `run-all` and
+   `run-server-admin` launchers default to **`admin` / `admin`** for local
+   development. Override those credentials **before first launch** if you
+   want different ones. See [settings](#settings-and-saves).
+2. Open the [browser client](http://localhost:5173), connect to the local
+   shard and create a character. On an empty local database with the launcher
+   defaults, the first game Admin uses the panel credentials.
+3. For a test session, follow [Try GM Land](#try-gm-land). To populate a new
+   **main world**, sign in there as an administrator and enter `[createworld`
+   in game chat. This changes persistent world data. Extracting maps by itself
+   supplies terrain and fixed scenery.
 
-```bash
-pnpm install
-UO_SRC="/path/to/Ultima Online Classic" tools/sh/extract-assets.sh
-tools/sh/run-server.sh
-tools/sh/run-client.sh
-```
+## Try GM Land
 
-Terminal path for Windows:
+GM Land runs a separate NodeUO process with its own accounts, characters and
+saves. The town uses Green Acres in Trammel, so both clients can use an
+ordinary map installation.
 
-```powershell
-pnpm install
-$env:UO_SRC="C:\Program Files (x86)\Electronic Arts\Ultima Online Classic"
-tools\bats\extract-assets.bat
-tools\bats\run-server.bat
-tools\bats\run-client.bat
-```
+1. As an Admin, open [GM Land](http://127.0.0.1:2596/#gmland), choose
+   **Start town**, **Open empty field** or **Resume world**, and wait for
+   **online**.
+2. As a GM or Admin, choose **Play in browser** to enter from the panel
+   session. For desktop play, **ClassicUO login** displays a TCP port and
+   a single-use login valid for 90 seconds. **Invite a tester → Create tester**
+   lets an Admin issue an account confined to GM Land.
+3. Enter `[gmland` in game chat. Choose **Field kit** for supplies, then
+   try **Creatures**, **Housing**, **Magic**, **Weather** or **Systems**.
+   In the town, use `[gmland gate` for the portal square, `[gmland market`
+   for vendors, `[gmland build` for a building plot and `[gmland lamps`
+   to compare day and night.
+4. In the main panel, use **Refresh world** and select a character to
+   adjust equipment, skills or rank. Reconnect as **Player** to test costs
+   and permissions without staff privileges.
+5. Use **Save checkpoint** before an experiment. Saving disconnects testers.
+   **Restore** rolls back the test world and accounts. Script files keep
+   their current contents.
 
-The development client normally runs at:
+The [GM Land guide](docs/admin/gm-land.md), [playground walkthrough](docs/nodeuo-playground.md)
+and [Atelier guide](docs/atelier.md) include more scenarios in Polish.
 
-```text
-http://localhost:5173
-```
+## Play in first person
 
-The project WebSocket server normally runs at:
+Enter `[fps` in browser chat. The camera follows your current character,
+including elevation, movement and mounts. Enter `[3d` to start in orbit
+view instead. Both commands are local to the web client. Try them in
+GM Land at `[gmland gate` or `[gmland lamps`.
 
-```text
-ws://127.0.0.1:2593/game
-```
+| Action | Controls |
+| --- | --- |
+| Walk or run | **W A S D** relative to the camera. Hold **Shift** to run. |
+| Look around | Drag, use the arrow keys or press **M** for mouse look. Scroll to zoom. |
+| Open a door or interact | **E** uses a nearby door. **U** interacts with the character under the reticle, mounts an adjacent tame horse or dismounts. |
+| Fight | Aim at a living target and press **X**. Toggle war mode with **V**. |
+| Choose a spell | **1–4** select Heal, Magic Arrow, Fireball or Lightning. The spell menu lists all 64 Magery spells. |
+| Cast | Press **C** and wait for the targeting prompt. Use **Q** or click for the centre reticle, **R** for yourself or **G** for visible ground when allowed. |
+| Change the view | **F** switches cameras, **L** previews local lighting and **H** hides the interface. |
+| Return to the game interface | **Esc** releases the mouse, cancels targeting, then exits on successive presses. Use **×** to finish targeting an item in 2D. |
 
-## Asset Pipeline
+For a quick ride in GM Land, enter `[mounts horse` as an Admin in an
+open area, then `[fps`. Look down to the east and press **U** when the
+horse's name appears. Try `[gmland arena` and **Creatures** for combat.
+The [3D guide](docs/diorama.md) includes a walkthrough in Polish.
 
-A full extraction creates:
+The renderer uses the installed Classic texture atlas for surface detail
+and falls back to procedural materials where a texture is unavailable.
+It builds the meshes locally and leaves the extracted files untouched.
+The private Originals pack is optional. Creatures and equipment have
+stylised models, and different mounts share a horse model. Inventory,
+house placement and server windows use the isometric interface.
 
-```text
-apps/client/public/assets/
-```
+## Connections and compatibility
 
-That directory contains art/gump/anim/static atlases, map chunks, statics,
-tiledata, hues, multi data, lights, fonts, cliloc, and manifests.
+| Client and destination | Connection | Local launcher |
+| --- | --- | --- |
+| Browser → NodeUO | `ws://127.0.0.1:2593/game` | `run-all` |
+| ClassicUO or another compatible desktop client → NodeUO | Plain TCP on `127.0.0.1:2594` | `run-server-tcp` or `run-server-admin` |
+| Browser → external UO shard | `ws://127.0.0.1:2595/bridge` → shard TCP | `run-client-bridge host:port` |
 
-Common commands:
+Use `tools\bats\<name>.bat` on Windows or `tools/sh/<name>.sh` on Linux and
+macOS. Separate launchers include `run-server`, `run-client` and `run-bridge`.
+For an external shard, pass its actual `host:port` to the bridge launcher.
+See the [launcher and bridge guide](tools/README.md).
 
-```powershell
-pnpm extract
-pnpm extract:ktx2:tool:check
-pnpm extract:ktx2:tool:install
-pnpm extract:ktx2
-```
+The classic UO binary protocol carries ordinary gameplay. The browser and
+NodeUO server negotiate an additional JSON protocol for richer interfaces.
+Classic and hybrid activities use standard packets, commands and gumps.
+Enhanced-only activities show a notice on a classic client. A bridge forwards
+the UO stream and cannot add NodeUO server features to another shard.
 
-`pnpm extract` generates PNG/JSON/bin fallback assets. `pnpm extract:ktx2`
-converts existing PNG atlases to `.ktx2` when `toktx` is available. The client
-tries KTX2 where present and falls back to PNG when the parser or file is not
-available.
+The raw TCP path expects **unencrypted UO traffic**. Set compatible client
+and shard versions, data files and encryption options before connecting.
+Test the specific client or emulator you intend to use. Browser deployments
+can terminate TLS at a reverse proxy for HTTPS and WSS. See the
+[compatibility guide](docs/game-systems/compatibility.md) and
+[release audit](docs/release-1.1.0-audit.md).
 
-KTX2 is mainly useful for large texture atlases: smaller transfer, lower VRAM
-use, and faster GPU upload after transcoding. PNG remains the required fallback
-and the easiest format for debugging.
+## Settings and saves
 
-### NodeUO Originals graphics
+Set environment variables in the process that starts the server. `pnpm server`
+starts the shard directly. TCP and admin listeners are opt-in when starting
+without launchers. `pnpm client` starts Vite separately on port `5173`.
 
-After the standard UO extraction the client starts in **Classic**. Both
-graphics profiles use the shared artwork in Git. Place individual illustrations
-for login, character creation, equipment and the Codex in
-`apps/client/public/custom/ui/` and NPC dialogue backgrounds in
-`apps/client/public/custom/npc-dialog/`. These files load independently of the
-optional world and character graphics. Keep a single copy of each file.
+| Variable | Effect |
+| --- | --- |
+| `UO_HOST`, `UO_PORT` | Bind the WebSocket server. Defaults to `127.0.0.1` and `2593`. |
+| `UO_TCP_HOST`, `UO_TCP_PORT` | Enable TCP by setting a separate port. Host inherits `UO_HOST`. |
+| `UO_SHARD_NAME`, `UO_ADVERTISED_ADDRESS` | Set the shard name and the address advertised to clients. |
+| `UO_ADMIN_HOST`, `UO_ADMIN_PORT` | Bind the web panel. The admin launchers use `127.0.0.1` and `2596`. |
+| `UO_ADMIN_USER`, `UO_ADMIN_PASS` | Configure panel credentials. Setting the password or admin port enables the panel. |
+| `UO_BOOTSTRAP_ADMIN_PASSWORD` | Create a persistent game Admin named by `UO_ADMIN_USER` on an empty account table. Existing passwords are preserved. |
+| `UO_DEV_AUTO_ACCEPT` | Auto-create unknown accounts locally. Set to `0` for production or any non-loopback game listener. |
+| `UO_CHARACTER_SLOTS` | Allow 1–7 slots per account, default 5. Lowering the limit preserves existing characters. |
+| `UO_SAVE_DIR` | Override the default `saves/` directory. Use an absolute path for a predictable location. |
 
-To enable **NodeUO Originals · 4×**, unpack the single private folder into
-`apps/client/public/custom/nodeuo-originals/`. Its `index.json` must be
-directly inside that directory. Refresh the login screen or rebuild a
-production client. The **Graphics** choice appears only when the artwork
-and compatible atlas data are available. Removing the folder restores
-Classic even if the previous session used Originals. Git ignores the entire
-Originals folder. No installer or extra graphics extraction is needed.
+**Before exposing a service**, replace launcher credentials and set a separate
+bootstrap password for a new shard. Only local development with automatic
+account creation can reuse `UO_ADMIN_PASS` for the first game account.
+Public game listeners validate supplied bootstrap passwords at 12 or more
+characters. A non-loopback admin listener requires a password of at least
+12 characters and `UO_ADMIN_HTTPS_TERMINATED=1`. Set that flag only after
+configuring HTTPS termination. See [server configuration](apps/server/src/config.js).
 
-The client uses the standard UO atlases for sprite geometry and missing
-frames when legacy `assets/nodeuo-originals-support/` data is absent.
-The `art/` directory
-groups terrain into `lands/` and `texmaps/`, scenery into `statics/`, and
-interface art into `gumps/`. `mobs/` groups creatures by body, animation group,
-and direction. `mobiles/` groups players, equipment, and fitted animations.
-Preview changes to a sharded library with
-`node packages/extractor/nodeuo-originals.mjs --organize-plan`. Run
-`node packages/extractor/nodeuo-originals.mjs --organize` to apply the layout.
-Local builds link the published PNGs and support data. Set
-`GFXV2_DIST_COPY=1` to copy those assets into a portable build.
+**Back up the entire save directory.** The server batches dirty entities
+through a persistence worker. While it runs, `world.sqlite-wal` and
+`world.sqlite-shm` accompany `world.sqlite`. Use the admin backup operation
+or shut down gracefully and checkpoint SQLite before copying files. Preserve
+auxiliary state such as houses and map edits.
 
-The optional `.sources/` subdirectory of `nodeuo-originals/` holds working
-images, prompts, recipes and the archive of the previous layout. Leave it
-out of player downloads. The Vite development server blocks access to these
-files and the production build excludes them.
+On first migration, legacy accounts, player characters, inventories and pets
+are imported. Legacy NPCs and generated objects are discarded. Keep a backup
+before migration and review the [account lifecycle](docs/character-accounts.md).
 
-#### Maintaining a private art library
+## Artwork and extraction
 
-Run these tools from the repository root with your own source artwork.
-Some import and audit modes also read legacy metadata from
+| Directory | Contents | Tracked in Git |
+| --- | --- | --- |
+| `apps/client/public/assets/` | Extracted maps, terrain, art, gumps, animations, fonts, sound, housing data and manifests | No |
+| `apps/client/public/custom/ui/` | Shared NodeUO interface illustrations | Yes |
+| `apps/client/public/custom/npc-dialog/` | Shared dialogue artwork | Yes |
+| `apps/client/public/custom/nodeuo-originals/` | Optional private world and character graphics | No |
+
+Classic works with the standard extraction. For **NodeUO Originals · 4×**,
+unpack the private folder once so that `index.json` sits directly inside
+`apps/client/public/custom/nodeuo-originals/`. Run `pnpm originals:check`
+to inspect the installation. Refresh the login screen or rebuild the production
+client. The graphics selector appears only with a compatible installation.
+Removing the folder restores Classic. Shared UI and NPC illustrations still
+load. The browser can use standard atlases for sprite geometry and missing
+frames when legacy `assets/nodeuo-originals-support/` metadata is absent.
+
+The extractor reads MUL/UOP files and writes PNG, JSON and binary data.
+For selective updates, use `tools\bats\extract-assets.bat multi,music` or
+`tools/sh/extract-assets.sh multi,music` with `UO_SRC` set. Preserve PNG
+fallbacks when generating optional KTX2 textures. Check for Khronos `toktx`
+with `pnpm extract:ktx2:tool:check`, install it with
+`pnpm extract:ktx2:tool:install` if needed, then run `pnpm extract:ktx2`.
+
+<details>
+<summary>Maintain a private Originals library</summary>
+
+Keep working files and prior layouts in `.sources/` inside the private
+directory. Exclude them from player downloads. Vite blocks them during
+development and excludes them from builds. Local builds link published PNGs
+and support data. Set `GFXV2_DIST_COPY=1` to produce a portable copy.
+
+Under the private folder, `art/` holds `lands/`, `texmaps/`, `statics/` and
+`gumps/`. `mobs/` groups creatures by body, animation and direction.
+`mobiles/` holds player, outfit and equipment animation data.
+
+Run `node packages/extractor/nodeuo-originals.mjs` with the appropriate
+arguments from the repository root. Some import and audit modes read
 `apps/client/public/assets/nodeuo-originals-support/index.json`.
-The web client can load a published library without that metadata.
 
-Import a recipe with
-`node packages/extractor/nodeuo-originals.mjs <recipe.json>`. The importer
-publishes runtime images and writes the coverage counts to
-`apps/client/public/custom/nodeuo-originals/index.json`. Multiple IDs may share
-a design, and a single design may produce several PNGs at different sizes.
-The counts distinguish source cells, PNG files, and client targets.
+| Arguments | Result |
+| --- | --- |
+| `--organize-plan`, then `--organize` | Preview and apply the layout of a sharded library. |
+| `<recipe.json>` | Publish runtime images and update the index. Counts distinguish source cells, PNGs and client targets. |
+| `--fits <bundle.json>` | Publish verified animation and paperdoll fits. An `items` array scopes an exact outfit and `dyeMix` accepts 0–1. |
+| `--canonical-paperdolls <bundle.json>` | Publish a wearer body with independent equipment layers. |
+| `--auxiliary <index.json>` | Publish cursors and lights. |
 
-Publish verified wearer-specific animation and paperdoll bundles with
-`node packages/extractor/nodeuo-originals.mjs --fits <bundle.json>`.
-An `items` array of equipped art IDs on a bundle descriptor scopes the fit to
-that exact outfit. A fit can specify `dyeMix` between 0 and 1 to blend dyes
-with the painted material. Publish the cursor and light atlases with
-`node packages/extractor/nodeuo-originals.mjs --auxiliary <index.json>`.
-
-Canonical Originals paperdolls use one body per wearer and independent item
-layers at the shared paperdoll origin. Paint each item on a transparent
-260×237 logical canvas at 4×. The layer order and the item's hue are applied
-when the client draws it. Frontal fits have separate anatomical landmarks for
-each race and body. If a frontal layer is unavailable, the client loads the
-entire figure in the compatible Classic layout. World animation uses the
-wearer and outfit fits described above.
-
-Publish a prepared paperdoll bundle with
-`node packages/extractor/nodeuo-originals.mjs --canonical-paperdolls <bundle.json>`.
-The art recipes and production scripts specific to an individual collection stay local.
-
-Run the following checks from the repository root.
+Paint each paperdoll item on a transparent 260 × 237 logical canvas at 4×
+with a shared origin. Match the frontal landmarks of each body and race.
+The client applies layer order and hues. An unavailable frontal layer makes
+the entire figure fall back to the compatible Classic layout.
 
 | Check | Command |
 | --- | --- |
-| Importer tests using temporary fixtures | `node --test "packages/extractor/test/nodeuo-originals*.test.mjs"` |
-| Client with the pack installed and removed | `node apps/client/scripts/smoke-originals-folder.mjs` |
-| Installed art coverage | `node tools/content/audit-nodeuo-originals-coverage.mjs --require-complete` |
+| Importer fixtures without the private library | `node --test "packages/extractor/test/nodeuo-originals*.test.mjs"` |
+| Install and removal without the private library | `node apps/client/scripts/smoke-originals-folder.mjs` |
+| Local library coverage | `node tools/content/audit-nodeuo-originals-coverage.mjs --require-complete` |
 | Paperdoll alignment | `node tools/audit/originals-paperdolls.mjs --strict --json artifacts/originals-paperdolls.json` |
 | In-game equipment previews | `node tools/audit/live-paperdoll-contacts.mjs --out artifacts/contacts --presets` |
 
-The first two checks run without the private library. The other checks need
-the corresponding local game assets and published artwork.
+</details>
 
-## Runtime Modes
+## Architecture
 
-| Scenario | Windows | Linux/macOS |
-| --- | --- | --- |
-| GUI launcher | `tools\run-control-panel.bat` | `tools/run-control-panel.sh` |
-| Browser client + project server | `tools\bats\run-all.bat` | `tools/sh/run-all.sh` |
-| WebSocket server only | `tools\bats\run-server.bat` | `tools/sh/run-server.sh` |
-| WebSocket server + raw TCP for ClassicUO | `tools\bats\run-server-tcp.bat` | `tools/sh/run-server-tcp.sh` |
-| WebSocket server + TCP + admin panel | `tools\bats\run-server-admin.bat` | `tools/sh/run-server-admin.sh` |
-| Vite client only | `tools\bats\run-client.bat` | `tools/sh/run-client.sh` |
-| Browser client through bridge to an external shard | `tools\bats\run-client-bridge.bat host:port` | `tools/sh/run-client-bridge.sh host:port` |
-| Bridge only | `tools\bats\run-bridge.bat host:port` | `tools/sh/run-bridge.sh host:port` |
-
-Default ports:
-
-| Service | Port |
+| Workspace | Responsibility |
 | --- | --- |
-| Browser client Vite | `5173` |
-| Project WebSocket server | `2593` |
-| Raw TCP listener | `2594` |
-| Bridge | `2595` |
-| Admin panel | `2596` |
+| [apps/server](apps/server) | Authoritative world, sessions, packet handlers, spatial and ownership indexes, persistence, [systems](apps/server/src/systems/README.md) and admin HTTP service |
+| [apps/scripts](apps/scripts) | JavaScript gameplay modules, item and creature definitions, AI, skills, spells, loot, quests, events and commands |
+| [apps/client](apps/client) | Vite, PixiJS v8, isometric rendering, WebGL 2 exploration, asset caches and interaction |
+| [apps/bridge](apps/bridge) | WebSocket to raw TCP transport for external shards |
+| [apps/control-panel](apps/control-panel) | Electron service manager and local tooling |
+| [packages/protocol](packages/protocol) | UO packets, binary codecs and Huffman compression |
+| [packages/nodeuo-protocol](packages/nodeuo-protocol) | Independently versioned NodeUO JSON schemas |
+| [packages/extractor](packages/extractor) | Offline conversion and atlas generation using Node.js and sharp |
 
-## Important PNPM Commands
+Application version `1.1.0` follows [package.json](package.json). The private
+[JSON protocol package](packages/nodeuo-protocol/package.json) is at `2.1.0`.
+See the [changelog](CHANGELOG.md) for release history.
 
-| Command | Purpose |
+### Write a gameplay module
+
+Read the [engine and content boundary](apps/server/src/content/ARCHITECTURE.md)
+and [Script API](docs/server-scripting.md). On a running shard,
+[Admin → Docs](http://127.0.0.1:2596/docs) provides a searchable Scriptbook,
+examples and an inventory of active scripts. Open
+[Script Studio](http://127.0.0.1:2596/script-studio) to edit and test rules.
+
+Keep gameplay definitions in `apps/scripts/src`. Use `defineScript()` for
+simple modules, `api.lifecycle` for reloadable registrations and `api.systems`
+for engine services. Prefer indexed `api.game` reads and helper modules
+`_inventory.js`, `_movement.js`, `_spatial.js` and `_entities.js` over full
+world scans. Move entities through `api.game.item.move`, `api.game.mobile.move`
+or `api.game.mobile.teleport` so ownership and position indexes stay current.
+
+See [gump authoring](docs/scripting/gumps.md), [configuration and publishing](docs/scripting/configuration.md)
+and the [game-system tutorial](docs/game-systems/authoring-tutorial.md).
+
+## Build and verify
+
+Run checks from the workspace root. Choose focused checks during development.
+Browser audits need local game data and the browser specified by the audit.
+
+| Scope | Command |
 | --- | --- |
-| `pnpm install` | install monorepo dependencies |
-| `pnpm server` | start the server |
-| `pnpm client` | start the Vite dev server |
-| `pnpm build` | build workspaces that define a build script |
-| `pnpm test` | run workspace tests |
-| `pnpm lint` | run ESLint for the repository |
-| `pnpm extract` | extract assets from UO MUL/UOP files |
-| `pnpm extract:ktx2` | generate `.ktx2` files next to PNG atlases |
-| `pnpm client:perf-smoke` | run the client performance smoke test |
-| `pnpm client:profile` | capture a client profile |
-| `pnpm audit:servuo` | audit server functionality against ServUO |
-| `pnpm audit:servuo:map:check` | check the ServUO coverage map |
+| Workspace | `pnpm lint`, `pnpm test`, `pnpm build` |
+| Server and scripts | `pnpm --filter @uo/server test`, `pnpm audit:quest-chains` |
+| Client build and smoke suite | `pnpm --filter @uo/client build`, then `pnpm --filter @uo/client run smoke` |
+| Lighting and roofs | `pnpm --filter @uo/client run smoke:light`, `pnpm --filter @uo/client run smoke:roof` |
+| Client performance | `pnpm client:perf-smoke`, `pnpm client:profile` |
+| GM Land, [3D](docs/diorama.md) and authoring | `pnpm audit:gm-land`, `pnpm audit:diorama`, `pnpm audit:script-studio` |
+| First-person riding, spells and combat with Classic assets | `node tools/audit/diorama-browser.mjs --play` |
+| Seven Ports | `pnpm audit:voyage` |
+| Asset conversion preview | `pnpm --filter @uo/extractor run ktx2:dry-run` |
+| Reference comparisons | `pnpm audit:servuo`, `pnpm audit:servuo:map:check`, `pnpm audit:classicuo:map:check` |
 
-## Server
+ServUO and ClassicUO parity audits require optional local trees in
+`templates/`. Follow [reference setup](docs/reference-sources.md) before
+running those comparisons. The runtime has no dependency on those checkouts.
 
-`apps/server` is the runtime engine:
+## Contributing and licensing
 
-- accounts, sessions, and login;
-- WebSocket and optional raw TCP listener;
-- UO binary packets and protocol compatibility;
-- world state: mobiles, items, sectors, parent/child indexes, persistence;
-- movement, visibility, update ranges, pathfinding, and standing Z;
-- combat, notoriety, poison, regen, party, guild, chat, corpses;
-- systems dispatch: spells, crafting, housing, pets, PvP, rewards, bosses,
-  quests, economy, events;
-- admin panel and diagnostics.
+Read [CONTRIBUTING.md](CONTRIBUTING.md) and the [code of conduct](CODE_OF_CONDUCT.md).
+Describe the change and include tests or reproduction steps. Keep generated
+assets, private libraries, world saves, player data, accounts and secrets
+out of commits.
 
-Architectural rule: the engine should not contain concrete game content when
-that content can live in `apps/scripts`. The engine exposes APIs, indexes, and
-safe operations; scripts register content and behavior.
-
-## Server Scripts
-
-`apps/scripts/src` is the gameplay layer:
-
-- player and admin commands;
-- item definitions and item lifecycle scripts;
-- NPC/mobile templates, vendors, and AI;
-- skills, spells, crafting, loot tables;
-- quests, regions, spawns, and events;
-- a 100-system activity catalog shared by Classic UO gumps, NodeUO views, and
-  the admin authoring/operations workbenches;
-- JSON data in `apps/scripts/src/data`.
-
-The canonical guide for the current API is:
-
-```text
-docs/server-scripting.md
-```
-
-When the shard is running, the same guides are available as a searchable,
-responsive workbench under **Admin → Docs** (`http://localhost:2596/docs`).
-The page also exposes the gump model, configuration taxonomy, examples and a
-live inventory of the active scripts package.
-
-The old pattern of scanning `world.items` or `world.mobiles` directly is an
-exception. New code should use:
-
-- `api.game` for gameplay operations and indexed reads;
-- `api.lifecycle` for hot-reload-safe commands, events, and timers;
-- `api.systems` for engine domains;
-- `_inventory.js`, `_movement.js`, `_spatial.js`, and `_entities.js`;
-- declarative `defineScript()` for simple modules.
-
-## Client
-
-`apps/client` is a web implementation of the UO client:
-
-- Vite + PixiJS v8;
-- isometric WebGL renderer;
-- map streaming and chunk cache;
-- PNG atlases with optional KTX2/Basis;
-- mobile/static animations, gumps, paperdoll, journal, macro/hotkey flow;
-- dynamic lights from world and equipment;
-- roof/ceiling autohide for buildings;
-- UI that follows ClassicUO behavior while using DOM/WebGL-friendly patterns;
-- smoke tests for protocol, UI, rendering, pathfinder, asset cache, lights,
-  gumps, animation, and performance budgets.
-
-Useful checks after renderer changes:
-
-```powershell
-pnpm --filter @uo/client run smoke:roof
-pnpm --filter @uo/client run smoke:light
-pnpm --filter @uo/client build
-```
-
-Full client smoke:
-
-```powershell
-pnpm --filter @uo/client run smoke
-```
-
-## Bridge And Compatibility
-
-The project supports three practical configurations:
-
-```text
-browser client -> project WebSocket server
-ClassicUO/Razor -> project raw TCP server
-browser client -> WebSocket bridge -> external ServUO/RunUO raw TCP shard
-```
-
-This lets the browser client evolve without abandoning protocol compatibility,
-and it lets the server be tested with native clients.
-
-The UO binary connection uses plaintext transport by design. Shards and native
-clients must be configured accordingly. TLS for browser WebSocket connections
-is provided separately by the deployment reverse proxy.
-
-## Account Characters
-
-Set `UO_CHARACTER_SLOTS` to **1–7** before starting the server, or use the
-Control Panel setting. The default is **5**. Each character has its own name,
-inventory, skills and world position; selection uses stable slot numbers.
-Lowering the limit preserves the characters stored in higher slots.
-
-See [account character lifecycle](docs/character-accounts.md) for migration,
-deletion rules and compatibility with classic clients.
-
-## Data And Saves
-
-Local saves live in:
-
-```text
-saves/world.sqlite
-saves/world.sqlite-wal
-saves/world.sqlite-shm
-```
-
-The server keeps gameplay state in memory and commits only dirty entities in
-batched SQLite transactions on a persistence worker. The `-wal` and `-shm`
-files are part of a live database; use a graceful shutdown/checkpoint or the
-admin backup operation instead of copying only `world.sqlite` while running.
-The first SQLite boot imports legacy accounts plus player characters and their
-complete inventory/pet chains, but intentionally discards legacy NPCs and
-generated world objects. A new shard therefore starts clean and is populated
-explicitly with `createworld`. When the account table is empty, set
-`UO_BOOTSTRAP_ADMIN_PASSWORD` (and optionally `UO_ADMIN_USER`) to create the
-first durable Admin account; the server never invents a default password.
-The admin launchers set `UO_ADMIN_PASS=admin` for local development unless
-overridden. On a loopback development shard with account auto-creation enabled,
-it may serve as the first-account bootstrap fallback. A network-exposed shard
-requires a separate `UO_BOOTSTRAP_ADMIN_PASSWORD` for first-account creation.
-Set your own admin UI password before using an admin launcher beyond a private
-machine.
-
-Locally generated assets live in:
-
-```text
-apps/client/public/assets/
-```
-
-These paths are environment data. Do not treat them as source-of-truth review
-material unless you are intentionally testing persistence migration or the
-asset pipeline.
-
-## Documentation
-
-| Document | Role |
-| --- | --- |
-| `QUICKSTART.md` | short setup and launch guide |
-| `CONTRIBUTING.md` | contribution, testing, and licensing rules |
-| `CHANGELOG.md` | version history and release highlights |
-| `LICENSE` | full AGPL license text |
-| `CODE_OF_CONDUCT.md` | behavior rules for the public project |
-| `docs/README.md` | repository documentation index |
-| `docs/server-scripting.md` | current server scripting rules |
-| `docs/scripting/gumps.md` | server/client gumps and JSON authoring |
-| `docs/scripting/configuration.md` | config identity and data publishing |
-| `docs/game-systems/authoring-tutorial.md` | tutorial for activity authoring, scripting, compatibility, and publishing |
-| Admin `/docs` | searchable Scriptbook rendered from the canonical Markdown files |
-| `tools/README.md` | launchers, Control Panel, bridge, and environment variables |
-| `apps/server/src/content/ARCHITECTURE.md` | engine vs scripts split |
-| `apps/server/src/systems/README.md` | systems layer overview |
-
-## Development Workflow
-
-Before a larger change:
-
-```powershell
-git status --short
-pnpm test
-```
-
-After server changes:
-
-```powershell
-pnpm --filter @uo/server test
-```
-
-After client changes:
-
-```powershell
-pnpm --filter @uo/client build
-pnpm --filter @uo/client run smoke:client-perf
-```
-
-After script changes:
-
-```powershell
-pnpm --filter @uo/server test
-pnpm audit:servuo:map:check
-```
-
-After asset pipeline changes:
-
-```powershell
-pnpm extract:ktx2:tool:check
-pnpm --filter @uo/extractor run ktx2:dry-run
-```
-
-## Contributions
-
-Before opening a pull request:
-
-- read `CONTRIBUTING.md`;
-- explain what changed and why;
-- include tests or manual verification;
-- keep refactors, features, and data changes separate where practical;
-- do not add generated assets, world saves, or private data;
-- make sure the contribution can be licensed as `AGPL-3.0-or-later`.
-
-## Coding Rules
-
-- Do not migrate scripts back to the old raw runtime API.
-- Do not scan `world.items` or `world.mobiles` in hot paths when an indexed
-  facade exists.
-- Do not assign `item.parent` or `mob.x/y/z/map` directly from gameplay code;
-  use `api.game.item.move`, `api.game.mobile.move`, or
-  `api.game.mobile.teleport`.
-- Script registrations should be hot-reload-safe through `api.lifecycle`.
-- The client should preserve UO behavior, but implementation can be web-native:
-  batching, caches, atlases, lazy loading, dirty regions, and fixed-row virtual
-  lists are preferred.
-- `templates/` is for audits, comparisons, and bug fixing; it is not runtime
-  code and is not shipped in a clean clone. Parity audits require the local
-  reference trees described in [docs/reference-sources.md](docs/reference-sources.md).
-
-## License And Legal Notes
-
-Project code is licensed as `AGPL-3.0-or-later`. The intent is simple: you may
-use, copy, host, and modify the project, but project changes should return to
-the community under the same terms when distributed or offered over a network.
-
-This repository does not distribute Ultima Online files. Asset extraction
-requires your own legal copy of the UO client. Original code in this repository
-is a separate implementation; for any files ported from or based on external
-projects, respect the licenses noted in headers, history, and documentation.
+Project code is licensed under [AGPL-3.0-or-later](LICENSE). Contributions
+must be compatible with that license. When distributing modified versions or
+offering them over a network, follow the corresponding source requirements
+in the license. Respect third-party notices in source files and documentation.
+Ultima Online game files are supplied separately by the operator.
