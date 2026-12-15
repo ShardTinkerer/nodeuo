@@ -1,0 +1,195 @@
+import { createDioramaActions, MAGERY } from '../renderer/diorama-actions.js';
+import { spellIconId } from './gumps/spell-data.js';
+import { bus } from '../core/event-bus.js';
+const quick = [4, 5, 18, 30];
+const keys = {
+  KeyV: 'war',
+  KeyX: 'attack',
+  KeyC: 'cast',
+  KeyU: 'use',
+  KeyQ: 'pick',
+  KeyG: 'ground',
+  KeyR: 'self',
+};
+function icon(node, assets, spell) {
+  const meta = assets.gumpAtlas?.tiles?.[spellIconId(spell)];
+  if (!meta?.w || !meta.h || !Number.isInteger(meta.page)) return;
+  const page = String(meta.page).padStart(3, '0');
+  node.style.backgroundImage = 'url("/assets/gump-atlas-' + page + '.png")';
+  node.style.backgroundSize =
+    (assets.gumpAtlas.atlasW * 32) / meta.w + 'px ' + (assets.gumpAtlas.atlasH * 32) / meta.h + 'px';
+  node.style.backgroundPosition = (-meta.u * 32) / meta.w + 'px ' + (-meta.v * 32) / meta.h + 'px';
+}
+export function createDeck(root, scene, world, assets, prepare) {
+  const api = createDioramaActions(scene, world);
+  const bar = document.createElement('div');
+  bar.className = 'd-actions';
+  bar.innerHTML = `<button data-act="war" title="Toggle war mode (V)"><kbd>V</kbd><b>Peace</b></button>
+ <button data-act="attack" title="Attack the character under the reticle (X)"><kbd>X</kbd>Attack</button>
+ <div class="d-grimoire"><div class="d-quick"></div>
+ <select aria-label="Magery spell"></select></div>
+ <button data-act="cast" title="Cast selected spell (C)"><kbd>C</kbd>Cast</button>
+ <button data-act="use" title="Use a character, mount or dismount (U)"><kbd>U</kbd><b>Use</b></button>`;
+  root.querySelector('.d-lower').insertBefore(bar, root.querySelector('.d-tools'));
+  const centre = root.querySelector('.d-centre');
+  centre.insertAdjacentHTML(
+    'beforeend',
+    `<div class="d-reticle"></div><div class="d-subject" hidden><b></b><small></small><meter min="0"></meter></div>`,
+  );
+  const ui = document.createElement('div');
+  ui.className = 'd-feedback';
+  ui.innerHTML = `<div class="d-notice" role="status"></div>
+ <div class="d-request" hidden><strong></strong><button data-act="pick">Q · Target</button>
+ <button data-act="ground">G · Ground</button><button data-act="self">R · Self</button>
+ <button data-act="cancel">Esc · Cancel</button></div>`;
+  root.querySelector('footer').prepend(ui);
+  const $ = (s) => root.querySelector(s),
+    select = bar.querySelector('select');
+  for (let i = 1; i <= 8; i++) {
+    const circle = document.createElement('optgroup');
+    circle.label = 'Circle ' + i;
+    for (const spell of MAGERY.filter((s) => s.circle === i)) {
+      const option = document.createElement('option');
+      option.value = String(spell.id);
+      option.textContent = spell.name + ' · ' + spell.mana + ' mana';
+      circle.append(option);
+    }
+    select.append(circle);
+  }
+  const quickButtons = quick.map((id, i) => {
+    const spell = MAGERY.find((s) => s.id === id);
+    const button = document.createElement('button');
+    button.innerHTML = '<i></i><kbd>' + (i + 1) + '</kbd>';
+    button.title = 'Select ' + spell.name + ' (' + (i + 1) + ')';
+    button.setAttribute('aria-label', button.title);
+    button.querySelector('i').textContent = spell.name[0];
+    icon(button.querySelector('i'), assets, spell);
+    button.onclick = () => choose(id);
+    $('.d-quick').append(button);
+    return button;
+  });
+  function choose(id) {
+    select.value = String(id);
+    quickButtons.forEach((b, i) => b.setAttribute('aria-pressed', String(quick[i] === id)));
+    select.title = MAGERY.find((s) => s.id === id)?.reagents || 'Magery';
+    if (root.contains(document.activeElement) && document.activeElement === select)
+      root.focus({ preventScroll: true });
+  }
+  select.onchange = () => choose(+select.value);
+  choose(18);
+  let expires = 0,
+    stamp = '',
+    last = null,
+    flashUntil = 0;
+  const notice = $('.d-notice');
+  function tell(msg, ms = 2300) {
+    if (!msg) return;
+    notice.textContent = String(msg).slice(0, 170);
+    expires = performance.now() + ms;
+  }
+  const offs = [
+    bus.on('damage:apply', (e) => {
+      if (!root.classList.contains('first')) return;
+      if (e.serial === world.player?.serial) {
+        tell('−' + e.amount + ' health', 1150);
+        root.classList.add('d-hurt');
+        flashUntil = performance.now() + 280;
+      } else if (e.serial === last?.target?.serial) tell(last.target.name + '   −' + e.amount, 1100);
+    }),
+    bus.on('message:journal', (m) => {
+      if (
+        root.classList.contains('first') &&
+        m?.text &&
+        (m.textType === 1 || m.serial === 0xffffffff || m.serial === world.player?.serial)
+      )
+        tell(m.text, 2800);
+    }),
+  ];
+  function examine() {
+    const camera = prepare();
+    if (!camera) return null;
+    return api.aim(camera.eye, camera.yaw, camera.pitch);
+  }
+  function act(kind) {
+    const state = examine();
+    if (!state) return;
+    if (kind === 'use' && state.mounted) kind = 'dismount';
+    tell(api.perform(kind, +select.value));
+  }
+  for (const button of root.querySelectorAll('[data-act]')) button.onclick = () => act(button.dataset.act);
+  function update(now) {
+    const state = examine();
+    if (!state) return;
+    if (expires && now >= expires) {
+      notice.textContent = '';
+      expires = 0;
+    }
+    if (flashUntil && now >= flashUntil) {
+      root.classList.remove('d-hurt');
+      flashUntil = 0;
+    }
+    last = state;
+    const { target: t, war, mounted, prompt, flag } = state;
+    const key = [t?.serial, t?.name, t?.hp, t?.hpMax, t?.distance, war, mounted, prompt, flag].join('/');
+    if (key === stamp) return;
+    stamp = key;
+    root.dataset.mounted = String(mounted);
+    root.dataset.war = String(war);
+    root.dataset.aim = String(t?.serial ?? 0);
+    root.dataset.prompt = prompt || '';
+    centre.classList.toggle('aimed', !!t);
+    $('[data-act=war] b').textContent = war ? 'War' : 'Peace';
+    $('[data-act=use] b').textContent = mounted ? 'Dismount' : 'Use';
+    $('.d-subject').hidden = !t;
+    if (t) {
+      $('.d-subject b').textContent = t.name;
+      $('.d-subject small').textContent = t.distance + ' ' + (t.distance === 1 ? 'tile' : 'tiles');
+      const hp = $('.d-subject meter');
+      hp.hidden = !t.hpMax;
+      hp.max = t.hpMax || 1;
+      hp.value = t.hp || 0;
+    }
+    $('.d-request').hidden = !prompt;
+    $('[data-act=ground]').hidden = prompt !== 'position';
+    $('.d-request strong').textContent =
+      prompt === 'multi'
+        ? 'Place in 2D'
+        : (flag === 1 ? 'Harmful · ' : flag === 2 ? 'Beneficial · ' : '') + 'Choose a target';
+  }
+  function key(e) {
+    if (e.code === 'Escape') {
+      if (!examine()?.prompt) return false;
+      act('cancel');
+      return true;
+    }
+    if (e.repeat) return false;
+    if (keys[e.code]) {
+      act(keys[e.code]);
+      return true;
+    }
+    if (/^Digit[1-4]$/.test(e.code)) {
+      choose(quick[Number(e.code[5]) - 1]);
+      return true;
+    }
+    return false;
+  }
+  return {
+    api,
+    update,
+    key,
+    pick() {
+      if (!examine()?.prompt) return false;
+      act('pick');
+      return true;
+    },
+    reset() {
+      stamp = '';
+      last = null;
+      root.classList.remove('d-hurt');
+      notice.textContent = '';
+    },
+    dispose() {
+      for (const off of offs) off();
+    },
+  };
+}

@@ -18,6 +18,7 @@ const lab = new LabSupervisor({
   saveDir: path.join(repo, 'artifacts', randomUUID()),
 });
 let browser, vite, page;
+const play = process.argv.includes('--play');
 
 async function join() {
   // Keep the sign-in origin expected by lab-join.js while serving every
@@ -27,6 +28,9 @@ async function join() {
     url.host = '127.0.0.1:' + vite.httpServer.address().port;
     return route.continue({ url: url.href });
   });
+  // The public client must work with Classic alone even on a developer
+  // machine with the optional artwork installed.
+  await page.route('**/custom/nodeuo-originals/**', (route) => route.fulfill({ status: 404 }));
   await page.addInitScript(() => {
     if (location.origin === 'http://localhost:5173') {
       localStorage.setItem('uo.viewport.v2', JSON.stringify({ w: 1380, h: 720 }));
@@ -39,7 +43,8 @@ async function join() {
     created: Date.now(),
     freshUntil: Date.now() + 300_000,
   };
-  const { adminPort, ticket } = await lab.launch(session, () => 'GM', 'game');
+  const role = play ? 'Admin' : 'GM';
+  const { adminPort, ticket } = await lab.launch(session, () => role, 'game');
   await page
     .goto(`http://127.0.0.1:${adminPort}/login#gmLaunch=${ticket}`, { waitUntil: 'commit' })
     .catch(() => {
@@ -55,7 +60,7 @@ async function join() {
   await page.waitForFunction(() => window.__uo?.world?.player?.serial && window.__uo.gc.scene?._ui);
   const serial = await page.evaluate(() => window.__uo.world.player.serial);
   await lab.request('poll');
-  assert.equal(lab.info.players.find((p) => p.serial === serial)?.role, 'GM');
+  assert.equal(lab.info.players.find((p) => p.serial === serial)?.role, role);
 }
 async function visit(zone, command = '[3d') {
   const climate = climates.find((c) => c.id === zone);
@@ -205,11 +210,109 @@ async function walkTown(serial) {
   await page.keyboard.press('Escape');
   await view.waitFor({ state: 'detached' });
 }
+async function encounters() {
+  const serial = await page.evaluate(() => window.__uo.world.player.serial);
+  const view = page.locator('.uo-diorama');
+  const wait = async (selector) =>
+    page.locator('.uo-diorama' + selector).waitFor({ state: 'visible', timeout: 6500 });
+  const command = (text) =>
+    page.evaluate(async (text) => {
+      const { buildUnicodeSpeech } = await import('/src/net/outgoing.js');
+      window.__uo.net.send(buildUnicodeSpeech(text));
+    }, text);
+  await page.evaluate(async () => {
+    const { bus } = await import('/src/core/event-bus.js');
+    window.traces = [];
+    for (const key of [
+      'anim:custom',
+      'combat:target',
+      'combat:swing',
+      'damage:apply',
+      'fx:graphic',
+      'message:journal',
+      'player:warmode',
+      'entity:removed',
+      'mobile:incoming',
+      'mobile:update',
+    ]) {
+      bus.on(key, (o) => {
+        window.traces.push([key, o?.serial, o?.graphic ?? o?.action, o?.text?.slice(0, 110), o?.amount]);
+      });
+    }
+  });
+  await visit('gate', '[fps');
+  await wait('[data-materials]');
+  assert.equal(await view.locator('select option').count(), 64);
+  console.log('Local art sheets', await view.getAttribute('data-materials'));
+  assert.ok(
+    Number(await view.getAttribute('data-materials')) > 0,
+    'Expected at least one local Classic texture',
+  );
+  await face(90, 133);
+  await command('[mounts horse');
+  await wait(':not([data-aim="0"])[data-aim]');
+  await page.screenshot({ path: path.join(out, 'horse.png') });
+  await page.keyboard.press('KeyU');
+  await wait('[data-mounted=true]');
+  await face(337, -133);
+  await frame('saddle');
+  await page.keyboard.press('KeyU');
+  await wait('[data-mounted=false]');
+  console.log('Horse mounted and dismounted.');
+  await lab.request('go', { serial, zone: 'arena' });
+  const arena = zoneFor('arena');
+  await wait('[data-origin="' + [arena.map, arena.x, arena.y].join(',') + '"][data-ready=true]');
+  await face(180, 42);
+  const orc = await lab.request('copy-npc', { kind: 'orc', hpMax: 240, hp: 240 });
+  console.log('Arena NPC', orc.id, orc.behavior);
+  await wait('[data-aim="' + orc.id + '"]');
+  await frame('duel');
+  await page.keyboard.press('Digit3');
+  await page.keyboard.press('KeyC');
+  await wait('[data-prompt=object],.uo-diorama[data-prompt=position]');
+  await page.keyboard.press('KeyQ');
+  await wait('[data-fx=true]');
+  await page.screenshot({ path: path.join(out, 'fireball.png') });
+  await page.waitForFunction(
+    (id) =>
+      window.traces.some((e) => e[0] === 'fx:graphic' && e[2] === 0x36d4) &&
+      window.traces.some((e) => e[0] === 'damage:apply' && e[1] === id && e[4] > 0),
+    orc.id,
+    { timeout: 5000 },
+  );
+  await wait('[data-aim="' + orc.id + '"]');
+  await page.evaluate(() => (window.traces.length = 0));
+  await page.keyboard.press('KeyX');
+  await wait('[data-war=true]');
+  await wait('[data-motion=attack]');
+  await page.waitForTimeout(100);
+  await page.screenshot({ path: path.join(out, 'strike.png') });
+  await page.waitForFunction(
+    (s) =>
+      window.traces.some(
+        (e) =>
+          e[0] === 'anim:custom' && e[1] === s && [9, 10, 11, 12, 13, 14, 18, 19, 26, 27, 28].includes(e[2]),
+      ),
+    serial,
+    { timeout: 8200 },
+  );
+  await frame('combat');
+  await page.keyboard.press('KeyV');
+  await wait('[data-war=false]');
+  await close();
+  console.log('UO casting and attack in first person OK.');
+}
 async function frame(name) {
   await page.mouse.move(2, 2);
   await page.waitForTimeout(550);
   const status = await page.locator('.uo-diorama output').innerText();
   await page.screenshot({ path: path.join(out, name + '.png') });
+  if (
+    ['moonwell', 'street-night', 'market-square', 'timber-house', 'saddle', 'eyes', 'lantern-house'].includes(
+      name,
+    )
+  )
+    await page.screenshot({ path: path.join(out, name + '.jpg'), quality: 88 });
   console.log(name + '.png', status);
   assert(status.trim(), 'Missing scene statistics for ' + name);
 }
@@ -252,108 +355,129 @@ try {
     return batch && [batch[0][0], batch[1].length];
   });
   assert.deepEqual(decoded, [{ id: 0xb20, x: 2, y: 3, z: -3, hue: 14 }, 320]);
-  await visit('gate');
-  await frame('moonwell');
-  await page.click('[data-eyes]');
-  await frame('eyes');
-  await page.keyboard.press('KeyH');
-  await frame('eyes-clear');
-  await page.keyboard.press('KeyL');
-  await frame('eyes-night');
-  await page.keyboard.press('KeyL');
-  await page.keyboard.press('KeyH');
-  await page.keyboard.press('KeyF');
-  const origin = await page.evaluate(() => [window.__uo.world.player.x, window.__uo.world.player.y]);
-  const canvas = page.locator('.uo-diorama canvas').first();
-  const b = await canvas.boundingBox();
-  assert(b?.width > 100 && b.height > 100, 'Diorama canvas is too small');
-  const before = await canvas.screenshot();
-  await page.mouse.move(b.x + b.width * 0.4, b.y + b.height * 0.53);
-  await page.mouse.down();
-  await page.mouse.move(b.x + b.width * 0.62, b.y + b.height * 0.47, { steps: 18 });
-  await page.mouse.up();
-  await page.waitForTimeout(400);
-  const rotated = await canvas.screenshot();
-  assert(!before.equals(rotated), 'Drag did not change the view.');
-  await page.locator('.uo-diorama [data-night]').click();
-  await frame('midnight');
-  assert(!rotated.equals(await canvas.screenshot()), 'Night mode did not change the view.');
-  await close();
-  assert.deepEqual(
-    await page.evaluate(() => [window.__uo.world.player.x, window.__uo.world.player.y]),
-    origin,
-  );
-  const chat = page.locator('.uo-chat-input');
-  await chat.fill('[inspectworld');
-  await chat.press('Enter');
-  await page.waitForSelector('.nodeuo-inspector output');
-  const trace = await page.evaluate(() => ({
-    serial: Number(document.querySelector('.nodeuo-inspector input').value),
-    player: window.__uo.world.player.serial,
-  }));
-  page.once('dialog', (dialog) => dialog.accept());
-  await page.click('[data-share]');
-  await page.waitForFunction(
-    () => !document.querySelector('.nodeuo-inspector footer')?.textContent.startsWith('Local only'),
-    null,
-    { timeout: 10000 },
-  );
-  console.log('Render probe', await page.locator('.nodeuo-inspector footer').innerText());
-  const report = await lab.request('atelier', { op: 'inspect', ...trace });
-  assert(report.present && report.sent && report.samples.length === 1, 'Missing visibility sample');
-  await page.click('[data-pick]');
-  const point = await page.evaluate(() => {
-    const { world, gc } = window.__uo;
-    return gc.scene._worldPicker.worldScreenPoint(world.player.x, world.player.y, world.player.z);
-  });
-  await page.mouse.click(point.x, point.y - 12);
-  await page.waitForFunction(() =>
-    document.querySelector('.nodeuo-inspector footer')?.textContent.includes('Live entity'),
-  );
-  await page.click('.nodeuo-inspector [data-close]');
-  await walkTown(trace.player);
-  for (const zone of ['lamps', 'frost', 'market']) {
-    await visit(zone);
-    await frame(zone);
+  if (play) {
+    await encounters();
+    assert.deepEqual(errors, []);
+  } else {
+    await visit('gate');
+    await frame('moonwell');
     await page.click('[data-eyes]');
-    await face(zone === 'market' ? 325 : 0);
-    await frame(zone + '-eyes');
-    if (zone === 'lamps') {
-      await page.keyboard.press('KeyH');
-      await face(304, -34);
-      await frame('brick-house');
-      await page.keyboard.press('KeyL');
-      await frame('lantern-row');
-      await face(36, 7);
-      await frame('lantern-house');
-      await page.keyboard.press('KeyL');
-      await frame('timber-house');
-      await page.keyboard.press('KeyH');
-    }
-    if (zone === 'market') {
-      const start = await page.evaluate(() => window.__uo.world.player.y);
-      await face(180);
-      await page.keyboard.down('Shift');
-      await page.keyboard.down('w');
-      try {
-        await page.waitForFunction((y) => window.__uo.world.player.y >= y, start + 4, { timeout: 6500 });
-      } finally {
-        await page.keyboard.up('w');
-        await page.keyboard.up('Shift');
-      }
-      await page.keyboard.press('KeyH');
-      await face(348, -14);
-      await frame('market-square');
-      await page.keyboard.press('KeyL');
-      await frame('market-night');
-      await page.keyboard.press('KeyH');
-    }
+    await frame('eyes');
+    await page.keyboard.press('KeyH');
+    await frame('eyes-clear');
+    await page.keyboard.press('KeyL');
+    await frame('eyes-night');
+    await page.keyboard.press('KeyL');
+    await page.keyboard.press('KeyH');
+    await page.keyboard.press('KeyF');
+    const origin = await page.evaluate(() => [window.__uo.world.player.x, window.__uo.world.player.y]);
+    const canvas = page.locator('.uo-diorama canvas').first();
+    const b = await canvas.boundingBox();
+    assert(b?.width > 100 && b.height > 100, 'Diorama canvas is too small');
+    const before = await canvas.screenshot();
+    await page.mouse.move(b.x + b.width * 0.4, b.y + b.height * 0.53);
+    await page.mouse.down();
+    await page.mouse.move(b.x + b.width * 0.62, b.y + b.height * 0.47, { steps: 18 });
+    await page.mouse.up();
+    await page.waitForTimeout(400);
+    const rotated = await canvas.screenshot();
+    assert(!before.equals(rotated), 'Drag did not change the view.');
+    await page.locator('.uo-diorama [data-night]').click();
+    await frame('midnight');
+    assert(!rotated.equals(await canvas.screenshot()), 'Night mode did not change the view.');
     await close();
+    assert.deepEqual(
+      await page.evaluate(() => [window.__uo.world.player.x, window.__uo.world.player.y]),
+      origin,
+    );
+    const chat = page.locator('.uo-chat-input');
+    await chat.fill('[inspectworld');
+    await chat.press('Enter');
+    await page.waitForSelector('.nodeuo-inspector output');
+    const trace = await page.evaluate(() => ({
+      serial: Number(document.querySelector('.nodeuo-inspector input').value),
+      player: window.__uo.world.player.serial,
+    }));
+    page.once('dialog', (dialog) => dialog.accept());
+    await page.click('[data-share]');
+    await page.waitForFunction(
+      () => !document.querySelector('.nodeuo-inspector footer')?.textContent.startsWith('Local only'),
+      null,
+      { timeout: 10000 },
+    );
+    console.log('Render probe', await page.locator('.nodeuo-inspector footer').innerText());
+    const report = await lab.request('atelier', { op: 'inspect', ...trace });
+    assert(report.present && report.sent && report.samples.length === 1, 'Missing visibility sample');
+    await page.click('[data-pick]');
+    const point = await page.evaluate(() => {
+      const { world, gc } = window.__uo;
+      return gc.scene._worldPicker.worldScreenPoint(world.player.x, world.player.y, world.player.z);
+    });
+    await page.mouse.click(point.x, point.y - 12);
+    await page.waitForFunction(() =>
+      document.querySelector('.nodeuo-inspector footer')?.textContent.includes('Live entity'),
+    );
+    await page.click('.nodeuo-inspector [data-close]');
+    await walkTown(trace.player);
+    for (const zone of ['lamps', 'frost', 'market']) {
+      await visit(zone);
+      await frame(zone);
+      await page.click('[data-eyes]');
+      await face(zone === 'market' ? 325 : 0);
+      await frame(zone + '-eyes');
+      if (zone === 'lamps') {
+        await page.keyboard.press('KeyH');
+        await face(304, -34);
+        await frame('brick-house');
+        await page.keyboard.press('KeyL');
+        await frame('lantern-row');
+        await face(36, 7);
+        await frame('lantern-house');
+        await page.keyboard.press('KeyL');
+        await frame('timber-house');
+        await page.keyboard.press('KeyH');
+      }
+      if (zone === 'market') {
+        const start = await page.evaluate(() => window.__uo.world.player.y);
+        await face(180);
+        await page.keyboard.down('Shift');
+        await page.keyboard.down('w');
+        try {
+          await page.waitForFunction((y) => window.__uo.world.player.y >= y, start + 4, { timeout: 6500 });
+        } finally {
+          await page.keyboard.up('w');
+          await page.keyboard.up('Shift');
+        }
+        await page.keyboard.press('KeyH');
+        await face(348, -14);
+        await frame('market-square');
+        await page.keyboard.press('KeyL');
+        await frame('market-night');
+        await page.keyboard.press('KeyH');
+      }
+      await close();
+    }
+    assert.deepEqual(errors, []);
+    console.log(
+      '3D OK. Orbit, first-person movement, travel, interior, lighting and repeated open and close.',
+    );
   }
-  assert.deepEqual(errors, []);
-  console.log('3D OK. Orbit, first-person movement, travel, interior, lighting and repeated open and close.');
 } catch (error) {
   if (page) {
+    if (play)
+      console.error(
+        await page
+          .evaluate(() =>
+            JSON.stringify({
+              p: document.querySelector('.uo-diorama')?.dataset,
+              trace: window.traces?.slice(-10),
+              m: [...window.__uo.world.mobiles.values()]
+                .map((m) => [m.serial, m.body, m.x, m.y, m.name])
+                .slice(0, 15),
+            }),
+          )
+          .catch(() => null),
+      );
     console.error(
       await page
         .locator('.uo-diorama output')

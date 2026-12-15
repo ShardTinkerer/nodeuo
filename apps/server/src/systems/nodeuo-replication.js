@@ -52,7 +52,9 @@ export function installNodeUOReplication(ctx) {
     const byViewer = new Map();
     for (const row of batch) {
       const entity = ctx.world.mobiles.get(row.serial) ?? ctx.world.items.get(row.serial);
-      const removed = !!(row.mask & EntityDirty.Removed) || !entity;
+      // An id can be removed then recreated before the pending batch runs.
+      // Match the journal and sector stream by checking the live world.
+      const removed = !entity;
       const mask = removed ? 0 : wireMask(row.mask, entity);
       if (!removed && !mask) continue;
       const candidates = candidateStates(ctx, row, entity);

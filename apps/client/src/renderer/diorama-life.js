@@ -2,10 +2,10 @@ import { rig, tint } from './diorama-craft.js';
 import { drawStatue } from './diorama-figures.js';
 export { drawFigures, sampleFigure, swatch } from './diorama-figures.js';
 
-const iron = 0x304350,
-  brass = 0xd49d4b,
+const iron = 0x303335,
+  brass = 0xae8451,
   bronze = 0x97683c,
-  oak = 0x854d2c,
+  oak = 0x744c32,
   stone = 0x989287;
 const tau = Math.PI * 2;
 const mix = (x, z) => ((Math.imul(x + 1147, 1597334677) ^ Math.imul(z + 367, 3812015801)) >>> 0) / 4294967296;
@@ -135,6 +135,56 @@ export function drawLife(g, model, handled = new Set()) {
   }
 }
 
+// A crown is a shallow mass of shaded leaves under several layers of
+// perforated sprays. Keep seed and branch tips anchored to world coordinates
+// even when the worker rebases the terrain or changes detail level.
+function sprays(tri, x, y, z, r, c, seed, near) {
+  const k = near ? 6 : 5;
+  const base = [x, y - r * 0.21, z],
+    tip = [x + r * 0.17, y + r * 0.49, z - r * 0.13];
+  let previous;
+  for (let j = 0; j <= k; j++) {
+    const i = j % k,
+      a = seed * 42 + (i * tau) / k;
+    const u = Math.cos(a),
+      v = Math.sin(a);
+    const d = r * (0.55 + 0.18 * Math.sin(seed * 328 + i * 59));
+    const edge = [x + d * u, y + r * (0.08 + 0.22 * Math.sin(i * 15 + seed * 37)), z + d * v];
+    if (j) {
+      tri(previous, base, edge, tint(c, 0.6), 10);
+      tri(previous, edge, tip, tint(c, 0.86 + 0.13 * Math.cos(i * 21)), 10);
+    }
+    previous = edge;
+    if (!j) continue;
+    const b = tint(c, 0.74 + 0.33 * Math.sin(i * 36 + seed * 99));
+    const fan = ((j % 3) + 0.1) * 0.19;
+    // Lower, overhanging spray, then an upward bent one. Offset the
+    // silhouettes and turn the ends so the tree reads well from below.
+    for (let f = 0; f < (near ? 2 : 1); f++) {
+      const h = y + (f ? 0.33 : 0.05) * r;
+      const dr = r * (1.12 - 0.33 * fan - f * 0.19);
+      const p = [x + u * dr, h + r * (fan - 0.46 + f * 0.23), z + v * dr];
+      const q = [x + u * dr * 0.48 - v * r * 0.49, h - 0.2 * r, z + v * dr * 0.48 + u * r * 0.49];
+      const t = [x + u * dr * 0.57 + v * r * 0.32, h + r * (fan + 0.15), z + v * dr * 0.57 - u * r * 0.32];
+      const mid = [x + u * dr * 0.62, h + r * (0.11 + fan * 0.32), z + v * dr * 0.62];
+      const col = f ? tint(c, 1.14 + fan * 0.29) : b;
+      tri(mid, p, q, col, 19);
+      tri(mid, t, p, tint(col, 1.12), 19);
+      tri(mid, q, f ? tip : base, col, 19);
+      tri(mid, f ? tip : base, t, col, 19);
+      if (near) {
+        tri(
+          mid,
+          [p[0] - 0.21 * v * r, p[1] + 0.19 * r, p[2] + 0.21 * u * r],
+          [p[0] - 0.12 * r * u, p[1] - 0.12 * r, p[2] - 0.12 * r * v],
+          tint(col, 1.36),
+          19,
+        );
+      }
+    }
+  }
+}
+
 function tree(g, o, n) {
   const { x, y, z, id, name = '' } = o;
   const pine = /pine|cedar|fir tree/.test(name);
@@ -144,17 +194,17 @@ function tree(g, o, n) {
   const near = x * x + z * z < 144;
   const c =
     o.color ??
-    (bloom ? 0xe591a3 : pine ? 0x317056 : [0x638d3b, 0x538449, 0x346d43, 0x436d3c][Math.floor(n * 4)]);
-  const bark = 0x6a462e;
+    (bloom ? 0xac654b : pine ? 0x344c39 : [0x7d7939, 0x5e6638, 0x485a39, 0x985e2b][Math.floor(n * 4)]);
+  const bark = 0x533e2d;
   const height = (fruit ? 1.82 : 2.9) + n * (fruit ? 1 : 1.55);
   const { taper, link, oval, tri } = rig(g, x, y, z, n * tau);
-  const bend = Math.sin(n * 17) * 0.21;
-  taper(0, 0, 0, 0.323, 0.29, 0.211, 0.207, 0.506, bark, 3, 7);
-  taper(0, 0.503, 0, 0.211, 0.207, 0.093, 0.092, height - 0.481, bark, 3, 7, bend, 0.02);
+  const bend = Math.sin(n * 17) * 0.35;
+  taper(0, 0, 0, 0.323, 0.29, 0.211, 0.207, 0.506, bark, 20, 7);
+  taper(0, 0.503, 0, 0.211, 0.207, 0.093, 0.092, height - 0.481, bark, 20, 7, bend, 0.02);
   if (near)
     for (let i = 0; i < 5; i++) {
       const a = i * 1.257;
-      link([0, 0.398, 0], [0.52 * Math.cos(a), 0.04, 0.52 * Math.sin(a)], 0.108, 0.039, bark, 3, 4);
+      link([0, 0.398, 0], [0.52 * Math.cos(a), 0.04, 0.52 * Math.sin(a)], 0.108, 0.039, bark, 20, 4);
     }
   if (pine) {
     for (let i = 0; i < 4; i++) {
@@ -197,40 +247,41 @@ function tree(g, o, n) {
     }
     return;
   }
-  const r = fruit ? 0.88 : 1 + n * 0.41,
-    size = near ? 8 : 6;
-  const count = near ? 6 : 4;
-  for (let i = 0; i < count; i++) {
-    const a = (i * tau) / count,
-      l = r * (0.78 + 0.271 * Math.sin(i + 3 * n)),
-      h = height + (0.628 * Math.cos(2 * i) - 0.2) * r;
-    const dx = bend + l * Math.cos(a),
-      dz = l * Math.sin(a),
-      p = [dx, h, dz];
-    link([bend * 0.51, height * 0.448, 0], [dx * 0.6, h - 0.668, dz * 0.65], 0.139, 0.091, bark, 3, 6);
-    link([dx * 0.6, h - 0.668, dz * 0.65], p, 0.095, 0.044, bark, 3, 5);
-    oval(...p, r * 0.885, r * 0.98, r * 0.838, tint(c, 0.84 + i * 0.051), 10, size);
+  const r = fruit ? 0.87 : 1 + n * 0.34;
+  const dead = /dead|bare|burnt/.test(name);
+  for (let i = 0; i < 6; i++) {
+    const a = i * 2.399 + n * 4,
+      l = r * (1.17 + 0.318 * Math.sin(i + 3 * n) - i * 0.104);
+    const h = height + r * (i * 0.308 - 0.674 + 0.21 * Math.cos(2 * i + 6 * n));
+    const u = Math.cos(a),
+      v = Math.sin(a);
+    const tip = [bend + l * u, h, l * v];
+    const k = [bend * 0.64 + l * 0.65 * u - v * 0.15, h - 0.43 - r * 0.22, l * 0.636 * v + u * 0.14];
+    const shaft = height * (0.397 + i * 0.083);
+    const arm = [(bend * (shaft - 0.5)) / (height - 0.5), shaft, 0.01];
+    const twig = [
+      k[0] + u * r * 0.47 + v * 0.49,
+      h - 0.36 + Math.sin(17 * i) * 0.267,
+      k[2] + v * r * 0.47 - u * 0.49,
+    ];
+    link(arm, k, 0.132 - i * 0.008, 0.077, bark, 20, 5);
+    link(k, tip, 0.084, 0.026, bark, 20, 4);
+    link(k, twig, 0.063, 0.021, tint(bark, 0.85), 20, 4);
+    if (near || dead) {
+      link(twig, [twig[0] + 0.31 * u, twig[1] + 0.35, twig[2] + 0.39 * v], 0.028, 0, bark, 20, 4);
+      link(twig, [twig[0] + 0.54 * u, twig[1] + 0.116, twig[2] + 0.51 * v], 0.029, 0, bark, 20, 4);
+    }
+    if (dead) continue;
+    const shade = tint(c, 0.81 + i * 0.054);
+    const seed = n + i * 0.211;
+    sprays(tri, ...tip, r * (0.824 + i * 0.041), shade, seed, near);
     if (near) {
-      const b = [dx * 1.372, h - 0.461, dz * 1.362];
-      oval(...b, r * 0.542, r * 0.497, r * 0.517, tint(c, 1.17), 10, 5);
-      if (fruit) oval(b[0], b[1] - 0.38, b[2], 0.109, 0.117, 0.11, 0xd95636, 0, 5);
-      if (bloom)
-        for (let j = 0; j < 4; j++) {
-          const z0 = (j - 0.5) * 0.21,
-            u = b[0] + 0.447 * Math.cos(i),
-            v = b[2] + 0.467 * Math.sin(i);
-          tri(
-            [u, b[1] + z0, v],
-            [u + 0.18, b[1] + z0 + 0.11, v - 0.145],
-            [u + 0.026, b[1] + z0 + 0.19, v + 0.129],
-            0xffcac7,
-            10,
-          );
-        }
+      const t = [twig[0] + u * 0.24, twig[1] + 0.23, twig[2] + v * 0.22];
+      sprays(tri, ...t, r * 0.47, tint(shade, 1.16), seed + 0.27, false);
+      if (fruit) oval(t[0], t[1] - 0.18, t[2], 0.062, 0.062, 0.059, 0x883426, 0, 4);
     }
   }
-  oval(bend, height + r * 0.96, 0, 1.13 * r, r * 1.221, r * 1.18, tint(c, 1.12), 10, size);
-  if (near) oval(0.45, height + r * 1.68, -0.26, 0.786 * r, r * 0.661, r * 0.874, tint(c, 1.27), 10, 7);
+  if (!dead) sprays(tri, bend, height + r * 1.39, 0, r * 0.882, tint(c, 1.14), n, near);
 }
 
 function garden(g, o, n) {
@@ -249,20 +300,9 @@ function garden(g, o, n) {
     return;
   }
   if (/hedge|bush/.test(name)) {
-    const foliage = o.color ?? (id === 0xc90 ? 0x48804a : 0x617f30);
-    oval(0, 0.416, 0, 0.561, 0.491, 0.579, foliage, 10, 8);
-    for (let j = 0; j < 3; j++)
-      oval(
-        0.301 * Math.cos(2 * j),
-        0.645 + 0.096 * Math.cos(j),
-        0.277 * Math.sin(j * 2),
-        0.281,
-        0.264,
-        0.316,
-        tint(foliage, 1.12 + j * 0.077),
-        10,
-        6,
-      );
+    const foliage = o.color ?? (id === 0xc90 ? 0x43573a : 0x685f32);
+    sprays(tri, 0, 0.343, 0, 0.61, foliage, n, true);
+    sprays(tri, 0.046, 0.59, 0.038, 0.482, tint(foliage, 1.19), n + 0.18, false);
     return;
   }
   if (/mushroom/.test(name)) {
@@ -271,11 +311,17 @@ function garden(g, o, n) {
     return;
   }
   if (potted) {
-    taper(0, 0, 0, 0.21, 0.21, 0.337, 0.337, 0.461, 0xb96c47, 0, 8);
-    taper(0, 0.383, 0, 0.363, 0.363, 0.373, 0.373, 0.091, 0xd89457, 0, 8);
+    taper(0, 0, 0, 0.21, 0.21, 0.337, 0.337, 0.461, 0x89503c, 0, 8);
+    taper(0, 0.383, 0, 0.363, 0.363, 0.373, 0.373, 0.091, 0x996145, 0, 8);
     if (name.includes('tree')) {
-      link([0, 0.441, 0], [0, 1.112, 0], 0.069, 0.043, oak, 3, 6);
-      oval(0, 1.258, 0, 0.392, 0.495, 0.39, 0x5d873b, 10, 8);
+      link([0, 0.441, 0], [0, 1.112, 0], 0.069, 0.043, oak, 20, 6);
+      for (let j = 0; j < 4; j++) {
+        const a = j * 2.45;
+        const q = [Math.cos(a) * 0.21, 0.95 + j * 0.083, Math.sin(a) * 0.21];
+        link([0, 0.729, 0], q, 0.031, 0.013, oak, 20, 4);
+        sprays(tri, ...q, 0.263, j % 2 ? 0x58613b : 0x736836, j + n, false);
+      }
+      sprays(tri, 0.018, 1.36, 0.06, 0.265, 0x897941, n, false);
       return;
     }
   }
@@ -290,20 +336,20 @@ function garden(g, o, n) {
       [0, h, 0],
       [dx * 0.57 - dz * 0.26, leaf, dz * 0.57 + dx * 0.26],
       [dx, leaf + 0.047, dz],
-      0x508044,
+      0x495034,
       10,
     );
     tri(
       [0, h, 0],
       [dx * 0.57 + dz * 0.26, leaf, dz * 0.57 - dx * 0.26],
       [dx, leaf + 0.047, dz],
-      0x74974d,
+      0x697344,
       10,
     );
     if (bloom && i % 2 === 0) {
       const cy = leaf + 0.13;
       link([0, h, 0], [dx, cy, dz], 0.018, 0.012, 0x597329, 10, 3);
-      const c = o.color ?? [0xffdc70, 0xea7751, 0xc996d8, 0xffb5c3, 0xfff7ce][(id + i) % 5];
+      const c = o.color ?? [0xc59252, 0x9f4432, 0x987179, 0xaf6566, 0xd3caac][(id + i) % 5];
       taper(dx, cy - 0.047, dz, 0.027, 0.027, 0.083, 0.086, 0.092, c, 10, 5);
       taper(dx, cy + 0.045, dz, 0.03, 0.03, 0.027, 0.026, 0.027, 0xffc241, 10, 5);
     }

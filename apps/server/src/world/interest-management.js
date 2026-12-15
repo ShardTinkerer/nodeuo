@@ -8,7 +8,7 @@ export const EntityDirty = Object.freeze({
   Parent: 1 << 4,
   Created: 1 << 5,
   Removed: 1 << 6,
-  All: 0x7f,
+  All: 0x3f, // All fields on a live entity. Removed is a separate lifecycle event.
 });
 
 /** Per-entity dirty bitsets shared by persistence and interest fan-out.
@@ -29,7 +29,7 @@ export class InterestManager {
     if (!serial) return 0;
     const previous = this.dirty.get(serial);
     if (previous) {
-      previous.mask |= mask;
+      previous.mask = (mask & EntityDirty.Created) ? mask : previous.mask | mask;
       previous.kind = kind || previous.kind;
       this.stats.coalesced++;
     } else {

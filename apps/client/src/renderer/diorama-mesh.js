@@ -1,5 +1,5 @@
 import { createGeometry } from './diorama-geometry.js';
-import { drawTerrain, drawPaths } from './diorama-ground.js';
+import { drawTerrain, drawPaths, contactField } from './diorama-ground.js';
 import { drawBuildings } from './diorama-buildings.js';
 import { drawLife, drawFigures } from './diorama-life.js';
 
@@ -29,6 +29,7 @@ export function buildDiorama(model, includePeople = true) {
     ...result,
     missing,
     lights: lamps.length,
+    contact: contactField(model),
     lamps,
     ms: performance.now() - start,
     limited: result.limited || model.objects.length >= 6000,
@@ -39,7 +40,8 @@ export function actorStream() {
   const g = createGeometry(60000);
   return (people, first) => {
     g.reset();
-    drawFigures(g, first ? people.filter((p) => !p.self) : people);
-    return g.finish();
+    const ends = [];
+    drawFigures(g, first ? people.filter((p) => !p.self) : people, ends);
+    return { ...g.finish(), ends };
   };
 }

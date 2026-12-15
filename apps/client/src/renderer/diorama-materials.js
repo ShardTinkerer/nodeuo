@@ -1,6 +1,7 @@
 // Original seamless material sheets. R = albedo, G = relief, B = flecks.
-// Seven reusable tiles fit in 2.5 MB including mip levels. No game images are
-// changed or fetched. The same seed gives stable grain across map updates.
+// Seven reusable fallback tiles fit in 2.5 MB including mip levels.
+// The same seed gives stable grain across map updates.
+import { localArtSheets } from './diorama-local-art.js';
 const N = 256;
 function randomSource(seed) {
   let n = seed;
@@ -96,4 +97,19 @@ export function bindMaterials(gl) {
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
   return tex;
+}
+
+export async function upgradeMaterials(gl, tex, signal) {
+  const layers = await localArtSheets(sheets, N, signal);
+  if (!layers.length || signal?.aborted || gl.isContextLost() || !gl.isTexture(tex)) return 0;
+  const previous = gl.getParameter(gl.TEXTURE_BINDING_2D_ARRAY);
+  gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
+  try {
+    for (const { layer, data } of layers)
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, N, N, 1, gl.RGBA, gl.UNSIGNED_BYTE, data);
+    gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
+  } finally {
+    gl.bindTexture(gl.TEXTURE_2D_ARRAY, previous);
+  }
+  return layers.length;
 }

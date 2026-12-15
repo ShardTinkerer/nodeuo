@@ -69,7 +69,8 @@ const LEGACY_MOUNT_BODY_FIXES = Object.freeze({
   'swamp-dragon': Object.freeze({ from: Object.freeze([0x0033]), to: 0x031A }),
 });
 
-function mountItemFor(kind) { return MOUNT_ITEM_BY_KIND[kind] ?? 0; }
+function canRide(kind) { return Object.hasOwn(MOUNT_ITEM_BY_KIND, kind); }
+function mountItemFor(kind) { return canRide(kind) ? MOUNT_ITEM_BY_KIND[kind] : 0; }
 
 function equippedMountItem(api, rider) {
   const explicit = itemBySerial(api, rider._mountItemSerial >>> 0);
@@ -84,14 +85,14 @@ function adjacentMyPet(api, mob) {
   const preferred = mob._requestedMountSerial >>> 0;
   let fallback = null;
   for (const m of nearbyMobiles(api, mob, mob, 1)) {
-    if (m === mob) continue;
+    if (m === mob || m.mounted || !canRide(m.kind)) continue;
     if ((m.controlMaster >>> 0) !== (mob.serial >>> 0)) continue;
     if (m.map !== mob.map) continue;
     if (Math.abs(m.x - mob.x) > 1 || Math.abs(m.y - mob.y) > 1) continue;
     if (preferred && (m.serial >>> 0) === preferred) return m;
     fallback ??= m;
   }
-  return fallback;
+  return preferred ? null : fallback;
 }
 
 function broadcastUpdate(api, mob) {
@@ -177,6 +178,7 @@ export default function register(api) {
 
   api.commands.register({
     name: 'mount',
+    canRide,
     help: '[mount [abilities|ability <id>|cargo] — ride and manage a mount.',
     access: 'Player',
     run(ctx) {
@@ -314,6 +316,14 @@ export default function register(api) {
     pet.tamable = true;
     pet.controlOrder = 'follow';
     pet.controlTarget = ctx.sender.serial >>> 0;
+    // The spawn factory already attached the species' wild behaviour.
+    // Replace both that binding and its saved name as in Animal Taming.
+    pet.aiBehavior = 'pet';
+    pet.petCommand = 'follow';
+    pet._listensToSpeech = true;
+    pet._speechKeywords = ['all'];
+    api.ai?.attach?.(pet, 'pet');
+    api.world._pets?.add(pet.serial);
     pet.team = ctx.sender.serial >>> 0;
     pet.notoriety = 1;
     const slots = Math.max(1, cfg.controlSlots ?? pet.controlSlots ?? 1);

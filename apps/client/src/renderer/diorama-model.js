@@ -6,7 +6,7 @@ export { buildDiorama } from './diorama-mesh.js';
 export function samplePeople(scene, world, assets, origin) {
   const p = world.player;
   if (!p || world.mapId !== origin.map) return [];
-  const people = [sampleFigure(p, world, assets, origin)];
+  const people = [sampleFigure(p, world, assets, origin, scene._mobiles?.sprites?.get(p.serial)?._anim)];
   for (const m of world.mobiles.values()) {
     if (people.length >= 80) break;
     if (
@@ -18,9 +18,10 @@ export function samplePeople(scene, world, assets, origin) {
       Math.abs(m.y - origin.oz) > origin.half
     )
       continue;
-    const sprite = scene._mobiles?.sprites.get(m.serial)?.container;
+    const mobile = scene._mobiles?.sprites?.get(m.serial);
+    const sprite = mobile?.container;
     if (sprite?.visible && sprite.parent && (sprite.worldAlpha ?? sprite.alpha) > 0.1)
-      people.push(sampleFigure(m, world, assets, origin));
+      people.push(sampleFigure(m, world, assets, origin, mobile._anim));
   }
   return people;
 }

@@ -14,7 +14,7 @@ function classify(t) {
   if (/rock|stone|road|paver/i.test(t.name)) return [0x938472, 11];
   if (/dirt|soil|earth|furrow/i.test(t.name)) return [0x987351, 14];
   if (/swamp|marsh/i.test(t.name)) return [0x395c44, 14];
-  return [0x718f44, 12];
+  return [0x868850, 12];
 }
 function surface(o) {
   const { id, name } = o;
@@ -30,6 +30,40 @@ function surface(o) {
     return [0xc1b39b, 11];
   if (/boards|wooden floor|plank/.test(name)) return [0x9c6d44, 3];
   return null;
+}
+// One static field for the dark soil at the foot of obstacles, even on
+// overcast nights. Stored in a single 64 KiB channel in the terrain worker.
+export function contactField(model) {
+  const mask = new Uint8Array(256 * 256);
+  function shade(x, z, radius, amount, width = 0, depth = 0) {
+    const scale = 256 / 42;
+    const u = 127.5 + x * scale,
+      v = 127.5 + z * scale,
+      r = radius * scale,
+      w = width * scale,
+      d = depth * scale;
+    const left = Math.max(0, Math.floor(u - w - r)),
+      right = Math.min(255, Math.ceil(u + w + r));
+    const top = Math.max(0, Math.floor(v - d - r)),
+      bottom = Math.min(255, Math.ceil(v + d + r));
+    for (let j = top; j <= bottom; j++) {
+      const dy = Math.max(0, Math.abs(j - v) - d);
+      for (let i = left; i <= right; i++) {
+        const dx = Math.max(0, Math.abs(i - u) - w),
+          f = 1 - (dx * dx + dy * dy) / (r * r);
+        if (f > 0) mask[j * 256 + i] = Math.max(mask[j * 256 + i], amount * f * f);
+      }
+    }
+  }
+  for (const h of model.houses)
+    if (!h.boat) shade(h.x, h.z, 1.4, 166, Math.max(0, h.w * 0.5 - 0.3), Math.max(0, h.d * 0.5 - 0.3));
+  for (const o of model.objects) {
+    if (o.height < 2 || o.y > 1.3 || surface(o)) continue;
+    const tree = /tree|oak|pine|willow|trunk/.test(o.name);
+    if (tree) shade(o.x, o.z, 2.1, 100);
+    shade(o.x, o.z, tree ? 1 : 0.66, 182);
+  }
+  return mask;
 }
 export function drawTerrain(g, model) {
   const { ground, half, ox, oz } = model,
@@ -99,7 +133,7 @@ export function drawTerrain(g, model) {
             [wx - 0.025 * c, t.y, wz + 0.025 * s],
             [wx + 0.025 * c, t.y, wz - 0.025 * s],
             [wx + 0.11 * s, t.y + h * (1 - i * 0.1), wz + 0.11 * c],
-            [0x8db059, 0xb7bd54, 0x90a637, 0x6a9337][i],
+            [0x8e903d, 0xb7a765, 0x827c38, 0x757a32][i],
             0.94,
             10,
           );

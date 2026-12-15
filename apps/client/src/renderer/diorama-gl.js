@@ -1,4 +1,4 @@
-import { bindMaterials } from './diorama-materials.js';
+import { bindMaterials, upgradeMaterials } from './diorama-materials.js';
 import * as shader from './diorama-shaders.js';
 import { STRIDE } from './diorama-geometry.js';
 
@@ -18,7 +18,7 @@ export function cameraFrame({ first, yaw, pitch, zoom, eye }, w, h) {
     lens: [f / aspect, f, first ? 0 : 0.16 * Math.min(1, aspect), h],
   };
 }
-export function mountMesh(canvas) {
+export function mountMesh(canvas, onMaterials = () => {}) {
   const gl = canvas.getContext('webgl2', {
     alpha: true,
     antialias: true,
@@ -27,6 +27,7 @@ export function mountMesh(canvas) {
   });
   if (!gl) throw Error('WebGL 2 unavailable. Close the preview to continue playing.');
   const resources = [];
+  const lifetime = new AbortController();
   const own = (object, release) => {
     resources.push(() => release.call(gl, object));
     return object;
@@ -60,6 +61,9 @@ export function mountMesh(canvas) {
       'immersed',
       'ghost',
       'shadows',
+      'contact',
+      'riding',
+      'flash',
     ];
     return {
       handle,
@@ -67,6 +71,7 @@ export function mountMesh(canvas) {
     };
   };
   const release = () => {
+    lifetime.abort();
     for (const drop of resources.splice(0).reverse()) drop();
     gl.getExtension('WEBGL_lose_context')?.loseContext();
   };
@@ -109,9 +114,28 @@ export function mountMesh(canvas) {
     const solid = program(shader.solidVertex, shader.solidFragment);
     const sky = program(shader.skyVertex, shader.skyFragment);
     const halos = program(shader.haloVertex, shader.haloFragment);
+    const particles = program(shader.particleVertex, shader.particleFragment);
+    const fxVao = own(gl.createVertexArray(), gl.deleteVertexArray);
+    const fxBuffer = own(gl.createBuffer(), gl.deleteBuffer);
+    gl.bindVertexArray(fxVao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, fxBuffer);
+    for (let i = 0; i < 3; i++) {
+      gl.enableVertexAttribArray(i);
+      gl.vertexAttribPointer(i, i === 2 ? 2 : 3, gl.FLOAT, false, 32, i * 12);
+    }
+    const horse = stream(true);
+    const hands = stream(true);
     const terrain = stream(false),
       actors = stream(true);
-    own(bindMaterials(gl), gl.deleteTexture);
+    const sheets = own(bindMaterials(gl), gl.deleteTexture);
+    const contact = own(gl.createTexture(), gl.deleteTexture);
+    gl.activeTexture(gl.TEXTURE2);
+    gl.bindTexture(gl.TEXTURE_2D, contact);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, gl.R8, 256, 256);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     const shadow = own(gl.createTexture(), gl.deleteTexture),
       fbo = own(gl.createFramebuffer(), gl.deleteFramebuffer);
     const mapSize = 1536;
@@ -139,6 +163,11 @@ export function mountMesh(canvas) {
     const lampData = new Float32Array(12 * 4);
     function setScene(model, mesh) {
       terrain.upload(mesh.data);
+      if (mesh.contact) {
+        gl.activeTexture(gl.TEXTURE2);
+        gl.bindTexture(gl.TEXTURE_2D, contact);
+        gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 256, gl.RED, gl.UNSIGNED_BYTE, mesh.contact);
+      }
       dirty = true;
       lamps = mesh.lamps;
       anchor = [model.ox, model.height / 7, model.oz];
@@ -170,6 +199,8 @@ export function mountMesh(canvas) {
         gl.viewport(0, 0, mapSize, mapSize);
         gl.clear(gl.DEPTH_BUFFER_BIT);
         gl.useProgram(depth.handle);
+        gl.uniform3fv(depth.anchor, anchor);
+        gl.uniform1i(depth.sheets, 0);
         terrain.draw();
         actors.draw();
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -195,6 +226,9 @@ export function mountMesh(canvas) {
         gl.uniform4fv(pass['lamps[0]'], lampData);
         gl.uniform1i(pass.lightCount, count);
         gl.uniform1i(pass.sheets, 0);
+        gl.uniform1i(pass.contact, 2);
+        gl.uniform1i(pass.riding, 0);
+        gl.uniform4fv(pass.flash, view.fx?.light ?? [0, 0, 0, 0]);
         gl.uniform1i(pass.shadowMap, 1);
         gl.uniform1i(pass.immersed, +first);
         gl.uniform1i(pass.ghost, +!!dead);
@@ -212,17 +246,42 @@ export function mountMesh(canvas) {
       usePass(solid);
       terrain.draw();
       actors.draw();
-      if (count) {
-        usePass(halos);
+      if (first && view.horse) {
+        gl.uniform1i(solid.riding, 1);
+        horse.upload(view.horse.data);
+        horse.draw();
+      }
+      if (first && view.gesture) {
+        gl.uniform1i(solid.riding, 2);
+        hands.upload(view.gesture.data);
+        hands.draw();
+      }
+      const points = view.fx?.data;
+      if (count || points?.length) {
         gl.bindVertexArray(null);
         gl.depthMask(false);
         gl.enable(gl.BLEND);
         gl.blendFunc(gl.ONE, gl.ONE);
-        gl.drawArrays(gl.POINTS, 0, count);
+        if (count) {
+          usePass(halos);
+          gl.drawArrays(gl.POINTS, 0, count);
+        }
+        if (points?.length) {
+          usePass(particles);
+          gl.bindVertexArray(fxVao);
+          gl.bindBuffer(gl.ARRAY_BUFFER, fxBuffer);
+          gl.bufferData(gl.ARRAY_BUFFER, points, gl.STREAM_DRAW);
+          gl.drawArrays(gl.POINTS, 0, points.length / 8);
+        }
         gl.disable(gl.BLEND);
         gl.depthMask(true);
       }
     }
+    upgradeMaterials(gl, sheets, lifetime.signal)
+      .catch(() => 0)
+      .then((n) => {
+        if (!lifetime.signal.aborted) onMaterials(n);
+      });
     return {
       setScene,
       setActors,

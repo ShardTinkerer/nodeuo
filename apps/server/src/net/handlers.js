@@ -4138,8 +4138,9 @@ function handleUseSerial(state, serial) {
     // ServUO Mobile.OnDoubleClick: double-clicking yourself while mounted
     // dismounts before the paperdoll path. This also gives the browser client
     // a protocol-native gesture independent of NodeUO's optional macro.
+    const registry = state.ctx.commands ?? state.ctx.commandRegistry;
     if (mob === state.mobile && state.mobile.mountedFrom) {
-      state.ctx?.commands?.dispatch?.('mount', {
+      registry?.dispatch?.('mount', {
         sender: state.mobile, state, world: state.ctx.world, args: [],
       });
       return;
@@ -4164,6 +4165,22 @@ function handleUseSerial(state, serial) {
         state.sendSystemMessage?.(`${mob.name ?? 'The healer'} will tend to you.`);
       } else {
         state.sendSystemMessage?.('You are too far away from the healer.');
+      }
+      return;
+    }
+    // Both clients use 0x06 for riding. Only an adjacent, owned mount
+    // takes priority over dialogue. Using a different pet while mounted
+    // must not toggle the rider out of the saddle.
+    if (mob !== state.mobile && !state.mobile.mountedFrom && !mob.mounted
+        && (mob.controlMaster >>> 0) === (state.mobile.serial >>> 0)
+        && mob.map === state.mobile.map
+        && Math.max(Math.abs(mob.x - state.mobile.x), Math.abs(mob.y - state.mobile.y)) <= 1
+        && registry?.dispatch && registry.commands?.get('mount')?.canRide?.(mob.kind)) {
+      state.mobile._requestedMountSerial = mob.serial >>> 0;
+      try {
+        registry.dispatch('mount', { sender: state.mobile, state, world: state.ctx.world, args: [] });
+      } finally {
+        delete state.mobile._requestedMountSerial;
       }
       return;
     }
@@ -4200,26 +4217,6 @@ function handleUseSerial(state, serial) {
           }
           return;
         }
-      }
-    }
-    // Double-clicking an adjacent controlled pet is the canonical mount
-    // gesture. Route through the same player command used by [mount so item
-    // layer creation, broadcasts and dismount state stay in one code path.
-    if (mob !== state.mobile
-        && (mob.controlMaster >>> 0) === (state.mobile.serial >>> 0)
-        && mob.map === state.mobile.map
-        && Math.max(Math.abs(mob.x - state.mobile.x), Math.abs(mob.y - state.mobile.y)) <= 1) {
-      const registry = state.ctx?.commands ?? state.ctx?.commandRegistry;
-      if (registry?.dispatch) {
-        state.mobile._requestedMountSerial = mob.serial >>> 0;
-        try {
-          registry.dispatch('mount', {
-            sender: state.mobile, state, world: state.ctx.world, args: [],
-          });
-        } finally {
-          delete state.mobile._requestedMountSerial;
-        }
-        return;
       }
     }
     // Only ClassicUO `Mobile.IsHuman` bodies own paperdoll art. Opening a

@@ -225,8 +225,8 @@ export class WorldMutationJournal {
       const entity = pending.kind === 'mobile'
         ? this.world?.mobiles?.get(pending.serial)
         : this.world?.items?.get(pending.serial);
-      // EntityDirty.All intentionally includes the Removed bit, so existence
-      // in the authoritative World map—not the mask alone—decides DELETE.
+      // Several changes can share this batch. The current world state
+      // determines whether to persist a row or delete it.
       if (!entity) {
         removals.push(pending.serial);
       } else {

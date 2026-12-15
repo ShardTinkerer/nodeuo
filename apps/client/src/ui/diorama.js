@@ -8,7 +8,13 @@ import { createSceneStream, needsOrigin } from '../renderer/diorama-stream.js';
 import { createEyeWalk, playerYaw } from '../renderer/diorama-walk.js';
 import { mountMesh } from '../renderer/diorama-gl.js';
 import { nearDoor } from '../renderer/diorama-buildings.js';
+import { createGeometry } from '../renderer/diorama-geometry.js';
+import { drawHorseView } from '../renderer/diorama-figures.js';
+import { drawGesture } from '../renderer/diorama-gesture.js';
+import { createDioramaEffects } from '../renderer/diorama-effects.js';
+import { createDeck } from './diorama-deck.js';
 import './styles/diorama.css';
+import './styles/diorama-deck.css';
 
 let current;
 const compass = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
@@ -34,7 +40,7 @@ export function openDiorama(scene, eyes = false) {
  <div><small data-realm></small><h2></h2></div></div>
  <div class="d-heading"><div data-bearing></div><i></i><b></b></div>
  <nav><button data-orbit title="Orbit view (F)">Diorama</button><button data-eyes title="First person (F)">First person</button>
- <button data-close aria-label="Close 3D view" title="Exit (Esc)">×</button></nav></header>
+ <button data-view aria-expanded="false">Camera</button><button data-close aria-label="Close 3D view" title="Exit (Esc)">×</button></nav></header>
  <div class="d-centre"><i></i><button data-door hidden>E · Door</button></div>
  <div class="d-wait" role="status">Surveying the area…</div>
  <footer><div class="d-lower"><div class="d-vitals">
@@ -58,6 +64,13 @@ export function openDiorama(scene, eyes = false) {
       target.addEventListener(type, fn, { capture, signal: ui.signal });
   const walk = createEyeWalk(scene, world);
   const figures = actorStream();
+  const effects = createDioramaEffects(world);
+  const mount = createGeometry(5000);
+  const hands = createGeometry(1600);
+  let playerFigure;
+  let horseColor,
+    lastHorse,
+    moveHorse = false;
   let gpu,
     stream,
     model,
@@ -87,7 +100,16 @@ export function openDiorama(scene, eyes = false) {
     limited = false,
     animationDue = 0;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-  const off = bus.on('net:session-reset', close);
+  const deck = createDeck(root, scene, world, assets, () =>
+    first && !failed && model && world.player && eye && !needsOrigin(model, world.player, world.mapId, 10)
+      ? { eye, yaw, pitch }
+      : null,
+  );
+  // Interactive windows are managed by Pixi. Never leave a server prompt
+  // hidden beneath a modal canvas after using an NPC or casting a spell.
+  const offs = ['net:session-reset', 'nodeuo:npc-dialog', 'shop:buy', 'shop:sell', 'gump:open'].map((event) =>
+    bus.on(event, close),
+  );
   function unlock() {
     if (document.pointerLockElement === canvas) document.exitPointerLock();
   }
@@ -95,12 +117,14 @@ export function openDiorama(scene, eyes = false) {
     if (closed) return;
     closed = true;
     current = null;
-    off();
+    for (const off of offs) off();
     ui.abort();
     unlock();
     cancelAnimationFrame(frame);
     stream?.destroy();
     walk.dispose();
+    effects.dispose();
+    deck.dispose();
     gpu?.release();
     root.remove();
   }
@@ -128,7 +152,7 @@ export function openDiorama(scene, eyes = false) {
     $('[data-orbit]').setAttribute('aria-pressed', String(!first));
     $('[data-eyes]').setAttribute('aria-pressed', String(first));
     $('.d-help').textContent = first
-      ? 'W A S D   Move   ·   Shift   Run   ·   Drag   Look   ·   M   Mouse look   ·   H   Hide UI   ·   Esc   Leave'
+      ? 'WASD   Move   ·   Shift   Run   ·   M   Mouse look   ·   1–4   Select spell   ·   L   Light   ·   F   Orbit   ·   H   Hide UI   ·   Esc   Leave'
       : 'Drag to orbit   ·   Scroll to zoom   ·   F   First person   ·   H   Hide UI   ·   Esc   Leave';
     root.dataset.mode = first ? 'eyes' : 'orbit';
   }
@@ -143,6 +167,9 @@ export function openDiorama(scene, eyes = false) {
     actorKey = '';
     bearing = -1;
     door = null;
+    deck.reset();
+    root.classList.remove('view-open');
+    $('[data-view]').setAttribute('aria-expanded', 'false');
     changed = true;
     updateDeck();
     updateCompass();
@@ -216,6 +243,13 @@ export function openDiorama(scene, eyes = false) {
   }
   function actorUpdate(now) {
     const people = samplePeople(scene, world, assets, model);
+    playerFigure = people[0];
+    const hue = people[0]?.gear?.[25]?.color;
+    if (hue !== horseColor) {
+      lastHorse = null;
+      horseColor = hue;
+      changed = true;
+    }
     // The player is the first entry. Moving the first-person camera must
     // not rebuild the crowd or its shadow map on every step.
     const visible = first ? people.slice(1) : people;
@@ -223,6 +257,7 @@ export function openDiorama(scene, eyes = false) {
     if (key !== actorKey) {
       const actors = figures(visible, false);
       gpu.setActors(actors);
+      if (first) deck.api.setActors(visible, actors);
       status(people, actors.count);
       actorKey = key;
       changed = true;
@@ -233,6 +268,7 @@ export function openDiorama(scene, eyes = false) {
     if (closed || failed) return;
     model = next;
     gpu.setScene(model, mesh);
+    deck.api.setScene(model, mesh);
     root.dataset.origin = [model.map, model.ox, model.oz].join(',');
     const { count, lights, ms, missing, limited, threaded } = mesh;
     metric = { count, lights, ms, missing, limited, threaded, animated: mesh.animated };
@@ -256,18 +292,20 @@ export function openDiorama(scene, eyes = false) {
       const pos = walk.tick(now, yaw, model);
       if (first && (!eye || pos.moving || eye.x !== pos.x || eye.y !== pos.y || eye.z !== pos.z))
         changed = true;
-      if (eye?.dead !== pos.dead) changed = true;
+      if (eye?.dead !== pos.dead || eye?.mounted !== pos.mounted) changed = true;
       eye = pos;
       if (now >= actorsDue) actorUpdate(now);
       if (now >= clock) {
         clock = now + 140;
         updateInfo();
         daylight();
+        if (first) deck.update(now);
         door = first ? nearDoor(model, eye, yaw) : null;
         $('[data-door]').hidden = !door;
         if (door) $('[data-door]').textContent = 'E · ' + (door.doorOpen ? 'Close' : 'Open') + ' door';
       }
-      const timed = first && metric.animated && !reducedMotion.matches && now >= animationDue;
+      const timed =
+        (first && metric.animated && !reducedMotion.matches && now >= animationDue) || effects.active;
       if (changed || timed) {
         updateCompass();
         if (changed && frames && now - frames > 65 && now - frames < 500) slow++;
@@ -278,7 +316,33 @@ export function openDiorama(scene, eyes = false) {
         }
         frames = now;
         animationDue = now + (limited ? 165 : 84);
-        gpu.render({ first, yaw, pitch, zoom, night, eye, time: now, dead: eye.dead });
+        if (first && eye.mounted) {
+          const moving = eye.moving && !reducedMotion.matches;
+          if (!lastHorse || moving || moveHorse) {
+            mount.reset();
+            drawHorseView(mount, moving ? now : 0, horseColor);
+            lastHorse = mount.finish();
+            moveHorse = moving;
+          }
+        }
+        const fx = effects.active ? effects.frame(model, now, reducedMotion.matches) : null;
+        hands.reset();
+        const gesture = first && !eye.dead && fx?.motion ? drawGesture(hands, playerFigure, fx.motion) : null;
+        gpu.render({
+          first,
+          yaw,
+          pitch,
+          zoom,
+          night,
+          eye,
+          time: now,
+          dead: eye.dead,
+          fx,
+          gesture,
+          horse: first && eye.mounted ? lastHorse : null,
+        });
+        root.dataset.motion = gesture ? fx.motion.kind : '';
+        root.dataset.fx = String(fx?.data.length > 0);
         changed = false;
         wait.hidden = true;
         root.dataset.ready = 'true';
@@ -316,6 +380,14 @@ export function openDiorama(scene, eyes = false) {
     e.stopImmediatePropagation();
     const down = e.type === 'keydown';
     if (down && (e.ctrlKey || e.altKey || e.metaKey)) return;
+    if (down && e.target?.tagName === 'SELECT' && e.key !== 'Tab') {
+      if (e.key === 'Escape') {
+        root.focus();
+        return;
+      }
+      if (!/^(Key[WASDCQRGUXVFLMHE]|Digit[1-4])$/.test(e.code)) return;
+      root.focus({ preventScroll: true });
+    }
     if (first && !e.repeat && walk.key(e.code, down)) {
       e.preventDefault();
       return;
@@ -324,11 +396,12 @@ export function openDiorama(scene, eyes = false) {
     if (e.key === 'Escape') {
       e.preventDefault();
       if (document.pointerLockElement === canvas) return unlock();
+      if (first && deck.key(e)) return;
       return close();
     }
     if (e.key === 'Tab') {
       if (clean) hide();
-      const buttons = [...root.querySelectorAll('button')].filter((b) => b.offsetWidth);
+      const buttons = [...root.querySelectorAll('button,select')].filter((b) => b.offsetWidth);
       const i = buttons.indexOf(document.activeElement);
       buttons[(i + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus();
       e.preventDefault();
@@ -342,6 +415,10 @@ export function openDiorama(scene, eyes = false) {
       );
     }
     if (e.repeat) return;
+    if (first && deck.key(e)) {
+      e.preventDefault();
+      return;
+    }
     if (e.code === 'KeyF') toggle(!first);
     if (e.code === 'KeyL') toggleLight();
     if (e.code === 'KeyM') mouse();
@@ -385,9 +462,14 @@ export function openDiorama(scene, eyes = false) {
     root.addEventListener(type, (e) => e.stopPropagation());
   }
   canvas.onpointerdown = (e) => {
-    if (e.button !== 0 || document.pointerLockElement === canvas) return;
+    if (e.button !== 0) return;
+    root.focus({ preventScroll: true });
+    if (document.pointerLockElement === canvas) {
+      if (first) deck.pick();
+      return;
+    }
     canvas.setPointerCapture(e.pointerId);
-    grab = { id: e.pointerId, x: e.clientX, y: e.clientY };
+    grab = { id: e.pointerId, x: e.clientX, y: e.clientY, travel: 0 };
   };
   canvas.onpointermove = (e) => {
     if (!grab || e.pointerId !== grab.id) return;
@@ -395,7 +477,12 @@ export function openDiorama(scene, eyes = false) {
       dy = e.clientY - grab.y;
     grab.x = e.clientX;
     grab.y = e.clientY;
+    grab.travel += Math.abs(dx) + Math.abs(dy);
     rotate(dx * (first ? 0.005 : 0.009), -dy * (first ? 0.004 : 0.005));
+  };
+  canvas.onpointerup = (e) => {
+    if (first && grab?.id === e.pointerId && grab.travel < 4) deck.pick();
+    grab = null;
   };
   canvas.onlostpointercapture = () => {
     grab = null;
@@ -413,6 +500,10 @@ export function openDiorama(scene, eyes = false) {
   $('[data-orbit]').onclick = () => toggle(false);
   $('[data-eyes]').onclick = () => toggle(true);
   $('[data-look]').onclick = mouse;
+  $('[data-view]').onclick = () => {
+    const show = root.classList.toggle('view-open');
+    $('[data-view]').setAttribute('aria-expanded', String(show));
+  };
   $('[data-door]').onclick = useDoor;
   $('[data-night]').onclick = toggleLight;
   $('[data-hide]').onclick = hide;
@@ -431,7 +522,10 @@ export function openDiorama(scene, eyes = false) {
   );
   reset();
   try {
-    gpu = mountMesh(canvas);
+    gpu = mountMesh(canvas, (count) => {
+      root.dataset.materials = String(count);
+      changed = true;
+    });
     stream = createSceneStream({ scene, world, assets, custom: houseManager, apply, onError: error });
     frame = requestAnimationFrame(loop);
   } catch (e) {

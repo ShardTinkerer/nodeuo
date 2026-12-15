@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { drawLife, drawFigures, swatch, sampleFigure } from '../src/renderer/diorama-life.js';
+import { drawHorseView } from '../src/renderer/diorama-figures.js';
 import { createGeometry, STRIDE } from '../src/renderer/diorama-geometry.js';
 const origin = { ox: 50, oz: 20, height: 7 };
 const assets = {
@@ -40,6 +41,48 @@ function materialCount(mesh, mat) {
   return n;
 }
 describe('Procedural actors', () => {
+  it('keeps large mounted crowds within the dynamic stream without sorting network state', () => {
+    const riders = Array.from({ length: 80 }, (_, i) =>
+      sample({ ...person, serial: i + 60, x: 58 - (i % 13), y: 26 - (i % 15) }),
+    );
+    const first = riders[0];
+    const g = createGeometry(60000);
+    drawFigures(g, riders);
+    const mesh = g.finish();
+    expect(mesh.limited).toBe(false);
+    expect(mesh.data.every(Number.isFinite)).toBe(true);
+    expect(riders[0]).toBe(first);
+  });
+  it('keeps animated mounts below the camera horizon with no world position needed', () => {
+    const render = (tick) => {
+      const g = createGeometry(700);
+      drawHorseView(g, tick, 0x645135);
+      const mesh = g.finish();
+      expect(mesh.limited).toBe(false);
+      expect(mesh.count).toBeGreaterThan(0);
+      expect(mesh.data.every(Number.isFinite)).toBe(true);
+      for (let i = 0; i < mesh.data.length; i += STRIDE) {
+        if (mesh.data[i + 1] >= 0 || mesh.data[i + 2] >= 0) throw Error('Mount crossed eye plane');
+      }
+      return mesh.data;
+    };
+    const still = render(0),
+      rendered = render(0);
+    expect(still.every((x, i) => x === rendered[i])).toBe(true);
+    const moving = render(510);
+    expect(still.some((x, i) => x !== moving[i])).toBe(true);
+  });
+  it('follows server animation groups for people but not polymorphed bodies', () => {
+    const pose = (action, body = 400) =>
+      sampleFigure({ ...person, body, equipment: new Map() }, {}, assets, origin, { action, frame: 3 });
+    const idle = draw([pose('idle')]),
+      cast = draw([pose(16)]),
+      strike = draw([pose('attack')]);
+    expect(pose(16)).toMatchObject({ action: 'cast', frame: 3 });
+    expect(pose(16, 217).action).toBeNull();
+    expect(idle.data.some((x, i) => x !== cast.data[i])).toBe(true);
+    expect(strike.data.some((x, i) => x !== cast.data[i])).toBe(true);
+  });
   it('samples UO equipment, palette and direction while leaving bags out', () => {
     const rider = sample(person);
     expect(rider).toMatchObject({
@@ -104,6 +147,9 @@ describe('GM Land scenery', () => {
     const single = scene([tree]);
     const full = scene([tree, { ...tree, name: 'cherry blossoms', id: 0x2471, y: 1 / 7 }, tree]);
     expect(single.count).toBe(full.count);
+    expect(materialCount(full, 20)).toBeGreaterThan(0);
+    expect(materialCount(full, 19)).toBeGreaterThan(0);
+    expect(materialCount(full, 10)).toBeGreaterThan(0);
     expect(full.count).toBeLessThan(1000);
     expect(scene([tree], new Set([tree])).count).toBe(0);
     expect(scene([{ ...tree, x: 15 }]).count).toBeLessThan(single.count);
