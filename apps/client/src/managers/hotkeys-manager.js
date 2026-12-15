@@ -437,7 +437,9 @@ class HotkeysManager {
   }
 
   _onKey(e) {
-    if (ownsGumpKey(e)) return;
+    // This capture listener is registered before the 3D view. Its controls
+    // own the keyboard even while focus is on body during a mode switch.
+    if (globalThis.document?.querySelector?.('.uo-diorama') || ownsGumpKey(e)) return;
     // Don't intercept keys when typing into a DOM input (chat, console).
     const t = e.target;
     if (t instanceof HTMLElement && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;

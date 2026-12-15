@@ -1,4 +1,9 @@
+body:has(> .uo-diorama) #uo-system-cursor {
+  visibility: hidden;
+}
 .uo-diorama {
+  --gold: #ffe5a7;
+  --glass: rgba(6, 23, 29, 0.91);
   position: fixed;
   inset: 0;
   z-index: 22000;
@@ -38,87 +43,242 @@
 .uo-diorama canvas:active {
   cursor: grabbing;
 }
-.uo-diorama header,
-.uo-diorama footer,
-.uo-diorama aside {
+.uo-diorama :is(header, footer, .d-centre, .d-wait) {
   position: absolute;
   pointer-events: none;
   text-shadow: 0 2px 6px #000b;
 }
 .uo-diorama header {
-  left: 0;
-  right: 0;
-  top: 0;
-  padding: 24px 32px 42px;
+  inset: 0 0 auto;
+  padding: 22px 26px 52px;
   display: flex;
   justify-content: space-between;
   align-items: start;
-  background: linear-gradient(#04141ad9, transparent);
+  background: linear-gradient(#04141ac9, transparent);
+}
+.uo-diorama .d-place {
+  display: flex;
+  align-items: center;
+  gap: 14px;
 }
 .uo-diorama header small {
-  color: #93d9c4;
-  letter-spacing: 3px;
-  font-weight: 700;
+  color: #c6eee1;
+  font-size: 12px;
+  letter-spacing: 1.55px;
+  font-weight: 650;
+  text-transform: uppercase;
 }
 .uo-diorama h2 {
-  color: #ffebbe;
-  font: normal clamp(23px, 3.2vw, 40px) / 1.2 Georgia;
-  margin: 5px 0;
-}
-.uo-diorama aside {
-  right: 22px;
-  top: 94px;
-}
-.uo-diorama footer {
-  inset: auto 0 0;
-  padding: 46px 8px 18px;
-  text-align: center;
-  background: linear-gradient(transparent, #05131bed);
-}
-.uo-diorama footer div {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: center;
-  gap: 6px;
-  margin: 9px auto;
+  color: #fff2ce;
+  font: normal 27px/1.15 Georgia;
+  margin: 2px 0;
 }
 .uo-diorama button {
   pointer-events: auto;
-  font: 600 14px system-ui;
+  font: 600 13px system-ui;
   cursor: pointer;
-  padding: 9px 16px;
+  padding: 9px 14px;
   border: 1px solid #867960;
   border-radius: 6px;
-  background: #10292e;
+  background: #10292eec;
   color: #ffe4ae;
-  min-height: 40px;
+  min-height: 38px;
+  min-width: 38px;
 }
 .uo-diorama [data-close] {
-  padding: 4px 13px;
+  padding: 0 11px;
   font-size: 23px;
+  margin-left: 6px;
 }
-.uo-diorama [data-night] {
+.uo-diorama :is([aria-pressed='true'], [data-night]) {
   background: #205454;
   border-color: #76b9a2;
+  color: #fff4d8;
 }
 .uo-diorama button:hover,
 .uo-diorama button:focus-visible {
   background: #356569;
   border-color: #ffdf91;
 }
-.uo-diorama :is(output, span) {
-  font: 13px system-ui;
-  color: #d9ebe9;
+.uo-diorama :is(nav, .d-tools) {
+  display: flex;
+  align-items: center;
+  gap: 5px;
 }
-@media (max-width: 620px) {
-  .uo-diorama header {
-    padding: 10px 12px;
+.uo-diorama .d-heading {
+  overflow: hidden;
+  text-align: center;
+  width: 278px;
+  position: absolute;
+  top: 15px;
+  left: 50%;
+  transform: translateX(-50%);
+  mask-image: linear-gradient(90deg, transparent, #000 22% 78%, transparent);
+  color: var(--gold);
+  font:
+    600 14px/1.4 Georgia,
+    serif;
+}
+.uo-diorama [data-bearing] {
+  display: flex;
+  width: 440px;
+  margin-left: -81px;
+  justify-content: space-around;
+  letter-spacing: 2px;
+  text-shadow: 0 1px 3px #241706;
+}
+.uo-diorama [data-bearing] span {
+  width: 88px;
+}
+.uo-diorama .d-heading i {
+  display: block;
+  height: 8px;
+  margin: 3px 0;
+  border-bottom: 1px solid #d6bd82;
+  background: repeating-linear-gradient(90deg, #f9e4b782 0 1px, transparent 1px 11px);
+}
+.uo-diorama .d-heading b {
+  display: inline-block;
+  background: var(--glass);
+  padding: 3px 12px;
+  font: 12px system-ui;
+  border-radius: 0 0 7px 7px;
+}
+.uo-diorama .d-centre,
+.uo-diorama .d-wait {
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  text-align: center;
+}
+.uo-diorama .d-centre i {
+  position: absolute;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: #fffae9;
+  box-shadow: 0 0 4px #000;
+  left: -2px;
+  top: -2px;
+}
+.uo-diorama [data-door] {
+  position: absolute;
+  white-space: nowrap;
+  top: 28px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+.uo-diorama .d-wait {
+  background: var(--glass);
+  padding: 16px 21px;
+  border-radius: 6px;
+}
+.uo-diorama footer {
+  inset: auto 0 0;
+  padding: 52px 26px 20px;
+  text-align: center;
+  background: linear-gradient(transparent, #05131be3);
+}
+.uo-diorama .d-lower {
+  display: flex;
+  gap: 10px;
+  justify-content: center;
+}
+.uo-diorama.first .d-lower {
+  justify-content: space-between;
+  align-items: flex-end;
+}
+.uo-diorama .d-tools {
+  flex-wrap: wrap;
+  justify-content: center;
+}
+.uo-diorama :is(output, .d-help) {
+  font: 13px system-ui;
+  color: #e5ebe2;
+  display: block;
+  margin: 10px auto 0;
+}
+.uo-diorama output {
+  color: #b6cdc8;
+  font-size: 12px;
+}
+.uo-diorama .d-vitals {
+  font: 12px system-ui;
+  font-variant-numeric: tabular-nums;
+  color: #f8eaca;
+  background: var(--glass);
+  border-radius: 8px;
+  padding: 8px 12px;
+  border: 1px solid #bfaa7f88;
+}
+.uo-diorama .d-vitals > div {
+  display: grid;
+  grid-template-columns: 58px 98px 70px;
+  gap: 6px;
+  align-items: center;
+  text-align: left;
+  margin: 2px 0;
+}
+.uo-diorama .d-vitals b {
+  text-align: right;
+  font-weight: 500;
+}
+.uo-diorama meter {
+  width: 100%;
+  height: 12px;
+  --vital: #c85c54;
+}
+.uo-diorama meter::-webkit-meter-bar {
+  background: #22373a;
+  border: none;
+}
+.uo-diorama meter::-webkit-meter-optimum-value {
+  background: var(--vital);
+}
+.uo-diorama .d-vitals div:nth-child(2) meter {
+  --vital: #70b7e7;
+}
+.uo-diorama .d-vitals div:nth-child(3) meter {
+  --vital: #65c397;
+}
+.uo-diorama:not(.first) :is(.d-vitals, [data-look], .d-centre),
+.uo-diorama.clean :is(header, footer, .d-centre),
+.uo-diorama.first output {
+  display: none;
+}
+@media (max-width: 940px) {
+  .uo-diorama .d-heading {
+    display: none;
+  }
+  .uo-diorama header,
+  .uo-diorama footer {
+    padding-left: 12px;
+    padding-right: 12px;
   }
   .uo-diorama button {
     font-size: 12px;
-    padding: 8px;
+    padding: 6px;
   }
-  .uo-diorama footer {
-    padding-bottom: 10px;
+}
+@media (max-width: 730px) {
+  .uo-diorama .d-place svg,
+  .uo-diorama .d-help,
+  .uo-diorama .d-vitals,
+  .uo-diorama output {
+    display: none;
+  }
+  .uo-diorama.first .d-lower {
+    justify-content: center;
+  }
+  .uo-diorama h2 {
+    font-size: 18px;
+  }
+  .uo-diorama header small {
+    font-size: 10px;
+    letter-spacing: 0;
+  }
+  .uo-diorama nav {
+    flex-wrap: wrap;
+    justify-content: end;
   }
 }

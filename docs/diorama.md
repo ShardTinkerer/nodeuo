@@ -1,25 +1,48 @@
-# Proceduralne 3D w przeglądarce
+# Spacer w 3D i diorama
 
-## Pierwsze uruchomienie
+## Pierwszy spacer
 
-1. Wejdź do gry w kliencie NodeUO. Na poligonie zacznij od `[gmland gate`. Poczekaj na budynki, następnie wpisz `[3d` lub `[diorama`.
-2. Przeciągnij myszą albo palcem, aby obrócić model. Strzałki zmieniają kierunek i wysokość kamery. Kółko myszy oraz **+** i **−** zmieniają zbliżenie.
-3. **Night** i **Daylight** zmieniają wyłącznie oświetlenie makiety. **Reset view** przywraca kamerę. **Refresh snapshot** ponownie odczytuje otoczenie. **Esc** zamyka okno.
-4. Odwiedź `[gmland lamps` i `[gmland frost`. Powtórz próbę. Na innym emulatorze wystarczy wpisać `[3d`. Polecenie przechwytuje klient.
+1. Wejdź do gry w kliencie NodeUO w przeglądarce z WebGL 2. W GM Land z układem Town wpisz `[gmland gate`.
+2. Wpisz `[fps` i obróć się na północ, w stronę portalu. Przeciągaj lewym przyciskiem myszy albo naciśnij **M**, żeby rozglądać się bez trzymania przycisku.
+3. Skieruj się na wschód, przejdź **W** kilka pól, a potem spójrz na północny zachód. Naciśnij **L** i zobacz, jak lampy i portal oświetlają plac. **H** ukrywa interfejs do zrzutu ekranu.
+4. Naciśnij **F**, żeby obejrzeć miasteczko z góry. Drugie **F** wraca do oczu postaci. **Esc** zwalnia mysz, a gdy mysz jest już wolna, zamyka widok.
+5. Wróć do czatu i wypróbuj `[gmland lamps`, `[gmland market` lub `[gmland frost`. Po każdej podróży wpisz `[fps`. W dzielnicy latarni spójrz na północny zachód, żeby obejrzeć fasadę domu.
 
-**Gra działa podczas podglądu.** Postać pozostaje w miejscu, w którym otworzyłeś makietę. Wybierz bezpieczną okolicę. To lokalny widok pojedynczej chwili. Zmiany po stronie serwera zobaczysz po odświeżeniu.
+Polecenia `[fps`, `[3d eyes` i `[3d fps` otwierają widok z oczu. `[3d` i `[diorama` zaczynają od widoku z góry. Klient przechwytuje te polecenia lokalnie, więc można spróbować ich również na innym emulatorze. Polecenia `[gmland …` wymagają poligonu NodeUO.
+
+**Gra trwa podczas spaceru.** Ruch zmienia pozycję bohatera na serwerze. Samo rozglądanie się oraz obracanie dioramy pozostawia postać w miejscu. Wybierz na początek bezpieczną okolicę.
+
+## Sterowanie
+
+| Klawisz lub gest | Działanie |
+| --- | --- |
+| **W A S D** | Ruch względem kamery w ośmiu kierunkach UO. Obrót postaci może zająć pierwszy krok. |
+| **Shift** + ruch | Bieg według reguł serwera. |
+| **E** | Użycie pobliskich ruchomych drzwi po wyświetleniu podpowiedzi. Serwer sprawdza dostęp. |
+| Przeciąganie lub strzałki | Rozglądanie się albo obrót makiety. |
+| Kółko myszy, przyciski **+** i **−** | Zmiana zbliżenia. |
+| **M** lub dwuklik | Przejęcie lub zwolnienie myszy w widoku z oczu, jeśli przeglądarka na to pozwala. |
+| **F** | Zmiana kamery. |
+| **L** | Lokalny podgląd dnia lub nocy. |
+| **Reset** | Domyślna kamera i światło z serwera. |
+| **Refresh** | Ponowne odczytanie otoczenia. |
+| **H** | Ukrycie lub pokazanie interfejsu. Dwuklik przywraca ukryty interfejs. |
+| **Esc** | Zwolnienie myszy lub powrót do widoku izometrycznego. |
 
 ## Jak powstaje scena
 
-- Klient pobiera z pamięci obszar 33 × 33 pól. Wysokości narożników terenu budują ciągłą siatkę. Jeden poziom modelu odpowiada siedmiu jednostkom Z. Statyki, przedmioty, postacie i budynki korzystają z lokalnych współrzędnych. Podgląd nie wysyła żądań zwiększenia zasięgu.
-- Reguły rozpoznają wybrane materiały i rodzaje przedmiotów. Drogi, drzewa, latarnie, bramy i inne elementy mają uproszczone modele. Bryła budynku wynika z zasięgu i wysokości elementów multi. Rozmieszczenie okien, kształt dachu i sylwetki postaci są umowne. Nieznane obiekty mogą zostać pominięte. Kolizje i obszary użytkowe wciąż określa gra.
-- Moduł ładuje się na żądanie. WebGL 2 rysuje jeden bufor trójkątów na każdą zmianę widoku. Sam podgląd nie odrysowuje kolejnych klatek w bezruchu. Wymiary bufora są ograniczone do 2000 pikseli na dłuższym boku. Po zamknięciu moduł zwalnia bufor, program i kontekst. Podstawowy klient nadal działa pod oknem.
-- Budżet to 100 tysięcy trójkątów, 4096 obiektów scenerii, 80 sylwetek i 32 budynki. Licznik **ms mesh** obejmuje zebranie danych i przygotowanie geometrii na procesorze. Nie mierzy opóźnienia sieci, kompilacji shaderów ani FPS.
+- `diorama-model` pobiera z bieżącej sesji wycinek 37 × 37 pól oraz dodatkowy rząd wysokości narożników. Środek wycinka przesuwa się co cztery pola. `diorama-stream` korzysta z pamięci bloków klienta, reaguje na zmiany przedmiotów i domów oraz odrzuca spóźnione wyniki po dalekiej teleportacji. Zasięg sieciowy pozostaje taki sam.
+- `diorama-buildings` i `diorama-roofs` składają ściany, otwory, podłogi, schody, dachy i statki z elementów mapy, multi i projektów domów dostarczonych przez serwer. Drzwi wysłane jako osobne obiekty mają pierwszeństwo. Jeden kafel to jednostka pozioma, siedem jednostek Z to jednostka pionowa.
+- `diorama-worker` przygotowuje siatkę otoczenia poza głównym wątkiem i przekazuje bufor do WebGL 2. Gdy przeglądarka odrzuci uruchomienie workera, klient buduje geometrię lokalnie. Osobny bufor ruchomych postaci umożliwia animację bez ponownego tworzenia miasta.
+- `diorama-gl` rysuje scenę z materiałami generowanymi w przeglądarce, mapą cieni i maksymalnie dwunastoma pobliskimi źródłami światła jednocześnie. Przy dłuższych spadkach płynności klient zmniejsza rozdzielczość renderowania. Zamknięcie okna zwalnia zasoby GPU i kończy pracę workera.
+- `diorama-walk` wykorzystuje zwykły mechanizm chodu klienta, prognozowanie ruchu, potwierdzenia i korekty serwera. Kamera śledzi wysokość, interpolację kroku, wierzchowca oraz stan ducha. Protokół UO i wyeksportowane grafiki pozostają bez zmian.
 
-## Co dalej, jeśli makieta się sprawdzi
+## Zakres i ograniczenia
 
-Pełny tryb gry w 3D wymagałby podziału modelu na aktualizowane niezależnie sektory 8 × 8, tworzenia geometrii w wątku roboczym i osobnej warstwy animowanych postaci. Po stronie klienta trzeba odtworzyć zaznaczanie celu pod kursorem, ukrywanie dachów i ruch między piętrami. Serwer nadal decydowałby o dostępności pola, zasięgu i interakcjach. Warto zacząć od ruchu w GM Landzie i porównać odpowiedzi serwera na tę samą trasę w obu widokach. Trzeba też sprawdzić sprzęt ze zintegrowaną grafiką i urządzenia mobilne.
+To stylizowany widok do eksploracji. Wybór celu, walka, obsługa ekwipunku, budowanie i pełny interfejs gry pozostają w widoku izometrycznym. Rozpoznanie materiału, kształtu sprzętu oraz rzadkich stworzeń jest przybliżone. Część dekoracji może zostać pominięta. Odległy krajobraz na horyzoncie jest dekoracyjny. Serwer rozstrzyga kolizje i prawo do użycia obiektów.
 
-## Test
+Limity wycinka wynoszą 210 tysięcy trójkątów scenerii, 60 tysięcy trójkątów postaci, 6000 obiektów, 80 postaci i 32 konstrukcje multi. Licznik **ms mesh** obejmuje zebranie danych i przygotowanie geometrii na procesorze. Czas klatki i opóźnienie połączenia mierzy się oddzielnie.
 
-Z głównego katalogu uruchom `pnpm audit:diorama`. Test otwiera tymczasowy GM Land, używa Edge i poleceń czatu. Porównuje obrazy po obrocie i zmianie oświetlenia, sprawdza zamknięcie i niezmienioną pozycję bohatera, a następnie odwiedza dwie inne dzielnice. Pliki trafiają do `artifacts/diorama`.
+## Test przeglądarkowy
+
+W głównym katalogu uruchom `pnpm audit:diorama`. Test otwiera tymczasowy GM Land i Edge. Sprawdza obie kamery, zmianę światła, izolację sterowania, przejście przez granicę wycinka z potwierdzeniem pozycji na serwerze, teleportację do domu i kolejne otwarcia w innych dzielnicach. Obrazy trafiają do `artifacts/diorama`. Test wymaga dostępnych lokalnie danych świata i budynków.

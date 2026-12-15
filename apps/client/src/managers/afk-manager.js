@@ -35,12 +35,13 @@ class AFKManager {
       // Auto-untoggle when input returns. Send `[afk` again to flip back.
       if (this.afk) this._toggleServer();
     };
-    document.addEventListener('keydown',   bump, true);
+    // Modal views consume keyboard input before it reaches the 2D game.
+    window.addEventListener('keydown',     bump, true);
     document.addEventListener('mousemove', bump, true);
     document.addEventListener('mousedown', bump, true);
     document.addEventListener('wheel',     bump, true);
     this._cleanup = () => {
-      document.removeEventListener('keydown',   bump, true);
+      window.removeEventListener('keydown',     bump, true);
       document.removeEventListener('mousemove', bump, true);
       document.removeEventListener('mousedown', bump, true);
       document.removeEventListener('wheel',     bump, true);

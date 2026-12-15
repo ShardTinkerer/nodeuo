@@ -128,9 +128,9 @@ export function createGameChat(getCommands, scene) {
       return;
     }
     if (/^\[film\s*$/i.test(raw)) bus.emit('cinema:open');
-    else if (scene && /^\[(?:diorama|3d)\s*$/i.test(raw)) {
+    else if (scene && /^\[(?:diorama|3d(?:\s+(?:eyes|fps))?|fps)\s*$/i.test(raw)) {
       import('../ui/diorama.js').then(({ openDiorama }) => {
-        if (wrap.isConnected) openDiorama(scene);
+        if (wrap.isConnected) openDiorama(scene, /(?:eyes|fps)\s*$/i.test(raw));
       });
     } else if (scene && /^\[inspectworld(?:\s+(?:0x[\da-f]+|\d+))?\s*$/i.test(raw)) {
       const serial = Number(raw.trim().split(/\s+/)[1]) >>> 0;

@@ -1,12 +1,21 @@
 import { world } from '../world/world.js';
 import { assets } from '../assets/asset-manager.js';
+import { houseManager } from '../managers/house-manager.js';
 import { bus } from '../core/event-bus.js';
-import { buildDiorama, sampleNeighbourhood } from '../renderer/diorama-model.js';
+import { samplePeople } from '../renderer/diorama-model.js';
+import { actorStream } from '../renderer/diorama-mesh.js';
+import { createSceneStream, needsOrigin } from '../renderer/diorama-stream.js';
+import { createEyeWalk, playerYaw } from '../renderer/diorama-walk.js';
 import { mountMesh } from '../renderer/diorama-gl.js';
+import { nearDoor } from '../renderer/diorama-buildings.js';
 import './styles/diorama.css';
 
 let current;
-export function openDiorama(scene) {
+const compass = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
+const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
+const radians = Math.PI / 180;
+const facets = ['Felucca', 'Trammel', 'Ilshenar', 'Malas', 'Tokuno', 'Ter Mur'];
+export function openDiorama(scene, eyes = false) {
   current?.();
   if (!world.player) return;
   const root = document.createElement('section');
@@ -14,154 +23,418 @@ export function openDiorama(scene) {
   root.tabIndex = -1;
   root.setAttribute('role', 'dialog');
   root.setAttribute('aria-modal', 'true');
-  root.setAttribute('aria-label', '3D scene preview');
-  root.innerHTML = `<canvas aria-label="Drag to orbit. Scroll to zoom."></canvas>
- <header><div><small>NODEUO  /  FIELD STUDIES</small><h2>World in miniature</h2><span></span></div>
- <button data-close aria-label="Close preview">×</button></header>
- <aside><svg viewBox="-35 -35 70 70" width="70" height="70" aria-hidden="true">
- <circle r="26" fill="none" stroke="#bea774"/><path d="M0 -21 L5 4 L0 0 L-5 4 Z" fill="#ffd987"/>
- <path d="M0 19 L-4 0 L0 3 L4 0 Z" fill="#8eb8b6"/><text x="0" y="-26" fill="#fff3cd" text-anchor="middle" font-size="10">N</text></svg></aside>
- <footer><output>Preparing terrain…</output>
- <div><button data-night>Night</button><button data-minus aria-label="Zoom out">−</button>
- <button data-plus aria-label="Zoom in">+</button><button data-reset>Reset view</button>
- <button data-refresh>Refresh snapshot</button></div>
- <span>Drag to orbit · Scroll to zoom · Esc to leave · Game stays live</span></footer>`;
+  root.setAttribute('aria-label', '3D world');
+  root.innerHTML = `<canvas aria-label="Drag to look around. Scroll to zoom."></canvas>
+ <header><div class="d-place">
+ <svg viewBox="0 0 52 52" width="46" height="46" aria-hidden="true">
+ <circle r="23" cx="26" cy="26" fill="#10232699" stroke="#cfb580"/>
+ <path d="M26 0 29 22 50 26 29 30 26 52 23 30 2 26 23 22Z" fill="#d8ae6b"/>
+ <path d="M26 8 26 26 20 29Z" fill="#fff3cd"/><path d="M26 8 26 26 32 29Z" fill="#b9eedc"/>
+ <circle r="3" cx="26" cy="26" fill="#102326" stroke="#efce81"/></svg>
+ <div><small data-realm></small><h2></h2></div></div>
+ <div class="d-heading"><div data-bearing></div><i></i><b></b></div>
+ <nav><button data-orbit title="Orbit view (F)">Diorama</button><button data-eyes title="First person (F)">First person</button>
+ <button data-close aria-label="Close 3D view" title="Exit (Esc)">×</button></nav></header>
+ <div class="d-centre"><i></i><button data-door hidden>E · Door</button></div>
+ <div class="d-wait" role="status">Surveying the area…</div>
+ <footer><div class="d-lower"><div class="d-vitals">
+ <div><span>Health</span><meter min="0"></meter><b></b></div>
+ <div><span>Mana</span><meter min="0"></meter><b></b></div>
+ <div><span>Stamina</span><meter min="0"></meter><b></b></div>
+ </div><div class="d-tools"><button data-night title="Preview local light (L)">Night</button>
+ <button data-minus aria-label="Zoom out">−</button><button data-plus aria-label="Zoom in">+</button>
+ <button data-reset title="Reset camera and use server light">Reset</button>
+ <button data-look title="Capture mouse (M)">Mouse look</button>
+ <button data-refresh title="Reload nearby scenery">Refresh</button>
+ <button data-hide title="Hide controls (H)">Hide UI</button></div></div>
+ <div class="d-help"></div><output></output></footer>`;
   document.body.appendChild(root);
   const $ = (q) => root.querySelector(q),
     canvas = $('canvas'),
-    out = $('output');
+    out = $('output'),
+    wait = $('.d-wait');
+  const ui = new AbortController(),
+    bind = (target, type, fn, capture = false) =>
+      target.addEventListener(type, fn, { capture, signal: ui.signal });
+  const walk = createEyeWalk(scene, world);
+  const figures = actorStream();
   let gpu,
-    yaw = 0.71,
-    pitch = 0.67,
-    zoom = 1,
-    dark = false,
+    stream,
+    model,
+    closed = false,
     frame = 0,
     grab,
-    closed = false;
-  const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
-  function render() {
-    frame = 0;
-    if (!gpu || closed) return;
-    gpu.render(yaw, pitch, zoom, dark);
-    root.classList.toggle('night', dark);
-    $('svg').style.transform = 'rotate(' + -yaw + 'rad)';
-    $('[data-night]').textContent = dark ? 'Daylight' : 'Night';
+    first = eyes,
+    clean = false,
+    failed = false,
+    eye,
+    door;
+  let yaw = 0,
+    pitch = 0,
+    zoom = 1,
+    light = null,
+    night = 0,
+    changed = true,
+    actorsDue = 0,
+    actorKey = '',
+    clock = 0,
+    bearing = -1,
+    weather = -1,
+    lastInfo = '';
+  let metric = null,
+    frames = 0,
+    slow = 0,
+    limited = false,
+    animationDue = 0;
+  const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const off = bus.on('net:session-reset', close);
+  function unlock() {
+    if (document.pointerLockElement === canvas) document.exitPointerLock();
   }
-  const schedule = () => {
-    if (!frame) frame = requestAnimationFrame(render);
-  };
   function close() {
     if (closed) return;
     closed = true;
     current = null;
     off();
-    window.removeEventListener('keydown', keys, true);
-    window.removeEventListener('resize', schedule);
+    ui.abort();
+    unlock();
     cancelAnimationFrame(frame);
+    stream?.destroy();
+    walk.dispose();
     gpu?.release();
     root.remove();
   }
+  function error(e) {
+    if (closed || failed) return;
+    failed = true;
+    walk.stop();
+    unlock();
+    wait.hidden = false;
+    wait.textContent = e.message || String(e);
+    root.dataset.ready = 'false';
+    root.classList.remove('clean');
+  }
+  function daylight() {
+    night = light ?? clamp(((world.lightLevel ?? 0) - 1) / 20, 0, 1);
+    if (weather !== night) {
+      root.classList.toggle('night', night > 0.5);
+      $('[data-night]').textContent = night > 0.5 ? 'Daylight' : 'Night';
+      changed = true;
+      weather = night;
+    }
+  }
+  function updateDeck() {
+    root.classList.toggle('first', first);
+    $('[data-orbit]').setAttribute('aria-pressed', String(!first));
+    $('[data-eyes]').setAttribute('aria-pressed', String(first));
+    $('.d-help').textContent = first
+      ? 'W A S D   Move   ·   Shift   Run   ·   Drag   Look   ·   M   Mouse look   ·   H   Hide UI   ·   Esc   Leave'
+      : 'Drag to orbit   ·   Scroll to zoom   ·   F   First person   ·   H   Hide UI   ·   Esc   Leave';
+    root.dataset.mode = first ? 'eyes' : 'orbit';
+  }
+  function reset() {
+    yaw = first ? playerYaw(world.player) : -0.71;
+    pitch = first ? -0.023 : -0.65;
+    zoom = 1;
+    grab = null;
+    walk.stop();
+    if (!first) unlock();
+    actorsDue = 0;
+    actorKey = '';
+    bearing = -1;
+    door = null;
+    changed = true;
+    updateDeck();
+    updateCompass();
+    root.focus({ preventScroll: true });
+  }
+  function toggle(next) {
+    first = next;
+    reset();
+  }
+  function scale(v) {
+    zoom = first ? clamp(zoom * v, 0.76, 1.9) : clamp(zoom * v, 0.63, 3.8);
+    changed = true;
+  }
+  function rotate(x, y) {
+    yaw += x;
+    pitch = first ? clamp(pitch + y, -1.47, 1.42) : clamp(pitch + y, -1.5, -0.17);
+    changed = true;
+  }
+  function status(people, actorCount) {
+    const lines = [
+      (metric.count + actorCount).toLocaleString('en-US') + ' triangles',
+      model.houses.length + ' structures',
+      people.length + ' figures',
+      metric.lights + ' lights',
+      Math.round(metric.ms) + ' ms mesh',
+      metric.threaded ? 'Worker' : 'Local',
+      metric.missing ? metric.missing + ' terrain gaps' : '',
+      metric.limited ? 'Budget reached' : '',
+    ];
+    out.textContent = lines.filter(Boolean).join('   ·   ');
+  }
+  function updateCompass() {
+    const deg = ((Math.round(yaw / radians) % 360) + 360) % 360;
+    if (deg === bearing) return;
+    bearing = deg;
+    const nearest = Math.round(deg / 45);
+    const dial = $('[data-bearing]');
+    if (dial.dataset.sector !== String(nearest)) {
+      dial.dataset.sector = String(nearest);
+      dial.textContent = '';
+      for (let i = -2; i <= 2; i++) {
+        const label = document.createElement('span');
+        label.textContent = compass[(nearest + i + 8) % 8];
+        dial.append(label);
+      }
+    }
+    dial.style.transform = 'translateX(' + (nearest * 45 - deg) * 1.95 + 'px)';
+    $('.d-heading b').textContent = deg + '°';
+    $('.d-place svg').style.transform = 'rotate(' + -yaw + 'rad)';
+  }
+  function updateInfo() {
+    const m = world.player;
+    const vals = [
+      [m.hp ?? m.hits, m.hpMax ?? m.hitsMax],
+      [m.mana, m.manaMax],
+      [m.stam ?? m.st, m.stamMax ?? m.stMax],
+    ];
+    const key = [world.mapId, m.x, m.y, m.z, ...vals.flat()].join(',');
+    if (key === lastInfo) return;
+    lastInfo = key;
+    $('[data-realm]').textContent =
+      (facets[world.mapId] ?? 'Facet ' + world.mapId) + '   /   ' + m.x + ', ' + m.y;
+    $('h2').textContent = m.name || 'Traveller';
+    root.querySelectorAll('.d-vitals>div').forEach((row, i) => {
+      const [v, max] = vals[i],
+        meter = row.querySelector('meter');
+      meter.max = Math.max(1, max || 1);
+      meter.value = v ?? 0;
+      row.querySelector('b').textContent = max ? v + ' / ' + max : '—';
+    });
+  }
+  function actorUpdate(now) {
+    const people = samplePeople(scene, world, assets, model);
+    // The player is the first entry. Moving the first-person camera must
+    // not rebuild the crowd or its shadow map on every step.
+    const visible = first ? people.slice(1) : people;
+    const key = JSON.stringify(visible);
+    if (key !== actorKey) {
+      const actors = figures(visible, false);
+      gpu.setActors(actors);
+      status(people, actors.count);
+      actorKey = key;
+      changed = true;
+    }
+    actorsDue = now + (visible.some((m) => m.stride) ? 50 : 160);
+  }
+  function apply(next, mesh) {
+    if (closed || failed) return;
+    model = next;
+    gpu.setScene(model, mesh);
+    root.dataset.origin = [model.map, model.ox, model.oz].join(',');
+    const { count, lights, ms, missing, limited, threaded } = mesh;
+    metric = { count, lights, ms, missing, limited, threaded, animated: mesh.animated };
+    actorKey = '';
+    actorsDue = 0;
+    changed = true;
+    clock = 0;
+  }
+  function loop(now) {
+    if (closed || failed) return;
+    if (!world.player || !root.isConnected) return close();
+    try {
+      stream.tick(now);
+      if (!model || needsOrigin(model, world.player, world.mapId, 10)) {
+        wait.hidden = false;
+        delete root.dataset.ready;
+        walk.stop();
+        frame = requestAnimationFrame(loop);
+        return;
+      }
+      const pos = walk.tick(now, yaw, model);
+      if (first && (!eye || pos.moving || eye.x !== pos.x || eye.y !== pos.y || eye.z !== pos.z))
+        changed = true;
+      if (eye?.dead !== pos.dead) changed = true;
+      eye = pos;
+      if (now >= actorsDue) actorUpdate(now);
+      if (now >= clock) {
+        clock = now + 140;
+        updateInfo();
+        daylight();
+        door = first ? nearDoor(model, eye, yaw) : null;
+        $('[data-door]').hidden = !door;
+        if (door) $('[data-door]').textContent = 'E · ' + (door.doorOpen ? 'Close' : 'Open') + ' door';
+      }
+      const timed = first && metric.animated && !reducedMotion.matches && now >= animationDue;
+      if (changed || timed) {
+        updateCompass();
+        if (changed && frames && now - frames > 65 && now - frames < 500) slow++;
+        else slow = Math.max(0, slow - 1);
+        if (!limited && slow > 12) {
+          gpu.setLimit(1190);
+          limited = true;
+        }
+        frames = now;
+        animationDue = now + (limited ? 165 : 84);
+        gpu.render({ first, yaw, pitch, zoom, night, eye, time: now, dead: eye.dead });
+        changed = false;
+        wait.hidden = true;
+        root.dataset.ready = 'true';
+        root.dataset.threaded = String(metric.threaded);
+      }
+      frame = requestAnimationFrame(loop);
+    } catch (e) {
+      error(e);
+    }
+  }
+  function hide() {
+    clean = !clean;
+    root.classList.toggle('clean', clean);
+  }
+  function mouse() {
+    if (!first) return;
+    if (document.pointerLockElement === canvas) return unlock();
+    if (!canvas.requestPointerLock) return;
+    try {
+      canvas.requestPointerLock()?.catch(() => {});
+    } catch {
+      /* drag works without mouse capture */
+    }
+  }
+  function toggleLight() {
+    light = night > 0.5 ? 0 : 1;
+    daylight();
+  }
+  function useDoor() {
+    if (!first || !model || !eye) return;
+    const d = nearDoor(model, eye, yaw);
+    if (d && world.items.has(d.serial)) scene._sendWorldUse(d.serial);
+  }
   function keys(e) {
     e.stopImmediatePropagation();
-    if (e.key === 'Escape') {
-      e.preventDefault();
-      return close();
-    }
-    if (e.key === 'Tab') {
-      const buttons = [...root.querySelectorAll('button')];
-      const i = buttons.indexOf(document.activeElement);
-      buttons[(i + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus();
+    const down = e.type === 'keydown';
+    if (down && (e.ctrlKey || e.altKey || e.metaKey)) return;
+    if (first && !e.repeat && walk.key(e.code, down)) {
       e.preventDefault();
       return;
     }
-    if (e.key === 'ArrowLeft') yaw -= 0.15;
-    if (e.key === 'ArrowRight') yaw += 0.15;
-    if (e.key === 'ArrowUp') pitch += 0.1;
-    if (e.key === 'ArrowDown') pitch -= 0.1;
-    pitch = clamp(pitch, 0.22, 1.5);
+    if (!down) return;
+    if (e.key === 'Escape') {
+      e.preventDefault();
+      if (document.pointerLockElement === canvas) return unlock();
+      return close();
+    }
+    if (e.key === 'Tab') {
+      if (clean) hide();
+      const buttons = [...root.querySelectorAll('button')].filter((b) => b.offsetWidth);
+      const i = buttons.indexOf(document.activeElement);
+      buttons[(i + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length]?.focus();
+      e.preventDefault();
+      return;
+    }
     if (e.key.startsWith('Arrow')) {
       e.preventDefault();
-      schedule();
+      rotate(
+        e.key === 'ArrowRight' ? 0.1 : e.key === 'ArrowLeft' ? -0.1 : 0,
+        e.key === 'ArrowUp' ? 0.075 : e.key === 'ArrowDown' ? -0.075 : 0,
+      );
     }
+    if (e.repeat) return;
+    if (e.code === 'KeyF') toggle(!first);
+    if (e.code === 'KeyL') toggleLight();
+    if (e.code === 'KeyM') mouse();
+    if (e.code === 'KeyH') hide();
+    if (e.code === 'KeyE') useDoor();
   }
-  const off = bus.on('net:session-reset', close);
   current = close;
-  window.addEventListener('keydown', keys, true);
-  window.addEventListener('resize', schedule);
-  root.focus({ preventScroll: true });
+  bind(window, 'keydown', keys, true);
+  bind(window, 'keyup', keys, true);
+  bind(window, 'resize', () => {
+    gpu?.resize();
+    changed = true;
+  });
+  bind(document, 'pointerlockchange', () => {
+    grab = null;
+    $('[data-look]').textContent = document.pointerLockElement === canvas ? 'Release mouse' : 'Mouse look';
+  });
+  bind(canvas, 'mousemove', (e) => {
+    if (first && document.pointerLockElement === canvas) rotate(e.movementX * 0.003, -e.movementY * 0.003);
+  });
+  // The isometric client accepts clicks on any canvas at document level.
+  // Browsers dispatch compatibility mouse events even after pointer events.
+  root.oncontextmenu = (e) => e.preventDefault();
   for (const type of [
     'pointerdown',
     'pointerup',
     'pointermove',
+    'pointercancel',
     'click',
     'dblclick',
     'contextmenu',
     'wheel',
+    'mousedown',
+    'mouseup',
+    'mousemove',
+    'touchstart',
+    'touchmove',
+    'touchend',
+    'touchcancel',
   ]) {
     root.addEventListener(type, (e) => e.stopPropagation());
   }
   canvas.onpointerdown = (e) => {
+    if (e.button !== 0 || document.pointerLockElement === canvas) return;
     canvas.setPointerCapture(e.pointerId);
-    grab = { id: e.pointerId, x: e.clientX, y: e.clientY, yaw, pitch };
+    grab = { id: e.pointerId, x: e.clientX, y: e.clientY };
   };
   canvas.onpointermove = (e) => {
     if (!grab || e.pointerId !== grab.id) return;
-    yaw = grab.yaw - (e.clientX - grab.x) * 0.009;
-    pitch = clamp(grab.pitch + (e.clientY - grab.y) * 0.005, 0.22, 1.5);
-    schedule();
+    const dx = e.clientX - grab.x,
+      dy = e.clientY - grab.y;
+    grab.x = e.clientX;
+    grab.y = e.clientY;
+    rotate(dx * (first ? 0.005 : 0.009), -dy * (first ? 0.004 : 0.005));
   };
   canvas.onlostpointercapture = () => {
     grab = null;
-  };
-  const scale = (v) => {
-    zoom = clamp(zoom * v, 0.65, 3);
-    schedule();
   };
   canvas.onwheel = (e) => {
     e.preventDefault();
     scale(Math.exp(-clamp(e.deltaY, -150, 150) * 0.002));
   };
+  canvas.ondblclick = () => {
+    if (clean) hide();
+    else mouse();
+  };
   $('[data-plus]').onclick = () => scale(1.2);
   $('[data-minus]').onclick = () => scale(1 / 1.2);
-  $('[data-night]').onclick = () => {
-    dark = !dark;
-    schedule();
-  };
+  $('[data-orbit]').onclick = () => toggle(false);
+  $('[data-eyes]').onclick = () => toggle(true);
+  $('[data-look]').onclick = mouse;
+  $('[data-door]').onclick = useDoor;
+  $('[data-night]').onclick = toggleLight;
+  $('[data-hide]').onclick = hide;
   $('[data-reset]').onclick = () => {
-    yaw = 0.71;
-    pitch = 0.67;
-    zoom = 1;
-    schedule();
+    light = null;
+    reset();
+    daylight();
   };
-  $('[data-refresh]').onclick = () => openDiorama(scene);
+  $('[data-refresh]').onclick = () => {
+    if (failed) return openDiorama(scene, first);
+    stream?.refresh();
+  };
   $('[data-close]').onclick = close;
-  canvas.addEventListener('webglcontextlost', () => {
-    if (!closed) out.textContent = 'Graphics context lost. Refresh the snapshot.';
-  });
+  canvas.addEventListener('webglcontextlost', () =>
+    error(Error('WebGL context lost. Use Refresh to restore the view.')),
+  );
+  reset();
   try {
-    const time = performance.now();
-    const model = sampleNeighbourhood(scene, world, assets);
-    const mesh = buildDiorama(model);
-    const ms = Math.round(performance.now() - time);
-    dark = model.night;
-    gpu = mountMesh(canvas, mesh.data);
-    $('header span').textContent =
-      'Facet ' + model.map + '   /   ' + model.ox + ', ' + model.oz + '   ·   Local snapshot';
-    render();
-    out.textContent = [
-      mesh.count.toLocaleString('en-US') + ' triangles',
-      model.houses.length + ' structures',
-      model.people.length === 1 ? '1 figure' : model.people.length + ' figures',
-      mesh.lights + ' lights',
-      ms + ' ms mesh',
-      mesh.missing ? mesh.missing + ' terrain samples pending' : '',
-      mesh.limited ? 'Scene budget reached' : '',
-    ]
-      .filter(Boolean)
-      .join('   ·   ');
-    root.dataset.ready = 'true';
-  } catch (error) {
-    out.textContent = error.message;
-    root.dataset.ready = 'false';
+    gpu = mountMesh(canvas);
+    stream = createSceneStream({ scene, world, assets, custom: houseManager, apply, onError: error });
+    frame = requestAnimationFrame(loop);
+  } catch (e) {
+    error(e);
   }
 }

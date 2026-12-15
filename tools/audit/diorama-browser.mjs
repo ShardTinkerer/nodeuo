@@ -57,7 +57,7 @@ async function join() {
   await lab.request('poll');
   assert.equal(lab.info.players.find((p) => p.serial === serial)?.role, 'GM');
 }
-async function visit(zone) {
+async function visit(zone, command = '[3d') {
   const climate = climates.find((c) => c.id === zone);
   const { x, y } = climate ? { x: center.x + climate.x, y: center.y + climate.y } : zoneFor(zone);
   await page.evaluate(async (id) => {
@@ -88,11 +88,122 @@ async function visit(zone) {
   );
   await page.waitForTimeout(1250);
   const chat = page.locator('.uo-chat-input');
-  await chat.fill('[3d');
+  await chat.fill(command);
   await chat.press('Enter');
   await page.locator('.uo-diorama canvas').first().waitFor();
-  await page.waitForFunction(() => document.querySelector('.uo-diorama')?.dataset.ready === 'true');
+  await page.waitForFunction(() => document.querySelector('.uo-diorama')?.dataset.ready);
+  assert.equal(
+    await page.locator('.uo-diorama').getAttribute('data-ready'),
+    'true',
+    await page.locator('.d-wait').textContent(),
+  );
+  assert.equal(
+    await page.locator('.uo-diorama').getAttribute('data-threaded'),
+    'true',
+    'Terrain worker unavailable',
+  );
   assert.equal(await page.locator('.uo-diorama').count(), 1, 'One diorama per open');
+}
+async function face(deg, tilt = 0) {
+  const compass = page.locator('.d-heading b');
+  const from = Number.parseFloat(await compass.textContent());
+  const dx = ((((deg - from + 540) % 360) - 180) * Math.PI) / 180 / 0.005;
+  await page.mouse.move(720, 460);
+  await page.mouse.down();
+  await page.mouse.move(720 + dx, 460 + tilt, { steps: 2 });
+  await page.mouse.up();
+  await page.waitForFunction(
+    (target) => {
+      const current = Number.parseFloat(document.querySelector('.d-heading b').textContent);
+      return Math.abs(((target - current + 540) % 360) - 180) < 2;
+    },
+    deg,
+    { timeout: 4000 },
+  );
+}
+async function walkTown(serial) {
+  await visit('gate', '[fps');
+  const view = page.locator('.uo-diorama');
+  assert.equal(await view.getAttribute('data-mode'), 'eyes');
+  const where = () => page.evaluate(() => [window.__uo.world.player.x, window.__uo.world.player.y]);
+  const [x, y] = await where();
+  const initial = await view.getAttribute('data-origin');
+  await page.evaluate(() => {
+    window.backgroundClicks = 0;
+    document.addEventListener('mousedown', (e) => {
+      if (e.target.closest?.('.uo-diorama')) window.backgroundClicks++;
+    });
+  });
+  await page.mouse.click(648, 422, { button: 'right' });
+  await page.keyboard.press('Alt+KeyD');
+  await page.waitForTimeout(330);
+  assert.equal(
+    await page.evaluate(() => window.backgroundClicks),
+    0,
+    '3D clicks reached the isometric world',
+  );
+  assert.deepEqual(await where(), [x, y]);
+  await face(0);
+  await frame('court');
+  await page.keyboard.press('KeyH');
+  await face(315, -18);
+  await frame('inn');
+  await face(90, 18);
+  await page.keyboard.down('w');
+  try {
+    await page.waitForFunction((x) => window.__uo.world.player.x >= x, x + 5, { timeout: 8500 });
+  } finally {
+    await page.keyboard.up('w');
+  }
+  await page.waitForFunction((old) => document.querySelector('.uo-diorama').dataset.origin !== old, initial);
+  await page.waitForTimeout(500);
+  const pos = await where();
+  await lab.request('poll');
+  const server = lab.info.players.find((p) => p.serial === serial);
+  assert.deepEqual(pos, [server.x, server.y], 'First-person walk must be confirmed by the shard');
+  assert(pos[0] >= x + 5 && pos[1] === y, 'Expected eastbound movement');
+  console.log('Walk confirmed by shard', [x, y], pos);
+  await face(315);
+  await frame('street');
+  await page.keyboard.press('KeyL');
+  await frame('street-night');
+  await page.keyboard.press('KeyL');
+  await face(18, -25);
+  await frame('facade');
+  await face(180, 25);
+  await lab.request('go', { serial, zone: 'doorway' });
+  await page.waitForFunction(() => {
+    const { mapId, player } = window.__uo.world;
+    return (
+      player.z >= 7 &&
+      document.querySelector('.uo-diorama').dataset.origin === [mapId, player.x, player.y].join(',')
+    );
+  });
+  await page.waitForTimeout(900);
+  await frame('interior');
+  await page.keyboard.press('KeyH');
+  // The door swings one tile away from the player. Walk close enough
+  // that both the closed and the open serial are within shard reach.
+  const inside = await where();
+  await page.keyboard.down('w');
+  try {
+    await page.waitForFunction((y) => window.__uo.world.player.y >= y, inside[1] + 2, { timeout: 5000 });
+    await page.locator('.uo-diorama [data-door]').waitFor({ state: 'visible', timeout: 4500 });
+  } finally {
+    await page.keyboard.up('w');
+  }
+  await page.waitForTimeout(380);
+  await page.keyboard.press('KeyE');
+  const action = page.locator('.uo-diorama [data-door]');
+  await action.filter({ hasText: 'Close door' }).waitFor({ state: 'visible', timeout: 4500 });
+  await page.keyboard.press('KeyH');
+  await frame('interior-door');
+  await page.keyboard.press('KeyH');
+  await page.keyboard.press('KeyE');
+  await action.filter({ hasText: 'Open door' }).waitFor({ state: 'visible', timeout: 4500 });
+  console.log('Door opened and closed.');
+  await page.keyboard.press('Escape');
+  await view.waitFor({ state: 'detached' });
 }
 async function frame(name) {
   await page.mouse.move(2, 2);
@@ -143,6 +254,15 @@ try {
   assert.deepEqual(decoded, [{ id: 0xb20, x: 2, y: 3, z: -3, hue: 14 }, 320]);
   await visit('gate');
   await frame('moonwell');
+  await page.click('[data-eyes]');
+  await frame('eyes');
+  await page.keyboard.press('KeyH');
+  await frame('eyes-clear');
+  await page.keyboard.press('KeyL');
+  await frame('eyes-night');
+  await page.keyboard.press('KeyL');
+  await page.keyboard.press('KeyH');
+  await page.keyboard.press('KeyF');
   const origin = await page.evaluate(() => [window.__uo.world.player.x, window.__uo.world.player.y]);
   const canvas = page.locator('.uo-diorama canvas').first();
   const b = await canvas.boundingBox();
@@ -191,13 +311,47 @@ try {
     document.querySelector('.nodeuo-inspector footer')?.textContent.includes('Live entity'),
   );
   await page.click('.nodeuo-inspector [data-close]');
-  for (const zone of ['lamps', 'frost']) {
+  await walkTown(trace.player);
+  for (const zone of ['lamps', 'frost', 'market']) {
     await visit(zone);
     await frame(zone);
+    await page.click('[data-eyes]');
+    await face(zone === 'market' ? 325 : 0);
+    await frame(zone + '-eyes');
+    if (zone === 'lamps') {
+      await page.keyboard.press('KeyH');
+      await face(304, -34);
+      await frame('brick-house');
+      await page.keyboard.press('KeyL');
+      await frame('lantern-row');
+      await face(36, 7);
+      await frame('lantern-house');
+      await page.keyboard.press('KeyL');
+      await frame('timber-house');
+      await page.keyboard.press('KeyH');
+    }
+    if (zone === 'market') {
+      const start = await page.evaluate(() => window.__uo.world.player.y);
+      await face(180);
+      await page.keyboard.down('Shift');
+      await page.keyboard.down('w');
+      try {
+        await page.waitForFunction((y) => window.__uo.world.player.y >= y, start + 4, { timeout: 6500 });
+      } finally {
+        await page.keyboard.up('w');
+        await page.keyboard.up('Shift');
+      }
+      await page.keyboard.press('KeyH');
+      await face(348, -14);
+      await frame('market-square');
+      await page.keyboard.press('KeyL');
+      await frame('market-night');
+      await page.keyboard.press('KeyH');
+    }
     await close();
   }
   assert.deepEqual(errors, []);
-  console.log('Diorama OK. Rotation, night, three districts and repeated open and close.');
+  console.log('3D OK. Orbit, first-person movement, travel, interior, lighting and repeated open and close.');
 } catch (error) {
   if (page) {
     console.error(

@@ -2,7 +2,7 @@
 
 ## Pierwszy wieczór w miasteczku
 
-Wpisz `[3d`, aby obejrzeć okolicę z dowolnej strony. [Instrukcja makiety](diorama.md) opisuje sterowanie, ograniczenia i testy przeglądarkowe.
+Wpisz `[fps`, aby wyruszyć na spacer z perspektywy postaci, lub `[3d`, aby obejrzeć okolicę z góry. [Instrukcja 3D](diorama.md) opisuje sterowanie, ograniczenia i testy przeglądarkowe.
 
 Uruchom `tools\bats\run-all.bat`. W [GM Land](http://127.0.0.1:2596/#gmland) wybierz **Start town** albo **Resume world**, następnie **Play in browser**. Wznowienie starego miasta dodaje ogrody na wolnych polach. Układ *field* celowo pozostaje pusty. Nie resetuj istniejącego zapisu, aby obejrzeć aktualizację.
 
