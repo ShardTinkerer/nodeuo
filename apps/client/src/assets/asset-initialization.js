@@ -163,8 +163,8 @@ export async function loadWorldAssets(manager, opts = {}) {
     facetMetaJobs.push(fetchJsonOptional(`${BASE}/map${f}.json`));
     facetMetaJobs.push(fetchJsonOptional(`${BASE}/statics${f}.json`));
   }
-  const [hues, tiledata, landAtlas, staticAtlas, gumpAtlas, cliloc, mobilesAtlas, multis, animdata, texmapAtlas, housedata, cursorsManifest, radarcolManifest, fontsManifest, patches, assetOverrides, ...facetMetas] = await Promise.all([
-    fetchJson(`${BASE}/hues.json`),
+  const worldManifests = Promise.all([
+    manager.huesMeta ?? fetchJson(`${BASE}/hues.json`),
     manager.tiledata ?? fetchJson(`${BASE}/tiledata.json`),
     fetchJson(`${BASE}/land-atlas.json`),
     fetchJson(`${BASE}/static-atlas.json`),
@@ -193,7 +193,7 @@ export async function loadWorldAssets(manager, opts = {}) {
   // for runtime id-remaps we still prefer the higher-level patches.json
   // schema above. professions.json + speeches.json are CUO ProfessionLoader
   // and SpeechesLoader counterparts.
-  const [verdata, professions, speeches, lights, multimapMeta, unifontIndex] = await Promise.all([
+  const supportManifests = Promise.all([
     fetchJsonOptional(`${BASE}/verdata.json`),
     manager.professions ?? fetchJsonOptional(`${BASE}/professions.json`),
     fetchJsonOptional(`${BASE}/speeches.json`),
@@ -209,6 +209,14 @@ export async function loadWorldAssets(manager, opts = {}) {
     // chat-manager / world-text path when speech language matches.
     fetchJsonOptional(`${BASE}/unifont.json`),
   ]);
+  // In particular, the light masks can span several MB. Request them
+  // alongside tiledata and multis without making them a second boot stage.
+  const [
+    [hues, tiledata, landAtlas, staticAtlas, gumpAtlas, cliloc, mobilesAtlas, multis, animdata,
+      texmapAtlas, housedata, cursorsManifest, radarcolManifest, fontsManifest, patches,
+      assetOverrides, ...facetMetas],
+    [verdata, professions, speeches, lights, multimapMeta, unifontIndex],
+  ] = await Promise.all([worldManifests, supportManifests]);
   manager.verdata = verdata ?? null;
   manager.professions = professions ?? null;
   manager.speeches = speeches ?? null;

@@ -31,6 +31,10 @@ export async function probeLoginGraphics() {
     const response = await fetch(`${ORIGINALS_ROOT}index.json`, {
       method: 'HEAD', cache: 'no-cache', signal: controller.signal,
     });
+    // Finish the empty HEAD response before the catalog lookup. Chromium
+    // can otherwise report an abandoned probe after delivering its headers.
+    // A HEAD response carries no index bytes regardless of Content-Length.
+    await response.arrayBuffer?.();
     const mime = response.headers.get('content-type')?.split(';')[0].trim().toLowerCase();
     if (!response.ok || response.status === 204 || response.headers.get('content-length') === '0'
       || (mime !== 'application/json' && mime !== 'text/json' && !mime?.endsWith('+json'))) return null;

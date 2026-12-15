@@ -6,8 +6,9 @@ export function ensureLoginStyles() {
   style.textContent = `
     .uo-login-ambient {
       position:fixed; inset:0; z-index:0; pointer-events:none; overflow:hidden;
-      background: #111e25 url('/custom/npc-dialog/town-blue-hour-v1.webp') 30% center/cover no-repeat;
+      background: #111e25 radial-gradient(ellipse at 30% 42%,#355258,#111e25) 30% center/cover no-repeat;
     }
+    .uo-login-ambient.with-town { background-image:url('/custom/npc-dialog/town-blue-hour-v1.webp') }
     .uo-login-ambient.with-valley-at-dawn { background-image:url('/custom/ui/valley-at-dawn.webp') }
     .uo-login-mist { position:absolute; inset:0; background:linear-gradient(90deg,transparent 37%,#030f17a3 100%);
       box-shadow:inset 0 0 110px #06141b75; transition:background-color .35s }

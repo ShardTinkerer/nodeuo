@@ -64,3 +64,5 @@ Limity wycinka wynoszą 210 tysięcy trójkątów scenerii, 60 tysięcy trójką
 W głównym katalogu uruchom `pnpm audit:diorama`. Test otwiera tymczasowy GM Land i Edge. Sprawdza obie kamery, zmianę światła, izolację sterowania, przejście przez granicę wycinka z potwierdzeniem pozycji na serwerze, teleportację do domu i kolejne otwarcia w innych dzielnicach. Obrazy trafiają do `artifacts/diorama`. Test wymaga dostępnych lokalnie danych świata i budynków.
 
 Uruchom `node tools/audit/diorama-browser.mjs --play`, żeby sprawdzić wsiadanie i zsiadanie, wybór orka, trafienie Fireballem i przełączenie walki. Ten scenariusz wymaga również atlasu tekstur Classic. Oba testy blokują dostęp do prywatnego zestawu grafik. Zmienna `BROWSER_CHANNEL` pozwala wskazać inny zainstalowany kanał Chromium.
+
+Opcja `--profile` mierzy pracę klienta w widoku izometrycznym, pod obiema kamerami 3D i po powrocie do 2D. [Raport wydajności](audits/client-performance-2026-12-15.md) opisuje wyniki i sposób ich odtworzenia.

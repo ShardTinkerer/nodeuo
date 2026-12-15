@@ -25,9 +25,42 @@ export function samplePeople(scene, world, assets, origin) {
   }
   return people;
 }
+function* nearbyObjects(world, { ox, oz, map, half }) {
+  const live = world.itemsNear?.(ox, oz, map, half) ?? world.items.values();
+  for (const item of live) {
+    if (
+      item.parent ||
+      (item.map != null && item.map !== map) ||
+      Math.abs(item.x - ox) > half ||
+      Math.abs(item.y - oz) > half
+    )
+      continue;
+    if (item.multiId == null && (item.hidden || item.flags & 0x80)) continue;
+    yield item;
+  }
+}
+
+// Keep scalar values because the client mutates item instances in place.
+// The spatial revision also changes when unrelated objects move off camera.
+const visibleFields = ['serial', 'itemId', 'multiId', 'x', 'y', 'z', 'hue'];
+export function sameScenery(world, origin, previous) {
+  let i = 0;
+  for (const item of nearbyObjects(world, origin)) {
+    for (const field of visibleFields) if (previous[i++] !== item[field]) return false;
+  }
+  return i === previous.length;
+}
+
 // All network data comes from the current UO session. Only transferable
 // geometry inputs leave the main thread. Clients keep their native view range.
-export function sampleNeighbourhood(scene, world, assets, radius = 16, custom) {
+export function sampleNeighbourhood(
+  scene,
+  world,
+  assets,
+  radius = 16,
+  custom,
+  { capture, includePeople = true } = {},
+) {
   const p = world.player;
   if (!p) throw Error('Enter the world first.');
   const ox = p.x | 0,
@@ -85,12 +118,10 @@ export function sampleNeighbourhood(scene, world, assets, radius = 16, custom) {
     seen.set(key, objects.at(-1));
   }
   // Keep deterministic block ordering for identical snapshots.
-  const live = world.itemsNear?.(ox, oz, map, half) ?? world.items.values();
   const pending = [];
-  for (const item of live) {
-    if (item.parent || (item.map != null && item.map !== map) || !near(item.x, item.y)) continue;
+  for (const item of nearbyObjects(world, origin)) {
+    if (capture) for (const field of visibleFields) capture.push(item[field]);
     if (item.multiId == null) {
-      if (item.hidden || item.flags & 0x80) continue;
       pending.push(item);
     } else if (houses.length < 32) {
       const h = sampleBuilding(item, assets, origin, custom?.get(item.serial));
@@ -108,7 +139,7 @@ export function sampleNeighbourhood(scene, world, assets, radius = 16, custom) {
   return {
     ...origin,
     objects,
-    people: samplePeople(scene, world, assets, origin),
+    people: includePeople ? samplePeople(scene, world, assets, origin) : [],
     ground,
     houses,
     gaps,

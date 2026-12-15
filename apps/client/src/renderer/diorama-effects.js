@@ -116,6 +116,7 @@ export function createDioramaEffects(world, events = bus) {
         queue.splice(k, 1);
         continue;
       }
+      if (size >= buffer.length) continue;
       const a = local(e.source),
         b = local((e.follow && point(e.follow)) || e.target);
       const c = colours[e.style],

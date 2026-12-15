@@ -31,7 +31,11 @@ export function loadInterfaceArt(scene, kind) {
     background.classList.add('with-' + kind);
     scene._panel?.classList.add('with-' + kind);
   };
-  image.onerror = () => scene._artLoads.delete(kind);
+  image.onerror = () => {
+    if (background !== scene._bg) return;
+    scene._artLoads.delete(kind);
+    if (kind === 'valley-at-dawn') background.classList.add('with-town');
+  };
   image.src = '/custom/ui/' + kind + '.webp';
 }
 

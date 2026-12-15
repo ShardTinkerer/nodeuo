@@ -711,21 +711,26 @@ function distantPerson(g, m) {
   }
 }
 const range2 = (m) => m.x * m.x + m.z * m.z;
-export function drawFigures(g, people, ends) {
+function drawFigure(g, m, distant) {
+  if (m.humanoid ?? (canRenderWearables(m.body) || isDeadBody(m.body))) {
+    if (distant) distantPerson(g, m);
+    else {
+      if (m.mounted) beast(g, m, true);
+      humanoid(g, m);
+    }
+  } else if (!creature(g, m)) beast(g, m);
+}
+export function drawFigures(g, people, ends, section) {
   const crowded = people.length > 34;
   const order = crowded ? [...people].sort((a, b) => range2(a) - range2(b)) : people;
   const fullCount = crowded ? Math.max(8, Math.floor(70 - people.length * 0.775)) : people.length;
   for (let i = 0; i < order.length; i++) {
     const m = order[i];
     if (g.full) break;
-    if (m.humanoid ?? (canRenderWearables(m.body) || isDeadBody(m.body))) {
-      if (i >= fullCount && !m.self) distantPerson(g, m);
-      else {
-        if (m.mounted) beast(g, m, true);
-        humanoid(g, m);
-      }
-    } else if (!creature(g, m)) beast(g, m);
-    ends?.push({ serial: m.serial, end: g.finish().count });
+    const distant = i >= fullCount && !m.self;
+    if (section) section(m, distant, () => drawFigure(g, m, distant));
+    else drawFigure(g, m, distant);
+    ends?.push({ serial: m.serial, end: g.count });
   }
 }
 

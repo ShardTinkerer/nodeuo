@@ -19,6 +19,7 @@ const lab = new LabSupervisor({
 });
 let browser, vite, page;
 const play = process.argv.includes('--play');
+const profile = process.argv.includes('--profile');
 
 async function join() {
   // Keep the sign-in origin expected by lab-join.js while serving every
@@ -92,6 +93,9 @@ async function visit(zone, command = '[3d') {
     { x, y },
   );
   await page.waitForTimeout(1250);
+  if (command) await openCamera(command);
+}
+async function openCamera(command) {
   const chat = page.locator('.uo-chat-input');
   await chat.fill(command);
   await chat.press('Enter');
@@ -331,6 +335,7 @@ try {
   await vite.listen();
   browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge' });
   page = await browser.newPage({ viewport: { width: 1440, height: 940 }, deviceScaleFactor: 1 });
+  if (profile) await page.addInitScript(() => performance.setResourceTimingBufferSize(12000));
   page.setDefaultTimeout(45_000);
   const errors = [];
   page.on('pageerror', (e) => {
@@ -355,7 +360,11 @@ try {
     return batch && [batch[0][0], batch[1].length];
   });
   assert.deepEqual(decoded, [{ id: 0xb20, x: 2, y: 3, z: -3, hue: 14 }, 320]);
-  if (play) {
+  if (profile) {
+    const { profileClient } = await import('./diorama-profile.mjs');
+    await profileClient(page, visit, openCamera, close, out);
+    assert.deepEqual(errors, []);
+  } else if (play) {
     await encounters();
     assert.deepEqual(errors, []);
   } else {

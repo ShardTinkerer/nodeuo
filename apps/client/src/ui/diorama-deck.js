@@ -183,6 +183,7 @@ export function createDeck(root, scene, world, assets, prepare) {
       return true;
     },
     reset() {
+      api.clearActors();
       stamp = '';
       last = null;
       root.classList.remove('d-hurt');

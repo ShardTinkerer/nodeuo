@@ -96,7 +96,7 @@ class MobileSprite {
     this._lastLayerDir = -1;
     /** @type {MeshSimple | null} sheared half-height shadow under feet */
     this._shadow = null;
-    /** @type {Graphics | null} aura ring under feet (party / notoriety) */
+    /** @type {Container | null} aura ring under feet (party / notoriety) */
     this._aura = null;
     /** @type {Sprite | null} mount sprite (Layer 25) — drawn beneath body */
     this._mountSprite = null;
@@ -175,33 +175,35 @@ class MobileSprite {
     const topY = botY - h * (sun?.height ?? .5);
     const left = -cx;
     const right = -cx + w;
-    // Per-instance scratch buffers — re-used across frames so the GC
-    // doesn't have to reclaim N×16-byte Float32Arrays per second on a
-    // crowded scene (city centre with 50+ mobs = thousands of allocations
-    // per second before this fix). Indices never change and stay shared.
-    if (!this._shadowVerts) {
-      this._shadowVerts = new Float32Array(8);
-      this._shadowUvs   = new Float32Array(8);
+    // The projected quad and the facing change independently. Compare at
+    // buffer precision: a fractional sun angle otherwise dirties the mesh
+    // every frame even when its Float32 coordinates have not changed.
+    const mesh = this._shadow?.destroyed ? null : this._shadow;
+    const positions = mesh?.geometry.getBuffer('aPosition');
+    const verts = positions?.data ?? new Float32Array(8);
+    if (!positions || verts[0] !== Math.fround(left + skew) || verts[1] !== Math.fround(topY)
+        || verts[2] !== Math.fround(right + skew) || verts[4] !== Math.fround(left)
+        || verts[5] !== Math.fround(botY) || verts[6] !== Math.fround(right)) {
+      verts[0] = left + skew;  verts[1] = topY;
+      verts[2] = right + skew; verts[3] = topY;
+      verts[4] = left;         verts[5] = botY;
+      verts[6] = right;        verts[7] = botY;
+      positions?.update();
     }
-    const verts = this._shadowVerts;
-    verts[0] = left + skew; verts[1] = topY;     // 0 top-left  (sheared)
-    verts[2] = right + skew; verts[3] = topY;    // 1 top-right
-    verts[4] = left;         verts[5] = botY;    // 2 bot-left
-    verts[6] = right;        verts[7] = botY;    // 3 bot-right
-    const uvs = this._shadowUvs;
-    if (mirror) { uvs[0]=1; uvs[1]=0; uvs[2]=0; uvs[3]=0; uvs[4]=1; uvs[5]=1; uvs[6]=0; uvs[7]=1; }
-    else        { uvs[0]=0; uvs[1]=0; uvs[2]=1; uvs[3]=0; uvs[4]=0; uvs[5]=1; uvs[6]=1; uvs[7]=1; }
-    if (!this._shadow || this._shadow.destroyed) {
+    const uv = mesh?.geometry.getBuffer('aUV');
+    const uvs = uv?.data ?? new Float32Array(8);
+    const u = mirror ? 1 : 0;
+    if (!uv || uvs[0] !== u) {
+      uvs[0] = uvs[4] = u;
+      uvs[2] = uvs[6] = 1 - u;
+      uvs[5] = uvs[7] = 1;
+      uv?.update();
+    }
+    if (!mesh) {
       this._disposeShadow();
-      // Indices are immutable — share one Uint32Array per process.
-      const indices = SHADOW_INDICES;
-      // Pass copies on first creation since Pixi may store references and
-      // we want our scratch buffers to remain hot-update targets only.
       this._shadow = new MeshSimple({
         texture: this._sprite.texture,
-        vertices: new Float32Array(verts),
-        uvs:      new Float32Array(uvs),
-        indices,
+        vertices: verts, uvs, indices: SHADOW_INDICES,
       });
       this._shadow.autoUpdate = false;
       this._shadow.onRender = null;
@@ -210,28 +212,12 @@ class MobileSprite {
       retainTexture(this._shadow.texture);
       this.container.addChild(this._shadow);
       this._stackDirty = true;
-    } else {
+    } else if (mesh.texture !== this._sprite.texture) {
       // Rebind an animated frame without constructing a new GPU mesh per step.
-      if (this._shadow.texture !== this._sprite.texture) {
-        const old = this._shadow.texture;
-        this._shadow.texture = this._sprite.texture;
-        retainTexture(this._shadow.texture);
-        releaseTexture(old);
-      }
-      // Vertices and UVs change with the animation frame — copy our scratch
-      // values into Pixi's internal buffer and request a GPU upload.
-      const posBuf = this._shadow.geometry.getBuffer('aPosition');
-      if (posBuf) {
-        if (posBuf.data?.length === 8) { posBuf.data.set(verts); }
-        else { posBuf.data = new Float32Array(verts); }
-        posBuf.update();
-      }
-      const uvBuf = this._shadow.geometry.getBuffer('aUV');
-      if (uvBuf) {
-        if (uvBuf.data?.length === 8) { uvBuf.data.set(uvs); }
-        else { uvBuf.data = new Float32Array(uvs); }
-        uvBuf.update();
-      }
+      const old = mesh.texture;
+      mesh.texture = this._sprite.texture;
+      retainTexture(mesh.texture);
+      releaseTexture(old);
     }
     this._shadow.alpha = sun?.opacity ?? .45;
     this._shadow.visible = true;
@@ -256,15 +242,13 @@ class MobileSprite {
       return;
     }
     if (!this._combatHalo) {
-      this._combatHalo = new Graphics();
+      this._combatHalo = new Graphics().ellipse(0, -2, 26, 11)
+        .stroke({ color: 0xff8030, width: 2 });
       this.container.addChildAt(this._combatHalo, 0);    // beneath sprite
       this._stackDirty = true;
     }
     const pulse = 0.5 + 0.5 * Math.sin(now / 280);
-    this._combatHalo.clear();
-    this._combatHalo
-      .ellipse(0, -2, 26, 11)
-      .stroke({ color: 0xff8030, width: 2, alpha: 0.5 + pulse * 0.4 });
+    this._combatHalo.alpha = 0.5 + pulse * 0.4;
     this._combatHalo.visible = true;
   }
 
@@ -278,7 +262,13 @@ class MobileSprite {
       return;
     }
     if (!this._aura) {
-      this._aura = new Graphics();
+      // Separate alpha curves on two stable shapes avoid invalidating
+      // Pixi's geometry and tessellating both ellipses on every pulse.
+      this._aura = new Container();
+      this._aura.addChild(
+        new Graphics().ellipse(0, -2, 24, 10).fill(0xffffff),
+        new Graphics().ellipse(0, -2, 16, 6).fill(0xffffff),
+      );
       this.container.addChild(this._aura);
       this._stackDirty = true;
     }
@@ -287,9 +277,9 @@ class MobileSprite {
     // crowded screen — animation atlases are tiny (22×39 idle frame)
     // and at low zoom the avatar otherwise vanishes into the floor.
     const pulse = 0.5 + 0.5 * Math.sin(now / 320);
-    this._aura.clear();
-    this._aura.ellipse(0, -2, 24, 10).fill({ color, alpha: 0.25 + pulse * 0.15 });
-    this._aura.ellipse(0, -2, 16, 6).fill({ color, alpha: 0.5 + pulse * 0.2 });
+    if (this._aura.tint !== color) this._aura.tint = color;
+    this._aura.children[0].alpha = 0.25 + pulse * 0.15;
+    this._aura.children[1].alpha = 0.5 + pulse * 0.2;
     this._aura.visible = true;
   }
 
@@ -1137,18 +1127,28 @@ const CHAIR_GRAPHICS = new Set([
   0x1218, 0x1219, 0x121A, 0x121B,             // stools
 ]);
 
+// A decoded static block is shared by all nearby actors. The facet
+// loader replaces its array on reload, releasing this 8x8 seat mask.
+const chairRows = new WeakMap();
+
 export function detectChairUnder(mob) {
   const cx = Math.floor(mob.x / 8);
   const cy = Math.floor(mob.y / 8);
   // Only use blocks already fetched by the renderer. This cache also
   // serves byte-range maps, which never populate the whole-file buffer.
   const list = assets.staticsAt?.(cx, cy);
-  if (!list || !Array.isArray(list)) return false;
-  const ix = mob.x % 8, iy = mob.y % 8;
-  for (const it of list) {
-    if (it.x === ix && it.y === iy && CHAIR_GRAPHICS.has(it.id)) return true;
+  if (!Array.isArray(list) || !list.length) return false;
+  let rows = chairRows.get(list);
+  if (rows === undefined) {
+    rows = null;
+    for (const it of list) {
+      if (!CHAIR_GRAPHICS.has(it.id)) continue;
+      rows ??= new Uint8Array(8);
+      rows[it.y] |= 1 << it.x;
+    }
+    chairRows.set(list, rows);
   }
-  return false;
+  return !!(rows && (rows[mob.y & 7] & (1 << (mob.x & 7))));
 }
 
 /** Stable hash of the mobile's equipped set, used to debounce overlay refresh.

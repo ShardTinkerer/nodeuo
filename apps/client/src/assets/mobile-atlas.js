@@ -32,6 +32,12 @@ export const BODY_FALLBACK = Object.freeze({
 export const GENERIC_MONSTER = 9;
 export const GENERIC_ANIMAL = 226;
 
+// Keep metadata prefetch and frame lookup on exactly the same policy.
+// Player and equipment IDs (400+) have no generic animal substitution.
+export function genericMobileBody(body) {
+  return body < 200 ? GENERIC_MONSTER : (body < 400 ? GENERIC_ANIMAL : null);
+}
+
 /** Resolve Body.def without overriding canonical Bodyconv/UOP/mount art. */
 export function resolvedMobileBody(atlas, body) {
   body |= 0;

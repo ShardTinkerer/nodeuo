@@ -78,6 +78,26 @@ export function createGeometry(budget = 170000, reuse = null) {
     quad,
     box,
     cone,
+    get count() {
+      return end / TRIANGLE_SIZE;
+    },
+    // reset() rewinds this array without clearing it. A section at the
+    // exact same cursor is still intact, since geometry is append-only.
+    // A changed layout falls through to normal drawing and budget checks.
+    section(previous, draw) {
+      if (previous && previous.start === end) {
+        end = previous.end;
+        animated ||= previous.animated;
+        return previous;
+      }
+      const start = end,
+        before = animated;
+      animated = false;
+      draw();
+      const section = { start, end, animated };
+      animated ||= before;
+      return section;
+    },
     get full() {
       return limited;
     },

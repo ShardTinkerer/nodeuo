@@ -329,7 +329,7 @@ Browser audits need local game data and the browser specified by the audit.
 | Server and scripts | `pnpm --filter @uo/server test`, `pnpm audit:quest-chains` |
 | Client build and smoke suite | `pnpm --filter @uo/client build`, then `pnpm --filter @uo/client run smoke` |
 | Lighting and roofs | `pnpm --filter @uo/client run smoke:light`, `pnpm --filter @uo/client run smoke:roof` |
-| Client performance | `pnpm client:perf-smoke`, `pnpm client:profile` |
+| [Client performance audit](docs/audits/client-performance-2026-12-15.md) | `pnpm client:perf-smoke`, `pnpm client:profile`, `node tools/audit/diorama-browser.mjs --profile` |
 | GM Land, [3D](docs/diorama.md) and authoring | `pnpm audit:gm-land`, `pnpm audit:diorama`, `pnpm audit:script-studio` |
 | First-person riding, spells and combat with Classic assets | `node tools/audit/diorama-browser.mjs --play` |
 | Seven Ports | `pnpm audit:voyage` |

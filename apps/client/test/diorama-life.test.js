@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import { drawLife, drawFigures, swatch, sampleFigure } from '../src/renderer/diorama-life.js';
 import { drawHorseView } from '../src/renderer/diorama-figures.js';
-import { createGeometry, STRIDE } from '../src/renderer/diorama-geometry.js';
+import { createGeometry, STRIDE, TRIANGLE_SIZE } from '../src/renderer/diorama-geometry.js';
+import { actorStream } from '../src/renderer/diorama-mesh.js';
 const origin = { ox: 50, oz: 20, height: 7 };
 const assets = {
   tiledata: { statics: { 0x1718: { name: 'Wizard hat' }, 0x1f03: { name: 'Robe' } } },
@@ -40,6 +41,89 @@ function materialCount(mesh, mat) {
   for (let i = 8; i < mesh.data.length; i += STRIDE) if (mesh.data[i] === mat) n++;
   return n;
 }
+describe('Retained crowd geometry', () => {
+  function reference(actors, first) {
+    const g = createGeometry(60000),
+      ends = [];
+    drawFigures(g, first ? actors.filter((a) => !a.self) : actors, ends);
+    return { ...g.finish(), ends };
+  }
+  function compare(mesh, people, first = false) {
+    const expected = reference(people, first);
+    expect(mesh.ends).toEqual(expected.ends);
+    expect(mesh.count).toBe(expected.count);
+    expect(mesh.limited).toBe(expected.limited);
+    expect(mesh.animated).toBe(expected.animated);
+    expect(mesh.data.every((x, i) => x === expected.data[i])).toBe(true);
+  }
+  const npc = (serial, x, body = 400) => sample({ ...person, serial, x, body, equipment: new Map() });
+  it('updates only one moving span and keeps the remaining data and animation flags', () => {
+    const stream = actorStream();
+    const people = [npc(70, 50), npc(71, 52), npc(72, 53, 58)];
+    const initial = stream(people);
+    expect(initial.dirtyStart).toBe(0);
+    expect(initial.dirtyEnd).toBe(initial.data.length);
+    expect(initial.animated).toBe(true);
+    const gpu = initial.data.slice();
+    expect(stream(structuredClone(people))).toMatchObject({ dirtyStart: 0, dirtyEnd: 0, animated: true });
+    people[1].stride = 0.181;
+    people[1].x += 0.18;
+    const moved = stream(people);
+    expect(moved.data.buffer).toBe(initial.data.buffer);
+    expect(moved.dirtyStart).toBe(initial.ends[0].end * TRIANGLE_SIZE);
+    expect(moved.dirtyEnd).toBe(initial.ends[1].end * TRIANGLE_SIZE);
+    gpu.set(moved.data.subarray(moved.dirtyStart, moved.dirtyEnd), moved.dirtyStart);
+    expect(gpu.every((x, i) => x === moved.data[i])).toBe(true);
+    compare(moved, people);
+    people.pop();
+    const trimmed = stream(people);
+    expect(trimmed.animated).toBe(false);
+    expect(trimmed.dirtyEnd).toBe(trimmed.data.length);
+    compare(trimmed, people);
+  });
+  it('invalidates for in-place dye, teleport, pose, gear, mount, mode and empty transitions', () => {
+    const stream = actorStream();
+    const rider = sample(person);
+    const people = [npc(62, 52), rider, npc(63, 54)];
+    stream(people);
+    rider.gear[6].color = 0x284751;
+    const dyed = stream(people);
+    expect(dyed.dirtyStart).toBeGreaterThan(0);
+    compare(dyed, people);
+    for (const change of [
+      { x: -14, y: -1, z: -15 },
+      { dir: 5, action: 'cast', frame: 1 },
+      { mounted: false, gear: {} },
+    ]) {
+      Object.assign(rider, change);
+      const mesh = stream(people);
+      expect(mesh.dirtyEnd).toBeGreaterThan(mesh.dirtyStart);
+      compare(mesh, people);
+    }
+    compare(stream(people, true), people, true);
+    compare(stream(people, false), people);
+    expect(stream([])).toMatchObject({ dirtyStart: 0, dirtyEnd: 0, count: 0, ends: [] });
+    compare(stream(people), people);
+  });
+  it('preserves sorted pick boundaries across the crowd threshold and a budget cut', () => {
+    const stream = actorStream();
+    const people = Array.from({ length: 34 }, (_, i) => npc(100 + i, 52 + (i % 12)));
+    stream(people);
+    people.push(npc(83, 51));
+    compare(stream(people), people);
+    people[1].x = 0;
+    compare(stream(people), people);
+    people.reverse();
+    compare(stream(people), people);
+    const dense = Array.from({ length: 180 }, (_, i) => npc(300 + i, 51 + (i % 14), 200));
+    const clipped = stream(dense);
+    expect(clipped.limited).toBe(true);
+    expect(clipped.count).toBe(60000);
+    compare(clipped, dense);
+    dense.splice(46);
+    compare(stream(dense), dense);
+  });
+});
 describe('Procedural actors', () => {
   it('keeps large mounted crowds within the dynamic stream without sorting network state', () => {
     const riders = Array.from({ length: 80 }, (_, i) =>

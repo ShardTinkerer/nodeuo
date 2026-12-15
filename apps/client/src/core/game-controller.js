@@ -458,6 +458,13 @@ export class GameController {
   }
 
   _render() {
+    // A fullscreen WebGL view uses the same scene ticker for movement,
+    // visibility, assets and network state. Only skip the covered Pixi pass.
+    if (this.scene?.opaqueView?.isConnected) {
+      clientPerfStats.renderMs = 0;
+      clientPerfStats.cpuFrameMs = clientPerfStats.tickMs;
+      return;
+    }
     const started = performance.now();
     this.app.render();
     const ms = performance.now() - started;

@@ -4,42 +4,9 @@ import { net } from '../net/net-client.js';
 import { buildStatusRequest } from '../net/outgoing.js';
 import { MAGERY_SPELLS as MAGERY } from '../ui/gumps/spell-data.js';
 import { STRIDE, TRIANGLE_SIZE } from './diorama-geometry.js';
+import { BATCH, indexMesh } from './diorama-index.js';
 
 export { MAGERY };
-
-// Mesh primitives are emitted in local groups (one building, tree, limb...).
-// Reject batches of faces with a slab test before doing exact ray tests.
-// The index borrows the GPU upload array. It never copies vertex data.
-const BATCH = 48 * TRIANGLE_SIZE;
-function indexMesh({ data }) {
-  const boxes = new Float32Array(Math.ceil(data.length / BATCH) * 6);
-  for (let i = 0, k = 0; i < data.length; i += BATCH, k += 6) {
-    let a = Infinity,
-      b = Infinity,
-      c = Infinity,
-      d = -Infinity,
-      e = -Infinity,
-      f = -Infinity;
-    for (let j = i, end = Math.min(i + BATCH, data.length); j < end; j += STRIDE) {
-      const x = data[j],
-        y = data[j + 1],
-        z = data[j + 2];
-      a = Math.min(a, x);
-      b = Math.min(b, y);
-      c = Math.min(c, z);
-      d = Math.max(d, x);
-      e = Math.max(e, y);
-      f = Math.max(f, z);
-    }
-    boxes[k] = a;
-    boxes[k + 1] = b;
-    boxes[k + 2] = c;
-    boxes[k + 3] = d;
-    boxes[k + 4] = e;
-    boxes[k + 5] = f;
-  }
-  return { data, boxes };
-}
 
 // Two-sided Möller–Trumbore. Keep the centre ray aligned with cameraFrame
 // and the near clip plane in diorama-shaders. Coincident edges are hits.
@@ -107,7 +74,7 @@ export function createDioramaActions(scene, world) {
     actors = serial = ground = null;
   }
   function setActors(people, mesh) {
-    actors = indexMesh(mesh);
+    actors = indexMesh(mesh, actors);
     ends = mesh.ends;
     visible = new Set(people.filter((p) => !p.self).map((p) => p.serial));
     serial = ground = null;
@@ -230,5 +197,13 @@ export function createDioramaActions(scene, world) {
     }
     return 'Unknown action.';
   }
-  return { setScene, setActors, aim, perform };
+  return {
+    setScene,
+    setActors,
+    aim,
+    perform,
+    clearActors() {
+      actors = serial = ground = null;
+    },
+  };
 }

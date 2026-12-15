@@ -489,6 +489,8 @@ export class LoginScene extends Scene {
   // Bypass both the account form and the reconnect cache. Only the initial
   // 0x80 needs the one-use password. Our in-place 0x91 uses the relay key.
   async _joinLab(join) {
+    // Staff login skips the account screen that loads the valley artwork.
+    this._bg?.classList.add('with-town');
     this._labSession = {};
     this._setStep(LoginSteps.Connecting);
     try {

@@ -1,5 +1,5 @@
 import { bus } from '../core/event-bus.js';
-import { sampleNeighbourhood, buildDiorama } from './diorama-model.js';
+import { sampleNeighbourhood, buildDiorama, sameScenery } from './diorama-model.js';
 
 export function needsOrigin(origin, player, map, range = 4) {
   return (
@@ -30,6 +30,7 @@ export function createSceneStream({ scene, world, assets, custom, apply, onError
     dirty = true,
     last = -Infinity;
   let revision = -1,
+    previous = [],
     origin = null,
     waiter = null;
   const invalidate = () => {
@@ -60,7 +61,7 @@ export function createSceneStream({ scene, world, assets, custom, apply, onError
       return new Promise((resolve) => {
         waiter = { resolve, timer: setTimeout(stopWorker, 6000) };
         try {
-          worker.postMessage({ ...model, people: [] });
+          worker.postMessage(model);
         } catch {
           stopWorker();
         }
@@ -78,8 +79,12 @@ export function createSceneStream({ scene, world, assets, custom, apply, onError
       await warm(assets, world, half);
       if (closed || !world.player) return;
       revision = world._itemSpatialRevision;
+      previous.length = 0;
       const start = performance.now(),
-        model = sampleNeighbourhood(scene, world, assets, half, custom);
+        model = sampleNeighbourhood(scene, world, assets, half, custom, {
+          includePeople: false,
+          capture: previous,
+        });
       const preparation = performance.now() - start;
       const result = await background(model);
       if (closed || !world.player) return;
@@ -105,6 +110,10 @@ export function createSceneStream({ scene, world, assets, custom, apply, onError
     if (!dirty && !shifted && revision === world._itemSpatialRevision) return;
     if (now - last < (dirty ? 140 : shifted ? 300 : 750)) return;
     last = now;
+    if (!dirty && !shifted && !origin.gaps && sameScenery(world, origin, previous)) {
+      revision = world._itemSpatialRevision;
+      return;
+    }
     void rebuild();
   }
   return {

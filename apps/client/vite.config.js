@@ -159,12 +159,33 @@ function readManifest(file, fallback) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
 }
 
+// A HEAD probe should stat the optional index without streaming its body
+// through the preview compression middleware. Missing packs are normal.
+function serveIndexHeaders(root, url, request, response) {
+  if (!OPTIONAL_INDEXES.has(url) || (request.method !== 'HEAD' && request.method !== 'GET')) return false;
+  const entry = fs.statSync(path.join(root, url), { throwIfNoEntry: false });
+  response.setHeader('Cache-Control', 'no-store');
+  if (!entry?.isFile() || !entry.size) {
+    response.writeHead(204).end();
+    return true;
+  }
+  if (request.method !== 'HEAD') return false;
+  response.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': entry.size,
+    'Last-Modified': entry.mtime.toUTCString() }).end();
+  return true;
+}
+
 // Vite otherwise inventories every public file during startup. Resolve the
 // Originals support pack's large collection of PNGs on demand.
 function lazyPublicPlugin() {
   return {
     name: 'uo-lazy-public',
     apply: 'serve',
+    configurePreviewServer(server) {
+      server.middlewares.use((request,response,next) => {
+        if (!serveIndexHeaders(DIST_ROOT, request.url.split('?')[0], request, response)) next();
+      });
+    },
     configureServer(server) {
       const serve = sirv(PUBLIC_ROOT, { dev: true, etag: true });
       server.middlewares.use((request, response, next) => {
@@ -177,16 +198,7 @@ function lazyPublicPlugin() {
           response.writeHead(404).end();
           return;
         }
-        if (OPTIONAL_INDEXES.has(url) && (request.method === 'HEAD' || request.method === 'GET')) {
-          const entry = fs.statSync(path.join(PUBLIC_ROOT, url), { throwIfNoEntry: false });
-          response.setHeader('Cache-Control', 'no-store');
-          if (!entry?.isFile() || !entry.size) { response.writeHead(204).end(); return; }
-          if (request.method === 'HEAD') {
-            response.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': entry.size,
-              'Last-Modified': entry.mtime.toUTCString() }).end();
-            return;
-          }
-        }
+        if (serveIndexHeaders(PUBLIC_ROOT, url, request, response)) return;
         serve(request, response, next);
       });
     },

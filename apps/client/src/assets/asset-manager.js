@@ -10,7 +10,7 @@ import { FacetAssets } from './facet-assets.js';
 import { applyAssetOverrideManifest, loadCustomMobileFrame, loadGraphicOverride } from './asset-overrides.js';
 import { graphicsVersion, disposeGfxV2Texture } from './gfxv2.js';
 import { leafRoofPlacement } from './originals-roof-placements.js';
-import { BODY_FALLBACK, GENERIC_ANIMAL, GENERIC_MONSTER, resolvedMobileBody } from './mobile-atlas.js';
+import { BODY_FALLBACK, genericMobileBody, resolvedMobileBody } from './mobile-atlas.js';
 import { equipmentAnimationBody, resolveEquipmentConversion } from './equipment-art.js';
 import { originalCreatureDefinitionKey, originalTribalPaintReferenceBody } from './originals-creature-animations.js';
 import {
@@ -257,7 +257,8 @@ class AssetManager extends FacetAssets {
     if (Number.isInteger(aliasBody)) candidates.add(aliasBody);
     const fallback = BODY_FALLBACK[requested];
     if (Number.isInteger(fallback)) candidates.add(fallback);
-    candidates.add(requested < 200 ? GENERIC_MONSTER : GENERIC_ANIMAL);
+    const generic = genericMobileBody(requested);
+    if (generic != null) candidates.add(generic);
     await Promise.all([...candidates].map((id) => this._loadMobileShardForBody(id)));
     return !!custom || !!this.mobilesAtlas.bodies?.[resolvedMobileBody(this.mobilesAtlas, requested)];
   }
@@ -1308,7 +1309,7 @@ class AssetManager extends FacetAssets {
     }
     // Last-ditch: generic "monster" body so the sprite isn't a 1×1 dot.
     if (!meta) {
-      const generic = body < 200 ? GENERIC_MONSTER : (body < 400 ? GENERIC_ANIMAL : null);
+      const generic = genericMobileBody(body);
       if (generic != null) {
         const alt = this._tryMobileFrame(generic, action, direction, frame, equipment);
         if (alt) return alt;

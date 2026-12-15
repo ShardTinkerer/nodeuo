@@ -18,7 +18,7 @@ export function cameraFrame({ first, yaw, pitch, zoom, eye }, w, h) {
     lens: [f / aspect, f, first ? 0 : 0.16 * Math.min(1, aspect), h],
   };
 }
-export function mountMesh(canvas, onMaterials = () => {}) {
+export function mountMesh(canvas, onMaterials = () => {}, atlas) {
   const gl = canvas.getContext('webgl2', {
     alpha: true,
     antialias: true,
@@ -87,7 +87,7 @@ export function mountMesh(canvas, onMaterials = () => {}) {
     let size = 0,
       count = 0;
     return {
-      upload(data) {
+      upload(data, start = 0, end = data.length) {
         count = data.length / STRIDE;
         if (!count) return;
         gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -98,8 +98,11 @@ export function mountMesh(canvas, onMaterials = () => {}) {
           }
           size = data.byteLength * 2;
           gl.bufferData(gl.ARRAY_BUFFER, size, gl.DYNAMIC_DRAW);
+          start = 0;
+          end = data.length;
         }
-        gl.bufferSubData(gl.ARRAY_BUFFER, 0, data);
+        if (end > start)
+          gl.bufferSubData(gl.ARRAY_BUFFER, start * data.BYTES_PER_ELEMENT, data, start, end - start);
       },
       draw() {
         if (count) {
@@ -173,7 +176,7 @@ export function mountMesh(canvas, onMaterials = () => {}) {
       anchor = [model.ox, model.height / 7, model.oz];
     }
     function setActors(mesh) {
-      actors.upload(mesh.data);
+      actors.upload(mesh.data, mesh.dirtyStart, mesh.dirtyEnd);
       dirty = true;
     }
     function resize() {
@@ -277,7 +280,7 @@ export function mountMesh(canvas, onMaterials = () => {}) {
         gl.depthMask(true);
       }
     }
-    upgradeMaterials(gl, sheets, lifetime.signal)
+    upgradeMaterials(gl, sheets, lifetime.signal, atlas)
       .catch(() => 0)
       .then((n) => {
         if (!lifetime.signal.aborted) onMaterials(n);

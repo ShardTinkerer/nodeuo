@@ -38,10 +38,40 @@ export function buildDiorama(model, includePeople = true) {
 
 export function actorStream() {
   const g = createGeometry(60000);
+  // Only keep offsets and immutable render inputs for the previous frame.
+  // The packed vertex array doubles as the cache. Neither actor geometry
+  // nor a second copy of the full crowd needs to be allocated.
+  let previous = [];
   return (people, first) => {
     g.reset();
-    const ends = [];
-    drawFigures(g, first ? people.filter((p) => !p.self) : people, ends);
-    return { ...g.finish(), ends };
+    const ends = [],
+      next = [];
+    let dirtyStart = Infinity,
+      dirtyEnd = 0,
+      resized = false;
+    const emit = (actor, distant, draw) => {
+      const old = previous[next.length];
+      // Include the complete sampled gear, pose and origin-relative
+      // position, even for an in-place mutation with no serial change.
+      const key = JSON.stringify(actor);
+      const match = old && old.distant === distant && old.key === key;
+      const span = g.section(match && old.span, draw);
+      if (span !== old?.span) {
+        if (old?.span.end !== span.end) resized = true;
+        dirtyStart = Math.min(dirtyStart, span.start);
+        dirtyEnd = span.end;
+        next.push({ key, distant, span });
+      } else next.push(old);
+    };
+    drawFigures(g, first ? people.filter((p) => !p.self) : people, ends, emit);
+    const mesh = g.finish();
+    // A partial figure at the cap is never a valid cache entry. Float
+    // offsets are half-open, [0,0) means no new vertex data this frame.
+    if (resized || previous.length !== next.length || mesh.limited) {
+      dirtyStart = 0;
+      dirtyEnd = mesh.data.length;
+    }
+    previous = mesh.limited ? [] : next;
+    return { ...mesh, ends, dirtyStart: dirtyEnd ? dirtyStart : 0, dirtyEnd };
   };
 }

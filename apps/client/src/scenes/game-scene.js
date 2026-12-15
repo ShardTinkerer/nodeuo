@@ -1965,16 +1965,18 @@ export class GameScene extends Scene {
     // night overlay never bleeds past the play area into the chrome
     // beside / below the canvas, and so it always sits inside the
     // visible game rect even when the user drag-resizes it.
-    const lightLevel = this._light?.advanceLightLevel(now);
-    lightPoints.tick(now, lightLevel);
-    this._terrainAtmosphere?.tick(now, this._weather?.precipitation);
+    if (!this.opaqueView?.isConnected) {
+      const lightLevel = this._light?.advanceLightLevel(now);
+      lightPoints.tick(now, lightLevel);
+      this._terrainAtmosphere?.tick(now, this._weather?.precipitation);
+      this._light?.tick(
+        camera.viewX | 0, camera.viewY | 0,
+        camera.viewW | 0, camera.viewH | 0,
+        lightPoints.visibleApertures?.(), lightLevel,
+      );
+      this._healthLines?.draw(now);
+    }
     audio.updateEnvironment(assets, this._tiles, now);
-    this._light?.tick(
-      camera.viewX | 0, camera.viewY | 0,
-      camera.viewW | 0, camera.viewH | 0,
-      lightPoints.visibleApertures?.(), lightLevel,
-    );
-    this._healthLines?.draw(now);
     if (nameOverheadManager.hasActive?.()) nameOverheadManager.tick(now);
     if (worldTextManager.hasActive?.()) worldTextManager.tick(now);
     if (questArrow.hasTarget?.()) questArrow.update(this.gc.ui);

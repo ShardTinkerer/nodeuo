@@ -95,9 +95,12 @@ export function openDiorama(scene, eyes = false) {
     weather = -1,
     lastInfo = '';
   let metric = null,
-    frames = 0,
+    lastFrame = 0,
+    drewLastFrame = false,
     slow = 0,
+    fast = 0,
     limited = false,
+    effectsDue = 0,
     animationDue = 0;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const deck = createDeck(root, scene, world, assets, () =>
@@ -116,6 +119,7 @@ export function openDiorama(scene, eyes = false) {
   function close() {
     if (closed) return;
     closed = true;
+    if (scene.opaqueView === root) scene.opaqueView = null;
     current = null;
     for (const off of offs) off();
     ui.abort();
@@ -131,6 +135,7 @@ export function openDiorama(scene, eyes = false) {
   function error(e) {
     if (closed || failed) return;
     failed = true;
+    if (scene.opaqueView === root) scene.opaqueView = null;
     walk.stop();
     unlock();
     wait.hidden = false;
@@ -279,7 +284,7 @@ export function openDiorama(scene, eyes = false) {
   }
   function loop(now) {
     if (closed || failed) return;
-    if (!world.player || !root.isConnected) return close();
+    if (!world.player || !root.isConnected || scene.gc.scene !== scene) return close();
     try {
       stream.tick(now);
       if (!model || needsOrigin(model, world.player, world.mapId, 10)) {
@@ -305,16 +310,28 @@ export function openDiorama(scene, eyes = false) {
         if (door) $('[data-door]').textContent = 'E · ' + (door.doorOpen ? 'Close' : 'Open') + ' door';
       }
       const timed =
-        (first && metric.animated && !reducedMotion.matches && now >= animationDue) || effects.active;
+        (first && metric.animated && !reducedMotion.matches && now >= animationDue) ||
+        (effects.active && now >= effectsDue);
+      // Timing between actual draws includes intentional idle gaps. Only
+      // consecutive frames tell us if the GPU is falling behind.
+      const elapsed = now - lastFrame;
+      lastFrame = now;
+      const sustained = drewLastFrame && (changed || timed) && elapsed < 500;
+      drewLastFrame = !!(changed || timed);
       if (changed || timed) {
         updateCompass();
-        if (changed && frames && now - frames > 65 && now - frames < 500) slow++;
+        if (sustained && elapsed > 65) slow++;
         else slow = Math.max(0, slow - 1);
+        fast = limited && sustained && elapsed < 32 ? fast + 1 : 0;
         if (!limited && slow > 12) {
           gpu.setLimit(1190);
           limited = true;
+        } else if (limited && fast >= 120) {
+          gpu.setLimit(1920);
+          limited = false;
+          slow = 0;
         }
-        frames = now;
+        effectsDue = now + (reducedMotion.matches ? 100 : 32);
         animationDue = now + (limited ? 165 : 84);
         if (first && eye.mounted) {
           const moving = eye.moving && !reducedMotion.matches;
@@ -341,12 +358,18 @@ export function openDiorama(scene, eyes = false) {
           gesture,
           horse: first && eye.mounted ? lastHorse : null,
         });
-        root.dataset.motion = gesture ? fx.motion.kind : '';
-        root.dataset.fx = String(fx?.data.length > 0);
+        scene.opaqueView = root;
+        const motion = gesture ? fx.motion.kind : '';
+        const fxActive = String(fx?.data.length > 0);
+        if (root.dataset.motion !== motion) root.dataset.motion = motion;
+        if (root.dataset.fx !== fxActive) root.dataset.fx = fxActive;
         changed = false;
-        wait.hidden = true;
-        root.dataset.ready = 'true';
-        root.dataset.threaded = String(metric.threaded);
+        if (root.dataset.ready !== 'true') {
+          wait.hidden = true;
+          root.dataset.ready = 'true';
+        }
+        if (root.dataset.threaded !== String(metric.threaded))
+          root.dataset.threaded = String(metric.threaded);
       }
       frame = requestAnimationFrame(loop);
     } catch (e) {
@@ -522,10 +545,14 @@ export function openDiorama(scene, eyes = false) {
   );
   reset();
   try {
-    gpu = mountMesh(canvas, (count) => {
-      root.dataset.materials = String(count);
-      changed = true;
-    });
+    gpu = mountMesh(
+      canvas,
+      (count) => {
+        root.dataset.materials = String(count);
+        changed = true;
+      },
+      assets.texmapAtlas,
+    );
     stream = createSceneStream({ scene, world, assets, custom: houseManager, apply, onError: error });
     frame = requestAnimationFrame(loop);
   } catch (e) {

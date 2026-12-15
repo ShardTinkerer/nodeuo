@@ -113,13 +113,15 @@ export function reliefSheet(pixels, base, layer) {
 }
 
 const cache = new WeakMap();
-export async function localArtSheets(sheets, n, signal) {
+export async function localArtSheets(sheets, n, signal, atlas) {
   if (!sheets || signal?.aborted || typeof globalThis.createImageBitmap !== 'function') return [];
   if (cache.has(sheets)) return cache.get(sheets);
   let bitmap;
   const result = [];
   try {
-    const plan = texmapPlan(await fetchJsonOptional('/assets/texmap-atlas.json'));
+    const plan = texmapPlan(
+      atlas === undefined ? await fetchJsonOptional('/assets/texmap-atlas.json') : atlas,
+    );
     if (!plan || signal?.aborted) return [];
     // Use the canonical PNG. Compressed GPU pages cannot be sampled
     // through Canvas2D. Never read or overwrite a Pixi texture.

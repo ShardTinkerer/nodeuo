@@ -25,6 +25,10 @@ try {
     assert.ok(overflow <= 2, name + ' overflow ' + overflow);
   };
   const noPack = process.argv.includes('--no-pack');
+  let townRequests = 0;
+  page.on('request', request => {
+    if (new URL(request.url()).pathname === '/custom/npc-dialog/town-blue-hour-v1.webp') townRequests++;
+  });
   if (noPack) {
     await page.route('**/custom/nodeuo-originals/**', route => route.fulfill({ status:404, body:'' }));
   } else if (process.argv.includes('--originals')) {
@@ -42,6 +46,7 @@ try {
   if (noPack) assert.equal(await page.locator('#m-graphics').count(), 0);
   await page.waitForSelector('.with-valley-at-dawn.with-astrolabe');
   await shot('login');
+  assert.equal(townRequests, 0, 'Login downloaded the backup illustration before it was needed');
   await page.click('#m-register');
   await shot('registration');
   await page.setViewportSize({width:1366,height:768});
@@ -124,6 +129,13 @@ try {
       globalThis.__uo.gc.scene._setStep('PopUpMessage','Your connection to this shard was interrupted.');
     });
     await shot('dialog');
+  }
+  if (noPack) {
+    await page.route('**/custom/ui/valley-at-dawn.webp', route => route.fulfill({ status:404, body:'' }));
+    await page.goto(server.resolvedUrls.local[0]);
+    await page.waitForSelector('.uo-login-ambient.with-town');
+    const background = await page.locator('#uo-login-bg').evaluate(el => window.getComputedStyle(el).backgroundImage);
+    assert.match(background, /town-blue-hour-v1\.webp/);
   }
   assert.deepEqual(errors,[]);
   console.log('[smoke:character-screens] passed', out);
