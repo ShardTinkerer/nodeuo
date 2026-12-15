@@ -13,6 +13,7 @@ import { equipped } from '../../_inventory.js';
 import { mobileBySerial } from '../../_entities.js';
 import { createMobile } from '../../_mobiles.js';
 import { stampStealable } from '../../items/definitions/stealable-pool.js';
+import { restoreStockAppearance } from './_stock-appearances.js';
 // Monster archetypes (kind name → ServUO `names.xml` pool). Each kind
 // rolls a unique name on spawn so dungeons stop being staffed with twenty
 // identical "a daemon"s. Adding more pools is mechanical — append the
@@ -84,6 +85,9 @@ function reconcileAiBindings(api) {
     if (mob.isPlayer || mob.client || mob.vendorKind || !mob.kind) continue;
     const cfg = api.monsters.get(mob.kind);
     if (!cfg) continue;
+    if (restoreStockAppearance(mob, cfg)) {
+      api.world?.markEntityProperties?.(mob, 'mobile');
+    }
     const desired = desiredAiForMob(mob, cfg);
     if (!api.ai?.behaviors?.has?.(desired)) continue;
     const binding = api.ai.bindings?.get?.(mob.serial);

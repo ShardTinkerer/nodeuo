@@ -78,9 +78,10 @@ function pickSignGraphic(entry) {
   return DEFAULT_SIGN_GRAPHIC;
 }
 
-function signKey({ map, x, y, z, itemId, labelNumber, name }) {
-  return `${map | 0}:${x | 0}:${y | 0}:${z | 0}:${pickSignGraphic({ itemId }) | 0}:` +
-    `${labelNumber | 0}:${String(name ?? '')}`;
+// SignParser identifies signs by graphic and location. A changed label or
+// a shard-specific name must not create another board over the old one.
+function signKey({ map, x, y, z, itemId }) {
+  return `${map | 0}:${x | 0}:${y | 0}:${z | 0}:${pickSignGraphic({ itemId }) | 0}`;
 }
 
 export function applySigns(api, opts = {}) {
@@ -95,7 +96,7 @@ export function applySigns(api, opts = {}) {
   const existingKeys = new Set();
   const invalidLegacySigns = [];
   for (const it of allItems({ world })) {
-    if (it.script !== 'sign' || !it.isDecoration) continue;
+    if (it.script !== 'sign' || !it.isDecoration || it.parent) continue;
     if ((it.map | 0) === 6 && (it.x | 0) === 812 && (it.y | 0) === 3389) {
       invalidLegacySigns.push(it.serial);
       continue;

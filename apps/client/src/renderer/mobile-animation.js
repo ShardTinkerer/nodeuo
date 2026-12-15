@@ -15,6 +15,7 @@
 // and the resolver maps them to the body-type-specific group id.
 
 import { assets } from '../assets/asset-manager.js';
+import { animationBank } from '../assets/mobile-atlas.js';
 
 // Abstract action labels. These are what callers (renderer, walk-latch,
 // 0x6E custom anim handler) use; the resolver below translates each
@@ -100,14 +101,13 @@ const PEOPLE_GROUP = {
   flyGetHit: 71, flyLand: 72, flyTakeoff: 75, flyBlock: 76, flyFire: 77,
 };
 const HIGH_GROUP = {  // monsters
-  walk: 0, idle: 1, fidget: 17, attack: 4,
+  walk: 0, run: 0, idle: 1, flight: 19, fidget: 17, attack: 4,
   cast: 12, getHit: 13, die1: 2, die2: 3,
 };
 const LOW_GROUP = {   // animals
   walk: 0, run: 1, idle: 2, fidget: 9, attack: 5,
   die1: 8, die2: 12,
 };
-const USE_UOP_ANIMATION = 0x10000;
 const CAN_FLY = 0x00008;
 // Modern UOP monsters/animals use dedicated peaceful movement groups.
 // ClassicUO selects 22/24/25 for walk/run/idle and keeps 0/1 for the
@@ -192,33 +192,19 @@ function bodyAnimationInfo(body, equipment = false) {
 }
 
 function tableForBody(body, info = bodyAnimationInfo(body)) {
-  switch (String(info?.type ?? '').toUpperCase()) {
-    case 'HUMAN':
-    case 'EQUIPMENT':
-      return PEOPLE_GROUP;
-    case 'ANIMAL':
-      return ((info?.flags ?? 0) & USE_UOP_ANIMATION) !== 0
-        ? UOP_HIGH_GROUP
-        : LOW_GROUP;
-    case 'MONSTER':
-    case 'SEA':
-    case 'SEAMONSTER':
-      return ((info?.flags ?? 0) & USE_UOP_ANIMATION) !== 0
-        ? UOP_HIGH_GROUP
-        : HIGH_GROUP;
-    default:
-      break;
+  switch (animationBank(body, info)) {
+    case 'people': return PEOPLE_GROUP;
+    case 'low': return LOW_GROUP;
+    case 'uop': return UOP_HIGH_GROUP;
+    default: return HIGH_GROUP;
   }
-  if (body >= 400) return PEOPLE_GROUP;
-  if (body >= 200) return LOW_GROUP;
-  return HIGH_GROUP;
 }
 
 function resolveActionKey(body, label, ctx = null, equipment = false) {
   if (typeof label === 'number') return null;
   const info = bodyAnimationInfo(body, equipment);
   const table = tableForBody(body, info);
-  const exactUop = table === UOP_HIGH_GROUP && info?.custom === true;
+  const exactUop = table === UOP_HIGH_GROUP && (info?.custom === true || assets.mobilesAtlas?.animationLayout >= 2);
   let key = label === 'die' ? 'die1' : label;
   if (table === PEOPLE_GROUP && ctx) {
     if (ctx.isFlying) {
@@ -240,7 +226,8 @@ function resolveActionKey(body, label, ctx = null, equipment = false) {
       if (key === 'walk')                    key = 'walkArmed';
       else if (key === 'run')                key = 'runArmed';
     }
-  } else if (exactUop && info.type === 'MONSTER' && (info.flags & CAN_FLY) !== 0
+  } else if ((table === HIGH_GROUP || (exactUop && info.type === 'MONSTER'))
+    && ((info?.flags ?? 0) & CAN_FLY) !== 0
     && (key === 'run' || (ctx?.isFlying && (key === 'walk' || key === 'idle')))) {
     key = 'flight';
   } else if (table === UOP_HIGH_GROUP && ctx?.inWarMode) {
@@ -266,6 +253,17 @@ function labelGroupCandidates(body, label, ctx, equipment) {
   if (resolved.exactUop) {
     pushUnique(out, EXACT_UOP_FALLBACK[group]);
     for (const key of keys) pushUnique(out, UOP_HIGH_GROUP[key]);
+    pushUnique(out, HIGH_GROUP[resolved.key]);
+    pushUnique(out, HIGH_GROUP.idle);
+    pushUnique(out, HIGH_GROUP.walk);
+    return out;
+  }
+  // With verified bank offsets, never use a different class's group
+  // numbers. An animal's stand (2) is a monster's death animation.
+  if (assets.mobilesAtlas?.animationLayout >= 2) {
+    for (const key of keys) pushUnique(out, resolved.table[key]);
+    pushUnique(out, resolved.table.idle);
+    pushUnique(out, resolved.table.walk);
     return out;
   }
   const tables = resolved.table === UOP_HIGH_GROUP
@@ -289,7 +287,7 @@ function numericGroupCandidates(body, group, equipment) {
   const out = [g];
   const info = bodyAnimationInfo(body, equipment);
   const table = tableForBody(body, info);
-  if (table === UOP_HIGH_GROUP && info?.custom === true) {
+  if (table === UOP_HIGH_GROUP && (info?.custom === true || assets.mobilesAtlas?.animationLayout >= 2)) {
     pushUnique(out, EXACT_UOP_FALLBACK[g]);
     pushUnique(out, UOP_HIGH_GROUP.idle);
     pushUnique(out, UOP_HIGH_GROUP.walk);
@@ -795,8 +793,12 @@ export class MobileAnimation {
   async resolveTexture() {
     const current = this._readCurrentTexture();
     if (current) return current;
-    const groupId = resolveRenderableGroup(this.body, this.action, this._context(), this.direction);
-    const tex = await assets.mobileFrameTexture(this.body, groupId, this.direction, this.frame);
+    const { body, action, direction, frame } = this;
+    const groupId = resolveRenderableGroup(body, action, this._context(), direction);
+    const tex = await assets.mobileFrameTexture(body, groupId, direction, frame);
+    // A turn, movement or body change can finish while the atlas is loading.
+    if (body !== this.body || action !== this.action || direction !== this.direction || frame !== this.frame
+        || groupId !== this.currentGroupId()) return null;
     if (tex?.texture && !tex.texture.destroyed) {
       this._currentTex = tex.texture;
       this._currentMeta = { cx: tex.cx, cy: tex.cy, w: tex.w, h: tex.h };

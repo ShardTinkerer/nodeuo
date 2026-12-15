@@ -115,7 +115,7 @@ const modernHandlerSource = readFileSync(new URL('../src/net/nodeuo-modern.js', 
 assert.match(modernHandlerSource, /world\.commandCatalogue = catalogue/);
 const gameSceneSource = readFileSync(new URL('../src/scenes/game-scene.js', import.meta.url), 'utf8');
 assert.match(gameSceneSource, /el\.hidden = true/);
-assert.match(gameSceneSource, /if \(!this\._hud \|\| this\._hud\.hidden\) return/);
+assert.match(gameSceneSource, /if \(!this\._hud \|\| this\._hud\.hidden \|\| this\._hudBody\?\.hidden\) return/);
 const loginSceneSource = readFileSync(new URL('../src/scenes/login-scene.js', import.meta.url), 'utf8');
 assert.match(loginSceneSource, /role="progressbar"/);
 assert.match(loginSceneSource, /async _warmInitialTerrain\(\)/);

@@ -2,8 +2,14 @@ import fs from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { animationBodySnapshot, animationFramePng, validateMonsterAnimations } from '../src/admin/animation-catalog.js';
 
-describe('mobile animation catalog', () => {
-  it('validates body/action/direction/frame coverage from the shipped atlas', () => {
+// Match the catalog's lookup order. A clean checkout has no client game
+// files. Once a manifest exists, bad metadata or missing pages must fail.
+const atlasFile = ['mobiles-atlas-index.json', 'mobiles-atlas.json']
+  .map((name) => new URL(`../../client/public/assets/${name}`, import.meta.url))
+  .find((file) => fs.existsSync(file));
+
+describe.skipIf(!atlasFile)('mobile animation catalog', () => {
+  it('validates body/action/direction/frame coverage from the extracted atlas', () => {
     const rat = animationBodySnapshot(0x00D7);
     expect(rat.resolved).toBe(0x00D7);
     expect(rat.info?.type).toBe('MONSTER');
@@ -37,8 +43,25 @@ describe('mobile animation catalog', () => {
     expect(report.results.filter((entry) => !entry.ok)).toEqual([]);
   });
 
-  it('uses explicit same-family fallbacks and keeps a valid original when an alias target is absent', () => {
-    expect(animationBodySnapshot(52)).toMatchObject({ ok: true, resolved: 51, resolvedVia: 'fallback' });
+  it('uses native bird and snake standing poses and only substitutes missing bodies', () => {
+    const atlas = JSON.parse(fs.readFileSync(atlasFile, 'utf8'));
+    if (atlas.animationLayout >= 2) {
+      for (const id of [6, 52]) {
+        expect(animationBodySnapshot(id)).toMatchObject({
+          ok: true, resolved: id, resolvedVia: 'direct', resolvedActions: { idle: 1, walk: 0 },
+        });
+      }
+    } else {
+      expect(animationBodySnapshot(52)).toMatchObject({ ok: true, resolved: 51, resolvedVia: 'fallback' });
+    }
+    const hasBody = atlas.shards
+      ? atlas.shards[Math.floor(260 / atlas.shardSize)]?.bodyIds?.includes(260)
+      : atlas.bodies?.[260] != null;
+    if (!hasBody) {
+      expect(animationBodySnapshot(260)).toMatchObject({ ok: true, resolved: 13, resolvedVia: 'fallback' });
+    } else {
+      expect(animationBodySnapshot(260)).toMatchObject({ ok: true, resolved: 260 });
+    }
     // Re-extracted modern clients contain body 307 directly. Exact source is
     // preferable to the historical Body.def alias that mapped it to gorilla.
     expect(animationBodySnapshot(307)).toMatchObject({ ok: true, resolved: 307, resolvedVia: 'exact-source' });

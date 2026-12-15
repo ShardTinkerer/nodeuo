@@ -5,6 +5,7 @@ import { fetchJson, fetchJsonOptional } from './asset-fetch.js';
 import { initializeGfxV2, usesGfxV2 } from './gfxv2.js';
 import { probeLoginGraphics, restoreClassicGraphics } from './login-graphics.js';
 import { loadOriginalsAuxiliary } from './originals-auxiliary.js';
+import { configureOriginalMobiles } from './original-mobile-keys.js';
 
 const BASE = '/assets';
 const ATLAS_BOOT_PRELOAD_CONCURRENCY = 4;
@@ -311,8 +312,11 @@ export async function loadWorldAssets(manager, opts = {}) {
   initializeCursorAtlases(manager, cursorsManifest);
   const { configurePointLightArt } = await import('../renderer/light-points.js');
   await configurePointLightArt(tiledata, lights, manager);
-  if (gfxV2 && !gfxV2.useClassicAtlas) manager.configureMobileAtlas?.(await fetchJson(
-    `/assets/${gfxV2.mobileIndex}?v=${encodeURIComponent(manager._gfxV2Revision)}`));
+  if (gfxV2) {
+    const support = gfxV2.useClassicAtlas ? null : await fetchJsonOptional(
+      `/assets/${gfxV2.mobileIndex}?v=${encodeURIComponent(manager._gfxV2Revision)}`);
+    await configureOriginalMobiles(manager, mobilesAtlas, support);
+  }
   // Audit #46 P2 — wire VerData binary applier. Was: `manager.verdata`
   // was fetched + stored but never read. Now: feeds the texture-
   // invalidation hooks so shard-side verdata.mul patches actually

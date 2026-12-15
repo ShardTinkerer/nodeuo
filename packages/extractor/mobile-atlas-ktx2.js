@@ -4,7 +4,7 @@
 // body manifests or pixel buffers.
 
 import { createHash } from 'node:crypto';
-import { readFile, readdir, unlink, writeFile } from 'node:fs/promises';
+import { readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { hashFile, installImmutableFile, replaceFile } from './immutable-file.js';
 
@@ -27,7 +27,17 @@ export async function publishMobileKtx2Index(outDir) {
     if (!Number.isInteger(pageIndex) || pageIndex < 0) continue;
     const source = join(outDir, `mobiles-atlas-${String(pageIndex).padStart(2, '0')}.ktx2`);
     let metadata;
-    try { metadata = await hashFile(source); }
+    try {
+      // Partial conversions (--limit) can leave compressed pages from an
+      // older packing. Only advertise pages at least as new as the PNG.
+      const png = source.replace(/\.ktx2$/, '.png');
+      const [input, output] = await Promise.all([stat(png), stat(source)]);
+      if (output.mtimeMs < input.mtimeMs) {
+        delete page.ktx2;
+        continue;
+      }
+      metadata = await hashFile(source);
+    }
     catch (error) {
       if (error?.code !== 'ENOENT') throw error;
       delete page.ktx2;

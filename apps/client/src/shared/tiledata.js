@@ -24,6 +24,25 @@ import { FLAG_NO_DIAGONAL } from './tiledata-flags.js';
  *  (0x4000+) ids inside a unified `tiledata` table. */
 export const LAND_COUNT = 0x4000;
 
+// Some classic archives only ship the newer wedding candelabra.
+// Preserve the two-frame cycle and the separate unlit state.
+const weddingLights = { 0x9eaa: 0x9ef2, 0x9eab: 0x9ef1, 0x9eac: 0x9ef1, 0x9ead: 0x9ef2, 0x9eaf: 0x9ef4 };
+
+export function staticArtId(atlas, id) {
+  if (id < 0x9eaa || id > 0x9eaf || atlas?.tiles?.[id + LAND_COUNT]) return id;
+  return weddingLights[id] ?? id;
+}
+
+/** Network, multi, map and animdata graphics are all local. The extractor
+ * stores art.mul keys after the land block. A high local ID must never fall
+ * back to an unrelated image 0x4000 slots earlier, even on a sparse page.
+ * Low unshifted keys come from older compact atlases, as in gfxv2.js. */
+export function staticArtEntry(atlas, id) {
+  const tiles = atlas?.tiles;
+  if (!tiles || !Number.isInteger(id) || id < 0 || id > 0xffff) return null;
+  return tiles[staticArtId(atlas, id) + LAND_COUNT] ?? (id < LAND_COUNT ? tiles[id] : null) ?? null;
+}
+
 /** Resolve a static entry from tiledata regardless of whether the
  *  caller passed a LOCAL or GLOBAL id. Returns `null` when the entry
  *  isn't catalogued (silent-fallback callers are then free to render

@@ -14,9 +14,9 @@ import { seasonManager } from '../managers/season-manager.js';
 import { profile as profileManager } from '../managers/profile-manager.js';
 import { lightPoints, staticLightSpec } from './light-points.js';
 import { originalsFreshGreenLadybugLight, originalsStaticFixtureLight, originalsSwitchableFixtureLight } from './originals-static-fixture-light.js';
-import { isNoDrawStatic, landEntry, staticEntry } from '../shared/tiledata.js';
+import { isNoDrawStatic, landEntry, staticArtEntry, staticEntry } from '../shared/tiledata.js';
 import { FLAG_IMPASSABLE, FLAG_PARTIAL_HUE, FLAG_WET } from '../shared/tiledata-flags.js';
-import { isAnimdataStaticGraphic } from './static-animation.js';
+import { isAnimdataStaticGraphic, updateStaticAnimation } from './static-animation.js';
 import { DoorTileIndex } from './door-tile-index.js';
 import { isOriginalsAcidPlane, isOriginalsPoolPaver, isOriginalsPoolPlane, isShorelineStatic,
   LAND_MESH_SUBDIVISIONS, SHORELINE_BACK_TILES, shorelineGround, shorelineMesh } from './water-shoreline.js';
@@ -70,6 +70,13 @@ export const CHUNK_REVEAL_STAGGER_MS = 18;
 // the land-art look on gentle slopes; authored cliffs still use texmaps so a
 // 20-35 Z face never exposes the scene background.
 export const GENTLE_ART_SLOPE_DELTA = 8;
+// The 4× land diamonds have only a quarter logical pixel of overscan.
+// At fractional camera scales Pixi rounds each sprite's corners separately,
+// exposing the map clear colour between neighbouring diamonds. Extend each
+// edge by one logical pixel, just like the untextured diamond fallback.
+export function flatLandScale(tex) {
+  return tex?._uoGfxV2 && tex.width === TILE_W && tex.height === TILE_W ? (TILE_W + 2) / TILE_W : 1;
+}
 // A four-corner quad has a visible hard diagonal on saddle-shaped terrain.
 // A 4x4 grid is still tiny (25 vertices) but approximates the bilinear UO
 // height field closely enough that hills no longer read as folded cardboard.
@@ -167,9 +174,8 @@ function staticExtent(rows, cx, cy) {
   let bounds = staticBounds.get(rows);
   if (bounds) return bounds;
   bounds = emptyBounds();
-  const tiles = assets.staticAtlas?.tiles;
   for (const tile of rows) {
-    const meta = tiles?.[tile.id] ?? tiles?.[tile.id + 0x4000];
+    const meta = staticArtEntry(assets.staticAtlas, tile.id);
     includeStatic(bounds, cx * CHUNK_SIZE + tile.x, cy * CHUNK_SIZE + tile.y, tile.z,
       meta?.w || TILE_W, meta?.h || TILE_W);
   }
@@ -550,17 +556,6 @@ export class ChunkVisual {
     // Reveal the opaque base over the still-pulsing isometric placeholder.
     // The shimmer disposes itself after the short diagonal fade completes.
     this._startLandReveal(mountedLand);
-    // Door-static suppression set for this chunk. Sourced from the
-    // module-level incremental door index — populated on item:placed
-    // / entity:removed events instead of re-walking world.items per
-    // chunk populate. With 110k+ items in a populated shard, the
-    // per-chunk full scan was the freeze culprit (iterates 110k × 30
-    // visible chunks ≈ 3.3M iterations every time TP'd into a busy
-    // area; each refreshSurroundings re-streams items + triggers
-    // re-populates → cascade).
-    const chunkKey = (this.cy << 16) | (this.cx & 0xffff);
-    const suppressedDoorTiles = doorTileIndex.tilesForChunkKey(chunkKey);
-
     const statics = await staticsPromise;
     if (this._destroyed) return;
     let lavaDecks, poolPavers;
@@ -610,9 +605,6 @@ export class ChunkVisual {
     if (Array.isArray(statics)) {
       for (const it of statics) {
         const wx = x0 + it.x, wy = y0 + it.y;
-        // Suppress map-static doors covered by a runtime item door.
-        const probePiece = assets.doorPiece?.(it.id | 0);
-        if (probePiece && suppressedDoorTiles.has(doorTileIndex.tileKey(wx, wy))) continue;
         // Skip placeholder "NODRAW" entries — art.mul reserves a debug
         // tile (black square with red "NO DRAW" caption) for every art
         // id whose slot was never filled by the original UO release.
@@ -660,6 +652,10 @@ export class ChunkVisual {
     const extent = statics?.length ? emptyBounds() : null;
     for (const { sp, it, wx, wy } of staticResults) {
       if (!sp) continue;
+      // Suppress only the door leaf itself. Keep the rest of the block
+      // mounted while a live door swings, including signs and lamp posts.
+      const releaseDoor = doorTileIndex.trackStatic(it.id, wx, wy, it.z, sp);
+      if (releaseDoor) (this._mapDoors ??= []).push(releaseDoor);
       // Include custom artwork whose footprint can exceed the classic atlas.
       if (extent) includeStatic(extent, wx, wy, it.z, sp.texture?.width || TILE_W, sp.texture?.height || TILE_W);
       // CUO uses raw tileId for tiledata lookups (Art.cs:34 only adds
@@ -873,6 +869,7 @@ export class ChunkVisual {
       if (tex) {
         const sp = acquireSprite(tex);
         sp.anchor.set(0.5, 0.5);
+        sp.scale.set(flatLandScale(tex));
         sp.position.set(centerX, centerY - z * Z_STEP);
         // Coastline seam fix: water tiles (UO ocean range 0xA8..0xCC)
         // get a -1 zIndex bias so when they sit at the same iso row
@@ -1054,31 +1051,7 @@ export class ChunkVisual {
         w.overlay.alpha = Math.min(0.35, intensity * (0.14 + (Math.sin(phase * 0.8) + 1) * 0.035));
       }
     }
-    for (const a of this._animated) {
-      const id = assets.currentAnimatedGraphic(a.baseId, nowMs);
-      if (id === a.sprite._lastAnimId) continue;
-      const cached = assets.staticTextureSync?.(id);
-      if (cached) {
-        a.sprite.texture = cached;
-        if (a.sprite._uoWaterOverlay) a.sprite._uoWaterOverlay.texture = cached;
-        a.sprite._lastAnimId = id;
-        a._pendingAnimId = 0;
-        continue;
-      }
-      if (a._pendingAnimId === id) continue;
-      a._pendingAnimId = id;
-      const generation = a.sprite._uoPoolGeneration;
-      assets.staticTexture(id).then((tex) => {
-          if (tex && a._pendingAnimId === id && a.sprite && !a.sprite.destroyed
-              && a.sprite._uoPoolGeneration === generation) {
-            a.sprite.texture = tex;
-            if (a.sprite._uoWaterOverlay) a.sprite._uoWaterOverlay.texture = tex;
-          a.sprite._lastAnimId = id;
-        }
-      }).finally(() => {
-        if (a._pendingAnimId === id) a._pendingAnimId = 0;
-      }).catch(() => { /* ignore */ });
-    }
+    for (const a of this._animated) updateStaticAnimation(a, assets, nowMs);
   }
 
   destroy() {
@@ -1087,8 +1060,13 @@ export class ChunkVisual {
     // parent. See populate() for the matching `if (this._destroyed)`
     // guards after each await point.
     this._destroyed = true;
+    if (this._mapDoors) {
+      for (const release of this._mapDoors) release();
+      this._mapDoors = null;
+    }
     this._cancelLandReveal();
     this._disposeChunkShimmer(true);
+    for (const a of this._animated) a.sprite = null;
     this._animated.length = 0;
     this._water.length = 0;
     this._wind.length = 0;

@@ -129,7 +129,9 @@ export class World {
       this.interest.mark(mob?.serial, EntityDirty.Position, 'mobile');
     };
     this.sectors.onItemUpdated = (item) => {
-      this.interest.mark(item?.serial, EntityDirty.Position, 'item');
+      // Door motion changes the visible graphic and tile in one update.
+      const dirty = item?.door ? EntityDirty.Position | EntityDirty.Appearance : EntityDirty.Position;
+      this.interest.mark(item?.serial, dirty, 'item');
     };
     /** Typed indexes for systems that previously searched every item: doors,
      * teleporters, signs, spawners and area effects. They are an internal

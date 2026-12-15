@@ -1,27 +1,13 @@
 import { allMobiles } from '../../_spatial.js';
 import { itemBySerial } from '../../_entities.js';
+import { rotateDoor } from '../../_door-motion.js';
 // `[doorface <S|E|N|W>` — flip a door's facing in-place.
 //
-// UO ships every door class as 8 consecutive art ids: four pairs of
-// (closed, open) for the four cardinal facings (S=0..1, E=2..3,
-// N=4..5, W=6..7). Changing facing means swapping the door's
-// `closedId / openId` to the chosen pair AND updating `item.itemId`
-// to whichever side (closed or open) the door is currently in.
-//
-// We resolve the door's 8-piece array via `api.housedata.doors` —
-// the same table the door spawn auto-bind already uses. Doors that
-// don't sit in the housedata catalogue (rare — exotic dungeon gates,
-// custom-spawned items) report a friendly error rather than guessing.
-//
-// The mutation is broadcast as `0x1A WorldItemSA` so observers see the
-// new sprite without a relog (matches the broadcast pattern used by
-// `[door spawn` and `[edititem`).
+// Housedata lists the closed leaves of each style. The 0xF3 update
+// includes the new hinge position as well as the current sprite.
 
 const FACING_INPUT = {
-  S: { name: 'south', closedSlot: 0 },
-  E: { name: 'east',  closedSlot: 2 },
-  N: { name: 'north', closedSlot: 4 },
-  W: { name: 'west',  closedSlot: 6 },
+  S: 'south', E: 'east', N: 'north', W: 'west',
 };
 
 /**
@@ -98,30 +84,17 @@ export default function register(api) {
           );
           return;
         }
-        const closedId = style.pieces[facing.closedSlot];
-        const openId   = closedId + 1;
-        if (!closedId) {
-          ctx.state.sendSystemMessage(
-            `Style is missing piece ${facing.closedSlot} — cannot flip.`,
-          );
+        if (!rotateDoor(api, item, style, facing)) {
+          ctx.state.sendSystemMessage('This style has no graphic for that direction.');
           return;
         }
-        // Preserve the currently-open/closed state. If the targeted
-        // graphic was not in housedata but graphic-1 was, it is open.
-        const wasOpen = item.door?.isOpen ?? style.isOpenGraphic;
-        item.itemId = wasOpen ? openId : closedId;
-        item.door = {
-          ...(item.door ?? {}),
-          closedId, openId,
-          isOpen: wasOpen,
-          facing: facing.name,
-        };
+        const { closedId, openId, isOpen: wasOpen } = item.door;
         broadcastItemRefresh(api, api.world, item);
         ctx.state.sendSystemMessage(
-          `Door flipped to ${facing.name} ` +
+          `Door flipped to ${facing} ` +
           `(closed=0x${closedId.toString(16)}, open=0x${openId.toString(16)}, state=${wasOpen ? 'open' : 'closed'}).`,
         );
-        api.log?.(`[doorface] ${ctx.sender.name}: 0x${item.serial.toString(16)} → ${facing.name}`);
+        api.log?.(`[doorface] ${ctx.sender.name}: 0x${item.serial.toString(16)} → ${facing}`);
       }, { kind: 0 });
     },
   });

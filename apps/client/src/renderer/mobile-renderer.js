@@ -36,9 +36,9 @@ import { mountInfoForItem } from '../shared/mount-data.js';
 import { originalTribalPaintReferenceBody } from '../assets/originals-creature-animations.js';
 import { originalMobileFit, originalSupplementalMobileFit, originalsFitDescriptor } from '../assets/originals-wearable-fit.js';
 import { GARGOYLE_FLIGHT_FRAME_COUNT, originalsGargoyleFlightAction } from '../assets/originals-fit-supplemental-actions.js';
-import { pickLayerOrder } from './mobile-layer-order.js';
-import { LAYER_HAIR, LAYER_HELM, LAYER_ROBE, isHeadCoveredByRobe } from '../shared/layers.js';
-import { BODY_ELF_FEMALE, BODY_ELF_MALE, canRenderWearables } from '../shared/bodies.js';
+import { pickLayerOrder, worldLayerOrder, isLayerCovered } from './mobile-layer-order.js';
+import { LAYER_BACKPACK, LAYER_MOUNT, LAYER_HAIR, LAYER_HELM, LAYER_ROBE, isHeadCoveredByRobe } from '../shared/layers.js';
+import { BODY_ELF_FEMALE, BODY_ELF_MALE, BODY_GARGOYLE_FEMALE, BODY_GARGOYLE_MALE, canRenderWearables } from '../shared/bodies.js';
 
 // Shared shadow indices buffer — every MobileSprite reuses it (Pixi only
 // reads it on geometry construction). Saves an allocation per mob.
@@ -90,10 +90,9 @@ class MobileSprite {
     this._equipSprites = new Map();
     /** @type {number} */
     this._spriteHue = -1;
-    /** @type {string} hash of the equipment state we last mounted */
-    this._equipHash = 0;
-    /** anim direction used last time equipment z-order was applied */
-    this._lastLayerDir = -1;
+    this._equipRevision = -1;
+    this._readyLayers = 0;
+    this._coveredLayers = 0;
     /** @type {MeshSimple | null} sheared half-height shadow under feet */
     this._shadow = null;
     /** @type {Container | null} aura ring under feet (party / notoriety) */
@@ -328,7 +327,7 @@ class MobileSprite {
     // RMB-walk fires `markMoving()` each cadence step (~200-400 ms);
     // the previous lerp routinely finishes 1-2 frames before the next
     // markMoving lands. Snapping to Idle in that gap caused the
-    // "skok" Marcin reported — the next `setAction(Walk)` resets
+    // animation to jerk because the next `setAction(Walk)` resets
     // `frame=0` (Idle→Walk is not a locomotion-preserving transition)
     // so the legs jerked back to the start frame each step. The
     // movement-latch gate further down handles the legitimate "user
@@ -376,6 +375,13 @@ class MobileSprite {
     // ridden character animated as "running alongside" the mount and
     // war-mode walk used the peaceful idle gait.
     const wearsGear = !mob.isDead && canRenderWearables(mob.body);
+    // Classic shards also place a boat pilot marker in the mount slot.
+    // Keep pilots and unresolved custom mounts in an ordinary standing pose.
+    const mount = wearsGear && mob.equipment?.get?.(LAYER_MOUNT);
+    const mountItem = mount && mount.itemId !== 0x3e96 ? mount.itemId : 0;
+    const mountInfo = mountItem ? mountInfoForItem(mountItem) : null;
+    const mountBody = mountInfo?.body ?? (mountItem && (assets.tiledata?.statics?.[mountItem]?.animId | 0));
+    const riding = mountBody > 0 && mountBody < 0xffff;
     const oneHanded = wearsGear && mob.equipment?.get?.(1);
     const twoHanded = wearsGear && mob.equipment?.get?.(2);
     const armed = !!(oneHanded || twoHanded);
@@ -389,7 +395,7 @@ class MobileSprite {
       : 0;
     const armed2H = !!twoHanded && (tlFlags & 0x2) !== 0;
     this._anim.setContext({
-      isMounted: wearsGear && !!mob.isMounted,
+      isMounted: riding,
       // Mobile.warMode is the field name in world.js (set from
       // FLAG_WARMODE in the 0x77 / 0x78 decoder). My initial port
       // read mob.inWarMode which never existed — every mobile read as
@@ -436,7 +442,7 @@ class MobileSprite {
       if (moved && isHuman && !mob.hidden && !mob.isDead) {
         const nowMs = now;
         const running = this._anim?.action === Action.Run || !!mob.moveRunning;
-        const FOOTSTEP_MIN_INTERVAL_MS = mob.isMounted
+        const FOOTSTEP_MIN_INTERVAL_MS = riding
           ? 170
           : (running ? 170 : 330);
         if (!this._lastFootstepAt || (nowMs - this._lastFootstepAt) >= FOOTSTEP_MIN_INTERVAL_MS) {
@@ -452,7 +458,7 @@ class MobileSprite {
     const canSit = this._anim.action === Action.Idle
       || this._anim.action === Action.Walk
       || this._anim.action === Action.Run;
-    const sitting = !isPlayer && canSit && detectChairUnder(mob);
+    const sitting = !isPlayer && !riding && canSit && !isMovingNow && detectChairUnder(mob);
     if (sitting && this._anim.action !== Action.Idle) {
       this._anim.setAction(Action.Idle, { priority: ANIMATION_PRIORITY.Locomotion });
       this._anim._frameAt = 0;
@@ -492,98 +498,19 @@ class MobileSprite {
     const tribalPaint = paintReference !== undefined && !assets._customMobileBodies.has(renderBody)
       && assets.mobileRenderBody(renderBody) === renderBody;
     let resolved = this._anim.resolveTextureSync();
-    const supplemental = originals && !mob.isMounted
+    const supplemental = originals && !riding
       ? originalsGargoyleFlightAction(renderBody, this._anim.action, this._anim.isFlying, this._anim.inWarMode) : null;
-    // Pre-resolve every equipment layer's texture sync into reusable staging
-    // arrays. Missing transient layers are retried without stopping the body.
-    const animDir   = this._anim.direction;
     const fitted = wearsGear && (resolved || supplemental !== null) && !sitting
       ? this._resolveOriginalWearableFit(mob, renderBody, supplemental, tribalPaint ? paintReference : undefined) : null;
     if (fitted && supplemental !== null) {
       this._anim._frameCount = GARGOYLE_FLIGHT_FRAME_COUNT;
       this._anim.frame %= GARGOYLE_FLIGHT_FRAME_COUNT;
     }
-    const animFrame = this._anim.frame;
-    if (!resolved && fitted) resolved = { texture: fitted.body.texture, meta: fitted.body, mirror: this._anim.mirror };
-    const activeFit = fitted?.fit ?? null;
-    const fitChanged = (this._originalWearableFit ?? null) !== activeFit;
-    if (resolved) {
-      const eqHash = wearsGear ? equipHash(mob) : 0;
-      if (this._wearer !== renderBody || fitChanged || eqHash !== this._equipHash || this._equipRefreshPending) {
-        this._wearer = renderBody;
-        this._equipHash = eqHash;
-        try { this._equipRefreshPending = !this._refreshEquipment(mob, fitted?.layers, wearsGear); } catch (e) {
-          if (!this._eqWarned) { console.warn('[mobile] equip refresh', e); this._eqWarned = true; }
-          this._equipRefreshPending = fitChanged;
-        }
-        this._lastLayerDir = this._anim.direction;
-        if (fitChanged) {
-          // The previous coherent body/layers stay visible until the new set is ready.
-          if (this._equipRefreshPending) resolved = null;
-          else this._originalWearableFit = activeFit;
-        }
-      }
-      if (resolved && fitted && !tribalPaint) resolved = { texture: fitted.body.texture, meta: fitted.body, mirror: resolved.mirror };
+    // A fitted outfit is published atomically by originalMobileFit. Native
+    // layers stream independently and must never stall a ready body frame.
+    if (fitted && (!resolved || !tribalPaint)) {
+      resolved = { texture: fitted.body.texture, meta: fitted.body, mirror: this._anim.mirror };
     }
-    const _stagingSprites = this._stagingEqSprites ?? (this._stagingEqSprites = []);
-    const _stagingTextures = this._stagingEqTextures ?? (this._stagingEqTextures = []);
-    let _stagingCount = 0;
-    for (const [layer, sp] of this._equipSprites) {
-      const eq = mob.equipment?.get?.(layer);
-      if (!eq) {
-        if (originals && resolved) sp.visible = false;
-        continue;
-      }
-      let eqTex = fitted?.layers.get(layer) ?? null;
-      if (!fitted) try {
-        const map = assets.resolveEquipAnim(mob.body, eq.itemId, eq.hue);
-        const artContext = assets.equipmentArtContext?.(map.animBody, mob.body, eq.itemId) ?? mob.body;
-        const eqGroup = this._anim.currentGroupId(map.animBody, mob.body);
-        eqTex = assets.mobileFrameTextureSync?.(
-          map.animBody, eqGroup, animDir, animFrame, artContext,
-        );
-        // War-mode fallback: many cloak/clothing equipment animations
-        // ship only the peaceful group (4 idle / 0 walk). When the
-        // body context resolves to a war variant (7 idleWar / 15
-        // walkWar / 8 idleWar2H) we'd otherwise leave the cloak
-        // sprite stuck on the previous frame because there is no
-        // war-group texture for it when war mode flips. Mirror CUO's behaviour and
-        // fall back to the peaceful equivalent so the cloak swings
-        // along with the body even if the wardrobe lacks a war pose.
-        if (!eqTex) {
-          const peaceGroup = WAR_TO_PEACE_FALLBACK[eqGroup];
-          if (peaceGroup != null && peaceGroup !== eqGroup) {
-            eqTex = assets.mobileFrameTextureSync?.(
-              map.animBody, peaceGroup, animDir, animFrame, artContext,
-            );
-            if (eqTex) {
-              // Warm the war group too so a future tick can swap up.
-              assets.prefetchMobileCycle?.(map.animBody, eqGroup, animDir, artContext);
-            }
-          }
-        }
-        if (!eqTex) {
-          // Distinguish a TRANSIENT miss (atlas page still loading)
-          // from a PERMANENT miss (this animBody / action / dir simply
-          // isn't in the extracted manifest — common for clothing /
-          // weapon items whose anim body id falls outside the
-          // extractor's MAX_BODY range, or that ship only a subset of
-          // actions). For permanent misses we must NOT gate the body
-          // sprite on the equipment — otherwise the whole character
-          // freezes mid-walk waiting on an animation that will never
-          // arrive. Prefetch only when the manifest has a matching entry.
-          const hasManifestEntry = hasEquipmentManifestEntry(map.animBody, eqGroup, animDir, artContext);
-          if (hasManifestEntry) {
-            assets.prefetchMobileCycle?.(map.animBody, eqGroup, animDir, artContext);
-          }
-        }
-      } catch { /* tolerate */ }
-      _stagingSprites[_stagingCount] = sp;
-      _stagingTextures[_stagingCount] = eqTex;
-      _stagingCount++;
-    }
-    _stagingSprites.length = _stagingCount;
-    _stagingTextures.length = _stagingCount;
     if (resolved) {
       this._originalWearableBodyMeta = fitted ? resolved.meta : null;
       if (!this._sprite) {
@@ -631,33 +558,12 @@ class MobileSprite {
         applyHueTo(this._sprite, effectiveHue, hueMode, assets.huesTexture, assets.huesMeta.count);
         this._spriteHue = effectiveHue;
       }
-      // Mount sprite — when the mobile has a Layer 25 (Mount) item
-      // equipped, render the mount body beneath the human. The mount
-      // body graphic comes from tiledata.statics[mountItemId].animId
-      // (CUO `MobileAnimation.GetMountAnimation`). When unmounted,
-      // destroy the sprite. Hidden = no mount visual either (the
-      // entire mob is masked with the dim filter below).
+      // Hidden riders and mounts share the container's translucency.
       try {
-        if (wearsGear && mob.isMounted && !mob.hidden) {
-          this._refreshMount(mob, dt);
-        } else if (this._mountSprite) {
-          // A2 — return to pool instead of destroying so the mount
-          // sprite slot survives PvP-style mount/dismount churn.
-          if (typeof releaseSprite === 'function') {
-            try { releaseSprite(this._mountSprite); }
-            catch { try { this._mountSprite.destroy(); } catch { /* ignore */ } }
-          } else {
-            this._mountSprite.destroy();
-          }
-          this._mountSprite = null;
-          this._mountBody   = 0;
-          this._mountHueApplied = -1;
-          this._riderOffsetY = 0;
-          this._stackDirty = true;
-        } else {
-          this._riderOffsetY = 0;
-        }
+        if (riding) this._refreshMount(mob, dt, mount, mountBody, mountInfo?.riderOffsetY ?? 0);
+        else if (this._mountSprite || this._mountBody) this._clearMount();
       } catch (e) {
+        this._clearMount();
         if (!this._mountWarned) { console.warn('[mobile] mount render failed', e); this._mountWarned = true; }
       }
       // CUO draws the mount at the tile origin, then applies the mount-table
@@ -669,7 +575,7 @@ class MobileSprite {
       this._body.position.set(0, riderY);
       this._dir.position.set(0, riderY);
       if (this._shadow) this._shadow.position.set(0, riderY);
-      for (const sp of this._equipSprites.values()) sp.position.set(0, riderY);
+      this._refreshEquipment(mob, renderBody, wearsGear, fitted, supplemental, resolved.mirror, riderY);
 
       // Hidden / dead — desaturate + alpha. CUO uses
       // `EnableBlackWhiteEffect` shader for the dead variant; we share a
@@ -763,61 +669,13 @@ class MobileSprite {
           this._fxWarned = true;
         }
       }
-      // A worn layer can finish streaming after the actor settles on a
-      // fixed pose. Compare the ready texture and its pivot to the sprite
-      // so that pose can receive it on any subsequent tick.
-      const equipmentScaleX = resolved.mirror ? -1 : 1;
-      const equipmentGroup = (fitted ? supplemental : null) ?? this._anim._currentGroupId;
-      const lastPose = this._renderedEquipmentPose;
-      const poseChanged = originals && (!lastPose || lastPose.body !== renderBody || lastPose.group !== equipmentGroup
-        || lastPose.direction !== animDir || lastPose.mirror !== resolved.mirror || lastPose.fit !== activeFit);
-      if (poseChanged) this._renderedEquipmentPose = {
-        body: renderBody, group: equipmentGroup, direction: animDir, mirror: resolved.mirror, fit: activeFit,
-      };
-      // Apply the authored hood's coverage only after the whole fitted pose is ready.
-      const robeId = mob.equipment?.get?.(LAYER_ROBE)?.itemId;
-      const coversHead = (activeFit?.wearer === BODY_ELF_MALE || activeFit?.wearer === BODY_ELF_FEMALE)
-        && fitted.layers.has(LAYER_ROBE) && isHeadCoveredByRobe(robeId)
-        && ORIGINALS_ELF_HOOD_TRACKS.has(activeFit.itemOverrides?.[robeId]?.body);
-      const coveredHair = coversHead ? this._equipSprites.get(LAYER_HAIR) : null;
-      const coveredHelm = coversHead ? this._equipSprites.get(LAYER_HELM) : null;
-      for (let i = 0; i < _stagingCount; i++) {
-        const sp = _stagingSprites[i];
-        const eqTex = _stagingTextures[i];
-        if (!eqTex) {
-          // Keeping a nearby frame in the same clip avoids flicker. A frame
-          // from a previous facing or action must not cover the new pose.
-          if (poseChanged) sp.visible = false;
-          continue;
-        }
-        if (originals) {
-          const visible = sp !== coveredHair && sp !== coveredHelm;
-          if (sp.visible !== visible) sp.visible = visible;
-        }
-        if (eqTex.texture !== sp.texture) {
-          const previous = sp.texture;
-          const previousHueOptions = equipmentHueOptions(previous);
-          sp.texture = eqTex.texture;
-          const hueOptions = equipmentHueOptions(sp.texture);
-          if (sp._uoMobileEquipmentHue && (hueOptions !== previousHueOptions || previous._uoDyeMix !== sp.texture._uoDyeMix)
-              && assets.huesTexture && assets.huesMeta) {
-            applyHueTo(sp, sp._uoMobileEquipmentHue, 1, assets.huesTexture, assets.huesMeta.count,
-              { ...hueOptions, dyeMix: sp.texture._uoDyeMix });
-          }
-        }
-        if (eqTex.w > 0 && eqTex.h > 0) {
-          const x = eqTex.cx / eqTex.w, y = (eqTex.h + eqTex.cy) / eqTex.h;
-          if (sp.anchor.x !== x || sp.anchor.y !== y) sp.anchor.set(x,y);
-        }
-        if (sp.scale.x !== equipmentScaleX) sp.scale.x = equipmentScaleX;
-      }
       // Normalise z-order at the end of every tick so the body sprite
       // never gets stranded behind equipment / shadow / aura. Pixi
       // container children are drawn lowest-index first; we want:
       //   aura → shadow → body → equipment (per-direction order) → label
-      const stackDir = this._anim.direction & 7;
+      const stackDir = mob.direction & 7;
       if (this._stackDirty || this._lastStackDir !== stackDir) {
-        this._restackChildren();
+        this._restackChildren(mob, stackDir);
         this._stackDirty = false;
         this._lastStackDir = stackDir;
       }
@@ -867,7 +725,7 @@ class MobileSprite {
   /** Enforce child draw order on the mob container. Called at the end
    *  of every successful tick so newly-mounted shadow / aura / equipment
    *  sprites don't accidentally land at indices that hide the body. */
-  _restackChildren() {
+  _restackChildren(mob, direction) {
     const c = this.container;
     let idx = 0;
     const place = (child) => {
@@ -882,50 +740,26 @@ class MobileSprite {
     place(this._sprite);
     place(this._body);  // legacy fallback Graphics — invisible once sprite is up
     place(this._dir);
-    const order = pickLayerOrder(this._anim.direction);
-    for (const layer of order) place(this._equipSprites.get(layer));
+    if (this._equipSprites.size) {
+      const order = worldLayerOrder(direction, mob.body, mob.equipment, assets.tiledata?.statics);
+      for (const layer of order) place(this._equipSprites.get(layer));
+    }
     place(this._label);
   }
 
-  /** Mount sprite — Layer 25 carries the mount item's graphic id. The
-   *  actual *renderable* body comes from tiledata.statics[itemId].animId
-   *  (CUO `Mobile.GetMountAnimation`). Render it below the human at the
-   *  same screen position; the human's anim group switches to Walk/Run
-   *  via the Mounted variant on the asset side. */
-  _refreshMount(mob, dt = 1 / 60) {
-    const eq = mob.equipment?.get?.(25);
-    if (!eq) {
-      this._riderOffsetY = 0;
-      // Just dismounted? Fade the mount sprite out before destroying
-      // so the rider doesn't pop free of the mount in one frame.
-      if (this._mountSprite) {
-        const sp = this._mountSprite;
-        this._mountSprite = null;
-        const generation = sp._uoPoolGeneration;
-        const t0 = performance.now();
-        const fade = () => {
-          if (!sp || sp.destroyed || sp._uoPoolGeneration !== generation) return;
-          const t = (performance.now() - t0) / 250;
-          if (t >= 1) { try { releaseSprite(sp); } catch { /* ignore */ } return; }
-          sp.alpha = Math.max(0, 1 - t);
-          requestAnimationFrame(fade);
-        };
-        try { fade(); } catch { try { releaseSprite(sp); } catch { /* ignore */ } }
-      }
-      return;
+  _clearMount() {
+    if (this._mountSprite) {
+      releaseSprite(this._mountSprite);
+      this._mountSprite = null;
+      this._stackDirty = true;
     }
-    const g = eq.itemId | 0;
-    const mountInfo = mountInfoForItem(g);
-    // ClassicUO's canonical mount table wins. Tiledata remains a compatibility
-    // fallback for custom emulator mounts outside the retail range.
-    const mountBody = mountInfo?.body
-      ?? ((assets.tiledata?.statics?.[g]?.animId | 0) || 0);
-    this._riderOffsetY = mountInfo?.riderOffsetY ?? 0;
-    if (!mountBody) {
-      if (this._mountSprite) { releaseSprite(this._mountSprite); this._mountSprite = null; }
-      this._riderOffsetY = 0;
-      return;
-    }
+    this._mountBody = 0;
+    this._mountHueApplied = -1;
+    this._riderOffsetY = 0;
+  }
+
+  _refreshMount(mob, dt, eq, mountBody, riderOffsetY) {
+    this._riderOffsetY = riderOffsetY;
     // (Re)compute frame parameters whenever body or direction changes.
     if (this._mountBody !== mountBody) {
       this._mountAnim.setBody(mountBody);
@@ -949,7 +783,15 @@ class MobileSprite {
     // in phase with the rider under throttle (was hardcoded 1/60).
     this._mountAnim.tick(dt);
     const resolved = this._mountAnim.resolveTextureSync();
-    if (!resolved) return;
+    if (!resolved) {
+      // Only a nearby frame from this mount and facing is safe to retain.
+      if (this._mountSprite && (this._drawnMount !== mountBody || this._mountDir !== wantDir)) {
+        this._mountSprite.visible = false;
+      }
+      return;
+    }
+    this._drawnMount = mountBody;
+    this._mountDir = wantDir;
     if (!this._mountSprite) {
       this._mountSprite = acquireSprite(resolved.texture);
       this.container.addChild(this._mountSprite);
@@ -972,6 +814,7 @@ class MobileSprite {
     } else if (this._mountSprite.texture !== resolved.texture) {
       this._mountSprite.texture = resolved.texture;
     }
+    this._mountSprite.visible = true;
     const m = resolved.meta;
     if (m && m.w > 0 && m.h > 0) {
       this._mountSprite.anchor.set(m.cx / m.w, (m.h + m.cy) / m.h);
@@ -1002,94 +845,136 @@ class MobileSprite {
       if (!item) continue;
       const { animBody } = assets.resolveEquipAnim(mob.body, item.itemId, item.hue);
       equipment.push({ layer, itemId: item.itemId, animBody, body: assets.mobileRenderBody(animBody, mob.body),
-        nonVisual: assets.isNonVisualEquipment(animBody, mob.body),
+        nonVisual: !animBody || assets.isNonVisualEquipment(animBody, mob.body),
         action: supplemental ?? this._anim.currentGroupId(animBody, mob.body) });
     }
     if (supplemental !== null) return originalSupplementalMobileFit(assets, wearer, supplemental,
       this._anim.direction, this._anim.frame, equipment, file);
     return originalMobileFit(assets, wearer, this._anim.currentGroupId(renderBody), this._anim.direction,
-      this._anim.frame, this._anim._frameCount, equipment, false, file, mob.isMounted);
+      this._anim.frame, this._anim._frameCount, equipment, false, file, this._anim.isMounted);
   }
 
-  _refreshEquipment(mob, fittedLayers, wearsGear) {
-    if (!wearsGear || !mob?.equipment) {
-      // 0x20/0x77 change appearance without unequipping anything. Drop
-      // the previous sprites as soon as the new body texture is ready.
-      for (const sp of this._equipSprites.values()) releaseSprite(sp);
-      this._equipSprites.clear();
-      return true;
+  _equipmentFrame(mob, item, body) {
+    const context = assets.equipmentArtContext?.(body, mob.body, item.itemId) ?? mob.body;
+    const { direction, frame } = this._anim;
+    // Conventional overlays use the wearer's exact animation, particularly
+    // when riding. A missing riding pose cannot be replaced by standing art.
+    // Gargoyles have a distinct UOP bank for wearable actions.
+    const gargoyle = mob.body === BODY_GARGOYLE_FEMALE || mob.body === BODY_GARGOYLE_MALE;
+    const group = gargoyle && !this._anim.isMounted
+      ? this._anim.currentGroupId(body, context) : this._anim._currentGroupId;
+    let tex = assets.mobileFrameTextureSync(body, group, direction, frame, context);
+    if (tex?.texture && !tex.texture.destroyed) return tex;
+    if (!assets.isMobileBodyMetadataReady(body, context)) {
+      void assets.ensureMobileBody(body, context);
+      return null;
     }
-    // Build the replacement set off-screen. Clearing the currently visible
-    // set first meant a war/peace switch removed every robe/torch while its
-    // new atlas page streamed, then recreated it a few frames later.
-    const nextSprites = new Map();
-    const releaseNext = () => {
-      for (const sp of nextSprites.values()) releaseSprite(sp);
-      nextSprites.clear();
-    };
-    const order = pickLayerOrder(this._anim.direction);
-    for (const layer of order) {
-      const eq = mob.equipment.get?.(layer);
-      if (!eq) continue;
-      const map = assets.resolveEquipAnim(mob.body, eq.itemId, eq.hue);
-      const artContext = assets.equipmentArtContext?.(map.animBody, mob.body, eq.itemId) ?? mob.body;
-      if (fittedLayers && !fittedLayers.has(layer) && assets.isNonVisualEquipment(map.animBody, mob.body)) continue;
-      const eqGroup = this._anim.currentGroupId(map.animBody, mob.body);
-      let tex = fittedLayers ? fittedLayers.get(layer) : assets.mobileFrameTextureSync?.(
-        map.animBody, eqGroup, this._anim.direction, this._anim.frame, artContext,
-      );
-      if (fittedLayers && !tex) { releaseNext(); return false; }
-      let requestedGroup = eqGroup;
-      if (!tex) {
-        const peaceGroup = WAR_TO_PEACE_FALLBACK[eqGroup];
-        if (peaceGroup != null && peaceGroup !== eqGroup) {
-          tex = assets.mobileFrameTextureSync?.(
-            map.animBody, peaceGroup, this._anim.direction, this._anim.frame, artContext,
-          );
-          if (!tex && hasEquipmentManifestEntry(map.animBody, peaceGroup, this._anim.direction, artContext)) {
-            requestedGroup = peaceGroup;
-          }
-        }
-      }
-      if (!tex) {
-        // With the sharded mobile manifest, an unloaded metadata shard looks
-        // exactly like a permanent missing animation. Keep the old equipment
-        // set and retry after metadata arrives instead of committing a naked
-        // replacement set and caching its hash forever.
-        if (!assets.isMobileBodyMetadataReady?.(map.animBody, artContext)) {
-          void assets.ensureMobileBody?.(map.animBody, artContext);
-          releaseNext();
-          return false;
-        }
-        if (hasEquipmentManifestEntry(map.animBody, requestedGroup, this._anim.direction, artContext)) {
-          assets.prefetchMobileCycle?.(map.animBody, requestedGroup, this._anim.direction, artContext);
-          releaseNext();
-          return false;
+    if (assets.mobileActionExists(body, group, direction, context)) {
+      void assets.prefetchMobileCycle(body, group, direction, context);
+      return null;
+    }
+    const fallback = WAR_TO_PEACE_FALLBACK[group];
+    if (fallback == null || !assets.mobileActionExists(body, fallback, direction, context)) return null;
+    tex = assets.mobileFrameTextureSync(body, fallback, direction, frame, context);
+    if (tex?.texture && !tex.texture.destroyed) return tex;
+    void assets.prefetchMobileCycle(body, fallback, direction, context);
+    return null;
+  }
+
+  _refreshEquipment(mob, renderBody, wearsGear, fitted, supplemental, mirror, riderY) {
+    const equipment = wearsGear ? mob.equipment : null;
+    if (!equipment?.size && !this._equipSprites.size) return;
+    const fit = fitted?.fit ?? null;
+    const group = (fitted ? supplemental : null) ?? this._anim._currentGroupId;
+    const direction = this._anim.direction;
+    const outfitChanged = this._equipRevision !== mob._equipmentRevision || this._wearer !== renderBody
+      || this._originalWearableFit !== fit;
+    const poseChanged = this._wearer !== renderBody || this._originalWearableFit !== fit
+      || this._equipGraphics !== assets.graphicsVersion
+      || this._equipDirection !== direction || this._equipMirror !== mirror || this._equipGroup !== group;
+    this._equipRevision = mob._equipmentRevision;
+    this._equipGraphics = assets.graphicsVersion;
+    this._wearer = renderBody;
+    this._originalWearableFit = fit;
+    this._equipDirection = direction;
+    this._equipMirror = mirror;
+    this._equipGroup = group;
+    if (outfitChanged) this._stackDirty = true;
+
+    for (const [layer, sp] of this._equipSprites) {
+      const current = equipment?.get(layer);
+      if (current && current.itemId === sp._uoMobileItem && current.hue === sp._uoMobileDye) continue;
+      releaseSprite(sp);
+      this._equipSprites.delete(layer);
+    }
+    if (!equipment?.size) {
+      this._readyLayers = 0;
+      return;
+    }
+
+    // Visit worn items even when no sprite has been created yet. A missing
+    // direction, a cold page or an invisible accessory must not prevent
+    // unrelated layers from being drawn or recovering after a turn.
+    let ready = 0;
+    for (const [layer, item] of equipment) {
+      if (layer <= 0 || layer === LAYER_BACKPACK || layer >= LAYER_MOUNT) continue;
+      let sp = this._equipSprites.get(layer);
+      const { animBody, hue } = assets.resolveEquipAnim(mob.body, item.itemId, item.hue);
+      const tex = fitted ? fitted.layers.get(layer) : animBody && this._equipmentFrame(mob, item, animBody);
+      const bit = 1 << layer;
+      if (!tex?.texture || tex.texture.destroyed) {
+        if (sp && !poseChanged && !fitted && (this._readyLayers & bit)) {
+          ready |= bit;
+          if (sp.y !== riderY) sp.y = riderY;
         }
         continue;
       }
-      const sp = acquireSprite(tex.texture);
+      ready |= bit;
+      if (!sp) {
+        sp = acquireSprite(tex.texture);
+        sp._uoMobileItem = item.itemId;
+        sp._uoMobileDye = item.hue;
+        sp._uoMobileEquipmentHue = -1;
+        this.container.addChild(sp);
+        this._equipSprites.set(layer, sp);
+        this._stackDirty = true;
+      }
+      const previous = sp.texture;
+      const options = equipmentHueOptions(tex.texture);
+      if (tex.texture !== previous) sp.texture = tex.texture;
+      if ((sp._uoMobileEquipmentHue !== hue || options !== equipmentHueOptions(previous)
+          || previous._uoDyeMix !== tex.texture._uoDyeMix) && assets.huesTexture && assets.huesMeta) {
+        applyHueTo(sp, hue, 1, assets.huesTexture, assets.huesMeta.count,
+          { ...options, dyeMix: tex.texture._uoDyeMix });
+        sp._uoMobileEquipmentHue = hue;
+      }
       if (tex.w > 0 && tex.h > 0) {
-        sp.anchor.set(tex.cx / tex.w, (tex.h + tex.cy) / tex.h);
-      } else {
-        sp.anchor.set(0.5, 1);
-      }
-      sp.position.set(0, 0);
-      nextSprites.set(layer, sp);
-      sp._uoMobileEquipmentHue = map.hue;
-      if (map.hue && assets.huesTexture && assets.huesMeta) {
-        applyHueTo(sp, map.hue, 1, assets.huesTexture, assets.huesMeta.count,
-          { ...equipmentHueOptions(tex.texture), dyeMix: tex.texture._uoDyeMix });
-      }
+        const x = tex.cx / tex.w, y = (tex.h + tex.cy) / tex.h;
+        if (sp.anchor.x !== x || sp.anchor.y !== y) sp.anchor.set(x, y);
+      } else sp.anchor.set(0.5, 1);
+      const scale = mirror ? -1 : 1;
+      if (sp.scale.x !== scale) sp.scale.x = scale;
+      if (sp.y !== riderY) sp.y = riderY;
     }
-    if (this._equipSprites.size > 0 || nextSprites.size > 0) this._stackDirty = true;
-    for (const sp of this._equipSprites.values()) releaseSprite(sp);
-    this._equipSprites.clear();
-    for (const [layer, sp] of nextSprites) {
-      this.container.addChild(sp);
-      this._equipSprites.set(layer, sp);
+    if (outfitChanged || ready !== this._readyLayers) {
+      this._readyLayers = ready;
+      let covered = 0;
+      const statics = assets.tiledata?.statics;
+      if (statics) {
+        for (const layer of this._equipSprites.keys()) {
+          if (isLayerCovered(mob, layer, statics, ready)) covered |= 1 << layer;
+        }
+      }
+      const robeId = equipment.get(LAYER_ROBE)?.itemId;
+      if ((fit?.wearer === BODY_ELF_MALE || fit?.wearer === BODY_ELF_FEMALE)
+          && fitted.layers.has(LAYER_ROBE) && isHeadCoveredByRobe(robeId)
+          && ORIGINALS_ELF_HOOD_TRACKS.has(fit.itemOverrides?.[robeId]?.body)) {
+        covered |= (1 << LAYER_HAIR) | (1 << LAYER_HELM);
+      }
+      this._coveredLayers = covered;
     }
-    return true;
+    const visible = ready & ~this._coveredLayers;
+    for (const [layer, sp] of this._equipSprites) sp.visible = !!(visible & (1 << layer));
   }
 
   destroy() {
@@ -1151,33 +1036,6 @@ export function detectChairUnder(mob) {
   return !!(rows && (rows[mob.y & 7] & (1 << (mob.x & 7))));
 }
 
-/** Stable hash of the mobile's equipped set, used to debounce overlay refresh.
- *  Client perf round 2 #7: the previous formula post-mixed `h` with imul
- *  AFTER each XOR, which is order-dependent — re-equipping the same set
- *  in a different layer order changed the hash and forced a full
- *  `_refreshEquipment` rebuild (sprite acquire/release churn for every
- *  layer). Each tuple is pre-mixed (commutative on `h`) so insertion
- *  order doesn't matter. */
-function equipHash(mob) {
-  if (!mob?.equipment) return 0;
-  const rev = mob._equipmentRevision | 0;
-  if (mob._equipmentHashRevision === rev) return mob._equipmentHash >>> 0;
-  let h = 0x811c9dc5 | 0;
-  for (const [layer, eq] of mob.equipment) {
-    let v = (((layer & 0xff) << 24) ^ ((eq.itemId & 0xffff) << 8) ^ (eq.hue & 0xffff)) | 0;
-    v = Math.imul(v, 0x01000193) | 0;
-    // XOR + add are both commutative on the accumulator → independent of
-    // the order in which (layer, itemId, hue) tuples arrive.
-    h = ((h ^ v) + 0x9E3779B9) | 0;
-  }
-  mob._equipmentHash = h >>> 0;
-  mob._equipmentHashRevision = rev;
-  return mob._equipmentHash;
-}
-
-function hasEquipmentManifestEntry(body, group, direction, wearer) {
-  return assets.mobileActionExists?.(body, group, direction, wearer) === true;
-}
 
 export class MobileRenderer {
   /** @param {import('pixi.js').Container} parent */

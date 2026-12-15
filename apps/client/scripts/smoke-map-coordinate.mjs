@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { staticArtEntry } from '../src/shared/tiledata.js';
 
 // Regression fixture taken from the reported Moonglow artefact screenshot.
 // It validates the exact disk blocks and atlas coverage independently of the
@@ -79,7 +80,7 @@ for (let cy = cy0; cy <= cy1; cy++) {
       const localX = statics[offset + i + 2];
       const localY = statics[offset + i + 3];
       assert.ok(localX < 8 && localY < 8, `static 0x${id.toString(16)} escapes chunk ${cx},${cy}`);
-      const atlas = staticAtlas.tiles[id] ?? staticAtlas.tiles[id + 0x4000];
+      const atlas = staticArtEntry(staticAtlas, id);
       assert.ok(atlas, `static 0x${id.toString(16)} at chunk ${cx},${cy} missing from atlas`);
       seenStaticIds.add(id);
       staticPages.add(atlas.page);

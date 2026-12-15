@@ -361,6 +361,7 @@ export async function extractAnim(srcDir, outDir) {
     // intentional converted animation source from an obsolete Body.def
     // alias that happens to target another valid body.
     schemaVersion: 4,
+    animationLayout: 2,
     pageCount: pages.length, atlasW: ATLAS_W, atlasH: ATLAS_H,
     actions: LEGACY_ACTIONS, uopActions: UOP_ACTIONS, directions: DIRECTIONS,
     aliases, bodyConv, equipConv, corpseConv, mobTypes, bodies,
@@ -447,6 +448,7 @@ export function buildAnimationShards(manifest, shardSize = MOBILE_BODY_SHARD_SIZ
   const root = {
     schemaVersion: 4,
     format: 'nodeuo.mobile-atlas-shards',
+    ...(manifest.animationLayout ? { animationLayout: manifest.animationLayout } : {}),
     shardSchemaVersion: 1,
     shardSize,
     pageCount: manifest.pageCount,

@@ -103,11 +103,14 @@ export async function initializeGfxV2(manager, kinds = ['land', 'static', 'gump'
     .map(([id, value]) => [Number(id), parseOriginalEquipmentAnimation(Number(id), value)])
     .filter(([, value]) => value));
   manager._gfxV2Revision = index.finishedAt ?? index.startedAt ?? '';
-  manager._originalsFromClassic = index.useClassicAtlas === true;
+  const nativeTiles = index.useClassicAtlas === true;
+  // Hot reloading a static override must keep mobile lookups on the
+  // rebuilt atlas, even when legacy support data supplies tile geometry.
+  manager._originalsFromClassic = nativeTiles || manager.mobilesAtlas?.animationLayout === 2;
   manager._gfxV2KindLoads ??= new Map();
   await Promise.all(kinds.map(async (kind) => {
     let manifest = manager[`${kind}Atlas`];
-    if (!manager._originalsFromClassic) {
+    if (!nativeTiles) {
       if (!manager._gfxV2KindLoads.has(kind)) manager._gfxV2KindLoads.set(kind,
         fetchJson(`/assets/${index.metadata[kind]}?v=${encodeURIComponent(manager._gfxV2Revision)}`));
       manifest = await manager._gfxV2KindLoads.get(kind);
@@ -123,10 +126,10 @@ export async function initializeGfxV2(manager, kinds = ['land', 'static', 'gump'
       if (kind === 'static' && sourceId < LAND_COUNT && Object.hasOwn(manifest.tiles, sourceId + LAND_COUNT)) continue;
       // Explicit shard custom art keeps precedence over Originals.
       if (overrides.has(id) && !overrides.get(id).gfxV2) continue;
-      const file = manager._originalsFromClassic
+      const file = nativeTiles
         ? `gfxv2/ai4x/hd/${kind}/${sourceId.toString(16).padStart(4, '0')}.png` : tile.file;
       overrides.set(id, { file, width: tile.w || manifest.tileW, height: tile.h || manifest.tileH,
-        scale: manager._originalsFromClassic ? 4 : tile.scale, gfxV2: true, sampling: 'linear', metadata: {} });
+        scale: nativeTiles ? 4 : tile.scale, gfxV2: true, sampling: 'linear', metadata: {} });
     }
   }));
   return index;

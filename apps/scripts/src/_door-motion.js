@@ -1,4 +1,5 @@
 import { moveItem } from './_movement.js';
+import { itemBySerial } from './_entities.js';
 
 export const ELVEN = [0x2d69, 0x2d67, 0x31a4, 0x31a6];
 export const MOON = [0x2fe4, 0x2fe2, 0x319c, 0x319e];
@@ -23,31 +24,71 @@ export function doorPieceFor(api, id) {
 }
 
 // Closed to open translation indexed by housedata pieceIdx. In retail art
-// 0x675 (WestCCW) is piece 2 and swings (-1,+1). Low graphic bits alone
+// 0x675 (WestCW) is piece 2 and swings (-1,+1). Low graphic bits alone
 // cannot identify a hinge because the families are not eight-aligned.
 const OPEN_OFFSETS = [
-  { dx: -1, dy: 0 }, // 0 — WestCW  (housedata pieces[0] = 0x679)
-  { dx: 1, dy: -1 }, // 1 — EastCCW (housedata pieces[1] = 0x67b)
-  { dx: -1, dy: 1 }, // 2 — WestCCW (housedata pieces[2] = 0x675)
-  { dx: 1, dy: 1 }, // 3 — EastCW  (housedata pieces[3] = 0x677)
+  { dx: -1, dy: 0 }, // 0 — WestCCW (housedata pieces[0] = 0x679)
+  { dx: 1, dy: -1 }, // 1 — EastCW  (housedata pieces[1] = 0x67b)
+  { dx: -1, dy: 1 }, // 2 — WestCW  (housedata pieces[2] = 0x675)
+  { dx: 1, dy: 1 }, // 3 — EastCCW (housedata pieces[3] = 0x677)
   { dx: 1, dy: 1 }, // 4 — SouthCW (housedata pieces[4] = 0x67d)
-  { dx: 1, dy: -1 }, // 5 — SouthCCW(housedata pieces[5] = 0x67f)
-  { dx: 0, dy: 0 }, // 6 — NorthCW (housedata pieces[6] = 0x681)
-  { dx: 0, dy: -1 }, // 7 — NorthCCW(housedata pieces[7] = 0x683)
+  { dx: 1, dy: -1 }, // 5 — NorthCCW(housedata pieces[5] = 0x67f)
+  { dx: 0, dy: 0 }, // 6 — SouthCCW(housedata pieces[6] = 0x681)
+  { dx: 0, dy: -1 }, // 7 — NorthCW (housedata pieces[7] = 0x683)
 ];
 
-// The same movement must be used for double-clicks, triggers and switches.
-// Remember the threshold so repeated use never accumulates a shift, even
-// when loading an already-open graphic from a world save.
+const LIFT = { dx: 0, dy: 0, rise: 20 };
+const STILL = { dx: 0, dy: 0 };
+function displacement(api, id) {
+  if (id === 0x6f5 || id === 0x6f6) return LIFT;
+  return OPEN_OFFSETS[doorPieceFor(api, id)?.pieceIdx] ?? STILL;
+}
+
+// A generator, a saved world and a moving leaf all refer to the same
+// doorway. Old saves may only have the displaced coordinates of an open leaf.
+export function doorThreshold(api, item) {
+  const door = item.door;
+  const { dx, dy, rise = 0 } = door?.isOpen ? displacement(api, door.closedId) : STILL;
+  return {
+    x: door?.closedX ?? item.x - dx,
+    y: door?.closedY ?? item.y - dy,
+    z: door?.closedZ ?? (item.z ?? 0) - rise,
+  };
+}
+
+// Keep compact styles on their own wall axes. In eight-piece styles the
+// low bit selects the hinge, so rotating both halves preserves the pair.
+const EIGHT = { south: 2, east: 4, north: 0, west: 6 };
+const FOUR = { south: 0, east: 2, north: 1, west: 3 };
+export function rotateDoor(api, item, style, facing) {
+  const { pieces, pieceIdx, isOpenGraphic } = style;
+  const slot = pieces.length === 8 ? EIGHT[facing] + (pieceIdx & 1)
+    : pieces.length === 4 ? FOUR[facing] : Number(facing === 'east' || facing === 'west');
+  const closedId = pieces[slot];
+  if (!closedId) return false;
+  const door = item.door ??= { closedId: pieces[pieceIdx], isOpen: isOpenGraphic };
+  const origin = doorThreshold(api, item);
+  if (door.linkSerial && door.closedId !== closedId) {
+    const linked = itemBySerial(api, door.linkSerial)?.door;
+    if (linked?.linkSerial === item.serial) delete linked.linkSerial;
+    delete door.linkSerial;
+  }
+  Object.assign(door, {
+    closedId, openId: closedId + 1, facing,
+    closedX: origin.x, closedY: origin.y, closedZ: origin.z,
+  });
+  positionDoor(api, item, door.isOpen);
+  return true;
+}
+
+// Keep one threshold across double clicks, triggers, switches and edits.
 export function positionDoor(api, item, open) {
   const door = item.door;
-  const lift = door.closedId === 0x6f5 || door.closedId === 0x6f6;
-  const info = doorPieceFor(api, door.closedId);
-  const { dx, dy } = OPEN_OFFSETS[info?.pieceIdx] ?? { dx: 0, dy: 0 };
-  const rise = lift ? 20 : 0;
-  door.closedX ??= item.x - (door.isOpen ? dx : 0);
-  door.closedY ??= item.y - (door.isOpen ? dy : 0);
-  door.closedZ ??= (item.z ?? 0) - (door.isOpen ? rise : 0);
+  const origin = doorThreshold(api, item);
+  const { dx, dy, rise = 0 } = displacement(api, door.closedId);
+  door.closedX = origin.x;
+  door.closedY = origin.y;
+  door.closedZ = origin.z;
   door.isOpen = !!open;
   item.itemId = (open ? door.openId : door.closedId) ?? item.itemId;
   moveItem(api, item, {

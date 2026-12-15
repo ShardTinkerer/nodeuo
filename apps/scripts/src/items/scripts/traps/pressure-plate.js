@@ -12,6 +12,7 @@
 import { broadcastItemUpdate } from '../_shared/broadcast.js';
 import { allMobiles } from '../../../_spatial.js';
 import { itemBySerial } from '../../../_entities.js';
+import { positionDoor } from '../../../_door-motion.js';
 
 export default function buildPressurePlateScript(api) {
   return {
@@ -20,8 +21,7 @@ export default function buildPressurePlateScript(api) {
       const linked = item.linkSerial ? itemBySerial({ world }, item.linkSerial >>> 0) : null;
       if (!linked?.door) return;
       if (linked.door.isOpen) return;
-      linked.door.isOpen = true;
-      linked.itemId = linked.door.openId;
+      positionDoor(api, linked, true);
       broadcastItemUpdate(api, world, linked);
     },
     onWalkOff(world, item, mob) {
@@ -37,8 +37,7 @@ export default function buildPressurePlateScript(api) {
         if (m.map !== item.map) continue;
         if (m.x === item.x && m.y === item.y) return;  // still occupied
       }
-      linked.door.isOpen = false;
-      linked.itemId = linked.door.closedId;
+      positionDoor(api, linked, false);
       broadcastItemUpdate(api, world, linked);
     },
   };

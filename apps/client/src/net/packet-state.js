@@ -33,8 +33,19 @@ export function captureNameFromSingleClick(m) {
 
 export function applyWorldItemInfo(it, info) {
   const graphic = info.graphic | 0;
+  // A ground placement can follow a container/equipment update without an
+  // intervening delete. The caller has already saved the previous parent
+  // for reindexing. Only detach a worn layer if it still owns this serial.
+  const owner = it.parent && it.layer && world.mobiles.get(it.parent >>> 0);
+  if (owner && owner.equipment?.get(it.layer)?.serial === it.serial) {
+    world.unequipFromMobile(owner, it.layer);
+    bus.emit('mobile:equip', { serial: it.serial, mobile: owner.serial, layer: it.layer, removed: true });
+  }
+  it.parent = 0;
+  it.layer = 0;
   it.type = info.type | 0;
   it.graphic = graphic;
+  it.artId = graphic;
   it.itemId = graphic;
   it.amount = info.amount | 0;
   it.x = info.x | 0;

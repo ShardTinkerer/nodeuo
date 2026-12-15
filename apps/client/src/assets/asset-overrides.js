@@ -154,6 +154,12 @@ export async function loadGraphicOverride(manager, kind, id, cache, limit, place
         ? await loadGfxV2Texture(manager, record.file, record)
         : await Assets.load(url);
       if (!texture?.source) return null;
+      // Publishing a manifest can retire a pending request. Never let the
+      // old result overwrite a replacement after the world has remounted.
+      if (!placement && manager._assetOverrides[kind].get(id | 0) !== record) {
+        if (record.gfxV2) manager._releaseCachedTexture(texture);
+        return null;
+      }
       texture.source.scaleMode = record.gfxV2 ? 'linear' : 'nearest';
       texture._uoAssetOverride = true;
       texture._uoAssetOverrideUrl = url;
@@ -187,10 +193,14 @@ export async function loadCustomMobileFrame(manager, info, key, mobileFrameCache
   if (!pending) {
     // Derive only requested frame keys. A full mobile atlas has over 860k
     // frames, and the same verified metadata also serves Classic.
-    const file = meta.customFile ?? `gfxv2/ai4x/hd/mobiles/${String(meta.page).padStart(3, '0')}/${meta.u}-${meta.v}-${meta.w}-${meta.h}.png`;
+    let file = meta.customFile ?? `gfxv2/ai4x/hd/mobiles/${String(meta.page).padStart(3, '0')}/${meta.u}-${meta.v}-${meta.w}-${meta.h}.png`;
     const atlasFallback = scale === 4 && file.startsWith('gfxv2/ai4x/hd/mobiles/')
       && Number.isInteger(meta.page) && Number.isInteger(meta.u) && Number.isInteger(meta.v);
     pending = manager._decodePool.run(`custom-animation:${key}`, async () => {
+      if (atlasFallback && !meta.customFile && manager._originalMobileKey) {
+        file = await manager._originalMobileKey(info);
+        if (!file) return null;
+      }
       const root = file.startsWith('/custom/') ? file : `${BASE}/${file}`;
       const url = `${root}${info.meta.customRevision ? `?v=${info.meta.customRevision}` : ''}`;
       const texture = scale

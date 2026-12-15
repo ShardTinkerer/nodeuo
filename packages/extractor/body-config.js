@@ -65,9 +65,11 @@ export function loadBodyConfig(srcDir) {
       const t = line.split(/[\s\t]+/).filter(Boolean);
       if (t.length < 2) continue;
       const id = +t[0];
-      const type = t[1];
-      const flags = +t[2] || 0;
-      if (Number.isNaN(id)) continue;
+      const type = t[1].toUpperCase();
+      // The graphic is decimal but the flag column is hexadecimal, even
+      // when it contains only digits (e.g. bird 28, UOP bodies 10000).
+      const flags = /^(?:0x)?[0-9a-f]{1,8}$/i.test(t[2] ?? '') ? Number.parseInt(t[2], 16) : 0;
+      if (!Number.isInteger(id) || id < 0 || id > 0xffff) continue;
       mobTypes.set(id, { type, flags });
     }
   }
@@ -213,12 +215,17 @@ export function calculateTypeByGraphic(graphic, fileIndex = 0) {
 }
 
 /** Map mobtypes string → CUO group. */
-export function groupForMobType(type) {
+export function groupForMobType(type, flags = 0) {
+  // The creature type describes behaviour, not necessarily its MUL bank.
+  // Extended animals (bird, eagle, snake) share the monster address space.
+  if (type === 'MONSTER' || (type === 'ANIMAL' && (flags & 0x20))) {
+    if (flags & 0x400) return GROUP.People;
+    return (flags & 0x40) ? GROUP.Low : GROUP.High;
+  }
   switch (type) {
     case 'HUMAN':     return GROUP.People;
     case 'EQUIPMENT': return GROUP.People; // Equipment animates with People frames
     case 'ANIMAL':    return GROUP.Low;
-    case 'MONSTER':   return GROUP.High;
     case 'SEA':
     case 'SEAMONSTER': return GROUP.High;  // SeaMonster offset = High
     default:          return null;
@@ -250,12 +257,15 @@ export function resolveIdxIndex(body, fileIndex, action, direction, bodyConv, mo
   // Determine the animation group: mobtypes.txt entry first (keyed by
   // ORIGINAL body id, before bodyConv redirect — matches CUO ordering),
   // else fall back to per-file body-range inference.
-  const mt = mobTypes.get(body)?.type;
-  const group = groupForMobType(mt) ?? calculateTypeByGraphic(realBody, fileIndex);
+  const mt = mobTypes.get(body);
+  const group = groupForMobType(mt?.type, mt?.flags) ?? calculateTypeByGraphic(realBody, fileIndex);
   const baseEntry = groupBaseIndex(realBody, group);
   if (baseEntry < 0) return -1;
-  const maxAction = groupActionCount(group);
-  if (action >= maxAction) return -1;
+  // Sea monsters occupy a high-bank slot but expose only 13 actions.
+  const sea = mt?.type === 'SEA' || mt?.type === 'SEAMONSTER';
+  const maxAction = groupActionCount(sea ? GROUP.Low : group);
+  if (!Number.isInteger(action) || action < 0 || action >= maxAction ||
+      !Number.isInteger(direction) || direction < 0 || direction >= 5) return -1;
   return baseEntry + action * 5 + direction;
 }
 

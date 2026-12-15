@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import sharp from './safe-sharp.js';
 import { fileURLToPath } from 'node:url';
+import { animationAction, animationBank, LEGACY_BODY_FALLBACK } from '@uo/protocol/animation';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ASSETS = path.resolve(HERE, '..', '..', '..', 'client', 'public', 'assets');
@@ -20,15 +21,6 @@ function customBody(body) {
   } catch { customManifest = { mtime: -1, animation: {} }; }
   return customManifest.animation?.[String(body)] ?? null;
 }
-
-// Same-family compatibility substitutions used by the web client when a
-// legal UO installation ships an incomplete legacy animation archive. These
-// keep the audit honest: fallback is explicit and reported, never a silent
-// generic daemon/llama chosen by body range.
-const BODY_FALLBACK = Object.freeze({
-  29: 211, 52: 51, 81: 80, 106: 12, 142: 42, 143: 42,
-  235: 234, 236: 277, 239: 241, 260: 24, 268: 780,
-});
 
 // Existing schema-v2 manifests do not expose Bodyconv.def provenance. These
 // are the canonical bodies used by CUO's Mounts table and must keep their own
@@ -87,7 +79,7 @@ function resolveBody(body) {
       resolvedVia: aliasBody != null ? 'broken-alias-direct' : 'direct',
     };
   }
-  const fallback = BODY_FALLBACK[requested];
+  const fallback = LEGACY_BODY_FALLBACK[requested];
   if (fallback != null) {
     ensureBodyLoaded(fallback);
     const fallbackAlias = atlas.aliases?.[fallback];
@@ -107,11 +99,9 @@ function resolveBody(body) {
 // of compatible groups instead of requiring one hard-coded id. Keep this
 // validator aligned with that runtime rule: a body is valid when every core
 // semantic has at least one complete renderable alternative.
-function requiredSemantics(info) {
-  const uop = ((info?.flags ?? 0) & 0x10000) !== 0;
-  switch (String(info?.type ?? '').toUpperCase()) {
-    case 'HUMAN':
-    case 'EQUIPMENT':
+function requiredSemantics(body, info) {
+  switch (animationBank(body, info)) {
+    case 'people':
       return {
         walk: [0, 1, 15, 2, 3, 4],
         idle: [4, 7, 8, 0],
@@ -119,23 +109,20 @@ function requiredSemantics(info) {
         hit: [20, 4, 0],
         death: [21, 22, 4],
       };
-    case 'ANIMAL':
-      return uop ? {
-        walk: [22, 0, 24, 25], idle: [25, 2, 1, 0],
-        attack: [4, 5, 6, 7, 25, 2], death: [2, 3, 8, 12, 25],
-      } : {
+    case 'low':
+      return {
         walk: [0, 1, 2], idle: [2, 0, 1],
         attack: [5, 6, 7, 2, 0], death: [8, 12, 2, 0],
       };
-    case 'MONSTER':
-    case 'SEA':
-    case 'SEAMONSTER':
-      return uop ? {
+    case 'uop':
+      return {
         walk: [22, 0, 24, 25], idle: [25, 1, 0],
         attack: [4, 5, 6, 7, 8, 9, 10, 11, 12, 25, 1],
         hit: [13, 1, 0], death: [2, 3, 1, 0],
-      } : {
-        walk: [0, 1], idle: [1, 0, 2],
+      };
+    case 'high':
+      return {
+        walk: [0, 1], idle: [1, 0],
         attack: [4, 5, 6, 7, 8, 9, 10, 11, 12, 1, 0],
         hit: [13, 1, 0], death: [2, 3, 1, 0],
       };
@@ -168,19 +155,20 @@ export function animationBodySnapshot(body) {
   if (!custom) ensureBodyLoaded(resolved.resolved);
   const bodyData = custom ?? atlas.bodies?.[resolved.resolved];
   const info = custom
-    ? { type: custom.type ?? 'MONSTER', custom: true, name: custom.name }
-    : atlas.mobTypes?.[resolved.requested] ?? atlas.mobTypes?.[resolved.resolved] ?? null;
+    ? { type: custom.type ?? 'MONSTER', flags: custom.flags, custom: true, name: custom.name }
+    : atlas.mobTypes?.[resolved.resolved] ?? atlas.mobTypes?.[resolved.requested] ?? null;
   if (!bodyData) return { ok: false, ...resolved, info, errors: ['Body is absent from mobiles-atlas.json.'], warnings: [], actions: [] };
   const actions = Object.entries(bodyData.actions ?? {}).map(([action, value]) => ({
     action: Number(action),
     directions: Object.entries(value.dirs ?? {}).map(([direction, frames]) => ({ direction: Number(direction), frames: frames.length })),
   })).sort((a, b) => a.action - b.action);
   const errors = [], warnings = [], resolvedActions = {};
-  for (const [semantic, candidates] of Object.entries(requiredSemantics(info))) {
+  for (const [semantic, candidates] of Object.entries(requiredSemantics(resolved.resolved, info))) {
     let chosen = null;
     for (const action of candidates) {
-      const coverage = actionCoverage(bodyData.actions?.[action]);
-      if (custom ? coverage.frames > 0 : coverage.complete) { chosen = action; break; }
+      const physical = animationAction(bodyData, action);
+      const coverage = actionCoverage(bodyData.actions?.[physical]);
+      if (custom ? coverage.frames > 0 : coverage.complete) { chosen = physical; break; }
     }
     if (chosen == null) {
       // ClassicUO ultimately renders the first complete group when a body has
@@ -194,7 +182,7 @@ export function animationBodySnapshot(body) {
     } else {
       chosen = Number(chosen);
       resolvedActions[semantic] = chosen;
-      if (chosen !== candidates[0]) warnings.push(`${semantic} uses compatible fallback action ${chosen} instead of ${candidates[0]}.`);
+      if (chosen !== animationAction(bodyData, candidates[0])) warnings.push(`${semantic} uses compatible fallback action ${chosen} instead of ${candidates[0]}.`);
       if (custom && actionCoverage(bodyData.actions?.[chosen]).directions < 5) {
         warnings.push(`${semantic} mirrors/falls back to available custom directions until all five native directions are authored.`);
       }
@@ -263,7 +251,8 @@ export async function animationFramePng(body, action, direction, frameIndex) {
   }
   const atlas = data();
   const resolved = resolveBody(body);
-  const frames = atlas.bodies?.[resolved.resolved]?.actions?.[action]?.dirs?.[direction];
+  const entry = atlas.bodies?.[resolved.resolved];
+  const frames = entry?.actions?.[animationAction(entry, action)]?.dirs?.[direction];
   if (!frames?.length) return null;
   const frame = frames[Math.max(0, frameIndex | 0) % frames.length];
   const pageFile = atlas.pages?.[frame.page]?.file

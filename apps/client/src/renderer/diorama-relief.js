@@ -2,6 +2,7 @@
 // from bands of the cached sprite without a second atlas download, GPU
 // readback or a copy of the user's graphics in the project.
 import { FLAG_INTERNAL } from '../shared/tiledata-flags.js';
+import { staticArtEntry } from '../shared/tiledata.js';
 import { rig, tint } from './diorama-craft.js';
 
 const cache = new WeakMap();
@@ -58,8 +59,7 @@ function profile(tex) {
   return bands;
 }
 export function unnamedArt(assets, id) {
-  const tiles = assets.staticAtlas?.tiles;
-  const meta = tiles?.[id] ?? tiles?.[id + 0x4000];
+  const meta = staticArtEntry(assets.staticAtlas, id);
   return meta?.w > 1 && meta?.h > 1;
 }
 export function eligible(o) {
@@ -79,8 +79,7 @@ export function prepareReliefs(items, assets) {
   for (const o of items) {
     if (!styles.has(o.id)) {
       const tex = assets?.staticTextureSync?.(o.id);
-      const tiles = assets?.staticAtlas?.tiles,
-        meta = tiles?.[o.id] ?? tiles?.[o.id + 0x4000];
+      const meta = staticArtEntry(assets?.staticAtlas, o.id);
       const width = tex?.frame?.width || meta?.w || 23,
         height = tex?.frame?.height || meta?.h || 22;
       const bands = profile(tex);

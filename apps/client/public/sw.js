@@ -6,7 +6,7 @@
 // through this worker; this is strictly a browser asset optimization.
 
 // Patched by packages/extractor/extract.js after every extraction.
-const CACHE_VERSION = 'uo-assets-v1784070731622';
+const CACHE_VERSION = 'uo-assets-v1797361880259';
 const META_CACHE = 'nodeuo-assets-meta-v1';
 const META_URL = '/__nodeuo_asset_cache_state__';
 const CACHE_PREFIX = 'uo-assets-';

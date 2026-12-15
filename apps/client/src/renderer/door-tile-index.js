@@ -2,6 +2,8 @@
 // Chunk rendering uses it to suppress the matching sta*.mul door without
 // scanning every world item. No Pixi dependency; ownership stays explicit.
 
+import { doorPiece } from './door-pieces.js';
+
 export const OPEN_OFFSETS_BY_PIECE = Object.freeze([
   { dx: -1, dy: 0 },
   { dx: 1, dy: -1 },
@@ -12,20 +14,17 @@ export const OPEN_OFFSETS_BY_PIECE = Object.freeze([
   { dx: 0, dy: 0 },
   { dx: 0, dy: -1 },
 ]);
-const EMPTY_TILES = Object.freeze(new Set());
 
 export class DoorTileIndex {
   constructor({ resolveDoorPiece, chunkSize = 8 }) {
-    this.resolveDoorPiece = resolveDoorPiece;
+    this.doorPiece = resolveDoorPiece;
     this.chunkSize = chunkSize;
-    this.tilesByChunk = new Map();
-    this.chunkBySerial = new Map();
-    this.serialsByChunkTile = new Map();
+    this.bySerial = new Map();
+    this.byThreshold = new Map();
   }
 
   chunkKey(x, y) {
-    return ((Math.floor(y / this.chunkSize)) << 16)
-      | (Math.floor(x / this.chunkSize) & 0xffff);
+    return (Math.floor(y / this.chunkSize) << 16) | (Math.floor(x / this.chunkSize) & 0xffff);
   }
 
   tileKey(x, y) {
@@ -33,90 +32,91 @@ export class DoorTileIndex {
   }
 
   graphicState(itemId) {
-    const id = itemId | 0;
-    let info = this.resolveDoorPiece?.(id);
-    if (info) {
-      return {
-        closedId: id,
-        openId: id + 1,
-        isOpen: false,
-        info,
-        offset: OPEN_OFFSETS_BY_PIECE[info.pieceIdx & 7] ?? { dx: 0, dy: 0 },
-      };
+    const piece = doorPiece(itemId | 0, this);
+    if (!piece) return null;
+    piece.openId = piece.closedId + 1;
+    piece.offset = OPEN_OFFSETS_BY_PIECE[piece.info.pieceIdx & 7];
+    return piece;
+  }
+
+  // Open graphics can be one tile over a chunk boundary. Match the hinge
+  // on the same storey so that an upstairs door is never hidden downstairs.
+  _threshold(state, x, y, z = 0) {
+    if (state.isOpen) {
+      x -= state.offset.dx;
+      y -= state.offset.dy;
     }
-    info = this.resolveDoorPiece?.(id - 1);
-    if (!info) return null;
-    return {
-      closedId: id - 1,
-      openId: id,
-      isOpen: true,
-      info,
-      offset: OPEN_OFFSETS_BY_PIECE[info.pieceIdx & 7] ?? { dx: 0, dy: 0 },
+    const tile = this.tileKey(x, y);
+    const key = tile * 256 + z;
+    let entry = this.byThreshold.get(key);
+    if (!entry) {
+      entry = { key, tile, chunk: this.chunkKey(x, y), count: 0, sprites: new Set() };
+      this.byThreshold.set(key, entry);
+    }
+    return entry;
+  }
+
+  // Bind after all asynchronous static texture work. Either side may
+  // arrive first or disappear while the other side is still loading.
+  trackStatic(id, x, y, z, sprite) {
+    const state = this.graphicState(id);
+    if (!state) return null;
+    const entry = this._threshold(state, x, y, z);
+    entry.sprites.add(sprite);
+    sprite.renderable = !entry.count;
+    return () => {
+      sprite.renderable = true;
+      entry.sprites.delete(sprite);
+      if (!entry.count && !entry.sprites.size && this.byThreshold.get(entry.key) === entry)
+        this.byThreshold.delete(entry.key);
     };
   }
 
-  register(item) {
-    if (!item || item.parent) return null;
-    const state = this.graphicState(item.itemId | 0);
-    if (!state) return null;
+  register(item, state = this.graphicState(item?.itemId)) {
+    if (!item) return null;
     const serial = item.serial >>> 0;
-    const existing = this.chunkBySerial.get(serial);
-    if (existing != null) return existing;
-
-    const canonicalX = state.isOpen ? item.x - state.offset.dx : item.x;
-    const canonicalY = state.isOpen ? item.y - state.offset.dy : item.y;
-    const chunkKey = this.chunkKey(canonicalX, canonicalY);
-    const tileKey = this.tileKey(canonicalX, canonicalY);
-
-    let tiles = this.tilesByChunk.get(chunkKey);
-    if (!tiles) {
-      tiles = new Set();
-      this.tilesByChunk.set(chunkKey, tiles);
+    if (!state || item.parent || item.multiId != null) {
+      this.unregister(serial);
+      return null;
     }
-    tiles.add(tileKey);
-    let tileMap = this.serialsByChunkTile.get(chunkKey);
-    if (!tileMap) {
-      tileMap = new Map();
-      this.serialsByChunkTile.set(chunkKey, tileMap);
-    }
-    let serials = tileMap.get(tileKey);
-    if (!serials) {
-      serials = new Set();
-      tileMap.set(tileKey, serials);
-    }
-    serials.add(serial);
-    this.chunkBySerial.set(serial, chunkKey);
-    return chunkKey;
+    const entry = this._threshold(state, item.x, item.y, item.z);
+    const old = this.bySerial.get(serial);
+    if (old === entry) return entry.chunk;
+    if (old) this.unregister(serial);
+    this.bySerial.set(serial, entry);
+    if (++entry.count === 1) for (const sprite of entry.sprites) sprite.renderable = false;
+    return entry.chunk;
   }
 
   unregister(serial) {
-    const normalized = serial >>> 0;
-    const chunkKey = this.chunkBySerial.get(normalized);
-    if (chunkKey === undefined) return null;
-    this.chunkBySerial.delete(normalized);
-    const tileMap = this.serialsByChunkTile.get(chunkKey);
-    if (!tileMap) return chunkKey;
-    for (const [tileKey, serials] of tileMap) {
-      if (!serials.delete(normalized)) continue;
-      if (serials.size === 0) {
-        tileMap.delete(tileKey);
-        const tiles = this.tilesByChunk.get(chunkKey);
-        tiles?.delete(tileKey);
-        if (tiles?.size === 0) this.tilesByChunk.delete(chunkKey);
-      }
-      break;
+    const key = serial >>> 0;
+    const entry = this.bySerial.get(key);
+    if (!entry) return null;
+    this.bySerial.delete(key);
+    if (--entry.count === 0) {
+      if (!entry.sprites.size) this.byThreshold.delete(entry.key);
+      else for (const sprite of entry.sprites) sprite.renderable = true;
     }
-    if (tileMap.size === 0) this.serialsByChunkTile.delete(chunkKey);
-    return chunkKey;
+    return entry.chunk;
   }
 
-  has(serial) { return this.chunkBySerial.has(serial >>> 0); }
-  chunkFor(serial) { return this.chunkBySerial.get(serial >>> 0); }
-  tilesForChunkKey(chunkKey) { return this.tilesByChunk.get(chunkKey) ?? EMPTY_TILES; }
+  has(serial) { return this.bySerial.has(serial >>> 0); }
+  chunkFor(serial) { return this.bySerial.get(serial >>> 0)?.chunk; }
+
+  // Diagnostic snapshot only. Rendering uses direct threshold lookups.
+  tilesForChunkKey(chunkKey) {
+    const tiles = new Set();
+    for (const entry of this.byThreshold.values()) {
+      if (entry.chunk === chunkKey && entry.count) tiles.add(entry.tile);
+    }
+    return tiles;
+  }
 
   clear() {
-    this.tilesByChunk.clear();
-    this.chunkBySerial.clear();
-    this.serialsByChunkTile.clear();
+    for (const entry of this.byThreshold.values()) {
+      for (const sprite of entry.sprites) sprite.renderable = true;
+    }
+    this.bySerial.clear();
+    this.byThreshold.clear();
   }
 }

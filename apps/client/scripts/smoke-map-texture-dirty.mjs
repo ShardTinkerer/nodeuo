@@ -7,8 +7,9 @@ const minimap = read('../src/ui/gumps/minimap-gump.js');
 const worldmap = read('../src/ui/gumps/worldmap-gump.js');
 
 for (const needle of [
-  '_lastFrameCx',
-  '_lastFrameMobileRev',
+  'cx !== this._terrainCx || cy !== this._terrainCy',
+  'forceTerrain || moved || itemRev !== this._lastItemRev',
+  'if (!repaintScenery && mobileRev === this._lastFrameMobileRev) return',
   '_basePixels',
   '_scrollTerrain',
   'this._texture.source.update()',

@@ -1,4 +1,4 @@
-import { BODY_ELF_FEMALE, BODY_GARGOYLE_FEMALE, BODY_HUMAN_FEMALE,
+import { BODY_ELF_FEMALE, BODY_GARGOYLE_FEMALE, BODY_GARGOYLE_MALE, BODY_HUMAN_FEMALE,
   livingPaperdollBody, paperdollBodyGump } from '../shared/bodies.js';
 import { LAYER_BACKPACK } from '../shared/layers.js';
 import { resolvedMobileBody } from './mobile-atlas.js';
@@ -9,9 +9,64 @@ const originalsAnimationConversions = {
   [BODY_GARGOYLE_FEMALE]: new Set([1049, 1051, 1058, 1251]),
 };
 
-// Both ground facings of Fur Boots use animation 482, but their paperdoll
-// plates are installed in the same bank as the regular Boots.
-const legacyPaperdollBanks = { 0x2307: 477, 0x2308: 477 };
+// Some Gargoyle world layers have a dedicated animation bank even when
+// Equipconv.def has no row for them. Paperdolls use different banks.
+const gargoyleAnimations = {
+  469: 342, 970: 547, 984: 329, 882: 330, 884: 328, 879: 327, 878: 328,
+  1062: 1067, 1529: 1531, 1530: 1532,
+};
+
+// Some retired TileData tracks now contain entire elves, gargoyles or
+// monsters. Require both the original item and the conflicting animation.
+// Prefer explicit conversions, painted tracks and exact paperdoll plates.
+const retiredTracks = new Map([
+  [605, [576, 0x256a]], [666, [618, 0x257e]], [667, [642, 0x257f]],
+  [692, [425, 0x26a3, 0x26a4]], [694, [492, 0x268b, 0x268c]],
+  [695, [542, 0x2673, 0x2674]], [713, [411, 0x26a1, 0x26a2]],
+  [715, [430, 0x2649, 0x264a]], [716, [480, 0x2655, 0x2656]],
+  [732, [469, 0x25ee, 0x25ef]], [733, [434, 0x265f, 0x2660]],
+  [734, [434, 0x2661, 0x2662]], [735, [434, 0x2663, 0x2664]],
+  [736, [434, 0x2665, 0x2666]], [740, [411, 0x269d, 0x269e]],
+  [744, [631, 0x2563]], [745, [631, 0x256f]],
+]);
+
+// In current UOP archives these older item numbers overlap Gargoyle
+// armor and hand layers. Never apply the substitution to Gargoyle items
+// that legitimately reference the same animation number.
+const retiredUopTracks = new Map([
+  [585, 646], [586, 617], [587, 631], [588, 641], [589, 620],
+  [590, 628], [591, 614], [592, 620], [593, 644], [594, 618],
+  [595, 644], [596, 637], [597, 628], [598, 641], [599, 653],
+  [600, 633], [601, 620], [602, 611], [603, 617], [604, 617],
+  [668, 617], [669, 617], [670, 617], [671, 617],
+  [654, 615], [661, 649], [655, 618], [656, 618], [657, 618], [658, 618],
+  [659, 624], [660, 519], [662, 635], [663, 641], [664, 618],
+]);
+const retiredClothing = new Map([
+  [0x264d, [678, 491]], [0x2651, [693, 423]], [0x2667, [691, 571]],
+  [0x266b, [676, 473]], [0x2671, [675, 459]], [0x2677, [677, 424]],
+  [0x2681, [690, 558]], [0x268f, [674, 462]],
+]);
+
+function uopReplacement(atlas, itemId, id) {
+  if (!(atlas?.mobTypes?.[id]?.flags & 0x10000)) return id;
+  if (itemId >= 0x2555 && itemId <= 0x257c) return retiredUopTracks.get(id) ?? id;
+  const row = retiredClothing.get(itemId % 2 ? itemId : itemId - 1);
+  return row && row[0] === id ? row[1] : id;
+}
+
+function legacyTrack(atlas, itemId, id) {
+  // Old custom archives can provide distinct equipment in the same slot.
+  if (!(atlas?.animationLayout >= 2)) return id;
+  const row = retiredTracks.get(id);
+  if (row?.includes(itemId, 1) && ['MONSTER', 'HUMAN'].includes(atlas?.mobTypes?.[id]?.type)) return row[0];
+  if ((id === 731 || id === 584) && !atlas.bodies?.[id]
+      && !atlas.shards?.[Math.floor(id / atlas.shardSize)]?.bodyIds?.includes(id)) {
+    if (id === 731 && [0x25f0, 0x25f1, 0x2685, 0x2686].includes(itemId)) return 970;
+    if (id === 584 && itemId === 0x2554) return 618;
+  }
+  return uopReplacement(atlas, itemId, id);
+}
 
 const gargishFemaleDollItems = new Set([
   0x41d8,0x41d9,0x42de,0x42df,0x457e,0x457f,0x4b9f,0x4ba0,
@@ -29,27 +84,45 @@ const gargishFemaleDollItems = new Set([
 export function resolveEquipmentConversion(atlas, tiledata, graphicsVersion, bodyType, itemId) {
   const renderBody = resolvedMobileBody(atlas, bodyType | 0);
   const conversions = atlas?.equipConv;
-  const direct = conversions?.[renderBody]?.[itemId] ?? conversions?.[bodyType]?.[itemId];
-  if (direct) return direct;
   const animation = tiledata?.statics?.[itemId]?.animId;
-  // The separately authored female layers follow their native animation IDs.
-  if (graphicsVersion === 'originals' && originalsAnimationConversions[renderBody]?.has(animation)) {
-    return conversions?.[renderBody]?.[animation];
+  // Legacy shard definitions without TileData can supply an item-keyed row.
+  // Retail Equipconv keys are animation IDs. Ground art IDs overlap those
+  // IDs and would otherwise select an unrelated item.
+  if (animation == null) return conversions?.[bodyType]?.[itemId] ?? conversions?.[renderBody]?.[itemId];
+  if (!animation) return undefined;
+  // Originals outfit manifests use their own pre-conversion tracks. Preserve
+  // the authored banks except for the explicitly registered female variants.
+  if (graphicsVersion === 'originals' && !originalsAnimationConversions[renderBody]?.has(animation)) return undefined;
+  const conversion = conversions?.[bodyType]?.[animation] ?? conversions?.[renderBody]?.[animation];
+  if (conversion) return conversion;
+  if (renderBody === BODY_GARGOYLE_MALE || renderBody === BODY_GARGOYLE_FEMALE) {
+    const replacement = gargoyleAnimations[animation];
+    if (replacement && (atlas?.mobTypes?.[replacement]?.type === 'EQUIPMENT' || atlas?.bodies?.[replacement])) {
+      return { animBody: replacement };
+    }
   }
   return undefined;
 }
 
-export function equipmentAnimationBody(tiledata, itemId, conversion) {
-  if (conversion) return conversion.animBody;
-  const animId = tiledata?.statics?.[itemId]?.animId | 0;
-  return animId > 0 ? animId : itemId;
+export function equipmentAnimationBody(assets, itemId, conversion, wearer) {
+  const animId = conversion?.animBody ?? assets.tiledata?.statics?.[itemId]?.animId ?? itemId;
+  // Zero and the Equipconv -1 sentinel explicitly suppress world art.
+  if (!(animId > 0 && animId < 0xffff)) return 0;
+  if (conversion || assets._customMobileBodies?.has(animId)
+      || (assets.graphicsVersion === 'originals' && assets._originalEquipmentAnimations?.get(animId)?.items?.includes(itemId))) return animId;
+  const replacement = legacyTrack(assets.mobilesAtlas, itemId, animId);
+  if (replacement === animId) return animId;
+  if (replacement === 558 && (wearer === BODY_HUMAN_FEMALE || wearer === BODY_ELF_FEMALE)) return 559;
+  const mapped = assets.graphicsVersion !== 'originals' ? assets.mobilesAtlas?.equipConv?.[wearer]?.[replacement] : null;
+  return mapped?.animBody === 0xffff ? 0 : mapped?.animBody ?? replacement;
 }
 
 export function equipmentPaperdollGump(assets, body, itemOrId) {
   const equipment = itemOrId && typeof itemOrId === 'object' ? itemOrId : null;
   const itemId = equipment ? equipment.itemId | 0 : itemOrId | 0;
   const paperdollBody = paperdollBodyGump(body);
-  const gargishFemale = paperdollBody === 0x0299 && assets.graphicsVersion === 'originals' && gargishFemaleDollItems.has(itemId);
+  const gargishFemale = paperdollBody === 0x0299
+    && (assets.graphicsVersion !== 'originals' || gargishFemaleDollItems.has(itemId));
   const isFemale = paperdollBody === 0x000D || paperdollBody === 0x000F || gargishFemale;
   // A definition can supply its own gump independently of its ground art.
   const explicit = Number(isFemale
@@ -71,9 +144,16 @@ export function equipmentPaperdollGump(assets, body, itemOrId) {
   let animId = conversion?.gump | 0;
   // Equipconv may store the base ID or a complete gump ID in either bank.
   if (animId > 50000) animId -= animId >= 60000 ? 60000 : 50000;
-  if (animId <= 0) animId = animation;
-  const legacyBank = legacyPaperdollBanks[itemId];
-  if (legacyBank && !hasPlate(animId + 50000) && !hasPlate(animId + 60000)) animId = legacyBank;
+  if (animId <= 0) animId = uopReplacement(atlas, itemId, animation);
+  if (animId === 558 && animation === 690 && isFemale && hasPlate(60559)) animId = 559;
+  if (!hasPlate(animId + 50000) && !hasPlate(animId + 60000)) {
+    const alias = atlas?.aliases?.[animId];
+    const target = alias?.trueBody ?? alias?.body;
+    if (atlas?.mobTypes?.[target]?.type === 'EQUIPMENT') animId = target;
+    else if (itemId === 0x2307 || itemId === 0x2308) animId = 477;
+    else if (animId === 971 && (itemId === 0x25f2 || itemId === 0x25f3)) animId = 449;
+    else animId = legacyTrack(atlas, itemId, animId);
+  }
   if (animId > 0) {
     const femaleId = animId + 60000;
     const maleId = animId + 50000;

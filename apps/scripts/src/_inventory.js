@@ -29,6 +29,12 @@ function apiOf(apiOrWorld) {
   return { world };
 }
 
+export function hasChildren(apiOrWorld, parentOrSerial) {
+  const index = worldOf(apiOrWorld)?._childrenByParent;
+  if (index?.get) return !!index.get(serialOf(parentOrSerial))?.size;
+  return !childrenOf(apiOrWorld, parentOrSerial).next().done;
+}
+
 export function* childrenOf(apiOrWorld, parentOrSerial) {
   const api = apiOf(apiOrWorld);
   const parent = serialOf(parentOrSerial);

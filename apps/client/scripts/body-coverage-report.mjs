@@ -126,8 +126,14 @@ for (const [label, bodyId, result] of raceResults) {
   assert.notEqual(result.resolved, null, `${label} body 0x${bodyId.toString(16)} should resolve`);
 }
 const lavaSnake = resolveBody(atlas, 52, fallback);
-assert.equal(lavaSnake.resolved, 51, 'empty lava-snake body must use giant-serpent art, not generic daemon');
-assert.equal(lavaSnake.via, 'fallback', 'lava-snake substitution must be an explicit same-family fallback');
+if (atlas.animationLayout >= 2 || hasFrames(bodyEntry(atlas, 52))) {
+  assert.equal(lavaSnake.resolved, 52, 'a complete atlas must retain native lava-snake art');
+} else {
+  assert.equal(lavaSnake.resolved, 51, 'legacy atlases without a lava snake must use giant-serpent art');
+}
+const legacySnake = resolveBody({ bodies: { 51: bodyEntry(atlas, 51) } }, 52, fallback);
+assert.equal(legacySnake.resolved, 51);
+assert.equal(legacySnake.via, 'fallback', 'a missing lava snake requires an explicit same-family fallback');
 
 console.log(`[body-coverage] pages=${atlas.pageCount} bodies=${bodyIds.length} frames=${totalFrames}`);
 console.log(`[body-coverage] aliases=${aliasCount} bodyConv=${bodyConvCount} fallback=${fallback.size} equipConv=${equipConvCount} corpseConv=${corpseConvCount}`);

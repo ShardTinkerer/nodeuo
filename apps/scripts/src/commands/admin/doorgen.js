@@ -1,21 +1,13 @@
-// `[doorgen` / `[doorgendelete` — bulk-place doors that the decoration
-// extractor flagged as the `door` script. Mirrors ServUO `DoorGenerator.cs`.
-//
-// We *also* populate doors by walking the decoration catalog at the entries
-// whose `type` matches a known door class. Re-runs are idempotent: the
-// underlying decoration command already tracks which facets are applied;
-// running [doorgen alone is useful when [decorate was skipped but the
-// player wants doors in town gates / dungeon entrances.
-//
-// Each placed item is wired so the existing item-script `door` (lives in
-// apps/scripts/src/items/scripts/world/door.js — handles open/close on
-// double-click and auto-close timer) takes over on use.
+// The generator owns each threshold once. commands/housing/door.js handles
+// interactions and keeps the closed position even when a leaf swings out.
 
 import { readFileSync, existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { dirname, resolve } from 'node:path';
 import { allItems, onlineMobiles } from '../../_spatial.js';
 import { createItem, destroyItemBySerial } from '../../_items.js';
+import { doorThreshold } from '../../_door-motion.js';
+import { hasChildren } from '../../_inventory.js';
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
 // admin → commands → src, then data/world/. Single-`..` left this at
@@ -30,48 +22,77 @@ function looksLikeDoor(type) {
 }
 
 function loadDoorEntries() {
-  if (!existsSync(DECO_PATH)) return [];
+  const entries = [], transportEntries = [];
+  if (!existsSync(DECO_PATH)) return { entries, transportEntries };
   try {
     const all = JSON.parse(readFileSync(DECO_PATH, 'utf8'));
-    return all.filter((e) => looksLikeDoor(e.type));
-  } catch (e) { console.warn('[doorgen] read failed', e.message); return []; }
+    for (const e of all) {
+      if (looksLikeDoor(e.type)) entries.push(e);
+      else if (typeof e.type === 'string' && TRANSPORT_GATE_RX.test(e.type)) transportEntries.push(e);
+    }
+  } catch (e) { console.warn('[doorgen] read failed', e.message); }
+  return { entries, transportEntries };
 }
 
-function loadTransportGateEntries() {
-  if (!existsSync(DECO_PATH)) return [];
-  try {
-    const all = JSON.parse(readFileSync(DECO_PATH, 'utf8'));
-    return all.filter((e) => typeof e.type === 'string' && TRANSPORT_GATE_RX.test(e.type));
-  } catch { return []; }
+// The old and current Wrong decoration lists contain different closed
+// graphics for the same two gates. One generated leaf owns each opening.
+function doorKey(api, entry) {
+  const { x, y, z } = entry.door ? doorThreshold(api, entry) : entry;
+  return `${entry.map | 0}:${x | 0}:${y | 0}:${z | 0}`;
 }
 
-function doorKey({ map, x, y, z, itemId, door }) {
-  const closedId = door?.closedId ?? itemId;
-  return `${map | 0}:${x | 0}:${y | 0}:${z | 0}:${closedId | 0}`;
-}
-
-function purgeLegacyTransportDoors(api) {
+function repairGeneratedDoors(api, { entries, transportEntries }, facets) {
   const world = api.world;
-  const transportEntries = loadTransportGateEntries();
+  const catalog = new Map(), existingKeys = new Set(), seen = new Map();
+  for (const entry of entries) {
+    const key = doorKey(api, entry);
+    if (!catalog.has(key)) catalog.set(key, new Map());
+    catalog.get(key).set(entry.itemId, entry);
+  }
   const victims = [];
   for (const it of allItems({ world })) {
-    if (it.script !== 'door' || !it.isDecoration) continue;
+    if (it.script !== 'door' || !it.isDecoration || it.parent || (facets && !facets.has(it.map))) continue;
     const hit = transportEntries.some((e) => e.map === it.map
       && Math.abs((e.x | 0) - (it.x | 0)) <= 1
       && Math.abs((e.y | 0) - (it.y | 0)) <= 1
       && Math.abs((e.z | 0) - (it.z | 0)) <= 1
       && (it.itemId === e.itemId || it.itemId === e.itemId + 1));
-    if (hit) victims.push(it.serial);
+    if (hit) {
+      if (!hasChildren(api, it)) victims.push(it.serial);
+      continue;
+    }
+    const key = doorKey(api, it);
+    existingKeys.add(key);
+    // Restrict repairs to exact generator output at a catalogued threshold.
+    // Preserve renamed, keyed, repainted, scripted and house-owned leaves.
+    const door = it.door;
+    const variants = catalog.get(key);
+    const row = variants?.get(door?.closedId);
+    if (!row || !door || it.name || it.movable !== false || it.definitionId || it._multi != null ||
+        it._multiInstance != null || it._customHouseId != null || it.owner || it.locked || it.linkSerial ||
+        door.locked || door.keyId || door.secret || (it.hue ?? 0) !== (row.hue ?? 0) ||
+        !row.facing || it.decoFacing !== row.facing || door.facing !== row.facing ||
+        it.itemId !== row.itemId + Number(!!door.isOpen) || door.openId !== row.itemId + 1 ||
+        hasChildren(api, it)) continue;
+    // Keep an active or linked door over a fresh duplicate. Otherwise
+    // prefer the first catalogue entry, as in a fresh world.
+    const rank = door.isOpen || door.linkSerial ? 2 : Number(row.itemId === variants.keys().next().value);
+    const previous = seen.get(key);
+    if (!previous || previous.rank < rank) {
+      if (previous) victims.push(previous.serial);
+      seen.set(key, { serial: it.serial, rank });
+    } else if (rank < 2) victims.push(it.serial);
   }
   for (const serial of victims) destroyItemBySerial(api, serial);
   if (victims.length) {
-    api.log?.(`[doorgen] removed ${victims.length} transport gate(s) misclassified as doors`);
+    api.log?.(`[doorgen] removed ${victims.length} duplicate or misclassified generated doors`);
   }
-  return victims.length;
+  return { existingKeys, removed: victims.length };
 }
 
 export function applyDoors(api, opts = {}) {
-  const entries = loadDoorEntries();
+  const catalog = loadDoorEntries();
+  const { entries } = catalog;
   if (!entries.length) {
     api.log?.(`[doorgen] no door entries in decorations.json (path: ${DECO_PATH})`);
     return { added: 0 };
@@ -79,25 +100,13 @@ export function applyDoors(api, opts = {}) {
   const wantFacets = opts.facets ? new Set(opts.facets) : null;
   const world = api.world;
   if (!world._doorsApplied) world._doorsApplied = new Set();
-  // Migration for worlds generated by the old broad /gate/ classifier:
-  // public/resurrection/instance gates were persisted as solid doors. Remove
-  // those legacy objects; their proper moongate/teleporter stage owns them.
-  purgeLegacyTransportDoors(api);
-  // Self-heal: index existing generated doors so re-runs fill only the
-  // missing entries. Older code marked a whole facet as applied when it
-  // found a single saved door, which left towns without doors after a
-  // partial wipe / restart.
-  const existingKeys = new Set();
-  for (const it of allItems({ world })) {
-    if (it.script !== 'door' || !it.isDecoration) continue;
-    existingKeys.add(doorKey(it));
-  }
+  const { existingKeys } = repairGeneratedDoors(api, catalog, wantFacets);
   let added = 0;
   let skipped = 0;
   let failed = 0;
   for (const e of entries) {
     if (wantFacets && !wantFacets.has(e.map)) { skipped++; continue; }
-    const key = doorKey(e);
+    const key = doorKey(api, e);
     if (existingKeys.has(key)) { skipped++; continue; }
     let item;
     try {
@@ -113,25 +122,13 @@ export function applyDoors(api, opts = {}) {
     }
     item.isDecoration = true;
     item.script = 'door';
-    // Stamp `item.door` AT PLACEMENT so the runtime collision path
-    // (`movement.js::runtimeSolidAt` yields `it.door || it.solid`)
-    // blocks walk-through immediately, AND so the door hook in
-    // `commands/door.js` can swap closed↔open art on toggle without
-    // a per-click housedata lookup.
-    //
-    // Open = closedId + 1. UO convention: every door art lives as a
-    // contiguous (closed, open) pair within an 8-piece run that
-    // covers 4 facings × 2 hinges = 8 closed/open pairs (16 ids).
-    // Earlier we tried housedata.doorCategoryPieces[] but that array
-    // stores the 8 CLOSED variants in facing/hinge order — its index
-    // toggle (i ^ 1) hopped to the next FACING, not to the OPEN of
-    // the same door. Marcin reported door 0x0675 toggling to 0x0677
-    // (closed-east) instead of 0x0676 (open-south) — that was this
-    // bug. Sticking to the simple +1 convention is correct for every
-    // door variant in the standard UO art.
+    // House data lists closed hinges only. The next graphic is the
+    // corresponding open leaf. A portcullis rises with its original art.
+    const lift = e.itemId === 0x6f5 || e.itemId === 0x6f6;
     item.door = {
       closedId: e.itemId,
-      openId: e.itemId + 1,
+      openId: lift ? e.itemId : e.itemId + 1,
+      ...(lift ? { portcullis: true } : {}),
       isOpen: false,
       facing: e.facing ?? null,
     };
@@ -192,7 +189,7 @@ export default function register(api) {
   // Run the migration at script load as well as during [doorgen], so a shard
   // with an existing persisted createworld save repairs blocked portals on
   // its next normal restart without requiring an admin command.
-  if (purgeLegacyTransportDoors(api) > 0) {
+  if (repairGeneratedDoors(api, loadDoorEntries()).removed > 0) {
     refreshOnlineClients(api);
     queueSave(api);
   }

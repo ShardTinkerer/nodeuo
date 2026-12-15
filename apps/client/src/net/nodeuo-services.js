@@ -653,6 +653,12 @@ async function reloadAssets(assets, update) {
   if (changes.some((entry) => entry?.type === 'override')) {
     const file = files.get('asset-overrides.json');
     assets.applyAssetOverrides(await fetchAsset('asset-overrides.json', revision, file?.sha256, file));
+    // Applying a shared override manifest clears the locally selected
+    // Originals. Restore their normal priority below shard-authored art.
+    if (assets.graphicsVersion === 'originals') {
+      const { initializeGfxV2 } = await import('../assets/gfxv2.js');
+      await initializeGfxV2(assets);
+    }
   }
   bus.emit('assets:hot-reload-complete', { revision, changes });
   return true;

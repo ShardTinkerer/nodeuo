@@ -187,13 +187,16 @@ export function entityDeltaRow(entity, mask, kind = null) {
   if (!entity) return null;
   const entityType = kind === 'item' || (kind == null && entity.itemId != null)
     ? NodeUOEntityType.Item : NodeUOEntityType.Mobile;
+  // A swinging door keeps its definition's closed artId. The client must
+  // see the current leaf graphic at its new coordinates, just like 0xF3.
+  const graphic = entity.door ? (entity.itemId ?? entity.artId) : (entity.artId ?? entity.itemId);
   return {
     serial: entity.serial, entityType, mask,
     x: entity.x, y: entity.y, z: entity.z, map: entity.map, direction: entity.direction,
     definitionId: entity.definitionId ?? entity.kind,
     sourceDefinitionId: entity.sourceDefinitionId ?? undefined,
     bodyId: entityType === NodeUOEntityType.Mobile ? (entity.bodyId ?? entity.body) : undefined,
-    artId: entityType === NodeUOEntityType.Mobile ? (entity.bodyId ?? entity.body) : (entity.multiId ?? entity.artId ?? entity.itemId),
+    artId: entityType === NodeUOEntityType.Mobile ? (entity.bodyId ?? entity.body) : (entity.multiId ?? graphic),
     hue: entity.hue, flags: entity.flags, notoriety: entity.notoriety, amount: entity.amount,
     paperdollGumpId: entity.paperdollGumpId,
     paperdollMaleGumpId: entity.paperdollMaleGumpId,

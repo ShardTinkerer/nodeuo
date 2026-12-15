@@ -123,6 +123,22 @@ describe('door motion through standard item updates', () => {
     use(item);
     expect(item).toMatchObject({ x: 50, y: 60, z: -12 });
   });
+  it('restarts auto-close for both leaves when the other leaf reopens the pair', () => {
+    const { spawn, use, sender } = setup();
+    const left = spawn('iron', 'south');
+    sender.x++;
+    const right = spawn('iron', 'south2');
+    use(left);
+    vi.advanceTimersByTime(28000);
+    use(right);
+    use(right);
+    vi.advanceTimersByTime(3000);
+    expect(left).toMatchObject({ x: 49, y: 61, itemId: 0x676 });
+    expect(right).toMatchObject({ x: 52, y: 61, itemId: 0x678 });
+    vi.advanceTimersByTime(27000);
+    expect(left).toMatchObject({ x: 50, y: 60, itemId: 0x675 });
+    expect(right).toMatchObject({ x: 51, y: 60, itemId: 0x677 });
+  });
   it('shares lift and slide motion between a switch, a pressure trigger and manual use', () => {
     const { api, world, sender } = setup();
     const make = (itemId) => api.items.createItem(world, { x: 50, y: 60, z: 0, itemId, map: 1 });

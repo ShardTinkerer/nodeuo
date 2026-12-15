@@ -149,7 +149,7 @@ describe('Client graphics selection and metadata', () => {
     manager.graphicsVersion = 'originals';
     expect(manager._mobileFrameMeta(ant, 0, 0, 0)).toBeNull();
     manager.graphicsVersion = 'classic';
-    expect(manager._mobileFrameMeta(ant, 0, 0, 0).realBody).toBe(fallback);
+    expect(manager._mobileFrameMeta(ant, 0, 0, 0)).toBeNull();
 
     manager.graphicsVersion = 'originals';
     manager._mobileShardLoads.delete(shard);
@@ -263,7 +263,7 @@ describe('Client graphics selection and metadata', () => {
     expect(originals.equipmentConversion(667, 0x4ba0).gump).toBe(61252);
     expect(originals.resolveEquipAnim(667, 0x45a4).animBody).toBe(1056);
     expect(originals.resolveEquipAnim(666, 0x41d8).animBody).toBe(1049);
-    expect(configure('classic').resolveEquipAnim(667, 0x41d8).animBody).toBe(1049);
+    expect(configure('classic').resolveEquipAnim(667, 0x41d8)).toEqual({ animBody: 1048, hue: 34 });
   });
   it('uses Gargish armor only for the matching item and wearer despite a shared animation bank', async () => {
     const manager = new assets.constructor();

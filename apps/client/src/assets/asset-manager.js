@@ -5,12 +5,14 @@ import { Assets, Texture, Rectangle, setKTXTranscoderPath } from 'pixi.js';
 import { bus } from '../core/event-bus.js';
 import { AsyncWorkPool, clientRuntimeProfile, ResourceTelemetry } from '../shared/runtime-governor.js';
 import { raceForBody } from '../shared/bodies.js';
+import { staticArtEntry, staticArtId } from '../shared/tiledata.js';
 import { fetchJsonVerified } from './asset-fetch.js';
 import { FacetAssets } from './facet-assets.js';
 import { applyAssetOverrideManifest, loadCustomMobileFrame, loadGraphicOverride } from './asset-overrides.js';
 import { graphicsVersion, disposeGfxV2Texture } from './gfxv2.js';
 import { leafRoofPlacement } from './originals-roof-placements.js';
-import { BODY_FALLBACK, genericMobileBody, resolvedMobileBody } from './mobile-atlas.js';
+import { BODY_FALLBACK, genericMobileBody, idleAction, resolvedMobileBody } from './mobile-atlas.js';
+import { animationAction } from '@uo/protocol/animation';
 import { equipmentAnimationBody, resolveEquipmentConversion } from './equipment-art.js';
 import { originalCreatureDefinitionKey, originalTribalPaintReferenceBody } from './originals-creature-animations.js';
 import {
@@ -65,8 +67,10 @@ function mobileFrameCacheKey(body, action, direction, frame, artSource = 0) {
        + artSource * 0x100000000000;
 }
 
-function equipAnimCacheKey(bodyType, itemId, fallbackHue) {
-  return ((bodyType & 0xffff) * 0x100000000)
+function equipAnimCacheKey(bodyType, itemId, fallbackHue, graphicsVersion) {
+  // Bit 48 separates the pre-conversion Originals tracks from Classic.
+  return (graphicsVersion === 'originals' ? 0x1000000000000 : 0)
+       + ((bodyType & 0xffff) * 0x100000000)
        + ((itemId & 0xffff) * 0x10000)
        + (fallbackHue & 0xffff);
 }
@@ -123,7 +127,7 @@ class AssetManager extends FacetAssets {
     this._gumpTextures   = new Map(); // up to 2048
     this._mobileTextures = new Map(); // up to 8192 (packed body/action/dir/frame keys)
     this._texmapTextures = new Map(); // up to 1024
-    this._equipAnimCache = new Map(); // packed bodyType/itemId/fallbackHue -> { animBody, hue }
+    this._equipAnimCache = new Map(); // packed art set/bodyType/itemId/fallbackHue -> { animBody, hue }
     this.mobileFrameStats = {
       calls: 0, hits: 0, misses: 0, pageMisses: 0, created: 0,
       sampled: 0, totalSampleMs: 0, lastSampleMs: 0, maxSampleMs: 0,
@@ -197,6 +201,7 @@ class AssetManager extends FacetAssets {
   async _initWorld(opts = {}) { return loadWorldAssets(this, opts); }
 
   configureMobileAtlas(atlas) {
+    this._equipAnimCache.clear();
     this.mobilesAtlas = atlas ? { ...atlas, bodies: { ...(atlas.bodies ?? {}) } } : null;
     this._mobileShardLoads.clear();
     this._mobileLoadedShards.clear();
@@ -212,6 +217,7 @@ class AssetManager extends FacetAssets {
   }
 
   async _loadMobileShardForBody(body) {
+    const atlas = this.mobilesAtlas;
     const row = this._mobileShardRow(body);
     if (!row?.file || this._mobileLoadedShards.has(row.file)) return !!row;
     let job = this._mobileShardLoads.get(row.file);
@@ -220,7 +226,8 @@ class AssetManager extends FacetAssets {
       job = fetchJsonVerified(`${BASE}/${row.file}`, {
         sha256: row.sha256, bytes: Number(row.bytes),
       }).then((shard) => {
-        const expectedGroup = Math.floor((body | 0) / this.mobilesAtlas.shardSize);
+        if (atlas !== this.mobilesAtlas) return false;
+        const expectedGroup = Math.floor((body | 0) / atlas.shardSize);
         if ((shard?.schemaVersion | 0) !== 1
           || shard.group !== expectedGroup
           || shard.shardSize !== this.mobilesAtlas.shardSize
@@ -234,11 +241,14 @@ class AssetManager extends FacetAssets {
         this.mobileShardStats.bytes += Number(row.bytes) || 0;
         return true;
       }).catch((error) => {
+        if (atlas !== this.mobilesAtlas) return false;
         this._mobileFailedShards.add(row.file);
         this.mobileShardStats.failed++;
         console.warn('[assets] mobile shard load failed:', row.file, error?.message ?? error);
         return false;
-      }).finally(() => this._mobileShardLoads.delete(row.file));
+      }).finally(() => {
+        if (this._mobileShardLoads.get(row.file) === job) this._mobileShardLoads.delete(row.file);
+      });
       this._mobileShardLoads.set(row.file, job);
     }
     return job;
@@ -255,9 +265,9 @@ class AssetManager extends FacetAssets {
     const alias = this.mobilesAtlas.aliases?.[requested];
     const aliasBody = alias?.body ?? alias?.trueBody;
     if (Number.isInteger(aliasBody)) candidates.add(aliasBody);
-    const fallback = BODY_FALLBACK[requested];
+    const fallback = equipment === false ? BODY_FALLBACK[requested] : null;
     if (Number.isInteger(fallback)) candidates.add(fallback);
-    const generic = genericMobileBody(requested);
+    const generic = equipment === false ? genericMobileBody(requested) : null;
     if (generic != null) candidates.add(generic);
     await Promise.all([...candidates].map((id) => this._loadMobileShardForBody(id)));
     return !!custom || !!this.mobilesAtlas.bodies?.[resolvedMobileBody(this.mobilesAtlas, requested)];
@@ -280,7 +290,7 @@ class AssetManager extends FacetAssets {
     const alias = atlas.aliases?.[requested];
     const aliasBody = alias?.body ?? alias?.trueBody;
     if (Number.isInteger(aliasBody)) candidates.add(aliasBody);
-    const fallback = BODY_FALLBACK[requested];
+    const fallback = equipment === false ? BODY_FALLBACK[requested] : null;
     if (Number.isInteger(fallback)) candidates.add(fallback);
 
     for (const candidate of candidates) {
@@ -434,7 +444,8 @@ class AssetManager extends FacetAssets {
     //   `next  = delay * FrameInterval`
     // We used to multiply by 50 → animated flames / candles / moongates
     // looped twice as fast as on real UO. Per-frame factor is 100 ms.
-    const intervalMs = Math.max(50, e.interval * 100);
+    // A zero interval uses the same default delay as interval one.
+    const intervalMs = Math.max(1, e.interval | 0) * 100;
     const frame = Math.floor(nowMs / intervalMs) % count;
     const off = frames[frame] | 0;
     const safeOff = !verified && (off > 32 || off < -32) ? 0 : off;
@@ -923,6 +934,9 @@ class AssetManager extends FacetAssets {
   /** Install same-id PNG replacements produced by the admin asset editor.
    * They remain separate from remaps so removing one restores atlas art. */
   applyAssetOverrides(manifest) {
+    // A reload can change the animation key in TileData without changing
+    // the item graphic sent over the wire.
+    this._equipAnimCache.clear();
     return applyAssetOverrideManifest(this, manifest);
   }
 
@@ -1069,6 +1083,7 @@ class AssetManager extends FacetAssets {
     const remapped = this._patches?.statics?.get(id | 0);
     if (remapped != null) id = remapped;
     id = id | 0;
+    if (!this._assetOverrides?.static?.has(id)) id = staticArtId(this.staticAtlas, id);
     const remappedOverride = await this._loadGraphicOverride(
       'static', id, this._staticTextures, this._cacheLimit('static', 4096),
     );
@@ -1079,12 +1094,7 @@ class AssetManager extends FacetAssets {
     if (this._missingStaticTextures.has(id)) return null;
     const pending = this._staticTextureLoads.get(id);
     if (pending) return pending;
-    // statics0.mul / multi.mul / network packets all use LOCAL art ids
-    // (0..0xBFFF). The art.mul atlas was extracted with GLOBAL art ids
-    // (LAND_COUNT + local = 0x4000..0xFFFF). Look up by both — local
-    // first, then global as a fallback.
-    const tiles = this.staticAtlas?.tiles;
-    const meta = tiles?.[id] ?? tiles?.[id + 0x4000];
+    const meta = staticArtEntry(this.staticAtlas, id);
     if (!meta) {
       this._noteMissingTexture('static', id, this._missingStaticTextures);
       return null;
@@ -1128,13 +1138,13 @@ class AssetManager extends FacetAssets {
     const remapped = this._patches?.statics?.get(id | 0);
     if (remapped != null) id = remapped;
     id = id | 0;
+    if (!this._assetOverrides?.static?.has(id)) id = staticArtId(this.staticAtlas, id);
     let tex = this._staticTextures.get(id);
     if (tex) return this._touchCache(this._staticTextures, id, tex);
     if (this._assetOverrides?.static?.has(id)) return null;
     this.resourceTelemetry.note('static', 'miss');
     if (this._missingStaticTextures.has(id)) return null;
-    const tiles = this.staticAtlas?.tiles;
-    const meta = tiles?.[id] ?? tiles?.[id + 0x4000];
+    const meta = staticArtEntry(this.staticAtlas, id);
     if (!meta) {
       this._noteMissingTexture('static', id, this._missingStaticTextures);
       return null;
@@ -1145,6 +1155,9 @@ class AssetManager extends FacetAssets {
       source: page.source,
       frame: new Rectangle(meta.u, meta.v, meta.w, meta.h),
     });
+    tex._uoAtlasPageUrl = page._uoAtlasPageUrl;
+    tex._uoAtlasPageKind = page._uoAtlasPageKind;
+    tex._uoAtlasPageKey = page._uoAtlasPageKey;
     this._registerSubTexture(tex, page._uoAtlasPageKey);
     this._staticTextures.set(id, tex);
     this._capCache(this._staticTextures, this._cacheLimit('static', 4096));
@@ -1272,11 +1285,8 @@ class AssetManager extends FacetAssets {
    *  Returns null if the body / action / dir is unknown. Pure lookup —
    *  doesn't touch the page cache.
    *
-   *  Tiny-frame fallback: post-AOS / Stygian Abyss bodies (clockwork
-   *  scorpion 717, dragon wolf 719, fire ant 738, etc.) live in the
-   *  `AnimationFrame*.uop` containers which our extractor doesn't read
-   *  yet. Their MUL idx slots are either stub-sized (a few hundred bytes
-   *  containing "1px placeholder" frames) or empty. When the resolved
+   *  Incomplete archives can leave empty or stub MUL slots when the
+   *  corresponding AnimationFrame UOP file is missing. When the resolved
    *  frame is an actual placeholder (at most 2×2 px) for a Monster /
    *  Animal body, we substitute a known-good generic body so the user
    *  sees something plausible instead of "two pixels of hair". A 9×13
@@ -1295,12 +1305,13 @@ class AssetManager extends FacetAssets {
     const isPlaceholder = meta && meta.meta.w <= 2 && meta.meta.h <= 2;
     // Never flash another creature while the requested creature's own art
     // metadata is in its first load, even if the substitute is already cached.
-    if ((!meta || isPlaceholder || meta.realBody !== (body | 0)) && this.graphicsVersion === 'originals') {
+    if (!meta || isPlaceholder || meta.realBody !== (body | 0)) {
       const nativeShard = this._mobileShardRow(body);
       if (nativeShard?.file && this._mobileShardLoads.has(nativeShard.file)
         && !this._mobileFailedShards.has(nativeShard.file)) return null;
     }
     if (meta && !isPlaceholder) return meta;
+    if (equipment !== false) return null;
     // Fallback: pick a substitute body from BODY_FALLBACK and retry.
     const sub = BODY_FALLBACK[body | 0];
     if (sub != null) {
@@ -1318,13 +1329,8 @@ class AssetManager extends FacetAssets {
     return meta;
   }
 
-  /** Bare lookup with body.def alias resolution — no fallback substitution.
-   *  Action fallback chain: requested → 2 (animal/people stand) → 0 (walk)
-   *  → ANY action present on this body. Necessary because UOP-extracted
-   *  bodies don't follow the legacy MUL group numbering — Stygian
-   *  Abyss bodies (e.g. 717 / 735 / 738) only have a handful of named
-   *  actions and none of them might match the canonical "stand" group
-   *  for their CUO body type. Better to render SOME pose than nothing. */
+  /** Clothing must match the body's action and facing. A whole mobile may
+   *  fall back to a safe idle or walk pose in the same animation bank. */
   _tryMobileFrame(body, action, direction, frame, equipment = false) {
     // Broken/partial Body.def files occasionally point at a body that was
     // not extracted even though the requested body has complete frames
@@ -1340,29 +1346,37 @@ class AssetManager extends FacetAssets {
       if (!this.mobilesAtlas.bodies?.[realBody]) {
         if (this.mobilesAtlas.bodies?.[body | 0]) realBody = body | 0;
         else {
-          const fallback = BODY_FALLBACK[body | 0];
+          const fallback = equipment === false ? BODY_FALLBACK[body | 0] : null;
           if (fallback != null) realBody = resolvedMobileBody(this.mobilesAtlas, fallback);
         }
       }
       b = this.mobilesAtlas?.bodies?.[realBody];
     }
     if (!b) return null;
-    const resolvedAction = this._resolveMobileActionAlias(b, action);
-    let actionEntry = b.actions?.[resolvedAction];
-    if (!actionEntry) actionEntry = b.actions?.['2'] ?? b.actions?.['0'];
-    if (!actionEntry) {
-      // Last-ditch: take whichever action this body DOES have.
-      const keys = Object.keys(b.actions ?? {});
-      if (keys.length === 0) return null;
-      actionEntry = b.actions[keys[0]];
-    }
-    if (!actionEntry) return null;
-    let dirFrames = actionEntry.dirs?.[direction];
-    if (!dirFrames) dirFrames = actionEntry.dirs?.['0'];
-    if (!dirFrames) {
-      const dkeys = Object.keys(actionEntry.dirs ?? {});
-      if (dkeys.length === 0) return null;
-      dirFrames = actionEntry.dirs[dkeys[0]];
+    let resolvedAction = this._resolveMobileActionAlias(b, action);
+    let dirFrames = b.actions?.[resolvedAction]?.dirs?.[direction];
+    if (!dirFrames?.length) {
+      if (equipment !== false) return null;
+      const idle = idleAction(realBody, this.mobileBodyInfo(realBody));
+      const options = idle === 25 ? [25, 1, 22, 0] : [idle, 0];
+      for (const candidate of options) {
+        const alt = this._resolveMobileActionAlias(b, candidate);
+        const frames = b.actions?.[alt]?.dirs?.[direction];
+        if (frames?.length) { resolvedAction = alt; dirFrames = frames; break; }
+      }
+      if (!dirFrames?.length) {
+        for (const candidate of [resolvedAction, ...options]) {
+          const alt = this._resolveMobileActionAlias(b, candidate);
+          const dirs = b.actions?.[alt]?.dirs;
+          const found = Object.keys(dirs ?? {}).find(d => dirs[d]?.length);
+          if (found == null) continue;
+          direction = Number(found);
+          resolvedAction = alt;
+          dirFrames = dirs[found];
+          break;
+        }
+        if (!dirFrames?.length) return null;
+      }
     }
     const frameCount = dirFrames.length;
     const actualFrame = frameCount > 0
@@ -1372,7 +1386,7 @@ class AssetManager extends FacetAssets {
     if (!meta) return null;
     return {
       realBody,
-      action: actionEntry === b.actions?.[resolvedAction] ? resolvedAction : action,
+      action: resolvedAction,
       direction,
       frame: actualFrame,
       meta,
@@ -1382,16 +1396,7 @@ class AssetManager extends FacetAssets {
   }
 
   _resolveMobileActionAlias(bodyEntry, action) {
-    let resolved = action | 0;
-    const aliases = bodyEntry?.actionAliases;
-    // A small loop also tolerates chained mappings from older generated
-    // manifests while preventing malformed data from cycling forever.
-    for (let i = 0; i < 4; i++) {
-      const next = aliases?.[resolved];
-      if (!Number.isInteger(next) || next === resolved) break;
-      resolved = next;
-    }
-    return resolved;
+    return animationAction(bodyEntry, action);
   }
 
   equipmentArtContext(body, wearer, itemId) {
@@ -1428,7 +1433,7 @@ class AssetManager extends FacetAssets {
     const custom = this._specificMobileBody(body, equipment, action);
     if (custom) return { realBody: body | 0, body: custom, artSource: this._scopedMobileArtSource(body, custom) };
     let realBody = resolvedMobileBody(this.mobilesAtlas, body);
-    if (!this.mobilesAtlas.bodies?.[realBody] && BODY_FALLBACK[body | 0] != null) {
+    if (equipment === false && !this.mobilesAtlas.bodies?.[realBody] && BODY_FALLBACK[body | 0] != null) {
       realBody = BODY_FALLBACK[body | 0];
     }
     const b = this.mobilesAtlas.bodies?.[realBody];
@@ -1442,17 +1447,21 @@ class AssetManager extends FacetAssets {
     if (custom) {
       const info = { type: custom.type, custom: true, name: custom.name };
       if (custom.flags !== undefined) info.flags = custom.flags;
+      // Hand-painted birds may declare the high bank without movement
+      // flags. Inherit flight only when the pack has its own flight cycle.
+      else if (custom.type === 'MONSTER' && custom.actions?.[19]
+          && (this.mobilesAtlas.mobTypes?.[body]?.flags & 8)) info.flags = 8;
       return info;
     }
     const resolved = resolvedMobileBody(this.mobilesAtlas, body);
     const realBody = this.mobilesAtlas.bodies?.[resolved]
       ? resolved
       : (BODY_FALLBACK[body | 0] ?? body);
-    // Bullfrog has no installed frames. Its toad replacement uses the high
-    // table, where the bullfrog's low-table idle group is a death animation.
-    if ((body | 0) === 0x51 && !this.mobilesAtlas.bodies?.[resolved]
-        && realBody === 0x50 && this.mobilesAtlas.bodies?.[realBody]) {
-      return this.mobilesAtlas.mobTypes?.[realBody] ?? null;
+    // Body.def and same-family replacements may cross animation banks.
+    // Legacy metadata only had a reliable exception for the bullfrog.
+    if (realBody !== (body | 0) && this.mobilesAtlas.bodies?.[realBody] &&
+        (this.mobilesAtlas.animationLayout >= 2 || ((body | 0) === 0x51 && realBody === 0x50))) {
+      return this.mobilesAtlas.mobTypes?.[realBody] ?? this.mobilesAtlas.mobTypes?.[body] ?? null;
     }
     return this.mobilesAtlas.mobTypes?.[body]
       ?? this.mobilesAtlas.mobTypes?.[realBody]
@@ -1496,9 +1505,7 @@ class AssetManager extends FacetAssets {
     if (direction == null) return true;
     const dirs = actions[actionKey]?.dirs ?? {};
     const dirKey = String(direction | 0);
-    return Object.prototype.hasOwnProperty.call(dirs, dirKey)
-      || Object.prototype.hasOwnProperty.call(dirs, '0')
-      || Object.keys(dirs).length > 0;
+    return !!dirs[dirKey]?.length;
   }
 
   async _loadCustomMobileFrame(info, key) {
@@ -1624,12 +1631,14 @@ class AssetManager extends FacetAssets {
     const entry = this._mobileBodyEntry(body, equipment, action);
     const realBody = entry?.realBody;
     const b = entry?.body;
-    if (!b) return;
-    const resolvedAction = this._resolveMobileActionAlias(b, action);
-    const actionEntry = b.actions?.[resolvedAction] ?? b.actions?.['2'] ?? b.actions?.['0'];
-    if (!actionEntry) return;
-    const dirFrames = actionEntry.dirs?.[direction] ?? actionEntry.dirs?.['0'];
-    if (!dirFrames) return;
+    const resolvedAction = b && this._resolveMobileActionAlias(b, action);
+    const dirFrames = b?.actions?.[resolvedAction]?.dirs?.[direction];
+    if (!dirFrames?.length) {
+      // The sync lookup may have selected an alternate pose or facing.
+      // Warm that page too, otherwise a cold fallback can stay invisible.
+      if (equipment === false) await this.mobileFrameTexture(body, action, direction, 0);
+      return;
+    }
     // Collect unique page indices across the whole cycle so we make at
     // most one `_loadAtlasPage` call per page (typically all frames of
     // one direction live on the same page).
@@ -1675,7 +1684,8 @@ class AssetManager extends FacetAssets {
   /** Convenience for the old static-frame caller: returns the body's
    *  Idle action / direction 0 / frame 0. */
   async mobileTexture(body) {
-    return this.mobileFrameTexture(body, 2, 0, 0);
+    await this.ensureMobileBody(body);
+    return this.mobileFrameTexture(body, idleAction(body, this.mobileBodyInfo(body)), 0, 0);
   }
 
   equipmentConversion(bodyType, itemId) {
@@ -1684,14 +1694,14 @@ class AssetManager extends FacetAssets {
 
   /** Resolve an equipped item to its animation body and applied hue. */
   resolveEquipAnim(bodyType, itemId, fallbackHue = 0) {
-    const key = equipAnimCacheKey(bodyType, itemId, fallbackHue);
+    const key = equipAnimCacheKey(bodyType, itemId, fallbackHue, this.graphicsVersion);
     const cached = this._equipAnimCache.get(key);
     if (cached) return this._touchCache(this._equipAnimCache, key, cached);
     const conversion = this.equipmentConversion(bodyType, itemId);
     // CUO only takes Equipconv's file hue when the equipped item itself is
     // unhued. The previous reversed precedence repainted dyed clothing.
     const resolved = {
-      animBody: equipmentAnimationBody(this.tiledata, itemId, conversion),
+      animBody: equipmentAnimationBody(this, itemId, conversion, bodyType),
       hue: conversion ? fallbackHue || conversion.hue || 0 : fallbackHue,
     };
     this._equipAnimCache.set(key, resolved);

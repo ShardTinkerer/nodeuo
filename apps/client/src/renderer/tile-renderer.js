@@ -30,6 +30,7 @@ import { clientPerformanceGovernor, clientRuntimeProfile, FrameTaskScheduler } f
 import { MobileAnimation, Action } from './mobile-animation.js';
 import { atmosphere } from './atmosphere-settings.js';
 import { RoofTransitions } from './roof-transitions.js';
+import { updateStaticAnimation } from './static-animation.js';
 import { pickLayerOrder } from './mobile-layer-order.js';
 import { corpseManager } from '../managers/corpse-manager.js';
 import { loadOriginalMobileFitCycles, originalsFitDescriptor } from '../assets/originals-wearable-fit.js';
@@ -212,6 +213,12 @@ export class TileRenderer {
       // re-mounts it via assets.landAt() (which now returns the new
       // tileId from the overlay).
       bus.on('chunk:invalidate', ({ cx, cy }) => this._invalidateTerrainChunk(cx, cy)),
+      bus.on('assets:hot-reload-complete', ({ changes = [] } = {}) => {
+        if (changes.some(c => c?.type === 'override' || c?.type === 'patches'
+            || (c?.type === 'metadata' && ['land', 'static', 'multi', 'animdata'].includes(c.kind)))) {
+          this._remountVisualWorld();
+        }
+      }),
       bus.on('profile:changed', ({ path } = {}) => {
         if (!path) return;
         if (path === 'ui.treeToStumps'
@@ -333,28 +340,12 @@ export class TileRenderer {
     }
   }
 
-  /**
-   * Schedule chunk invalidation. Deferred to next animation frame so a
-   * burst of events (e.g. refreshSurroundings re-streaming 50 items
-   * after a TP — each door triggers an invalidation) collapses into
-   * ONE destroy+remount per chunk instead of N. Without coalescing the
-   * client froze for several seconds when teleporting into Britain
-   * Bank (8 doors → 8 cascaded chunk re-mounts, each launching its
-   * own Promise.all of texture loads while the previous wasn't done).
-   */
+  // Coalesce terrain edits to one remount per chunk per frame.
   _invalidateChunk(cx, cy) {
     const key = (cy << 16) | (cx & 0xffff);
     const vis = this.visuals.get(key);
     if (!vis) return;          // not mounted yet — populate will pick up live data
-    // Skip mid-populate chunks: their static loop hasn't run yet, so it
-    // will read the (already-up-to-date) door-suppression set when it
-    // does. Destroying a mid-populate chunk leaks the in-flight sprites
-    // (Promise.all keeps adding children to a `parent` that's still
-    // alive even though our wrapper is gone), and worse — update()
-    // creates a NEW ChunkVisual immediately and starts populate AGAIN.
-    // Over a few TPs into a busy bank that cascade is the real freeze
-    // cause: 8 doors × 3 cascading repopulations × Promise.all of ~100
-    // texture loads each.
+    // Avoid starting a second population while the first is in flight.
     if (!vis.ready) return;
     this._pendingInvalidate.add(key);
     if (this._invalidateRaf) return;
@@ -804,15 +795,9 @@ export class TileRenderer {
     // re-entrant on re-broadcast (hue change, item update) and the old
     // sprites were just destroyed above.
     this._deleteDynamicTalls(it.serial);
-    // Maintain incremental door-suppression index. A door item arrival
-    // updates the chunk's set + invalidates the chunk visual so the
-    // populate's static loop will see the suppression next frame.
-    // DoorTileIndex register/unregister operations keep the
-    // index in O(items in chunk) on edge events instead of O(items)
-    // per chunk populate.
-    if (it.itemId && doorTileIndex.graphicState(it.itemId | 0)) {
-      doorTileIndex.register(it);
-      this._invalidateChunk(Math.floor(it.x / CHUNK_SIZE), Math.floor(it.y / CHUNK_SIZE));
+    const door = it.multiId == null && it.itemId ? doorTileIndex.graphicState(it.itemId) : null;
+    if (door) {
+      doorTileIndex.register(it, door);
       // Smooth door swing — fade the freshly-mounted door sprite in over
       // ~160 ms when the user enabled `ui.smoothDoors` (default true).
       // Real UO doors don't keyframe-rotate; this just softens the snap.
@@ -822,6 +807,9 @@ export class TileRenderer {
       if (profileManager?.get?.('ui.smoothDoors') !== false) {
         it._swingPending = performance.now();
       }
+    } else if (doorTileIndex.has(it.serial)) {
+      doorTileIndex.unregister(it.serial);
+      it._swingPending = 0;
     }
     if (it.multiId != null) {
       // Render every tile of the multi at (it.x + dx, it.y + dy, it.z + dz).
@@ -1394,7 +1382,7 @@ export class TileRenderer {
     // (Britain Bank-style ceiling/floor layers), and tall walls so only
     // legitimate ceilings hide stuff above them.
     const consider = (t) => {
-      if (t.isTransparent) return;
+      if (t.isTransparent || t.sprite?.renderable === false) return;
       // CUO samples the player's exact cell, plus the south-east neighbour
       // for slanted roof pieces. Component bounds are only used after cover
       // is established. Using the whole rectangle here classified streets
@@ -1430,13 +1418,7 @@ export class TileRenderer {
   _removeItem(serial) {
     const s = serial >>> 0;
     this._itemRangeColorRevision = ((this._itemRangeColorRevision | 0) + 1) >>> 0;
-    // If this was a registered door, drop it from the suppression
-    // index + invalidate the chunk so the underlying map-static door
-    // re-appears on the next populate.
-    if (doorTileIndex.has(s)) {
-      const key = doorTileIndex.unregister(s);
-      this._invalidateChunk(key & 0xffff, key >>> 16);
-    }
+    doorTileIndex.unregister(s);
     this._deleteDynamicTalls(s);
     const vis = this.items.get(s);
     if (!vis) return;
@@ -1654,27 +1636,7 @@ export class TileRenderer {
           if (!spriteLeaseValid(a.sprite, a.generation)) continue;
           this._animatedItems[writeIdx++] = a;
           if (a.x < x0 - 8 || a.x > x1 + 8 || a.y < y0 - 8 || a.y > y1 + 8) continue;
-          const id = assets.currentAnimatedGraphic(a.baseId, now);
-          if (id === a.sprite._lastAnimId) continue;
-          const cached = assets.staticTextureSync?.(id);
-          if (cached) {
-            a.sprite.texture = cached;
-            a.sprite._lastAnimId = id;
-            a._pendingAnimId = 0;
-            continue;
-          }
-          if (a._pendingAnimId === id) continue;
-          a._pendingAnimId = id;
-          const generation = a.generation;
-          assets.staticTexture(id).then((tex) => {
-            if (tex && a._pendingAnimId === id
-                && spriteLeaseValid(a.sprite, generation)) {
-              a.sprite.texture = tex;
-              a.sprite._lastAnimId = id;
-            }
-          }).finally(() => {
-            if (a._pendingAnimId === id) a._pendingAnimId = 0;
-          }).catch(() => { /* ignore */ });
+          updateStaticAnimation(a, assets, now);
         }
         this._animatedItems.length = writeIdx;
       }

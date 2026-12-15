@@ -1,4 +1,5 @@
 import { EXACT_MOUNT_BODIES } from '../shared/mount-data.js';
+import { animationBank, LEGACY_BODY_FALLBACK } from '@uo/protocol/animation';
 
 /** Safety substitutions for stale/incomplete UO animation archives. */
 export const BODY_FALLBACK = Object.freeze({
@@ -6,8 +7,7 @@ export const BODY_FALLBACK = Object.freeze({
   // shroud (item 0x204e, animation 970). Prefer native ghost clips
   // when present. Never leave the last living/polymorphed pose on screen.
   0x192: 970, 0x193: 970, 0x25f: 970, 0x260: 970, 0x2b6: 970, 0x2b7: 970,
-  52: 51, 29: 211, 81: 80, 106: 12, 142: 42, 143: 42,
-  235: 234, 236: 277, 239: 241, 260: 24, 268: 780,
+  ...LEGACY_BODY_FALLBACK,
   // Stygian Abyss / Mondain post-AOS bodies.
   716: 28, 717: 28, 718: 13, 719: 26, 720: 15, 721: 9, 722: 24,
   723: 28, 724: 28, 725: 9, 726: 226, 727: 226, 728: 65, 729: 28,
@@ -31,6 +31,17 @@ export const BODY_FALLBACK = Object.freeze({
 
 export const GENERIC_MONSTER = 9;
 export const GENERIC_ANIMAL = 226;
+
+export { animationBank };
+
+export function idleAction(body, info) {
+  switch (animationBank(body, info)) {
+    case 'people': return 4;
+    case 'uop': return 25;
+    case 'low': return 2;
+    default: return 1;
+  }
+}
 
 // Keep metadata prefetch and frame lookup on exactly the same policy.
 // Player and equipment IDs (400+) have no generic animal substitution.

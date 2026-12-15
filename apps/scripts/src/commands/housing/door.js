@@ -6,7 +6,7 @@ import {
   ACL_FRIEND, ACL_OWNER,
 } from '../../items/behaviors/house-acl.js';
 import { childrenOf, findBackpack } from '../../_inventory.js';
-import { doorPieceFor, positionDoor, ELVEN, MOON } from '../../_door-motion.js';
+import { doorPieceFor, doorThreshold, positionDoor, ELVEN, MOON } from '../../_door-motion.js';
 import { allItems, nearbyClients, sendToClientsNear } from '../../_spatial.js';
 import { itemBySerial } from '../../_entities.js';
 import { createItem } from '../../_items.js';
@@ -159,11 +159,12 @@ export default function register(api) {
     const pinned = item.door.linkSerial
       ? itemBySerial({ world }, item.door.linkSerial)
       : null;
-    if (pinned && (pinned.door || pinned.script === 'door')) return pinned;
-
-    const lookOriginX = item.door.closedX ?? item.x;
-    const lookOriginY = item.door.closedY ?? item.y;
-    const lookZ = item.door.closedZ ?? item.z;
+    const { x: lookOriginX, y: lookOriginY, z: lookZ } = doorThreshold(api, item);
+    if (pinned && pinned !== item && !pinned.parent && pinned.map === item.map &&
+        (pinned.door || pinned.script === 'door')) {
+      const { x, y, z } = doorThreshold(api, pinned);
+      if (Math.abs(z - lookZ) <= 1 && Math.abs(x - lookOriginX) + Math.abs(y - lookOriginY) === 1) return pinned;
+    }
     // Sector neighbourhood query — bounded by 3 tiles around the door.
     // Falls back to a full walk when sectors aren't indexed (test
     // fixtures, pre-build setups).
@@ -175,10 +176,10 @@ export default function register(api) {
     // Mirror-pair fingerprints. A canonical UO double-door is two
     // adjacent leaves with COMPLEMENTARY hinge styles at the same
     // facing axis. Per housedata pieces[]:
-    //   pieces[0] WestCW  + pieces[1] EastCCW  → south-facing pair
-    //   pieces[2] WestCCW + pieces[3] EastCW   → south-facing pair (mirror)
-    //   pieces[4] SouthCW + pieces[5] SouthCCW → east-facing pair
-    //   pieces[6] NorthCW + pieces[7] NorthCCW → east-facing pair
+    //   pieces[0] WestCCW + pieces[1] EastCW   → north-facing pair
+    //   pieces[2] WestCW  + pieces[3] EastCCW  → south-facing pair
+    //   pieces[4] SouthCW + pieces[5] NorthCCW → east-facing pair
+    //   pieces[6] SouthCCW + pieces[7] NorthCW → west-facing pair
     // The facing STRING differs between the two leaves (WestCW vs
     // EastCCW), so the previous `partnerFacing === item.door.facing`
     // check rejected every legitimate double door, forcing each leaf to be
@@ -188,12 +189,11 @@ export default function register(api) {
     const ourInfo = doorPiece(item.door.closedId);
     const ourPiece = ourInfo?.pieceIdx;
     for (const it of candidates) {
-      if (it === item) continue;
+      if (it === item || it.parent) continue;
       if (it.script !== 'door' && !it.door) continue;
       if (it.map !== item.map) continue;
-      if (Math.abs((it.door?.closedZ ?? it.z) - lookZ) > 1) continue;
-      const itX = it.door?.closedX ?? it.x;
-      const itY = it.door?.closedY ?? it.y;
+      const { x: itX, y: itY, z: itZ } = doorThreshold(api, it);
+      if (Math.abs(itZ - lookZ) > 1) continue;
       const dx = Math.abs(itX - lookOriginX);
       const dy = Math.abs(itY - lookOriginY);
       if (dx + dy !== 1) continue;          // strict 1-tile orthogonal
@@ -226,6 +226,11 @@ export default function register(api) {
    *  + worldItemSA broadcast so `doorHook` and `findDoorPartner`-driven
    *  pair toggles share one code path. */
   const applyToggle = (world, item, open) => {
+    // A re-open via the opposite leaf owns a new countdown.
+    if (item.door._closeTimer) {
+      clearTimeout(item.door._closeTimer);
+      delete item.door._closeTimer;
+    }
     positionDoor(scopedApi(world),item,open);
     const wi = api.protocol?.worldItemSA?.({
       serial: item.serial, itemId: item.itemId, hue: item.hue,
@@ -323,7 +328,6 @@ export default function register(api) {
     // Portcullis stays open until manually closed (or admin retoggle) —
     // skip auto-close entirely.
     if (door.isOpen && !door.portcullis) {
-      if (door._closeTimer) clearTimeout(door._closeTimer);
       const doorSerial = item.serial;
       const timer = setTimeout(() => {
         const live = itemBySerial({ world }, doorSerial);

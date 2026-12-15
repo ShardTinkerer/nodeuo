@@ -6,6 +6,7 @@
 // double-clicks the door it toggles and broadcasts a 0x1A update.
 
 import { nearbyClients } from '../../_spatial.js';
+import { positionDoor } from '../../_door-motion.js';
 
 const DOORS = [
   { name: 'door-wood',  closed: 0x06B5, open: 0x06B6 },
@@ -27,11 +28,9 @@ export default function register(api) {
       movable: false,
       label: 'a door',
       onUse(world, item, user) {
-        // @ts-expect-error — we tag per-instance state on the item for toggle.
-        const open = !!item._open;
-        item.itemId = open ? d.closed : d.open;
-        // @ts-expect-error — see above.
-        item._open = !open;
+        item.door ??= { closedId: d.closed, openId: d.open, isOpen: item.itemId === d.open };
+        const open = item.door.isOpen;
+        positionDoor(api, item, !open);
         // Rebroadcast to everyone who might see this tile.
         for (const other of nearbyClients(api, item)) other.client.sendItem(item);
         if (user && user.client) {

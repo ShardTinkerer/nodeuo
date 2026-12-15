@@ -1,5 +1,6 @@
 import { allMobiles } from '../../_spatial.js';
 import { itemBySerial } from '../../_entities.js';
+import { rotateDoor } from '../../_door-motion.js';
 // `[edititem [serial]` — GM editor for an item's basic display
 // fields. Without a serial argument, the command opens a cursor
 // target prompt and the GM clicks the item they want to edit. Once
@@ -43,9 +44,6 @@ function broadcastItemRefresh(api, world, item) {
 const CHECKBOX_OFF = 0x00D2;
 const CHECKBOX_ON  = 0x00D3;
 
-/** Map S/E/N/W → housedata 8-piece slot of the closed-side sprite. */
-const FACING_SLOT = { south: 0, east: 2, north: 4, west: 6 };
-
 /** Find the door style + piece index in the housedata catalogue.
  *  Returns null when the item isn't a recognised door — caller hides
  *  the facing row in that case. */
@@ -77,19 +75,10 @@ function flipDoorFacing(api, ctx, item, facing) {
     ctx.state.sendSystemMessage('Not a recognised door — facing change unavailable.');
     return false;
   }
-  const slot = FACING_SLOT[facing];
-  const closedId = style.pieces[slot];
-  const openId   = closedId + 1;
-  if (!closedId) {
-    ctx.state.sendSystemMessage(`Style is missing slot ${slot}.`);
+  if (!rotateDoor(api, item, style, facing)) {
+    ctx.state.sendSystemMessage('This style has no graphic for that direction.');
     return false;
   }
-  const wasOpen = item.door?.isOpen ?? style.isOpenGraphic;
-  item.itemId = wasOpen ? openId : closedId;
-  item.door = {
-    ...(item.door ?? {}),
-    closedId, openId, isOpen: wasOpen, facing,
-  };
   return true;
 }
 

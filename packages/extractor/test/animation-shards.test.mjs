@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -55,6 +55,7 @@ test('KTX2 post-processing atomically extends the importer index', async (contex
   };
   const compressed = Buffer.from('synthetic-ktx2-page');
   await writeFile(join(directory, 'mobiles-atlas-index.json'), JSON.stringify(index));
+  await writeFile(join(directory, 'mobiles-atlas-00.png'), 'synthetic-png');
   await writeFile(join(directory, 'mobiles-atlas-00.ktx2'), compressed);
   const result = await publishMobileKtx2Index(directory);
   const actual = JSON.parse(await readFile(join(directory, 'mobiles-atlas-index.json'), 'utf8'));
@@ -67,4 +68,8 @@ test('KTX2 post-processing atomically extends the importer index', async (contex
   const revision = actual.revision;
   delete actual.revision;
   assert.equal(revision, createHash('sha256').update(JSON.stringify(actual)).digest('hex'));
+  await utimes(join(directory, 'mobiles-atlas-00.ktx2'), 1, 1);
+  assert.equal((await publishMobileKtx2Index(directory)).published, 0);
+  const updated = JSON.parse(await readFile(join(directory, 'mobiles-atlas-index.json'), 'utf8'));
+  assert.equal(updated.pages[0].ktx2, undefined, 'old packing cannot replace a rebuilt PNG');
 });

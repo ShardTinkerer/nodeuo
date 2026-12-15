@@ -118,9 +118,9 @@ describe('worn animation layers during streaming', () => {
       mob.direction = 0;
       renderer.update(0, 1032);
       expect(sprite._sprite.scale.x).toBe(-1);
-      expect(overlay.visible).toBe(version === 'classic');
+      expect(overlay.visible).toBe(false);
       renderer.update(0, 1048);
-      expect(overlay.visible).toBe(version === 'classic');
+      expect(overlay.visible).toBe(false);
 
       cloakReady = true;
       renderer.update(0, 1064);
@@ -131,7 +131,7 @@ describe('worn animation layers during streaming', () => {
       cloakReady = false;
       sprite.playAction('fidget');
       renderer.update(0, 1080);
-      expect(overlay.visible).toBe(version === 'classic');
+      expect(overlay.visible).toBe(false);
     } finally {
       renderer.destroy();
       world.unequipFromMobile(mob, 20);

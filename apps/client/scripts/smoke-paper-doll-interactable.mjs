@@ -32,7 +32,10 @@ try {
   delete assets.gumpAtlas.tiles[0xee68];
   assert.equal(resolveEquipGumpId(0x29b, 0x48ae), 0xc758, 'Gargish regional equipment falls back when the alternate graphic is absent');
   assets.graphicsVersion = 'classic';
-  assert.equal(resolveEquipGumpId(0x29b, 0x48b0), 0xc754, 'the legacy mode keeps its existing paperdoll lookup');
+  assert.equal(resolveEquipGumpId(0x29b, 0x48b0), 0xee64, 'Classic uses the female Gargoyle plate when present');
+  assert.equal(resolveEquipGumpId(0x29a, 0x48b0), 0xc754, 'Classic keeps the male Gargoyle plate');
+  delete assets.gumpAtlas.tiles[0xee64];
+  assert.equal(resolveEquipGumpId(0x29b, 0x48b0), 0xc754, 'Classic falls back to the available plate');
 } finally {
   Object.assign(assets, priorAssetState);
 }
