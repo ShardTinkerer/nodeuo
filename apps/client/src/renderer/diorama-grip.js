@@ -2,11 +2,54 @@
 // camera space. Only the local transform changes when an item is worn.
 import { FLAG_WEARABLE } from '../shared/tiledata-flags.js';
 import { drawEquipment, equipmentStyle } from './diorama-equipment.js';
-import { tome, arcaneStaff } from './diorama-wardrobe.js';
+import { tome, arcaneStaff, isLantern } from './diorama-wardrobe.js';
+import { isFolio } from './diorama-folio.js';
 import { LEATHER } from './diorama-outfit.js';
 import { tint } from './diorama-craft.js';
 
-export function wield(r, p, item, side, reach = 0, scale = 1, portrait = false) {
+export function gripStyle(item, side) {
+  if (!item || item.custom) return;
+  if (isLantern(item)) return 'lantern';
+  if (isFolio(item)) return 'book';
+  return equipmentStyle({
+    id: item.id ?? item.itemId ?? 0,
+    name: item.name,
+    flags: FLAG_WEARABLE,
+    layer: side < 0 ? 2 : 1,
+  });
+}
+
+function inclination(style, reach) {
+  if (style === 'shield' || style === 'kite') return -0.07;
+  return style === 'staff' ? 0.159 + reach * 0.76 : 0.28 + 1.07 * reach;
+}
+
+// Keep the knuckle line parallel to the handle. During a swing the
+// handle can pivot inside the palm as the wrist reaches its limit.
+export function gripPitch(style, reach) {
+  if (!style || style === 'book' || style === 'crescent' || style === 'lantern') return 0;
+  return -Math.min(0.47, inclination(style, reach));
+}
+
+// Blend from the walking socket before solving the elbow. Both the
+// object and the fingers are attached to the resulting palm.
+export function carry(target, style, side, amount) {
+  const [out, high, forward] =
+    style === 'staff'
+      ? [0.327, 1.102, 0.294]
+      : style === 'book'
+        ? [0.178, 1.079, 0.278]
+        : style === 'shield' || style === 'kite'
+          ? [0.358, 0.968, 0.274]
+          : style === 'lantern'
+            ? [0.361, 0.912, 0.238]
+            : [0.317, 0.951, 0.276];
+  target[0] += amount * (side * out - target[0]);
+  target[1] += amount * (high - target[1]);
+  target[2] += amount * (forward - target[2]);
+}
+
+export function wield(r, p, item, side, reach = 0, scale = 1, portrait = false, style) {
   if (!item) return false;
   const o = {
     id: item.id ?? item.itemId ?? 0,
@@ -18,7 +61,7 @@ export function wield(r, p, item, side, reach = 0, scale = 1, portrait = false) 
     y: 0,
     z: 0,
   };
-  const k = equipmentStyle(o);
+  const k = style ?? equipmentStyle(o);
   if (k === 'book') {
     tome(r, [p[0] - side * 0.041, p[1] - 0.031, p[2] + 0.039], item.color, item, false, portrait);
     return true;
@@ -28,7 +71,7 @@ export function wield(r, p, item, side, reach = 0, scale = 1, portrait = false) 
   const angle = (o.id % 4) * 0.337 - 0.514;
   const cs = Math.cos(angle),
     sn = Math.sin(angle);
-  const tilt = disc ? -0.07 : k === 'staff' ? 0.159 + reach * 0.76 : 0.28 + 1.07 * reach;
+  const tilt = inclination(k, reach);
   const co = Math.cos(tilt),
     si = Math.sin(tilt);
   if (k === 'staff') {

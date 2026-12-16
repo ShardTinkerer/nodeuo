@@ -1,4 +1,5 @@
 import { tint } from './diorama-craft.js';
+import { jointFolds } from './diorama-folds.js';
 
 const X = [1, 0, 0];
 const lerp = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
@@ -220,15 +221,33 @@ export function upperSleeve(r, root, elbow, wrist, color, material, lod, feminin
     [lerp(elbow, wrist, 0.071), 0.062, 0.068],
     [lerp(elbow, wrist, 0.134), 0.056, 0.061],
   ];
-  r.sweep(
-    rows
-      .filter((_, i) => (lod === 1 ? i % 2 === 0 && i !== 8 : !rigid || (i !== 7 && i !== 9)))
-      .map(([p, a, b]) => [p, bulk * a, bulk * b]),
-    X,
-    color,
-    material,
-    n,
-  );
+  const outline = rows
+    .filter((_, i) => (lod === 1 ? i % 2 === 0 && i !== 8 : !rigid || (i !== 7 && i !== 9)))
+    .map(([p, a, b]) => [p, bulk * a, bulk * b]);
+  if (!rigid && lod > 1 && (material === 15 || material === 37)) {
+    // The yoke rounds inward above the deltoid. Ease the top of the
+    // sleeve under its crown, then recover full width before the hem.
+    for (let i = 0; i < 5; i++) {
+      const taper = 0.57 + 0.087 * i;
+      outline[i][1] *= taper;
+      outline[i][2] *= taper;
+    }
+    const sign = root[0] < 0 ? -1 : 1;
+    for (const [i, ridge, bias] of [
+      [6, -0.002, 0.013],
+      [7, 0.006, 0.016],
+      [8, -0.003, 0.012],
+      [9, 0.005, 0.006],
+      [10, -0.002, -0.002],
+      [11, 0.004, -0.006],
+    ]) {
+      outline[i][1] -= ridge * 0.58;
+      outline[i][2] -= ridge * 0.58;
+      outline[i].push(ridge, bias * sign);
+    }
+    if (jointFolds(r, outline, 12, color, material, n)) return;
+  }
+  r.sweep(outline, X, color, material, n);
 }
 
 export function bareLeg(r, lod, skin, hip, knee, ankle, pants, side, feminine) {

@@ -1,5 +1,5 @@
 import { tint } from './diorama-craft.js';
-import { comb, curl, detail, ease, unit } from './diorama-locks.js';
+import { cachedLocks, comb, curl, detail, ease, sheet, unit } from './diorama-locks.js';
 import { dressHair } from './diorama-tied-hair.js';
 export { whiskers } from './diorama-beard.js';
 
@@ -162,9 +162,55 @@ function forelocks(r, lod, tone, style, part, feminine) {
   }
 }
 
+// In the head's frame the shoulder moves on a turn. Fade out rotation at
+// the ends of the locks and lay them over the curved collar in body space.
+// The nape is free. Only points at shoulder height move toward the cloth.
+function shoulderGuide(m, { yaw = 0, nod = 0 }) {
+  const c = cos(yaw),
+    s = sin(yaw);
+  const cape = m.gear?.[20];
+  const bib = /apron/i.test(m.gear?.[17]?.name) ? 213 : cape ? 192 : 165;
+  const shift = nod * 1000;
+  const down = Math.abs(shift) * 0.39;
+  return (p, drape = -1, radius = 0, field = false) => {
+    const y = p[1] - down;
+    if (y >= 1552) return p;
+    const load = ease((1552 - y) / 149);
+    const settle = 0.87 * load;
+    let x = p[0] + (1 - settle) * ((c - 1) * p[0] + s * p[2]);
+    let z = p[2] + (1 - settle) * ((c - 1) * p[2] - s * p[0] + shift);
+    const side = unit(Math.abs(x) / 212);
+    const drop = ease((1420 - y) / 148);
+    const chest = 134 + (bib - 134) * drop;
+    const back = cape ? 237 - 69 * side * side + drop * (m.mounted ? 111 : 17) : 175 - 42 * side * side;
+    // Keep an unbroken fall over the upper arm. Altering the length of
+    // a moving strand there produces serrated edges at field detail.
+    const fold = drape > 0 ? chest : -(back + radius);
+    const weight = cape || radius ? 0.89 : 0.46;
+    z += load * (fold - z) * drape * drape * weight;
+    // Let a swinging lock slide around the flared rim of the gorget.
+    // Use a conservative ellipse so the tips clear it even during a nod.
+    const flare = unit((1420 - y) / 56);
+    const rim = 107 + flare * 61;
+    // Keep the chord between neighbouring field samples outside the rim,
+    // even where the sheet turns from the front to the back of the arm.
+    if (field) x += (Math.sign(p[0]) * 188 - x) * load * (1 - drape * drape) * 0.88;
+    const depth = 102 + flare * 44;
+    const radius2 = (x * x) / (rim * rim) + (z * z) / (depth * depth);
+    if (y < 1465 && radius2 < 1 && radius2 > 0) {
+      const push = 1 / Math.sqrt(radius2);
+      x *= push;
+      z *= push;
+    }
+    p[0] = c * x - s * (z - shift);
+    p[2] = s * x + c * (z - shift);
+    return p;
+  };
+}
+
 // The nape stays attached during a head turn. The two front sections
 // pass over the collarbone while the rear curtain trails behind the cloak.
-function lengths(r, lod, tone, style, pose, cap, elf, tied, caps) {
+function lengths(r, lod, tone, style, pose, cap, elf, tied, caps, guide) {
   const long = style === 'long' || style === 'flower',
     medium = style === 'medium' || style === 'feather',
     bob = style === 'pageboy',
@@ -174,8 +220,9 @@ function lengths(r, lod, tone, style, pose, cap, elf, tied, caps) {
   const sway = unit(((pose.lockSway ?? 0) + 0.063) / 0.126) * 126 - 63;
   const drag = (pose.drag ?? 0) * 65;
   const flow = length / 252;
+  const field = lod === 2 && long;
   for (const s of [-1, 1]) {
-    const curtain = (u, t, lift) => {
+    const curtain = (u, t, lift = 0) => {
       const behindEar = elf && length > 0;
       const start = behindEar ? 1.86 : tied ? 1.52 : 1.04;
       const a = start + u * (3.17 - start);
@@ -193,17 +240,20 @@ function lengths(r, lod, tone, style, pose, cap, elf, tied, caps) {
         (curly ? 4 : 0) +
         (tied ? 18 : 0);
       const root = cap ? 1625 : 1681;
-      const y = root + (end - root) * t;
+      const fringe = field ? (14 * sin(47 * u + s) + 7 * cos(73 * u - 1.6 * s)) * t ** 4 : 0;
+      const y = root + (end - root) * t + fringe;
       const rootBlend = ease((root - y) / (cap ? 50 : 69));
       const free = ease((1570 - y) / 240);
       const side = 1 - ease((u - 0.094) * 3.2);
       const back = ease((u - 0.22) * 3.3);
       const reach = behindEar ? -68 : side * 115 - back * 78;
       const curl = curly ? 22 + 7 * cos(28 * u) * sin(t * 20) : 0;
-      const ripple = lift + wave * (3 + free * 5) + curl + rootBlend * (long ? 7 : 2);
+      const ridge = field ? 3 * sin(47 * u + t * 4) + wave * (3 + free * 4) : wave * (3 + free * 5);
+      const ripple = lift + ridge + curl + rootBlend * (long ? 7 : 2);
       const radius = 1 - 0.23 * (1 - rootBlend) - (tied ? 0.21 * t : 0) - (!length ? 0.095 : 0);
       const tips = (bob ? -0.16 : long ? 0.12 : -0.176) * ease((t - 0.8) * 5);
-      const x = (100 * radius + ripple + free * 35 + tips * 76) * sin(a);
+      const earLift = field ? 6 * rootBlend * (1 - free) : 0;
+      const x = (100 * radius + ripple + free * 35 + tips * 76 + earLift) * sin(a);
       const z = (133 * radius + ripple + tips * 80) * cos(a) - 8;
       const p = [
         s * x + free * sway * flow,
@@ -219,17 +269,21 @@ function lengths(r, lod, tone, style, pose, cap, elf, tied, caps) {
         const q = caps[s](unit(a / PI), 0.26 + 0.86 * t, lift + 4 * ease(t * 6) - 2);
         for (let i = 0; i < 3; i++) p[i] += f * cover * (q[i] - p[i]);
       }
-      return p;
+      return long || medium || mullet ? guide(p, behindEar ? -1 : side - back, 0, field) : p;
     };
-    comb(r, lod, tone, curtain, {
-      steps: detail(lod, long ? 14 : 10, long ? 8 : 6, 5),
-      columns: detail(lod, 28, 16, 9),
-      locks: detail(lod, long ? 21 : 15, long ? 10 : 8, 5),
-      span: 1.14,
-      height: curly ? 8 : long ? 5 : 3.3,
-      reach: tied ? 0.03 : long ? 0.151 : 0.11,
-      seed: s * 6,
-    });
+    // At hero resolution use the ribbon budget for a single corrugated
+    // sheet. Intersecting ribbons flashed dark triangles beside the eye.
+    if (field) sheet(r, tint(tone, 0.95), 11, 26, curtain);
+    else
+      comb(r, lod, tone, curtain, {
+        steps: detail(lod, long ? 14 : 10, long ? 8 : 6, 5),
+        columns: detail(lod, 28, 16, 9),
+        locks: detail(lod, long ? 21 : 15, long ? 10 : 8, 5),
+        span: 1.14,
+        height: curly ? 8 : long ? 5 : 3.3,
+        reach: tied ? 0.03 : long ? 0.151 : 0.11,
+        seed: s * 6,
+      });
     if (!tied && !cap && !bob && !curly) {
       for (let i = 0; i < detail(lod, 6, 3, 1); i++) {
         const f = sin(i * 1.83 + s);
@@ -259,7 +313,7 @@ function lengths(r, lod, tone, style, pose, cap, elf, tied, caps) {
         const bend = ease((t - 0.3) * 2.12);
         const free = ease((t - 0.1) * 1.31);
         const wave = sin(9 * t + q * 0.69 + s * 0.48);
-        const width = (medium ? 9 : 13 + 5 * bend) * (1 - 0.68 * ease((t - 0.73) * 3.56));
+        const width = (medium ? 9 : 18 + 5 * bend) * (1 - 0.68 * ease((t - 0.73) * 3.56));
         const roll = 0.97 - 0.74 * bend + 0.22 * wave;
         const x = 74 + 22 * ease(t * 6) + 14 * bend + 7 * wave + q * width * cos(roll) + lift * sin(roll);
         const y =
@@ -267,11 +321,12 @@ function lengths(r, lod, tone, style, pose, cap, elf, tied, caps) {
           t * ((cap ? 303 : 335) + 12 * sin(q * 5 + s) - 12 * q * q - (medium ? 144 : 0));
         const z =
           62 +
-          (medium ? 32 : 120) * bend +
+          (medium ? 32 : 89) * bend +
           13 * sin(6.7 * t) -
           q * width * sin(roll) +
           (lift - 4 * q * q) * cos(roll);
-        return [s * x + free * sway * flow, y, z - free * drag * flow, u * 34, t * 350];
+        const p = [s * x + free * sway * flow, y, z - free * drag * flow, u * 34, t * 350];
+        return medium ? p : guide(p, 1);
       };
       comb(r, lod, tone, sweep, {
         steps: detail(lod, 19, 13, 7),
@@ -286,18 +341,26 @@ function lengths(r, lod, tone, style, pose, cap, elf, tied, caps) {
   }
 }
 
-export function hairstyle(r, m, style, color, pose, feminine, covered = false) {
+export function hairstyle(r, m, style, color, pose, feminine, covered = false, fit = {}) {
   const lod = m.avatarLod,
     part = m.serial & 1 ? 1 : -1;
   const tied = ['pony', 'pigtails', 'braid', 'topknot', 'buns', 'bun', 'knot'].includes(style);
   const elf = m.body === 605 || m.body === 606;
   const crest = style === 'mohawk';
-  const caps = {};
+  const guide = shoulderGuide(m, fit);
+  let caps;
   if (!covered) {
-    if (!crest) crown(r, lod, color, style, part, tied, elf, caps);
-    if (!tied && !['receding', 'mohawk', 'spiked', 'afro'].includes(style))
-      forelocks(r, lod, color, style, part, feminine);
-    dressHair(r, lod, style, color, pose, part);
+    if (!crest) {
+      const key = [style, color, part, lod, elf, feminine].join('/');
+      caps = cachedLocks(r, lod, key, (rig) => {
+        const roots = {};
+        crown(rig, lod, color, style, part, tied, elf, roots);
+        if (!tied && !['receding', 'spiked', 'afro'].includes(style))
+          forelocks(rig, lod, color, style, part, feminine);
+        return roots;
+      });
+    }
+    dressHair(r, lod, style, color, pose, part, guide);
   }
-  if (!crest && (!tied || covered)) lengths(r, lod, color, style, pose, covered, elf, tied, caps);
+  if (!crest && (!tied || covered)) lengths(r, lod, color, style, pose, covered, elf, tied, caps, guide);
 }

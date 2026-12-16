@@ -1,5 +1,5 @@
 import { tint } from './diorama-craft.js';
-import { comb, curl, detail, ease, sheet } from './diorama-locks.js';
+import { cachedLocks, comb, curl, detail, ease, sheet } from './diorama-locks.js';
 
 const { sin, cos, abs } = Math;
 
@@ -50,9 +50,15 @@ function moustache(r, lod, tone, style) {
 
 export function whiskers(r, m, style, tone, helmet) {
   const lod = m.avatarLod;
+  if (m.lips || lod === 3) return grow(r, lod, style, tone, helmet, m.lips ?? 0);
+  const key = ['beard', style, tone, lod, helmet].join('/');
+  return cachedLocks(r, lod, key, (rig) => grow(rig, lod, style, tone, helmet, 0));
+}
+
+function grow(r, lod, style, tone, helmet, lips) {
   const pointed = style === 'vandyke',
     narrow = style === 'goatee' || pointed;
-  const drop = (m.lips ?? 0) * 11;
+  const drop = lips * 11;
   // Classic short, long and goatee have no upper-lip piece.
   if (['moustache', 'trimmed', 'full', 'vandyke'].includes(style)) moustache(r, lod, tone, style);
   if (style === 'moustache') return;

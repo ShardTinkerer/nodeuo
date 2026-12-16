@@ -1,6 +1,7 @@
 import { tint } from './diorama-craft.js';
 import { LEATHER, wearSurface } from './diorama-outfit.js';
 import { metalFinish } from './diorama-couture.js';
+import { jointFolds } from './diorama-folds.js';
 
 const along = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
 
@@ -64,7 +65,26 @@ export function legWear(
       detail,
     );
   } else upper.push([knee, 0.081, 0.087], [calf, 0.074]);
-  r.sweep(upper, line, pants, material, detail);
+  let folded = false;
+  if (refine && !short && !tall && !hoof && !plate && layer && (material === 15 || material === LEATHER)) {
+    const leg = (t) => along(hip, knee, t);
+    const sign = hip[0] > 0 ? 1 : -1;
+    const folds = [
+      upper[0],
+      upper[1],
+      [leg(0.55), 0.097, 0.104],
+      [leg(0.63), 0.092, 0.098, -0.003, 0.015 * sign],
+      [leg(0.69), 0.091, 0.097, 0.007, 0.017 * sign],
+      [leg(0.74), 0.089, 0.096, -0.004, 0.008 * sign],
+      [leg(0.81), 0.088, 0.094, 0.006, -0.006 * sign],
+      [leg(0.86), 0.086, 0.093, -0.002, -0.011 * sign],
+      [leg(0.92), 0.085, 0.091, 0.004, -0.009 * sign],
+      upper[2],
+      upper[3],
+    ];
+    folded = jointFolds(r, folds, 9, pants, material, detail);
+  }
+  if (!folded) r.sweep(upper, line, pants, material, detail);
   if (short && !refine) r.link(along(hip, knee, 0.66), knee, 0.104, 0.091, skin, 17, 8);
   const color = low || hoof ? hose : boots;
   const cloth = low || hoof ? (short ? 17 : material) : wearSurface(eq[3], eq[3] ? LEATHER : 3);

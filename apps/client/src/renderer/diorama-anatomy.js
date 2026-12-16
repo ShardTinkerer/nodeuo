@@ -1,3 +1,4 @@
+import { wearerLight } from './diorama-wearer-light.js';
 import { rig } from './diorama-craft.js';
 import { packNormal } from './diorama-normal.js';
 
@@ -31,11 +32,37 @@ export function anatomy(g, x, y, z, yaw, scale = 1, build, wrapSkin = false) {
     }
     return packNormal(c * u + s * w, v, c * w - s * u);
   };
-  const vertex = (x, y, z, n) => {
-    const p = shape.point(x, y, z);
-    p[5] = n;
-    return p;
-  };
+  let contact;
+  function shadeWearer(m, cover) {
+    contact = wearerLight(m, cover);
+  }
+  const cos = c * scale,
+    sin = s * scale;
+  // Allocate the full tuple once. Extending an already allocated point
+  // with normals and contact values was expensive on animated hair.
+  function vertex(u, h, v, n, mat) {
+    if (size) {
+      u *= size[0];
+      h *= size[1];
+      v *= size[2];
+    }
+    const shade =
+      contact &&
+      h > 1.12 &&
+      h < 1.76 &&
+      (mat === 17 || (h < 1.49 && (mat === 15 || mat === 16 || mat === 37 || mat === 38 || mat === 39)))
+        ? contact(u, h, v)
+        : 1;
+    return [
+      x + u * cos + v * sin,
+      y + h * scale,
+      z + v * cos - u * sin,
+      v + u * 0.74,
+      h - u * 0.36,
+      n,
+      shade,
+    ];
+  }
 
   // Procedural skin on large monsters needs both tangents. A single
   // planar projection collapses into stripes around the sides of limbs.
@@ -83,7 +110,7 @@ export function anatomy(g, x, y, z, yaw, scale = 1, build, wrapSkin = false) {
         b = rows[i + 1] ?? rows[i];
       let row;
       if (!rx && !rz) {
-        row = [vertex(x + dx, y + h, z + dz, normal(0, i === 0 ? -1 : 1, 0))];
+        row = [vertex(x + dx, y + h, z + dz, normal(0, i === 0 ? -1 : 1, 0), mat)];
       } else {
         const height = b[0] - a[0];
         const rise = height === 0 ? 0 : -1 / height;
@@ -97,7 +124,7 @@ export function anatomy(g, x, y, z, yaw, scale = 1, build, wrapSkin = false) {
           const nx = u * rz,
             nz = v * rx;
           const ny = rise * (nx * (ox + u * drx) + nz * (oz + v * drz));
-          row[j] = vertex(x + dx + u * rx, y + h, z + dz + v * rz, normal(nx, ny, nz));
+          row[j] = vertex(x + dx + u * rx, y + h, z + dz + v * rz, normal(nx, ny, nz), mat);
         }
       }
       if (width) unwrap(row, width, h);
@@ -173,10 +200,10 @@ export function anatomy(g, x, y, z, yaw, scale = 1, build, wrapSkin = false) {
       const packed = normal(x + slope * i, y + slope * j, z + slope * k);
       if (from || !start.length)
         start.push(
-          vertex(a[0] + x * from, a[1] + y * from, a[2] + z * from, from ? packed : normal(-i, -j, -k)),
+          vertex(a[0] + x * from, a[1] + y * from, a[2] + z * from, from ? packed : normal(-i, -j, -k), mat),
         );
       if (to || !end.length)
-        end.push(vertex(b[0] + x * to, b[1] + y * to, b[2] + z * to, to ? packed : normal(i, j, k)));
+        end.push(vertex(b[0] + x * to, b[1] + y * to, b[2] + z * to, to ? packed : normal(i, j, k), mat));
     }
     const width =
       (wrapSkin && (mat === 26 || mat === 27)) || mat === 38 || mat === 39 || mat === 41
@@ -253,11 +280,12 @@ export function anatomy(g, x, y, z, yaw, scale = 1, build, wrapSkin = false) {
               du * uy + dv * vy + slope * y,
               du * uz + dv * vz + slope * z,
             ),
+            mat,
           );
         }
       } else {
         const sign = j ? 1 : -1;
-        row = [vertex(p[0], p[1], p[2], normal(sign * x, sign * y, sign * z))];
+        row = [vertex(p[0], p[1], p[2], normal(sign * x, sign * y, sign * z), mat)];
       }
       if (width) {
         distance += Math.hypot(p[0] - left[0][0], p[1] - left[0][1], p[2] - left[0][2]);
@@ -286,7 +314,7 @@ export function anatomy(g, x, y, z, yaw, scale = 1, build, wrapSkin = false) {
           y = d[1] - c[1],
           z = d[2] - c[2];
         const n = normal(v * z - w * y, w * x - u * z, u * y - v * x);
-        const corner = vertex(p[0], p[1], p[2], n);
+        const corner = vertex(p[0], p[1], p[2], n, mat);
         if (mat === 41 && p.length >= 5) {
           corner[3] = p[3];
           corner[4] = p[4];
@@ -304,7 +332,7 @@ export function anatomy(g, x, y, z, yaw, scale = 1, build, wrapSkin = false) {
     const corners = new Array(points.length);
     for (let i = 0; i < points.length; i++) {
       const p = points[i];
-      if (p) corners[i] = vertex(side * p[0], p[1], p[2], normal(side * p[3], p[4], p[5]));
+      if (p) corners[i] = vertex(side * p[0], p[1], p[2], normal(side * p[3], p[4], p[5]), 17);
     }
     for (let i = 0; i < indices.length; i += 3) {
       const a = indices[i],
@@ -322,5 +350,5 @@ export function anatomy(g, x, y, z, yaw, scale = 1, build, wrapSkin = false) {
       );
     }
   }
-  return { ...shape, profile, taper, oval, link, sweep, surface, skinPatch };
+  return { ...shape, profile, taper, oval, link, sweep, surface, skinPatch, shadeWearer };
 }

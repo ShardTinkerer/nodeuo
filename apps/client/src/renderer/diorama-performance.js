@@ -204,10 +204,12 @@ export function secondaryMotion(actor, state, now, dt) {
   const counter = settle(state, 'neck', response, 17, dt);
   if (Math.abs(counter) > 0.008) actor.follow = quant(counter, 90);
   if (actor.detailTier === 3) {
-    const focus = actor.look ?? 0;
-    const blink = (actor.flinch ?? 0) * 0.68;
-    actor.eyelid = quant(actor.blink ? 1 : blink, 12);
-    actor.eyeShift = quant(clamp(focus * 0.037 + counter * 0.062, 0.31), 48);
+    const flinch = actor.flinch ?? 0;
+    actor.eyelid = quant(actor.blink ? 1 : Math.max(actor.eyelid ?? 0, flinch * 0.68), 12);
+    const focus = actor.eyeShift ?? (actor.look ?? 0) * 0.09;
+    const dip = actor.talking && !actor.lips ? 0.055 : 0;
+    actor.eyeShift = quant(clamp(focus - turn * 0.23 + counter * 0.062, 0.36), 50);
+    actor.eyeRise = quant(clamp((actor.eyeRise ?? 0) - dip - flinch * 0.136, 0.25), 40);
   }
   return !!(
     actor.talking ||

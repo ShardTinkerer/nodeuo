@@ -2,6 +2,7 @@ import { townActivity } from './diorama-town.js';
 import { mountingPose } from './diorama-saddle.js';
 import { landingSlope } from './diorama-fall.js';
 import { footprint } from './diorama-footing.js';
+import { poise } from './diorama-poise.js';
 import { impact, planActors, secondaryMotion, speechBeat, weightTransfer } from './diorama-performance.js';
 // Temporal state belongs to this viewport. Only packets for actors present
 // in the previous visibility sample can start a reaction or a death pose.
@@ -20,6 +21,8 @@ function equipmentChanged(before, after) {
   return false;
 }
 const isPerson = (m) => m.humanoid || m.species === 'humanoid';
+const eyeLevel = (m) =>
+  (m.y ?? 0) + (m.mounted ? 0.64 : m.seat || m.sitting || m.activity === 'sitting' ? -0.358 : 0);
 const wild = new Set(['bear', 'wolf', 'deer', 'cat', 'goat', 'rabbit', 'boar', 'reptile', 'dinosaur']);
 function habitat(model, m) {
   const half = model.half;
@@ -218,25 +221,26 @@ export function actorDirector(world, bus) {
           active = true;
         }
         if (m.detailTier >= 2) {
-          const seed = Math.imul(m.serial, 2654435761) >>> 0;
-          const time = now + (seed % 5767);
-          const phase = time * 0.00165;
-          const blink = time % (3150 + (seed % 2100));
-          m.breath = Math.round(Math.sin(phase) * 5) / 5;
-          if (blink < 160 || m.activity === 'sleeping') m.blink = true;
           const listener = m.gazeSerial ?? (speaker?.until > now ? speaker.serial : null);
           const target = listener && visible.get(listener);
-          let angle = 0;
+          let angle,
+            elevation = 0;
           if (target && target !== m && !moving && !m.action) {
             const dx = target.x - m.x,
               dz = target.z - m.z;
-            if (dx * dx + dz * dz <= 25)
+            const distance = dx * dx + dz * dz;
+            if (distance > 0 && distance <= 25) {
               angle = clamp(shortest(Math.atan2(dx, dz) - heading(m)), -0.75, 0.75);
+              elevation = 0.48 * Math.atan2(eyeLevel(target) - eyeLevel(m), Math.sqrt(distance));
+            }
           }
-          state.look += (angle - state.look) * (1 - Math.exp(-dt / 145));
-          if (Math.abs(state.look) > 0.02) m.look = Math.round(state.look * 28) / 28;
+          const cold =
+            m.refine &&
+            ((!model.underground && world.localWeather?.kind === 2 && world.localWeather.particles > 0) ||
+              habitat(model, m) === 'snow');
+          if (poise(m, state, now, dt, moving, m.self ? world.player : null, cold, angle, elevation))
+            active = true;
           if (secondaryMotion(m, state, now, dt)) active = true;
-          if (m.activity || m.talking) m.idle = Math.round(Math.sin(phase * 3.1) * 6) / 6;
         }
       }
       if (m.detailTier && grounded) m.footing = footprint(model, m);

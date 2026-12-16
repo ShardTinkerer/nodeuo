@@ -12,6 +12,7 @@ uniform vec4 camera;
 uniform vec4 spin;
 uniform float pan;
 uniform vec3 motion;
+uniform vec3 keyLight;
 uniform bool shadowPass;
 out vec3 local;
 out vec3 view;
@@ -42,7 +43,9 @@ void main(){
   vec3 p=position;
   float chest=smoothstep(.72,1.30,p.y);
   if(kind>=42&&kind<=44){
-    float delta=p.y-spin.w;
+    // Move only the pigmented iris and its highlight, inside the fixed sclera.
+   if(kind==42&&(base.r<.52||base.r>.93||base.g>2.*base.b)) p.x+=.00067*motion.z*(1.-motion.y);
+   float delta=p.y-spin.w;
     float lid=motion.y*(1.-smoothstep(.007,.018,abs(delta)));
     p.y-=delta*lid*(kind==42?.98:1.);
     p.z+=(kind==42?-.003:.001)*lid;
@@ -52,7 +55,7 @@ void main(){
   p.x+=chest*motion.z*.003;
   if(kind==15&&p.z<-.1)p.z+=.011*motion.z*(1.-smoothstep(.15,.83,p.y));
   view=rotated(p);
-  vec3 sun=normalize(vec3(-.66,.86,.75));
+  vec3 sun=normalize(keyLight);
   vec3 across=normalize(vec3(sun.z,0.,-sun.x));
   vec3 up=cross(sun,across);
   vec3 rel=view-vec3(0.,spin.z,0.);
@@ -74,6 +77,8 @@ in vec3 lightUV;
 in vec2 uv;
 flat in int kind;
 uniform sampler2DShadow shadow;
+uniform vec3 keyLight;
+uniform vec2 lamp;
 uniform float painted;
 out vec4 colour;
 ${garmentShader}
@@ -124,7 +129,7 @@ void main(){
    c*=.98+.26*(noise2(strands*vec2(210.,25.))-.5)*fine+.15*patina;
  }else if(skin)c*=1.+grain*.062+patina*.042;
  else if(metal)c*=1.+grain*.09+.06*patina;
- vec3 sun=normalize(vec3(-.66,.86,.75)),eye=vec3(0,0,1);
+ vec3 sun=normalize(keyLight),eye=vec3(0,0,1);
  float facing=dot(n,sun);
  float lit=visibility(clamp(facing,0.,1.));
  float key=clamp((facing+(skin?.32:.12))/(skin?1.32:1.12),0.,1.);
@@ -133,8 +138,12 @@ void main(){
  float gloss=max(dot(n,normalize(sun+eye)),0.);
  float reach=pow(max(0.,dot(n,normalize(vec3(.94,.44,-.43)))),2.);
  vec3 ambient=vec3(.38,.417,.49)+vec3(.08,.084,.093)*(n.y*.5+.5);
- vec3 light=ambient+vec3(.156,.18,.208)*fill+vec3(.85,.749,.58)*key*mix(.27,1.,lit);
- if(skin)light=light*.948+vec3(.102,.038,.019)*(1.-lit*key);
+ vec3 tone=vec3(.85,.749,.58)+lamp.x*vec3(.203,-.066,-.268);
+ vec3 light=ambient+vec3(.156,.18,.208)*fill+tone*key*mix(.28,1.,lit);
+ if(skin){
+   float scatter=(1.-key)*(.54+.46*lit);
+   light=light*.955+vec3(.112,.044,.026)*scatter+vec3(.047,.017,.007)*edge*lit;
+ }
  if(metal){
     float sky=smoothstep(.12,.34,reflect(-eye,n).y);
     light*=.81+sky*.36;
@@ -146,13 +155,15 @@ void main(){
    bright=.044*pow(gloss,64.);
    if(albedo.r<.93)light*=vec3(.76,.732,.704);
  }
- else if(kind==37)bright=(.19*pow(gloss,22.)+.04*pow(gloss,5.))*lit;
+ else if(kind==37)bright=(.12*pow(gloss,19.)+.041*pow(gloss,5.))*lit;
  else if(skin)bright=.049*pow(gloss,23.)*lit;
  else if(kind==41)bright=(.072*pow(gloss,12.)+.014*key)*(.32+.68*lit);
  else if(kind==18||kind==19)light+=vec3(.65);
  vec3 result=c*light + vec3(1.,.89,.71)*bright;
  result+=vec3(.42,.72,.81)*reach*(metal?.67:.36)+vec3(.88,.7,.42)*edge*key*lit*.365;
  result*=.99+.08*smoothstep(.0,.35,local.y);
+ result*=lamp.y;
+ if(painted>.0){
  float wash=noise2(p*vec2(63.,145.)+patina*1.6)-.5;
  // Broken brush marks follow the surface and soften at gameplay scale.
  vec2 brush=p*vec2(50.,110.);
@@ -165,7 +176,8 @@ void main(){
  vec3 glaze=result*colourWash + vec3(.022,.007,.002);
  glaze*=1.+accent*(.081*wash+.13*patina+.114*tooth);
  glaze+=accent*shade*.026*smoothstep(.08,.35,tooth);
- result=mix(result,glaze,painted);
+ result=glaze;
+ }
  if(metal)result=result/(vec3(1.)+max(vec3(0.),result-.68)*.66);
 
  colour=vec4(result,1.);

@@ -132,8 +132,9 @@ function createStudio(canvas, gl) {
       gl.useProgram(pipe);
       gl.uniform4f(u.camera, (2 * scale) / w, (2 * scale) / h, centre, 1 / reach);
       gl.uniform1f(u.pan, pan);
-      gl.uniform4f(u.spin, Math.cos(angle), Math.sin(angle), mid, 1.5973);
+      gl.uniform4f(u.spin, Math.cos(angle), Math.sin(angle), mid, mesh.eyes?.y ?? 1.5973);
       gl.uniform3fv(u.motion, motion);
+      gl.uniform3f(u.keyLight, options.light?.side ?? -0.66, 0.86, 0.75);
       gl.uniform1i(u.shadowPass, isShadow ? 1 : 0);
     }
     gl.enable(gl.DEPTH_TEST);
@@ -148,6 +149,7 @@ function createStudio(canvas, gl) {
     prepare(pigment, false);
     bind(0, sun.depth);
     gl.uniform1i(pigment.u.shadow, 0);
+    gl.uniform2f(pigment.u.lamp, options.light?.warmth ?? 0, options.light?.exposure ?? 1);
     gl.uniform1f(pigment.u.painted, style);
     gl.drawArrays(gl.TRIANGLES, 0, count);
     gl.disable(gl.DEPTH_TEST);

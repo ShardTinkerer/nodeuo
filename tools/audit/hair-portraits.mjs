@@ -1,10 +1,11 @@
-// node tools/audit/diorama-browser.mjs --hair-portraits [--originals] [--female]
+// node tools/audit/diorama-browser.mjs --hair-portraits [--originals] [--female] [--refinement]
 // Each run creates a fresh character. All appearance changes are acknowledged
 // by the disposable GM Land shard before rendering the next set of views.
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 
+const refine = process.argv.includes('--refinement');
 const female = process.argv.includes('--female');
 const hair = female ? 0x2049 : 0x203c;
 const beard = female ? 0 : 0x204b;
@@ -23,7 +24,7 @@ export async function styleHair(page) {
 
 export async function hairPortraits({ page, visit, face, originals, setClimate, out, openCamera, close }) {
   const pack = originals ? 'originals' : 'classic';
-  const dir = path.join(out, 'hair', pack, female ? 'female' : '');
+  const dir = path.join(out, refine ? 'refinement/after' : 'hair', pack, female ? 'female' : '');
   await mkdir(dir, { recursive: true });
   const report = { pack, views: [] };
   const errors = [];
@@ -140,7 +141,37 @@ export async function hairPortraits({ page, visit, face, originals, setClimate, 
     report.views.push({ name, ...stats });
     await click(174, 292);
     await click(174, 292);
+    if (refine)
+      await page.waitForFunction(
+        () => {
+          const stage = window.doll()._portrait.stage;
+          return stage.focus === 'face' && !stage.travel && stage.framing?.zoom > 3.5;
+        },
+        null,
+        { timeout: 5000 },
+      );
     await shot(name + '-paperdoll', clip);
+    if (refine && name === 'bare') {
+      const portrait = page.locator('.uo-portrait-studio');
+      await click(282, 69);
+      await portrait.locator('canvas[data-renderer="webgl2"]').waitFor({ timeout: 5000 });
+      await portrait.locator('[data-key="hearth"]').click();
+      await portrait.locator('[data-art="0"]').click();
+      await portrait.locator('[data-centre]').click();
+      await shot('studio');
+      await portrait.locator('select').selectOption('11');
+      await portrait.locator('[data-side]').fill('-90');
+      await page.waitForFunction(
+        () => {
+          const s = window.doll()._portrait.stage.expanded;
+          return s.layer === 11 && s.light.side === -0.9 && !s.travel && s.framing.zoom === 3.2;
+        },
+        null,
+        { timeout: 5000 },
+      );
+      await page.keyboard.press('Escape');
+      await portrait.waitFor({ state: 'detached', timeout: 3000 });
+    }
     await click(236, 26);
     const modal = page.locator('.uo-fit');
     await modal.locator('canvas[data-renderer="webgl2"]').waitFor({ timeout: 6000 });
@@ -156,6 +187,16 @@ export async function hairPortraits({ page, visit, face, originals, setClimate, 
       assert.equal(await hue.inputValue(), String(beardHue));
     }
     await shot(name + '-fit');
+    if (refine && name === 'bare') {
+      await modal.locator('[data-studio]').click();
+      const larger = page.locator('.uo-portrait-studio');
+      await larger.locator('canvas[data-renderer="webgl2"]').waitFor({ timeout: 5000 });
+      await larger.locator('[data-view="face"]').click();
+      await larger.locator('[data-key="moon"]').click();
+      await shot('moon');
+      await larger.locator('[data-close]').click();
+      assert(await modal.isVisible());
+    }
     if (helmet === helm) {
       // These previews are local. Checking the worn values again after
       // switching back also catches a draft leaking into network equipment.
@@ -219,6 +260,28 @@ export async function hairPortraits({ page, visit, face, originals, setClimate, 
     await shot(name + '-close', { x: 156, y: 596, width: 790, height: 720 });
     await page.keyboard.press('h');
     await page.setViewportSize(viewport);
+    // Finish the last outfit on the move. Keep all comparison frames
+    // above at the original position, facing and camera distance.
+    if (refine && name === 'restored') {
+      await lens(true);
+      await face(180, -22);
+      await page.keyboard.press('h');
+      await page.keyboard.down('w');
+      try {
+        await page.waitForFunction(
+          () => {
+            const { x, y } = window.__uo.world.player;
+            return Math.max(Math.abs(x - 1444), Math.abs(y - 1698)) >= 2;
+          },
+          null,
+          { timeout: 5000 },
+        );
+        await shot('stride');
+      } finally {
+        await page.keyboard.up('w');
+      }
+      await page.keyboard.press('h');
+    }
     await close();
   }
 

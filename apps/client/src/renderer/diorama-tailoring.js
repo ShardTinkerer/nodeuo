@@ -3,7 +3,6 @@ import { metalFinish, tailored } from './diorama-couture.js';
 
 const sides = [-1, 1];
 const brass = 0xb48b47;
-const cord = 0x472d21;
 
 // Lay out a second shell using exactly the same waist and shoulder widths
 // as the breathing torso. A flat diagonal across these rings goes straight
@@ -35,7 +34,7 @@ export function fittedJerkin(r, m, base, waist, shoulder, finish) {
     const rz = a[2] + t * (b[2] - a[2]);
     return [Math.sin(u) * rx, y, Math.cos(u) * rz + raise];
   };
-  const n = m.portrait ? 14 : fine ? 5 : 3;
+  const n = m.portrait ? 14 : fine ? 7 : 3;
   const line = (i, u = 0.11, raise = 0) =>
     Array.from({ length: n + 1 }, (_, j) => sample(i, u + (Math.sign(u) * j * 1.082) / n, raise));
   for (const s of sides) {
@@ -46,6 +45,23 @@ export function fittedJerkin(r, m, base, waist, shoulder, finish) {
     for (const i of [0, 5.74]) {
       const strip = [line(i, 0.112 * s, 0.003), line(i + 0.26, 0.112 * s, 0.003)];
       r.surface(strip, piping, finish);
+    }
+    // The chest seam arcs up to meet the sleeve. Offset the thread
+    // from the darker welt so both stay legible on a dyed jerkin.
+    if (fine) {
+      const arc = (u, t) => sample(4.41 + 1.23 * u * u + t, s * (0.127 + 1.053 * u), 0.004);
+      r.surface(
+        [0, 0.139].map((t) => Array.from({ length: n + 1 }, (_, j) => arc(j / n, t))),
+        piping,
+        finish,
+      );
+      if (m.portrait) {
+        for (let j = 0; j < 17; j++) {
+          const a = (j + 0.07) / 17,
+            b = (j + 0.65) / 17;
+          r.quad(arc(a, -0.126), arc(a, -0.073), arc(b, -0.073), arc(b, -0.126), thread, 40);
+        }
+      }
     }
     for (let i = 0; i < rows.length - 1; i++) {
       const a = sample(i, s * 0.115, 0.003),
@@ -73,17 +89,36 @@ export function fittedJerkin(r, m, base, waist, shoulder, finish) {
         }
       }
   }
-  for (let i = 1; i < 6; i++) {
+  // A continuous tongue and shared eyelet positions keep the cords
+  // seated against the breathing chest, including on wider bodies.
+  const tongue = rows.map((_, i) => [sample(i, -0.115, 0.002), sample(i, 0.115, 0.002)]);
+  r.surface(tongue, tint(base, 0.59), finish);
+  const eye = (t, s, h) => sample(t, s * 0.134, h);
+  const holes = [0.62, 1.27, 1.79, 2.32, 2.86, 3.48, 4.16, 5.08];
+  const cord = tint(thread, 0.88);
+  for (let i = 0; i < holes.length; i++) {
     for (const s of sides) {
-      r.link(
-        sample(i, s * 0.096, 0.005),
-        sample(i + 0.48, -s * 0.096, 0.006),
-        0.0038,
-        0.0038,
-        s === 1 ? cord : thread,
-        finish,
-        4,
-      );
+      if (m.portrait) {
+        const [x, y, z] = eye(holes[i], s, 0.01);
+        const ring = (d) =>
+          Array.from({ length: 8 }, (_, j) => {
+            const a = (j * Math.PI) / 4;
+            return [x + d * Math.cos(a), y + d * Math.sin(a), z];
+          });
+        r.surface([ring(0.004), ring(0.007)], brass, 16, true);
+      }
+      if (i) {
+        const raise = i % 2 === (s > 0 ? 1 : 0) ? 0.014 : 0.01;
+        r.link(
+          eye(holes[i - 1], s, raise),
+          eye(holes[i], -s, raise),
+          0.0035,
+          0.0035,
+          s > 0 ? cord : thread,
+          finish,
+          4,
+        );
+      }
     }
   }
   // Only actual server-supplied durability enables the rubbed patches.

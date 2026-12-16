@@ -786,7 +786,7 @@ void main(){
  if(kind==37){
    float wax=pow(1.-clamp(dot(view,n),0.,1.),3.);
    vec3 reflected=vec3(.84,.80,.71)*vis*(1.-night)+min(vec3(.9),lamp);
-   result+=reflected*(.11+.14*wet)*(.49*wax+spec*(.77+.22*grit));
+   result+=reflected*(.11+.14*wet)*(.37*wax+spec*(.52+.22*grit));
  }
  if(kind==41||kind==42){
    // Rough keratin and a wet cornea have very different highlights.
@@ -809,7 +809,13 @@ void main(){
    float gloss=spec*(polish+.37*wet);
    result+=glint*(gloss+grazing*(.06+.094*wet+.08*fibre));
    if((kind==16||armour)&&economy==0){
-     vec3 metalSky=mix(vec3(.24,.17,.104),vec3(.43,.58,.68),smoothstep(-.16,.52,reflect(-view,n).y));
+     vec3 ray=reflect(-view,n);
+     vec3 metalSky=mix(vec3(.24,.17,.104),vec3(.43,.58,.68),smoothstep(-.16,.52,ray.y));
+     // Fade into the same local reflection field used by polished floors.
+     if(range<3.6 && riding==0 && ray.y>-.08){
+       float nearField=(1.-smoothstep(2.,3.6,range))*smoothstep(-.08,.16,ray.y);
+       metalSky=mix(metalSky,reflectedWorld(ray,range),.64*nearField);
+     }
      result+=metalSky*(.06+.24*grazing)*(1.-night)*(.37+.63*vis);
    }
  }
@@ -884,7 +890,7 @@ void main(){
    float fill=(1.-smoothstep(3.,8.,range))*(1.-.84*sheltered)*(1.-night);
    float facing=max(0.,dot(n,view));
    float shade=1.-vis*clamp(ndl*2.7,0.,1.);
-   result+=albedo*fill*(vec3(.12,.06,.044)*(1.-facing)+vec3(.26,.223,.201)*shade*(.64+.36*facing));
+   result+=albedo*fill*(vec3(.17,.072,.045)*(1.-facing) + vec3(.064,.021,.011)*vis*(1.-ndl)+vec3(.26,.223,.201)*shade*(.64+.36*facing));
  }
 #else
  float rough=clamp(finishParams.x,.055,1.);

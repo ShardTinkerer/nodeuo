@@ -1,5 +1,37 @@
 import { tint } from './diorama-craft.js';
 
+// Hold only head-local samples. Camera, world position and dye never enter
+// cached transforms. The cutoff bounds memory even with many different NPCs.
+const cuts = new Map();
+const maxPoints = 24576;
+let stored = 0;
+export function cachedLocks(r, lod, key, build) {
+  if (lod === 3) return build(r);
+  let group = cuts.get(key);
+  if (!group) {
+    const surfaces = [];
+    let points = 0;
+    const roots = build({
+      surface(rows, color, mat) {
+        surfaces.push({ rows, color, mat });
+        points += rows.length * rows[0].length;
+      },
+    });
+    group = { roots, surfaces, points };
+    while (stored + points > maxPoints && cuts.size) {
+      const oldest = cuts.keys().next().value;
+      stored -= cuts.get(oldest).points;
+      cuts.delete(oldest);
+    }
+    if (points <= maxPoints) {
+      stored += points;
+      cuts.set(key, group);
+    }
+  }
+  for (const { rows, color, mat } of group.surfaces) r.surface(rows, color, mat);
+  return group.roots;
+}
+
 export const detail = (lod, full, hero, npc) => (lod === 3 ? full : lod === 2 ? hero : npc);
 export const unit = (v) => Math.min(1, Math.max(0, v));
 export function ease(t) {

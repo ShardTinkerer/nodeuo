@@ -346,8 +346,23 @@ export function neckWear(r, m, base, edge, cloth, detailed) {
     );
     if (leather) {
       for (const s of sides) {
-        r.link([s * 0.027, 1.417, 0.09], [s * 0.036, 1.356, 0.132], 0.004, 0.005, tint(c, 0.6), LEATHER, 6);
-        r.oval(s * 0.013, 1.388, 0.119, 0.006, 0.007, 0.006, edge, 16, 6);
+        // A flat inset follows the collar between the upper and lower
+        // bindings. A straight tube pokes through the lower trim.
+        const inset = [
+          [1.368, 0.034, 0.131],
+          [1.387, 0.031, 0.116],
+          [1.4, 0.029, 0.102],
+          [top - 0.008, 0.026, 0.09],
+        ];
+        r.surface(
+          inset.map(([h, x, z]) => [
+            [s * (x - 0.003), h, z + 0.001],
+            [s * (x + 0.003), h, z - 0.001],
+          ]),
+          tint(c, 0.66),
+          LEATHER,
+        );
+        r.oval(s * 0.013, 1.388, 0.117, 0.006, 0.007, 0.006, edge, 16, 6);
       }
     }
   } else if (collar || !m.avatarLod || upper)

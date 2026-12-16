@@ -75,6 +75,7 @@ export function openFittingRoom(queue, onDispose) {
     <div><button data-original>Show worn</button><button data-reset>Reset</button><button data-close>Close</button></div></header>
     <div class="fit-body"><div class="fit-stage"><aside></aside><div class="fit-portrait">
       <canvas tabindex="0" aria-label="Rotate with left and right arrows or drag"></canvas>
+      <button data-studio title="Open full-screen portrait studio">Studio</button>
       <div><button data-left aria-label="Turn left">↶</button>
     <button data-style aria-pressed="true" title="Toggle illustrated and studio lighting">Art</button>
     <button data-zoom title="Zoom to the selected slot, face or full figure">Zoom</button>
@@ -139,6 +140,11 @@ export function openFittingRoom(queue, onDispose) {
   function draw(delta = 0) {
     studio.turn(delta);
   }
+  $('[data-studio]').onclick = async () => {
+    const { openPortraitStudio } = await import('./portrait-studio.js');
+    if (!closed) openPortraitStudio(studio, player.name, visibleGear);
+  };
+  let visibleGear;
   const mode = $('[data-style]');
   mode.onclick = () => {
     studio.illustrated = !studio.illustrated;
@@ -483,6 +489,7 @@ export function openFittingRoom(queue, onDispose) {
       // Only remove the helm from the local portrait, never the candidate equip set.
       const portrait = !compare && bare ? new Map(view) : view;
       if (portrait !== view) portrait.delete(LAYER_HELM);
+      visibleGear = portrait;
       const actor = portraitFigure({ ...world.player, equipment: portrait });
       bindEquipment(actor, models.value);
       studio.layer = layer;

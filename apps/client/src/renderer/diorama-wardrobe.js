@@ -346,21 +346,22 @@ export function baldric(r, shoulder, hide, edge, refine) {
   const seam = tint(hide, 1.53);
   const over = -shoulder * 0.762;
   const path = [
-    [over, 1.389, 0.008],
-    [over, 1.366, 0.082],
-    [-0.129, 1.337, 0.145],
-    [-0.068, 1.264, 0.184],
-    [-0.025, 1.204, 0.191],
-    [0.018, 1.143, 0.182],
-    [0.064, 1.077, 0.159],
-    [0.106, 1.016, 0.137],
-    [0.158, 0.938, 0.128],
+    [over, 1.397, 0],
+    [over, 1.372, 0.092],
+    [-0.129, 1.337, 0.145, 0.126],
+    [-0.068, 1.264, 0.184, 0.167],
+    [-0.025, 1.204, 0.191, 0.169],
+    [0.018, 1.143, 0.182, 0.159],
+    [0.064, 1.077, 0.159, 0.144],
+    [0.106, 1.016, 0.137, 0.127],
+    [0.158, 0.938, 0.128, 0.111],
   ];
   for (const s of [-1, 1]) {
     let prev;
     for (let i = 0; i < path.length; i++) {
-      const [x, y, z] = path[i];
-      const p = (u) => [x + u, y + u * (i < 2 ? 0 : 0.65), s * z];
+      // The unadorned back is shallower than the front placket.
+      const [x, y, front, rear = front] = path[i];
+      const p = (u) => [x + u, y + u * (i < 2 ? 0 : 0.65), s < 0 ? -rear : front];
       const row = [p(-0.02), p(0.02)];
       if (prev) {
         quad(prev[0], prev[1], row[1], row[0], hide, LEATHER);

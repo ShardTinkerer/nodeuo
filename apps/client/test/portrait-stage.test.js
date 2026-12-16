@@ -2,7 +2,7 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
 import { portraitCamera, portraitMotion } from '../src/renderer/portrait-camera.js';
 import { actorContact, contactPainter } from '../src/renderer/diorama-ground.js';
-import { PortraitStage, studioLocation, zoomTarget } from '../src/ui/portrait-stage.js';
+import { PortraitStage, portraitFraming, studioLocation, zoomTarget } from '../src/ui/portrait-stage.js';
 
 vi.mock('../src/world/world.js', () => ({ world: {} }));
 vi.mock('../src/managers/profile-manager.js', () => ({ profile: { get: () => false } }));
@@ -41,6 +41,21 @@ describe('portrait presentation', () => {
     );
     expect(levels).toEqual([...levels].sort((a, b) => a - b));
     expect(new Set(levels).size).toBe(levels.length);
+  });
+  it('eases through slot changes and immediately honours reduced motion', () => {
+    const stage = { focus: 'full' };
+    const full = portraitFraming(stage, 0, true);
+    stage.focus = 'face';
+    expect(portraitFraming(stage, 5, true)).toEqual(full);
+    const mid = portraitFraming(stage, 115, true);
+    expect(mid.zoom).toBeCloseTo((1 + zoomTarget('face').zoom) / 2);
+    stage.focus = 'detail';
+    stage.layer = 3;
+    expect(portraitFraming(stage, 125, true)).toEqual(mid);
+    expect(portraitFraming(stage, 345, true)).toEqual(zoomTarget('detail', 3));
+    stage.layer = 6;
+    expect(portraitFraming(stage, 350, false)).toEqual(zoomTarget('detail', 6));
+    expect(stage.travel).toBeNull();
   });
   it('gives motion two short blinks and a stable off state', () => {
     expect(portraitMotion(3.1, false)).toEqual([0, 0, 0]);

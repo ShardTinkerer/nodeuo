@@ -1,5 +1,5 @@
 import { swingStyle } from './diorama-action.js';
-import { wield } from './diorama-grip.js';
+import { gripPitch, gripStyle, wield } from './diorama-grip.js';
 import { isFolio, openFolio } from './diorama-folio.js';
 import { castPath, schoolSeal } from './diorama-signs.js';
 import { drawHandOverride } from './diorama-hand-model.js';
@@ -8,10 +8,12 @@ import { hand, sleeve, wristAt } from './diorama-hand.js';
 import { armMetal, LEATHER, wearSurface } from './diorama-outfit.js';
 import { armament, archeryItem, fabric, moonArc, lantern, isLantern, wristWear } from './diorama-wardrobe.js';
 
-function cameraArm(r, actor, p, side, cast, reach) {
+function cameraArm(r, actor, p, side, cast, reach, extension = reach) {
   const gear = actor.gear ?? {};
-  const mode = cast ? 'cast' : gear[side > 0 ? 1 : 2] ? 'grip' : 'fist';
-  const wrist = wristAt(p, side, mode);
+  const held = gear[side > 0 ? 1 : 2];
+  const mode = cast ? 'cast' : held ? 'grip' : 'fist';
+  const pitch = mode === 'grip' ? gripPitch(gripStyle(held, side), extension) : 0;
+  const wrist = wristAt(p, side, mode, pitch);
   const glove = gear[7];
   const skin = fabric(glove, glove ? 0x594431 : (actor.color ?? 0xba815d));
   const outer = gear[22] ?? gear[19] ?? gear[13] ?? gear[5];
@@ -40,7 +42,7 @@ function cameraArm(r, actor, p, side, cast, reach) {
     gear[22] || gear[19] ? wearSurface(outer) : undefined,
     outer?.wear,
   );
-  hand(r, p, side, mode, skin, wearSurface(glove, glove ? LEATHER : 17), 2, reach, r.fineHands);
+  hand(r, p, side, mode, skin, wearSurface(glove, glove ? LEATHER : 17), 2, reach, r.fineHands, 0, pitch);
   wristWear(r, actor, side, wrist, p, elbow, true, mode);
 }
 
@@ -133,7 +135,7 @@ export function drawGesture(g, player, motion) {
         (lamp ? -0.012 : -0.224) + 0.196 * cover - 0.119 * stagger - 0.063 * sidestep,
         0.666 + 0.026 * cover - 0.238 * stagger - 0.152 * sidestep,
       ]);
-      cameraArm(r, player, hand, s, false, cover);
+      cameraArm(r, player, hand, s, false, cover, cover * 0.284);
       if (item && !drawHandOverride(r, hand, item, cover * 0.284, 0.86)) {
         if (lamp) lantern(r, hand, item);
         else if (archeryItem(item)) moonArc(r, hand, 0.72, 0, item.color);

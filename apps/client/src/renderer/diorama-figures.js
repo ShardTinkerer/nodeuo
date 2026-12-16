@@ -32,7 +32,8 @@ import { footHeight, shoePlane, soleGeometry } from './diorama-footing.js';
 import { costumeFor, dressed, accents, pumpkin, fan } from './diorama-costumes.js';
 import { hand, sleeve, wristAt } from './diorama-hand.js';
 import { armMetal, LEATHER, wearSurface } from './diorama-outfit.js';
-import { wield } from './diorama-grip.js';
+import { carry, gripPitch, gripStyle, wield } from './diorama-grip.js';
+import { adjustPalm } from './diorama-poise.js';
 import { isFolio, openFolio } from './diorama-folio.js';
 import {
   armament,
@@ -238,12 +239,16 @@ function humanoid(g, m, stone = false) {
   // samples and IK on the same staggered stance, even on a sloping roof.
   const relax = resting ? Math.max(0, 1 - 4.5 * Math.abs(pose.step) - 13 * Math.abs(pose.lift)) : 0;
   const hero = m.portrait ? relax : 0;
+  const lean = relax * (m.lean ?? 0);
+  const strain = relax * (m.strain ?? 0);
+  const warming = relax * (m.warmHands ?? 0);
   const saddle = riding(m);
   const mount = m.mounted && mountBody(m.gear?.[25]);
   const riddenHorse = mount && ['horse', 'nightmare', 'unicorn'].includes(mountKind(mount));
   const sway =
     -0.018 * relax -
     0.04 * hero +
+    0.023 * lean +
     (takingStep ? -pose.lift * (pose.heavy ? 0.34 : 0.19) : 0) +
     pose.evade * (m.mounted ? 0.09 : 0.247) -
     pose.guard * 0.043 +
@@ -252,6 +257,8 @@ function humanoid(g, m, stone = false) {
     (m.saddleRoll ?? 0) +
     (m.flinch ?? 0) * (m.impactSide ?? 1) * 0.063;
   const crouch =
+    0.022 * strain +
+    0.009 * warming +
     (pose.heavy ? 0.038 : 0.015) * pose.windup +
     pose.evade * 0.153 +
     pose.guard * 0.092 +
@@ -260,10 +267,11 @@ function humanoid(g, m, stone = false) {
   const gait = takingStep
     ? Math.abs(pose.lift) * (m.running ? 0.32 : 0.17) - Math.abs(pose.step) * (pose.heavy ? 0.147 : 0.09)
     : 0;
-  let height = (sit ? -0.358 : gait) - crouch + pose.breath * 0.008;
+  let height = (sit ? -0.358 : gait) - crouch + pose.breath * (0.008 + 0.006 * strain);
   const turn =
     0.076 * relax +
-    0.106 * hero +
+    0.106 * hero -
+    0.036 * lean +
     (takingStep ? pose.step * (pose.heavy ? 0.29 : 0.42) : 0) +
     (m.action === 'attack' ? 0.183 * pose.windup - (m.style === 'jab' ? 0.14 : 0.406) * pose.attack : 0) -
     pose.guard * 0.324 +
@@ -273,6 +281,7 @@ function humanoid(g, m, stone = false) {
   const shift =
     0.012 * relax +
     0.003 * hero +
+    0.026 * strain +
     (m.pitchForward ?? 0) +
     pose.attack * (m.mounted ? 0.104 : 0.071) -
     pose.recoil * 0.102 -
@@ -370,6 +379,7 @@ function humanoid(g, m, stone = false) {
   const close = detailed && (m.detailTier == null ? m.x * m.x + m.z * m.z < 16 : m.detailTier >= 2);
   const refine = premium && close && !m.ghost && m.refine && (g.remaining ?? Infinity) >= 7800;
   const lod = refine ? (m.avatarLod ?? 0) : 0;
+  if (lod) r.shadeWearer(m, cover);
   // Keep the readable face and exact item layers of the middle
   // distance. Individual locks, shoulder stitching and saddle trim
   // are subpixel there. Do not simplify the hero or the offline bake.
@@ -667,7 +677,7 @@ function humanoid(g, m, stone = false) {
     const raised =
       held ||
       m.variant === 'dancer' ||
-      archer ||
+      (archer && !lod) ||
       spell ||
       attack ||
       m.action === 'hit' ||
@@ -701,12 +711,30 @@ function humanoid(g, m, stone = false) {
     }
     // Let one forearm lift towards the viewer. Solve the wrist at
     // the same pitch as the hand so the fingers do not hang from it.
-    const offering = !raised && !m.activity && hero;
-    const pitch = offering && side < 0 ? 1.074 * hero : 0;
+    const offering = !raised && !m.activity && !eq[1] && !eq[2] && hero;
+    const extension = attack ? pose.attack : 0;
+    const style = lod ? gripStyle(held, side) : undefined;
+    let pitch = gripPitch(style, extension);
+    let roll = 0;
     if (offering) {
+      if (side < 0) pitch = 1.074 * hero;
       target[0] += hero * (side < 0 ? -0.134 : 0.087);
       target[1] += hero * (side < 0 ? 0.248 : 0.064);
       target[2] += hero * (side < 0 ? 0.169 : 0.066);
+    } else if (relax && !m.activity && !m.talking && !stone && !m.ghost) {
+      if (style) carry(target, style, side, relax);
+      else if (!raised) {
+        target[0] -= lean * 0.014;
+        target[2] += 0.013 * strain + 0.01 * lean * side;
+        pitch = relax * 0.103 + 0.036 * side * lean;
+        if (m.adjust) ({ pitch, roll } = adjustPalm(target, pitch, side, m.adjust));
+        else if (warming) {
+          target[0] += warming * (side * 0.041 - target[0]);
+          target[1] += warming * (1.176 + side * 0.013 - target[1]);
+          target[2] += warming * (0.263 - target[2]);
+          pitch += warming * (1.43 - pitch);
+        }
+      }
     }
     if (!stone && !m.ghost) target = armTarget(target, m, pose, side, held);
     if (spell && !m.bindSkin && !held && m.school) worldCastTarget(target, m.school, side, castT);
@@ -731,7 +759,7 @@ function humanoid(g, m, stone = false) {
       target[2] = side > 0 ? drawHand[2] : 0.557;
     }
     const root = [arm, 1.339, 0];
-    const goal = wristAt(target, side, mode, pitch);
+    const goal = wristAt(target, side, mode, pitch, roll);
     const pole = [side * (attack ? 0.86 : 0.44), raised ? -0.91 : -0.23 - pitch * 0.7, raised ? -0.32 : -1];
     const { joint: elbow, end: wrist } = hinge(root, goal, 0.307, 0.276, pole);
     const palm = target.map((v, i) => v + wrist[i] - goal[i]);
@@ -793,6 +821,7 @@ function humanoid(g, m, stone = false) {
       refine,
       lod,
       pitch,
+      roll,
     );
     wristWear(r, m, side, wrist, palm, elbow, detailed, mode);
     if (spell && !stone && !book && !m.bindSkin) {
@@ -811,13 +840,12 @@ function humanoid(g, m, stone = false) {
         5,
       );
     }
-    const extension = attack ? pose.attack : 0;
     if (held && drawHandOverride(r, palm, held, extension)) continue;
     if (book)
       openFolio(r, palm, held, side, 0.94, spell ? (m.frame ?? 0) / (m.frames || 8) : 0, m.actionTint);
     else if (side === -1 && archer) moonArc(r, palm, 1, extension, held?.color, drawHand, accessories);
     else if (held && isLantern(held)) lantern(r, palm, held, accessories);
-    else if (held) wield(r, palm, held, side, extension, 1, accessories);
+    else if (held) wield(r, palm, held, side, extension, 1, accessories, style);
     else if (m.variant === 'dancer') fan(r, palm, side);
     else if (m.activity === 'reading' && side < 0 && !eq[1] && !m.action && detailed)
       openFolio(r, palm, { color: 0x734127 }, side, 0.83, ((m.idle ?? 0) + 1) / 2);
@@ -843,7 +871,12 @@ function humanoid(g, m, stone = false) {
       10,
     );
   } else taper(0, 1.35, 0, 0.074, 0.071, 0.062, 0.063, 0.17, skin, flesh, 7, 0, 0.012, 0);
-  const nod = m.activity === 'reading' ? 0.063 : m.talking ? 0.018 * (m.idle ?? 0) : 0;
+  const nod =
+    m.activity === 'reading'
+      ? 0.063
+      : m.talking
+        ? 0.018 * (m.idle ?? 0)
+        : 0.032 * strain + 0.024 * warming + 0.023 * (m.adjust?.reach ?? 0);
   const gaze = (m.look ?? 0) + (m.follow ?? 0) + 0.093 * relax;
   const head =
     gaze || nod || turn || pose.recoil
@@ -856,6 +889,7 @@ function humanoid(g, m, stone = false) {
           size,
         )
       : r;
+  if (lod && head !== r) head.shadeWearer(m, cover);
   if (m.variant === 'pumpkin' || m.variant === 'jack') {
     pumpkin(head, skin, detailed);
     return;
@@ -908,7 +942,7 @@ function humanoid(g, m, stone = false) {
   const style = hairStyle(hair);
   const underCap = cover === 'cap' && close && !m.bindSkin && (m.detailTier ?? 3) >= 2;
   if (!gargoyle && style !== 'none' && style !== 'horns' && (cover === 'none' || underCap)) {
-    if (lod) hairstyle(head, m, style, hairColor, pose, feminine, underCap);
+    if (lod) hairstyle(head, m, style, hairColor, pose, feminine, underCap, { yaw: gaze - turn * 0.44, nod });
     else if (underCap) templeLocks(head, hair, hairColor, pose, refine);
     else if (!coiffure(head, hair, hairColor, pose, style))
       locks(head, hair, hairColor, pose, detailed && !simplified, premium, refine);

@@ -28,7 +28,7 @@ function bun(r, lod, tone, x, y, z, size) {
   }
 }
 
-function tail(r, lod, tone, pose, side, braided) {
+function tail(r, lod, tone, pose, side, braided, guide) {
   const sway = pose.lockSway ?? 0,
     count = braided ? 3 : detail(lod, 13, 7, 4);
   const x = side * 0.084,
@@ -68,6 +68,11 @@ function tail(r, lod, tone, pose, side, braided) {
           radius * (braided ? cos(2 * a) * 0.53 : cos(a)),
       ];
       const width = radius * (braided ? 1.01 : 0.88 + 0.28 * cos(phase)) * k;
+      if (guide && center[1] < 1.6) {
+        for (let axis = 0; axis < 3; axis++) center[axis] *= 1000;
+        guide(center, -1, width * 1000);
+        for (let axis = 0; axis < 3; axis++) center[axis] *= 0.001;
+      }
       path.push([center, width, width * 0.78]);
     }
     r.sweep(path, [1, 0, 0], tint(tone, 0.982 + 0.14 * sin(i * 7)), 41, detail(lod, 8, 6, 4));
@@ -84,7 +89,7 @@ function tail(r, lod, tone, pose, side, braided) {
   );
 }
 
-export function dressHair(r, lod, style, tone, pose, part) {
+export function dressHair(r, lod, style, tone, pose, part, guide) {
   if (style === 'buns') {
     for (const s of [-1, 1]) bun(r, lod, tone, s * 0.081, 1.676, -0.068, 0.048);
   } else if (['topknot', 'bun', 'knot'].includes(style)) {
@@ -95,9 +100,9 @@ export function dressHair(r, lod, style, tone, pose, part) {
     bun(r, lod, tone, 0, y, z, high ? 0.049 : 0.058);
     r.link([-0.073, y - 0.025, z], [0.078, y + 0.027, z - 0.019], 0.003, 0.004, 0xc39046, 16, 7);
   } else if (style === 'pigtails') {
-    for (const s of [-1, 1]) tail(r, lod, tone, pose, s, true);
+    for (const s of [-1, 1]) tail(r, lod, tone, pose, s, true, guide);
   } else if (style === 'pony' || style === 'braid') {
-    tail(r, lod, tone, pose, 0, style === 'braid');
+    tail(r, lod, tone, pose, 0, style === 'braid', guide);
   } else if (style === 'feather') {
     for (const s of [-1, 1]) {
       const n = detail(lod, 14, 8, 4);

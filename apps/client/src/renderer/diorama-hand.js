@@ -9,28 +9,62 @@ const radii = [0.012, 0.0126, 0.0118, 0.01];
 const widths = [-0.033, -0.01, 0.013, 0.034];
 const shift = (p, x, y, z) => [p[0] + x, p[1] + y, p[2] + z];
 
-export function wristAt(p, side, pose, pitch = 0) {
+export function wristAt(p, side, pose, pitch = 0, roll = 0) {
   if (pose === 'rest') {
     const c = Math.cos(pitch),
       s = Math.sin(pitch);
-    return shift(p, side * 0.003, 0.066 * c - 0.015 * s, -0.066 * s - 0.015 * c);
+    const y = 0.066 * c - 0.015 * s;
+    return shift(
+      p,
+      side * (0.003 * Math.cos(roll) + y * Math.sin(roll)),
+      y * Math.cos(roll) - 0.003 * Math.sin(roll),
+      -0.066 * s - 0.015 * c,
+    );
   }
   if (pose === 'cast') return shift(p, side * 0.019, -0.029, -0.063);
-  return shift(p, side * 0.028, -0.011, -0.076);
+  const c = Math.cos(pitch),
+    s = Math.sin(pitch);
+  return shift(p, side * 0.028, -0.011 * c - 0.076 * s, 0.011 * s - 0.076 * c);
 }
 
 // Anchor all held objects at the centre of the grip. The four fingers
 // follow the knuckle arc around the grip and the thumb opposes them.
 // The same joints can fan out in a cast or relax alongside the thigh.
-export function hand(r, p, side, pose, skin, mat, detail, reach = 0, refine = false, lod = 0, pitch = 0) {
+export function hand(
+  r,
+  p,
+  side,
+  pose,
+  skin,
+  mat,
+  detail,
+  reach = 0,
+  refine = false,
+  lod = 0,
+  pitch = 0,
+  roll = 0,
+) {
   const fist = pose === 'fist',
     grip = pose === 'grip' || fist,
     cast = pose === 'cast';
-  const wrist = wristAt(p, side, pose, pitch);
+  const wrist = wristAt(p, side, pose, pitch, roll);
   const cosine = Math.cos(pitch),
     sine = Math.sin(pitch);
-  const local = (x, y, z) => shift(p, side * x, y * cosine + z * sine, z * cosine - y * sine);
-  const width = grip ? Y : cast ? X : pitch ? [0, sine, cosine] : Z;
+  const c = Math.cos(roll),
+    s = Math.sin(roll);
+  const local = (x, y, z) => {
+    const v = y * cosine + z * sine;
+    return shift(p, side * (x * c + v * s), v * c - x * s, z * cosine - y * sine);
+  };
+  const width = grip
+    ? pitch
+      ? [0, cosine, -sine]
+      : Y
+    : cast
+      ? X
+      : pitch
+        ? [side * sine * s, sine * c, cosine]
+        : Z;
   const point = grip
     ? local
     : cast

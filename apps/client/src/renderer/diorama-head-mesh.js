@@ -50,6 +50,7 @@ function surface(lod, shape, skin, elf, demon, feminine, expression) {
   const a = (base[young] ??= unpack(young));
   const b = (base[young + 2] ??= unpack(young + 2));
   const points = new Array(order.length);
+  const offsets = [];
   const materials = new Uint8Array(indices.length / 3);
   const jaw = shape.jaw / (feminine ? 0.065 : 0.078);
   const chin = shape.chin / (feminine ? 0.043 : 0.055);
@@ -85,14 +86,22 @@ function surface(lod, shape, skin, elf, demon, feminine, expression) {
     let y = HEIGHT + h;
     x *= 1 + taper * ((jaw - 1) * 0.52 + (chin - 1) * 0.38 * chinWeight);
     x *= 1 + lips * ((width - 1) * 0.95 - 0.23 * purse + 0.044 * press);
-    z += noseWeight * nose + cheek * (elf ? 0.003 : 0.0005);
-    y += ridge * brow + 0.0015 * cheek;
+    x += shape.spacing * band(x - 0.037, 0.034) * band(h, 0.039) * mask;
+    z += noseWeight * nose + cheek * ((elf ? 0.003 : 0.0005) + 0.006 * shape.cheeks);
+    y += ridge * brow + (0.0015 + 0.006 * shape.cheeks) * cheek;
     y -= drop * hinge * Math.max(lower * lips, ramp((-h - 0.059) * 29) * mask);
     const line = feminine ? -0.0719 + 0.0013 * age : -0.07325 - 0.001 * age;
     const rest = ramp((0.032 - x) * 61) * mask * band(h - line, 0.012);
-    y += rest * (line - h) * 0.61;
+    const bow = 0.00094 * band(x - 0.009, 0.008) - 0.00052 * band(x - 0.018, 0.009);
+    y += rest * (line - h) * 0.56 + lips * bow;
     y += lips * (bite * Math.min(1, x * 39) ** 2 - mouthHeight * (0.09 + 0.35 * press));
-    z += lips * (purse * 0.003 - (feminine ? 0.0036 : 0.0026));
+    z += lips * (purse * 0.003 - (feminine ? 0.0028 : 0.002));
+    // Keep the bridge, the centre seam and the helmet fit symmetric.
+    // Skin and landmark attachments share the same crooked half-smile.
+    const corner = band(x - 0.028, 0.022) * band(mouthHeight, 0.015);
+    const arch = band(x - 0.047, 0.032) * band(h - 0.023, 0.012);
+    y += corner * mask * bite * 0.81;
+    if (mask && (corner || arch)) offsets.push(id, mask * (shape.arch * arch + shape.smile * corner));
     if (elf || demon) {
       const point = ear * ramp((h + 0.023) * 28);
       x += point * (elf ? 0.055 : 0.048);
@@ -101,17 +110,37 @@ function surface(lod, shape, skin, elf, demon, feminine, expression) {
       y += socket * (x - 0.033) * (elf ? 0.095 : 0.12);
     }
     const lid = order[id];
-    if (lid <= 5) {
-      const amount = blink * (lid === 0 ? 1 : socket);
+    if (lid === 0 || socket > 0) {
+      // The upper lid travels further and closes faster than the lower one.
+      y -= (feminine ? 0.0009 : 0.00055) * socket * ramp(h * 500);
+      const travel = blink + 0.32 * Math.sign(h) * blink * (1 - blink);
+      const amount = travel * (lid === 0 ? 1 : socket);
       y += (HEIGHT - y) * amount;
       z += 0.001 * amount;
     }
     // Warmth varies continuously across the same skin, including dyed
     // complexions. Keep lip pigment subtle and leave depth to the geometry.
-    const crease = lipEdge ? 0.24 : lip ? 0.062 : 0;
-    const dark = 1 - 0.12 * socket - 0.044 * lower - 0.08 * ridge - crease - (lid === 0 ? 0.12 : 0);
-    const blush = lip ? 0.071 : 0.041 * cheek + 0.038 * noseWeight;
-    const colour = complexion(skin, dark + blush, dark - 0.73 * blush, dark - 0.33 * blush);
+    const crease = lipEdge ? 0.19 : lip ? 0.075 : 0;
+    const fold = band(x + 0.49 * mouthHeight - 0.034, 0.009) * band(h + 0.063, 0.025) * mask;
+    const orbit = band(h + 0.011, 0.01) * band(x - 0.035, 0.026) * mask;
+    const dark =
+      1 -
+      0.14 * socket -
+      0.03 * lower -
+      0.08 * ridge -
+      crease -
+      (lid === 0 ? 0.12 : 0) -
+      (0.035 + age * 0.16) * (fold + orbit);
+    const blush =
+      lip || lipEdge ? (feminine ? 0.125 : 0.097) : 0.082 * cheek + 0.067 * noseWeight + 0.047 * ear;
+    const warmth = shape.undertone * 0.053 * mask;
+    const stubble = feminine || demon || elf || lip || lipEdge ? 0 : lower * mask * (1 - chinWeight * 0.57);
+    const colour = complexion(
+      skin,
+      dark + blush + warmth - 0.056 * stubble,
+      dark - 0.79 * blush - 0.022 * stubble,
+      dark - 0.35 * blush - warmth,
+    );
     points[id] = [x, y, z, 0, 0, 0, colour];
   }
   for (let i = 0; i < indices.length; i += 3) {
@@ -139,16 +168,24 @@ function surface(lod, shape, skin, elf, demon, feminine, expression) {
     materials[i / 3] =
       Math.min(order[ia], order[ib], order[ic]) < 4 ? (p[1] + q[1] + t[1] > HEIGHT * 3 ? 43 : 44) : 17;
   }
-  return { points, indices, materials, blink };
+  // Only a few vertices differ. Share normals and untouched vertices
+  // between halves instead of reconstructing a second head per frame.
+  const opposite = points.slice();
+  for (let i = 0; i < offsets.length; i += 2) {
+    const id = offsets[i];
+    opposite[id] = points[id].slice();
+    opposite[id][1] += offsets[i + 1];
+  }
+  return { points, opposite, indices, materials };
 }
 
 export function fittedHead(m, shape, skin, elf, demon, feminine, drop) {
   const fierce = m.warMode || m.action === 'attack' || m.action === 'hit';
   const expr = {
-    age: 0.05 + (0.36 * ((shape.pigment >>> 11) & 15)) / 15,
+    age: shape.age,
     brow: shape.brow + (fierce ? -0.0034 : m.talking ? 0.0017 : 0) + (m.flinch ?? 0) * 0.001,
     bite: (fierce ? -0.0021 : 0.0017) - (m.flinch ?? 0) * 0.003,
-    blink: m.blink ? 1 : Math.max(fierce ? 0.19 : 0, m.eyelid ?? 0),
+    blink: m.blink ? 1 : Math.max(fierce ? 0.19 : 0, ramp(m.eyelid ?? 0)),
     press: m.press ?? 0,
     purse: m.round ?? 0,
     drop,

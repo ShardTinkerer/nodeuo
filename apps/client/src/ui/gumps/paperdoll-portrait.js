@@ -3,7 +3,7 @@
 import { PortraitStage } from '../portrait-stage.js';
 import { portraitCamera } from '../../renderer/portrait-camera.js';
 import { renderPortrait } from '../../renderer/portrait-gl.js';
-import { Sprite, Texture } from 'pixi.js';
+import { Graphics, Sprite, Texture } from 'pixi.js';
 import { assets } from '../../assets/asset-manager.js';
 import { dragDrop } from '../../managers/drag-drop.js';
 import { drawFigures, sampleFigure } from '../../renderer/diorama-figures.js';
@@ -49,6 +49,7 @@ export function portraitMesh(actor) {
     high = -Infinity,
     radius = 0.01;
   let eyeX = 0,
+    eyeY = 0,
     eyeZ = 0,
     samples = 0;
   for (let i = 0; i < data.length; i += STRIDE) {
@@ -57,6 +58,7 @@ export function portraitMesh(actor) {
     radius = Math.max(radius, Math.hypot(data[i], data[i + 2]));
     if (data[i + 8] === 42) {
       eyeX += data[i];
+      eyeY += data[i + 1];
       eyeZ += data[i + 2];
       samples++;
     }
@@ -64,13 +66,13 @@ export function portraitMesh(actor) {
   // The actual eye vertices track the weight shift and head turn of the
   // current pose. Ignore unrelated creature materials in a humanoid close-up.
   const humanoid = actor.humanoid && !actor.ghost;
-  const eyes = humanoid && samples ? { x: eyeX / samples, z: eyeZ / samples } : null;
+  const eyes = humanoid && samples ? { x: eyeX / samples, y: eyeY / samples, z: eyeZ / samples } : null;
   return { data, low, high, radius, humanoid, eyes };
 }
 
 // Decode the same optional octahedral direction as the WebGL renderer.
 // Evaluate the light at three corners, then interpolate it with depth.
-function cornerLight(value, ca, sa, fallback) {
+function cornerLight(value, ca, sa, fallback, side) {
   if (value >= 0) return fallback;
   const code = (-value - 1) & 65535;
   const u = (code & 255) / 127.5 - 1;
@@ -78,7 +80,7 @@ function cornerLight(value, ca, sa, fallback) {
   const z = 1 - Math.abs(u) - Math.abs(v);
   const x = z < 0 ? (1 - Math.abs(v)) * (u < 0 ? -1 : 1) : u;
   const y = z < 0 ? (1 - Math.abs(u)) * (v < 0 ? -1 : 1) : v;
-  const key = 0.66 * (z * ca - x * sa) - 0.46 * (x * ca + z * sa) + 0.59 * y;
+  const key = 0.66 * (z * ca - x * sa) + side * (x * ca + z * sa) + 0.59 * y;
   return Math.max(0, key / Math.hypot(x, y, z));
 }
 
@@ -87,6 +89,8 @@ function cornerLight(value, ca, sa, fallback) {
 export function drawPortrait(mesh, angle, image, depth, options = {}) {
   const { data } = mesh;
   const painted = !!options.illustrated;
+  const side = (options.light?.side ?? -0.66) * 0.697;
+  const warmth = options.light?.warmth ?? 0;
   const { width, height, data: pixels } = image;
   const { scale, centre, pan } = portraitCamera(mesh, width, height, options, angle);
   const ca = Math.cos(angle),
@@ -118,20 +122,23 @@ export function drawPortrait(mesh, angle, image, depth, options = {}) {
     const y0 = Math.max(0, Math.ceil(Math.min(ay, by, cy))),
       y1 = Math.min(height - 1, Math.max(ay, by, cy));
     const norm = Math.hypot(nx, ny, nz);
-    const light = ((0.66 * nz - 0.46 * nx - 0.59 * ny) * Math.sign(nz)) / norm;
+    const light = ((0.66 * nz + side * nx - 0.59 * ny) * Math.sign(nz)) / norm;
     const rim = (1 - Math.abs(nz) / norm) ** 3;
     const mat = data[i + 8];
     const skinned = mat === 26 || mat === 27 || mat === 38 || mat === 39 || mat === 41;
-    const shade = 255 * (skinned ? 1 : data[i + 6]);
+    const shade = 255 * (options.light?.exposure ?? 1);
+    const s0 = skinned ? 1 : data[i + 6];
+    const ds1 = skinned ? 0 : data[i + STRIDE + 6] - s0;
+    const ds2 = skinned ? 0 : data[i + STRIDE * 2 + 6] - s0;
     const j = i + (skinned ? 5 : 7);
     const flat = Math.max(0, light);
-    const l0 = cornerLight(data[j], ca, sa, flat);
-    const dl1 = cornerLight(data[j + STRIDE], ca, sa, flat) - l0;
-    const dl2 = cornerLight(data[j + STRIDE * 2], ca, sa, flat) - l0;
-    const r = data[i + 3] * 1.06;
+    const l0 = cornerLight(data[j], ca, sa, flat, side);
+    const dl1 = cornerLight(data[j + STRIDE], ca, sa, flat, side) - l0;
+    const dl2 = cornerLight(data[j + STRIDE * 2], ca, sa, flat, side) - l0;
+    const r = data[i + 3] * (1.06 + warmth * 0.14);
     const g = data[i + 4];
     const blue = data[i + 5];
-    const b = (blue < 0 ? Math.floor((-blue - 1) / 65536) / 255 : blue) * 0.95;
+    const b = (blue < 0 ? Math.floor((-blue - 1) / 65536) / 255 : blue) * (0.95 - warmth * 0.18);
     for (let y = y0; y <= y1; y++) {
       for (let x = x0; x <= x1; x++) {
         const u = ((x - ax) * vy - (y - ay) * vx) / nz;
@@ -145,7 +152,7 @@ export function drawPortrait(mesh, angle, image, depth, options = {}) {
         const luster = mat === 16 || mat === 38 || mat === 39 || mat === 40;
         const highlight = luster ? Math.max(0, lambert - 0.65) ** 2 * 2.3 : 0;
         const fibre = painted && (mat === 37 || mat === 15) ? Math.sin((x + y * 1.6) * 0.79) * 0.035 : 0;
-        const f = shade * (0.64 + 0.65 * lambert + highlight + fibre);
+        const f = shade * (s0 + u * ds1 + v * ds2) * (0.64 + 0.65 * lambert + highlight + fibre);
         pixels[4 * p] = r * f + 26 * rim;
         pixels[4 * p + 1] = g * f + 54 * rim;
         pixels[4 * p + 2] = b * f + 62 * rim;
@@ -230,6 +237,28 @@ export class PaperdollPortrait extends Control {
     hint.setLayoutId('label-portrait-turn');
     hint.tooltip = 'Inspect the full model. Drag the portrait to turn.';
     hint.setPosition(90, h - 24);
+    const expand = this.add(
+      new FolioButton(
+        '',
+        24,
+        async () => {
+          const { openPortraitStudio } = await import('../portrait-studio.js');
+          if (this.mobile) openPortraitStudio(this.stage, this.mobile.name, this.mobile.equipment);
+        },
+        { height: 23 },
+      ),
+    );
+    expand.setLayoutId('action-portrait-expand').setPosition(w - 29, 5);
+    expand.tooltip = 'Open full-screen portrait studio';
+    const corners = expand.node.addChild(new Graphics());
+    for (const x of [-1, 1])
+      for (const y of [-1, 1]) {
+        corners
+          .moveTo(12 + x * 2, 11 + y * 6)
+          .lineTo(12 + x * 6, 11 + y * 6)
+          .lineTo(12 + x * 6, 11 + y * 2);
+      }
+    corners.stroke({ color: 0xffdf98, width: 1.5 });
     for (const dir of [-1, 1]) {
       const direction = dir < 0 ? 'left' : 'right';
       const button = this.add(

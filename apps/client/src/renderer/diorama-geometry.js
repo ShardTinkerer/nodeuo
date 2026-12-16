@@ -16,6 +16,7 @@ export function createGeometry(budget = 170000, reuse = null) {
     data = next;
   }
   function point(p, c, s, m) {
+    if (p.length === 7) s *= p[6];
     data[end++] = p[0];
     data[end++] = p[1];
     data[end++] = p[2];

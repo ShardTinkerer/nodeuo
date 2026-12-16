@@ -266,22 +266,28 @@ export function flowingCape(r, m, pose, c, mat) {
   const rows = m.portrait ? 24 : 11;
   const speed = m.drag ?? Math.min(1, abs(pose.step) * 3.215);
   const wave = m.drape ?? pose.step * 0.33 + pose.wave * 0.037 + pose.lift * 0.414;
+  const lag = m.pleat ?? 0;
+  const plate = /plate|metal|dragon/i.test(m.gear?.[19]?.name);
+  const extent = m.sitting || m.seating != null ? 0.78 : m.mounted ? 0.973 : 1.161;
   const time = m.portraitTime ?? 0;
   const at = (u, t, raise = 0) => {
     const edge = abs(u),
       free = t * t;
-    const drift = 0.016 * sin(time * 1.41 + 4 * t + u * 1.6) + wave;
-    const vertical = 0.29 * sin(t * 4 + u * 3) + 0.49 * sin(2 * u - wave * t);
+    // Both inputs are filtered by the stride spring. The slower response
+    // reaches the hem last and turns the outside pleats into the slipstream.
+    const sweep = wave + lag * free;
+    const roll = t * (sweep * u + lag * sin(5 * t - u * 2.2));
+    const drift = 0.016 * sin(time * 1.41 + 4 * t + u * 1.6) + sweep;
+    const vertical = 0.29 * sin(t * 4 + u * 3) + 0.49 * sin(2 * u - sweep * t) + 2.1 * roll;
     const gathers =
       sin(u * 18 + vertical) + 0.47 * sin(9 * u + vertical * 1.43) + 0.146 * cos(u * 34 + 0.86 * t);
     const fold = (0.012 + 0.022 * t) * gathers;
-    const extent = m.sitting || m.seating != null ? 0.78 : m.mounted ? 0.973 : 1.161;
     const y =
       1.394 -
       (1 - t) * (0.03 * edge * edge + 0.022 * (1 - edge) * (1 - edge)) -
       t * extent +
       edge * t * 0.117 +
-      free * (0.021 * gathers + 0.139 * speed + 0.017 * sin(u * 6 + time * 0.7));
+      free * (0.021 * gathers + 0.139 * speed + 0.017 * sin(u * 6 + time * 0.7) + 0.28 * roll);
     const x = u * (0.211 + 0.169 * t + 0.022 * sin(4 * t)) + free * (drift + 0.008 * sin(u * 2.7));
     const z =
       -0.208 -
@@ -289,7 +295,7 @@ export function flowingCape(r, m, pose, c, mat) {
       0.093 * edge * edge -
       fold -
       0.29 * speed * free +
-      (m.pleat ?? 0) * free -
+      (0.51 * roll + 0.29 * lag) * free -
       0.558 * (m.mounted ? t : 0) +
       0.036 * drift * free -
       raise;
@@ -327,7 +333,7 @@ export function flowingCape(r, m, pose, c, mat) {
     const yoke = (v, u) => {
       const q = at(s * (1 - v * 0.67), 0);
       const p = blend(q, [s * (0.189 - 0.097 * v), 1.335 + v * 0.046, 0.131], u);
-      p[1] += sin(u * Math.PI) * (0.047 + 0.021 * v) - 0.018 * u * (1 - v);
+      p[1] += sin(u * Math.PI) * (0.057 + 0.02 * v + (plate ? 0.009 : 0)) - 0.011 * u * (1 - v);
       p[0] += s * sin(u * Math.PI) * 0.016;
       return p;
     };
@@ -336,12 +342,23 @@ export function flowingCape(r, m, pose, c, mat) {
       c,
       mat,
     );
+    // Roll the outer edge under the yoke to meet the shoulder padding.
+    r.surface(
+      across(10, (u) => {
+        const p = yoke(0, u);
+        const roll = sin(u * Math.PI);
+        return [p, offset(p, -s * 0.014 * roll, -0.024 * roll, 0)];
+      }),
+      tint(c, 0.72),
+      mat,
+    );
     border(
       r,
       (t, w) => offset(yoke(0.925 + w * 0.046, t), 0, 0.003, 0),
       across(10, (v) => v),
       bronze,
     );
+    if (m.portrait) basted(r, (t, w) => offset(yoke(0.042 + w * 0.021, t), 0, 0.003, 0), 22, thread);
   }
   for (const [a, b, color] of [
     [0.989, 1, bronze],

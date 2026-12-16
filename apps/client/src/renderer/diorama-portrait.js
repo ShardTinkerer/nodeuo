@@ -10,6 +10,10 @@ const irises = [0x395c63, 0x5c5131, 0x526755, 0x473326];
 export function portraitShape(m, feminine) {
   const seed = Math.imul((m.serial & 0xffff) ^ ((m.body ?? 0) << 16), 0x9e3779b1) >>> 0;
   const feature = (n) => ((seed >>> n) & 31) / 31 - 0.5;
+  // Decorrelate age and expression from consecutive NPC serials. Keep
+  // existing iris colour and the signature used by saved portraits.
+  const traits = Math.imul(seed ^ (seed >>> 17), 0x85ebca6b) >>> 0;
+  const habit = (n) => ((traits >>> n) & 31) / 31 - 0.5;
   return {
     nose: (feminine ? 0.022 : 0.027) + 0.008 * feature(7),
     chin: (feminine ? 0.043 : 0.055) + 0.009 * feature(14),
@@ -18,6 +22,12 @@ export function portraitShape(m, feminine) {
     brow: feature(2) * 0.004,
     iris: irises[(seed >>> 18) % irises.length],
     pigment: seed,
+    age: 0.045 + 0.68 * (habit(0) + 0.5) ** 2,
+    cheeks: habit(5),
+    spacing: habit(10) * 0.004,
+    arch: habit(15) * 0.0036,
+    smile: habit(20) * 0.0028,
+    undertone: habit(25),
   };
 }
 const jawDrop = (m) =>

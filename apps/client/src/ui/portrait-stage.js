@@ -119,6 +119,27 @@ function plinth(ctx, mesh, options) {
   ctx.restore();
 }
 
+// Rebase on the last rendered framing when the user changes slots mid-turn.
+export function portraitFraming(stage, now, animate) {
+  const target = zoomTarget(stage.focus, stage.layer);
+  const old = stage.target;
+  if (old?.zoom !== target.zoom || old.focus !== target.focus) {
+    stage.target = target;
+    stage.travel = stage.framing && { from: stage.framing, start: now };
+  }
+  if (!animate || !stage.travel || now - stage.travel.start >= 220) {
+    stage.travel = null;
+    return (stage.framing = target);
+  }
+  const { from, start } = stage.travel;
+  const t = Math.max(0, (now - start) / 220);
+  const k = t * t * (3 - 2 * t);
+  return (stage.framing = {
+    zoom: from.zoom + (target.zoom - from.zoom) * k,
+    focus: from.focus + (target.focus - from.focus) * k,
+  });
+}
+
 // Keep the scene plate, pose and rendered colour separate. A turn or an
 // idle breath should never recompile clothing or reload the background.
 export class PortraitStage {
@@ -160,6 +181,7 @@ export class PortraitStage {
     this.location();
     if (this.mesh !== mesh) {
       this.mesh = mesh;
+      this.expanded?.set(mesh);
       this.slow = 0;
     }
     this.draw();
@@ -175,10 +197,13 @@ export class PortraitStage {
     this.frame = requestAnimationFrame((now) => {
       this.frame = 0;
       if (!this.mesh || this.disposed) return;
-      const moving = this.mesh.humanoid && !this.reduced?.matches && !profile.get('ui.reducedMotion');
+      if (this.expanded) return;
+      const animate = !this.reduced?.matches && !profile.get('ui.reducedMotion');
+      const moving = this.mesh.humanoid && animate;
       const options = {
         illustrated: this.illustrated,
-        ...zoomTarget(this.focus, this.layer),
+        light: this.light,
+        ...portraitFraming(this, now, animate && this.engine === 'webgl2'),
         time: moving ? now * 0.001 : 0,
       };
       const start = performance.now();
@@ -188,7 +213,8 @@ export class PortraitStage {
       plinth(ctx, this.mesh, options);
       ctx.drawImage(this.figure, 0, 0);
       this.changed?.();
-      if (this.engine === 'webgl2' && moving) {
+      if (this.travel) this.draw();
+      else if (this.engine === 'webgl2' && moving) {
         if (performance.now() - start > 25) this.slow++;
         this.sleep();
       }
@@ -207,6 +233,7 @@ export class PortraitStage {
   }
   dispose() {
     this.disposed = true;
+    this.expanded?.close();
     this.art.onload = null;
     this.mesh = null;
     cancelAnimationFrame(this.frame);
