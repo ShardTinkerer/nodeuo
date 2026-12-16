@@ -1,5 +1,5 @@
 import { mobileBySerial } from '../../_entities.js';
-import { allMobiles } from '../../_spatial.js';
+import { onlineMobiles } from '../../_spatial.js';
 // Faction Guard AI — ServUO `Mobiles/AI/FactionGuard.cs` + faction
 // stronghold guards.
 //
@@ -57,8 +57,7 @@ export default function register(api) {
       // Scan for a new target if needed.
       if (!target) {
         let best = null; let bestDist = ENGAGE_RANGE + 1;
-        for (const cand of allMobiles({ world: ctx.world })) {
-          if (!cand.client) continue;          // players only
+        for (const cand of onlineMobiles({ world: ctx.world })) {
           if (cand === mob) continue;
           if (cand.map !== mob.map) continue;
           if ((cand.hp ?? 0) <= 0) continue;

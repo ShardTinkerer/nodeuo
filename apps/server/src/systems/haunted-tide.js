@@ -1,5 +1,6 @@
 import { alive, changed, distance, inform, online, release, transaction } from './frontier-common.js';
 import { resolveBackpack, notifyInventory } from './economy/market-delivery.js';
+import { watchMenu, watchAction } from './harbour-watch.js';
 import { reportMarket } from './living-markets.js';
 import { advance, bell, disembark, join, launch, moorings, tideLedger, vessel } from './tide-route.js';
 import { check, deckOf, onDeck, rotateDeck, shipAction, shipActions, voyageStep } from './tide-trade.js';
@@ -151,7 +152,7 @@ export function tideAction(ctx, m, op, now, lab) {
   check(
     recover
       ? t.retiring && op === 'recover-' + t.id
-      : (t.arrived || t.kind === 'ferry') && !t.retiring && now < t.expires,
+      : t.kind !== 'watch' && (t.arrived || t.kind === 'ferry') && !t.retiring && now < t.expires,
     'Wait for the ship to drop anchor.',
   );
   if (op === 'board' || recover) {
@@ -211,7 +212,7 @@ function view(ctx, m, lab) {
       };
   const old = recovery(ctx.world, m, own);
   if (old) v.actions.unshift(['recover-' + old.id, 'Retrieve cargo']);
-  if (h && distance(h, m) <= 14 && !t.retiring) {
+  if (h && distance(h, m) <= 14 && !t.retiring && t.kind !== 'watch') {
     v.lines[4] =
       t.arrived || t.kind === 'ferry'
         ? h.name + ' · Drop anchor to board.'
@@ -225,12 +226,12 @@ export function createTides(ctx, lab) {
   const { world } = ctx,
     menus = new WeakMap();
   let sequence = 1;
-  function open(state, notice = '') {
+  function open(state, notice = '', signal = false) {
     const m = state.mobile;
     if (!online(world, m) || !alive(m)) return inform(m, 'A living sailor must sign the manifest.');
-    const v = view(ctx, m, lab),
+    const v = signal ? watchMenu(world, m) : view(ctx, m, lab),
       t = tideLedger(world),
-      ship = deckOf(ctx, m);
+      ship = signal ? null : deckOf(ctx, m);
     const layout = [
         '{ page 0 }{ resizepic 0 0 5054 558 390 }{ checkertrans 10 10 538 370 }{ gumppic 22 17 10460 }',
       ],
@@ -238,9 +239,16 @@ export function createTides(ctx, lab) {
       buttons = new Map();
     const text = (x, y, w, s, hue = 1153) =>
       layout.push(`{ croppedtext ${x} ${y} ${w} 24 ${hue} ${texts.push(s) - 1} }`);
-    text(65, 21, 465, 'THE HAUNTED TIDE    /    ' + v.title, 53);
+    text(65, 21, 465, (signal ? 'THE LANTERN WATCH    /    ' : 'THE HAUNTED TIDE    /    ') + v.title, 53);
     v.lines.forEach((s, i) => text(29, 68 + i * 29, 503, s));
-    text(29, 221, 510, notice || 'Ship’s papers    ·    [tide to reopen', 70);
+    text(
+      29,
+      221,
+      510,
+      notice ||
+        (signal ? 'Harbour master    ·    [watch to reopen' : 'Ship’s papers    ·    [tide to reopen'),
+      70,
+    );
     v.actions.slice(0, 6).forEach(([op, s], i) => {
       const x = 27 + (i % 2) * 254,
         y = 262 + Math.floor(i / 2) * 34,
@@ -253,8 +261,8 @@ export function createTides(ctx, lab) {
     ctx.scriptRuntime.api.gumps.send(
       state,
       {
-        definitionId: 'server:world:haunted-tide',
-        gumpId: 0x54494445,
+        definitionId: signal?'server:world:lantern-watch':'server:world:haunted-tide',
+        gumpId: signal?0x57415443:0x54494445,
         x: 36,
         y: 84,
         layout: layout.join(' '),
@@ -269,14 +277,16 @@ export function createTides(ctx, lab) {
         let msg;
         try {
           check(
-            tideLedger(world) === t && deckOf(ctx, m) === ship,
+            tideLedger(world) === t && (signal || deckOf(ctx, m) === ship),
             'The passage changed. Read the new manifest.',
           );
-          msg = transaction(world, () => tideAction(ctx, m, op, Date.now(), lab));
+          msg = transaction(world, () =>
+            signal ? watchAction(world, m, op) : tideAction(ctx, m, op, Date.now(), lab),
+          );
         } catch (e) {
           msg = e.message;
         }
-        open(state, msg);
+        open(state, msg, signal);
       },
     );
   }
@@ -286,6 +296,12 @@ export function createTides(ctx, lab) {
     help: '[tide opens freight, repairs, rescue and the haunted ship.',
     run: ({ state }) => open(state),
   });
+  ctx.commands.register({
+    name: 'watch',
+    access: 'Player',
+    help: '[watch opens the lantern watch on Britain south pier.',
+    run: ({ state }) => open(state, '', true),
+  });
   const off = world.events.on('boat:moved', ({ boat }) => voyageStep(ctx, boat, Date.now()));
   let sweep = 0;
   return {
@@ -294,6 +310,18 @@ export function createTides(ctx, lab) {
       const t = tideLedger(world),
         m = state.mobile;
       if (!t || t.retiring || t.kind === 'caravan' || !m) return false;
+      if (t.watch) {
+        const i = t.watch.lights.findIndex((l) => l.serial === serial);
+        if (i < 0) return false;
+        let msg = '';
+        try {
+          if (!t.watch.lights[i].lit) msg = transaction(world, () => watchAction(world, m, 'light-' + i));
+        } catch (e) {
+          msg = e.message;
+        }
+        open(state, msg, true);
+        return true;
+      }
       const index = t.assets.findIndex(([id]) => id === serial);
       const item = index < 0 ? null : world.items.get(serial);
       const sailor = t.people.some(([id]) => id === serial) && world.mobiles.get(serial);
@@ -353,6 +381,7 @@ export function createTides(ctx, lab) {
     dispose() {
       off?.();
       ctx.commands.unregister('tide');
+      ctx.commands.unregister('watch');
     },
   };
 }

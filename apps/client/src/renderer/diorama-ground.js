@@ -490,6 +490,13 @@ export function drawPaths(g, model, handled, onPath) {
     if (m === 2 || m === 23) {
       const h = y + (m === 23 ? 0.033 : 0.012);
       onPath?.(o, h);
+      // Harbours can place a flat water static directly over a water
+      // land tile at identical Z. The terrain pass already supplied it.
+      if (m === 2 && !o.serial) {
+        const k = (x + model.half) * (2 * model.half + 2) + z + model.half;
+        const land = model.ground?.[k];
+        if (land?.x === x && land.z === z && land.y === y && classify(land)[1] === 2) continue;
+      }
       if (m === 23 && noise(x + model.ox, z + model.oz) > 0.6) {
         for (let i = 0; i < 7; i++) {
           const u = x + noise(model.ox + x + i, z + model.oz) * 0.64 - 0.32;

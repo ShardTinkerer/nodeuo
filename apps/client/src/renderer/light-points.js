@@ -870,6 +870,7 @@ class LightPoints {
           x: sx,
           y: poolY,
           tileX: x, tileY: y, tileZ: z,
+          streetLamp,
           color: useColoredLights ? color : LIGHT_DEFAULT_TINT,
           attachedSerial,
           groundX: spX + lerpOffX, groundY: spY + lerpOffY,

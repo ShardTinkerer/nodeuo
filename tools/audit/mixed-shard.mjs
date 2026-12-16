@@ -9,8 +9,10 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
+import { parseLoginMaxWaiting } from '../../apps/server/src/net/login-work.js';
 import { loadWorldSnapshotSync } from '../../apps/server/src/world/sqlite-store.js';
 import { patrol, voyage, eventPatrol, stepMs } from './mixed-patrol.mjs';
+import { summarizeEntry, serverEntry, drainLogins, driverClock } from './mixed-entry.mjs';
 import { Participant, waitFor } from './mixed-shard-clients.mjs';
 import { siegeEncounters, dragonEncounter, relogWave, inspectPossessions } from './mixed-siege.mjs';
 
@@ -25,8 +27,22 @@ const { values } = parseArgs({
     seconds: { type: 'string' },
     slow: { type: 'boolean' },
     events: { type: 'boolean' },
+    'login-waves': { type: 'string' },
+    'max-waiting': { type: 'string' },
   },
 });
+const loginWaves = Number(values['login-waves'] ?? 0);
+const maxWaiting = parseLoginMaxWaiting(values['max-waiting']);
+if (values['login-waves'] !== undefined) {
+  assert.ok(
+    Number.isInteger(loginWaves) && loginWaves >= 1 && loginWaves <= 10,
+    '--login-waves requires 1..10 reconnects',
+  );
+  assert.ok(
+    !values.events && !values.slow && !values.siege && !values.save && !values.waves && !values.seconds,
+    'Only --groups, --max-waiting and --label apply to --login-waves',
+  );
+}
 const seconds = Number(values.seconds ?? 0);
 const paced = values.seconds !== undefined;
 if (paced) {
@@ -73,6 +89,7 @@ const samples = [];
 const phaseCosts = new Map();
 const report = {
   schema: 2,
+  entries: [],
   label,
   runtime: {
     node: process.version,
@@ -100,6 +117,8 @@ const report = {
   worldDeltas: 0,
   rejected: 0,
 };
+if (loginWaves) report.scenario = { mode: 'entry', groups, reconnects: loginWaves };
+if (values['max-waiting'] !== undefined) report.scenario.maxWaiting = maxWaiting;
 if (values.slow) report.scenario.slow = true;
 if (values.events) report.scenario.events = true;
 let server;
@@ -117,6 +136,7 @@ async function start() {
   const env = Object.fromEntries(
     Object.entries(process.env).filter(([name]) => !/^(UO_|NODEUO_|NODE_OPTIONS$)/i.test(name)),
   );
+  if (values['max-waiting'] !== undefined) env.UO_LOGIN_MAX_WAITING = String(maxWaiting);
   Object.assign(env, {
     UO_ADMIN_USER: identities[2].username,
     UO_BOOTSTRAP_ADMIN_PASSWORD: identities[2].password,
@@ -154,6 +174,7 @@ async function start() {
     current.error = error;
   });
   child.on('message', (message) => {
+    if (message.type === 'entry') current.entry = message.value;
     if (message.type === 'telemetry') samples.push(message.sample);
     if (message.type === 'costs') {
       current.costs = message.rows;
@@ -179,7 +200,25 @@ async function start() {
 }
 async function connect(reconnect) {
   clients = identities.map((id) => new Participant(id, metrics[id.transport]));
-  await Promise.all(clients.map((client) => client.enter(server, reconnect)));
+  const driver = driverClock();
+  const results = await Promise.allSettled(
+    clients.map((client) => client.enter(server, reconnect, !!loginWaves)),
+  );
+  const wave = summarizeEntry(clients, reconnect ? 'reconnect' : 'create', stats);
+  wave.driver = driver();
+  report.entries.push(wave);
+  const failure = results.find((r) => r.status === 'rejected');
+  if (failure || loginWaves) wave.server = await serverEntry(server);
+  if (loginWaves && !failure) {
+    assert.equal(wave.server.auth?.maxWaiting, maxWaiting, 'Unexpected login queue limit');
+    assert.equal(wave.server.auth?.concurrency, 2, 'Unexpected login worker count');
+    assert.equal(wave.server.connections, identities.length, 'Unexpected number of live transports');
+    assert.equal(wave.server.negotiated, groups, 'Missing server-side world acceptance');
+  }
+  if (failure) {
+    const first = Object.entries(wave.transports).find(([, t]) => t.errors.length);
+    throw Error('Login failed: ' + first[0] + ' ' + JSON.stringify(first[1].errors[0]));
+  }
 }
 async function encounters() {
   // Only one administrator is provisioned. The TCP and WS players act through
@@ -256,12 +295,25 @@ function inventory() {
     }),
   };
 }
-try {
+async function runScenario() {
   await start();
   report.phasesMs.startup = performance.now() - startedAt;
   const loginAt = performance.now();
   await connect(false);
   report.phasesMs.login = performance.now() - loginAt;
+  if (loginWaves) {
+    for (let i = 0; i < loginWaves; i++) {
+      await drainLogins(server, clients);
+      clients = [];
+      await connect(true);
+    }
+    await drainLogins(server, clients);
+    clients = [];
+    await stop();
+    report.phasesMs.total = performance.now() - startedAt;
+    report.ok = true;
+    return;
+  }
   if (values.slow) {
     const { slowProbe } = await import('./mixed-slow.mjs');
     report.slow = await slowProbe(server, clients);
@@ -358,7 +410,10 @@ try {
   };
   report.ai = summarize(rows.filter((row) => row.label === 'ai'));
   const scripts = rows.filter((row) => row.label !== 'ai');
-  report.scripts = { ...summarize(scripts), top: scripts.sort((a, b) => b.totalMs - a.totalMs).slice(0, 12) };
+  report.scripts = {
+    ...summarize(scripts),
+    top: scripts.sort((a, b) => b.totalMs - a.totalMs).slice(0, 12),
+  };
   report.byTransportMs = Object.fromEntries(
     kinds.map((kind) => [
       kind,
@@ -384,6 +439,9 @@ try {
   );
   report.checks.movement = true;
   report.ok = true;
+}
+try {
+  await runScenario();
 } catch (error) {
   // Keep the failed phase diagnosable without preserving account data.
   if (!report.phasesMs.login) {
@@ -396,7 +454,7 @@ try {
         closed: c.socket.destroyed,
       }));
   }
-  if (server)
+  if (server && !loginWaves)
     console.error(
       server.output
         .split('\n')
@@ -415,5 +473,21 @@ try {
   rmSync(saveDir, { recursive: true, force: true, maxRetries: 4 });
   mkdirSync('artifacts/audit/mixed-runs', { recursive: true });
   writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', { flag: label ? 'wx' : 'w' });
-  console.log(report);
+  if (loginWaves) {
+    console.table(
+      report.entries.flatMap((e, wave) =>
+        Object.entries(e.transports).map(([transport, row]) => ({
+          wave,
+          transport,
+          ready: row.ready,
+          errors: row.errors.length,
+          driverLag: e.driver.maxLagMs,
+          accountP95: row.phasesMs.account0xA8?.p95,
+          readyP95: row.phasesMs.total?.p95,
+          firstFailure: row.errors[0]?.phase ?? '-',
+        })),
+      ),
+    );
+    console.log(reportPath);
+  } else console.log(report);
 }

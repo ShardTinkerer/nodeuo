@@ -145,6 +145,14 @@ Use the travel table below on a shard that allows GM travel. Try the same route 
 - **Yew.** Use Medium or higher. Approach a stand of trees on foot. Ferns, litter and mushrooms favour exposed ground below the canopy. Look for shafts between branches and a brief flight of birds. The flock is decorative, cannot be targeted and rests between flights.
 - **Arena.** Press **T** and compare a practice partner in plate with one in leather. Watch the arms and shoulders at impact. A swing alone produces no hit reaction. Visible gear and body type guide the brief sparks, chips or soft flecks. These cues cannot tell you the server's damage type or the exact piece of equipment struck.
 
+### Britain harbour at night
+
+Visit the south pier on Trammel around `1482, 1767, -2`. Face east across the water. As you walk, look for warm streaks below illuminated lamp posts. The streaks follow the same ripples as the sky reflection and appear on wet decking after rain. Occlusion, weather, the viewing angle and the active light budget all affect the result. Unlit posts have no light. A fixed world-space flicker phase keeps each flame steady across terrain reloads.
+
+During the harbour watch, use `[watch` and follow the three posts in order. When all three are lit, stand back from the last post, near `1484, 1770, -2`. Look towards the incoming ship. In first person or over the shoulder, an amber beam crosses the water at night. With reduced motion, it stays on a fixed bearing. The beam requires the current event, the matching visible lamp and open water. Roof and wall samples limit its reach. The renderer draws a single depth-tested strip and shares its direction with the water shader.
+
+The graphics report records `activeLights` and `signalRange` in tiles. A zero range means the beam is inactive. The renderer keeps the existing six, nine or twelve light slots per quality preset. At capacity, distant lights near the selection boundary fade as the camera moves. Carried lights retain their reserved slots.
+
 ### Harbours, shelter and hardware budgets
 
 - **Britain docks.** Walk along the low boardwalk over water. Compare the staggered plank ends, fastenings and tide marks with the wood on a high bridge. Approach a vessel to hear the rigging. Watch the stays, climbing ropes and canvas from the side. The hull rocks slightly in the swell. A stern wake follows an active UO `0xF6` movement step over exposed water. The renderer keeps interaction targets on the server tiles. Custom model overrides keep their own geometry.

@@ -2,6 +2,7 @@ import { gpuProbe } from './diorama-load.js';
 import { meadow } from './diorama-meadow.js';
 import { createVista } from './diorama-vista.js';
 import { waterMirror, adaptEyes } from './diorama-optics.js';
+import { selectLights, sweepPath } from './diorama-signal.js';
 import { depthCells } from './diorama-depth-cells.js';
 import { bindMaterials, upgradeMaterials, materialFiltering } from './diorama-materials.js';
 import * as shader from './diorama-shaders.js';
@@ -112,6 +113,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       'sheets',
       'shadowMap',
       'lamps[0]',
+      'lampPower[0]',
+      'signalRay',
       'lightCount',
       'anchor',
       'immersed',
@@ -261,6 +264,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
     const solid = program(shader.solidVertex, shader.solidFragment);
     const sky = program(shader.skyVertex, shader.skyFragment);
     const halos = program(shader.haloVertex, shader.haloFragment);
+    const beacon = program(shader.signalVertex, shader.signalFragment);
     const particles = program(shader.particleVertex, shader.particleFragment);
     const weather = program(shader.weatherVertex, shader.weatherFragment);
     const herbs = meadow(gl, { own, program, stats });
@@ -351,6 +355,9 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       shadowChanged = false;
     const coats = new Float32Array(32);
     const lampData = new Float32Array(12 * 4);
+    const lampPower = new Float32Array(12);
+    const signalRay = new Float32Array(4);
+    let airField;
     const slices = new Float32Array(12);
     let mobileShadow;
     let driftX = 0,
@@ -369,6 +376,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       mirror.scene(model);
       depthTest.reset();
       shelter = mesh.field;
+      airField = mesh.air?.field;
       baseContact = mesh.contact;
       footprintKey = '';
       // Studio drafts reuse their typed array in place. The previous bytes
@@ -412,7 +420,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 256, gl.RED, gl.UNSIGNED_BYTE, mesh.contact);
       }
       dirty = true;
-      lamps = mesh.lamps.slice();
+      lamps = mesh.lamps.map((l) => ({ ...l }));
       mobileShadow = carriedShadows(model);
       anchor = [model.ox, model.height / 7, model.oz];
     }
@@ -525,14 +533,29 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       gl.viewport(0, 0, width, height);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       const carried = mobileShadow ? Math.min(MAX_CARRIED, view.lanterns?.length ?? 0) : 0;
-      const stationary = Math.min(lamps.length, quality.lamps - carried);
+      const watch = !underground && first && !view.dead && night > 0.24 ? view.watchLight : 0;
+      const stationary = selectLights(
+        lamps,
+        first ? eye : { x: 0, y: 0, z: 0 },
+        cutaway,
+        quality.lamps - carried,
+        watch,
+        actorWorld,
+        anchor,
+        shelter,
+      );
       const count = stationary + carried;
-      if (first && lamps.length > stationary) {
-        const d = (o) => (eye.x - o.x) ** 2 + (eye.z - o.z) ** 2 + (eye.y - o.y) ** 2;
-        lamps.sort((a, b) => d(a) - d(b));
-      }
+      signalRay.fill(0);
+      const sweep =
+        watch &&
+        stationary &&
+        lamps[0].serial === watch &&
+        sweepPath(lamps[0], shelter, airField, view, signalRay);
+      stats.signalRange = signalRay[2];
+      stats.activeLights = count;
       for (let i = 0; i < stationary; i++) {
         const l = lamps[i];
+        lampPower[i] = l.covered ? -l.strength : l.strength;
         slices[i] = l.index ?? 0;
         lampData.set([l.x, l.y, l.z, l.y <= cutaway ? (l.hearth ? 0.125 : +l.magic) : -1], i * 4);
       }
@@ -542,6 +565,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         const lamp = source.self && pos ? { x: pos.x, y: pos.y - 0.68, z: pos.z } : source;
         const slice = STATIC_SLICES + i;
         slices[stationary + i] = slice;
+        lampPower[stationary + i] = 1;
         lampData.set([lamp.x, lamp.y, lamp.z, lamp.y <= cutaway ? 0 : -1], (stationary + i) * 4);
         const shade = mobileShadow(i, lamp);
         if (shade) {
@@ -575,6 +599,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         gl.uniform3fv(pass.anchor, anchor);
         gl.uniform4fv(pass.lens, cam.lens);
         gl.uniform4fv(pass['lamps[0]'], lampData);
+        if (pass['lampPower[0]']) gl.uniform1fv(pass['lampPower[0]'], lampPower);
+        if (pass.signalRay) gl.uniform4fv(pass.signalRay, signalRay);
         gl.uniform1i(pass.lightCount, count);
         gl.uniform1i(pass.sheets, 0);
         gl.uniform1i(pass.contact, 2);
@@ -722,6 +748,12 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
           gl.drawArrays(gl.POINTS, 0, stationary);
           stats.draws++;
         }
+        if (sweep) {
+          usePass(beacon);
+          gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+          stats.draws++;
+          stats.triangles += 2;
+        }
         if (points?.length) {
           usePass(particles);
           gl.bindVertexArray(fxVao);
@@ -763,6 +795,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         previousTerrain = baseContact = groups = null;
         selected.length = 0;
         lamps = [];
+        airField = null;
         mobileShadow = null;
         markMesh = null;
         for (const layer of [terrain, actors, doors, preview, marks]) layer.upload([]);

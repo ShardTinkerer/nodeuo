@@ -16,7 +16,13 @@ export async function captureEdition({
   const pack = originals ? 'originals' : 'classic';
   const realm = process.argv.includes('--realm');
   const tide = process.argv.includes('--tide') || process.argv.includes('--sea-only');
-  const dir = path.join(out, '..', tide ? 'tide/after' : realm ? 'realm/after' : 'edition', pack);
+  const lanterns = process.argv.includes('--watch');
+  const dir = path.join(
+    out,
+    '..',
+    lanterns ? 'watch' : tide ? 'tide/after' : realm ? 'realm/after' : 'edition',
+    pack,
+  );
   await mkdir(dir, { recursive: true });
   const direct = (op, plan) => lab.request('direction', { op, plan });
   const shot = async (label) => {
@@ -56,6 +62,9 @@ export async function captureEdition({
         wet: w.field.wet.size,
         inside: world.playerIndoors,
         mode: scene._terrainAtmosphere?.pass?.tier?.id,
+        reflections: scene._terrainAtmosphere?.pass?.lampReflections,
+        illuminated: scene._terrainAtmosphere?.pass?.signalReflections,
+        surfaces: scene._terrainAtmosphere?.pass?.surfaces?.size,
         enabled: profile.get('video.enhanced2D'),
         intensity: w._intensity,
         particles: w._particles.length,
@@ -66,6 +75,8 @@ export async function captureEdition({
     });
     console.log(label, info);
     assert.equal(info.pack, pack);
+    if (lanterns && label === 'lit-2d')
+      assert.ok(info.reflections > 0 && info.illuminated > 0, 'Expected lamps and a signal on open water');
     if (realm && label === 'britain-2d')
       assert.ok(info.edges > 0, 'Expected paved and unpaved land edges at the bank');
     if (tide && label === 'winter-2d')
@@ -107,6 +118,12 @@ export async function captureEdition({
     if (time) await setClimate(time);
     await face(deg, tilt);
     await page.keyboard.press('KeyH');
+    if (lanterns && time === 'Night') {
+      const fx = await page.evaluate(() => window.__uo.gc.scene.viewOverlay.diagnostics().graphics);
+      console.log('signal', label, fx.signalRange, fx.draws, fx.triangles);
+      if (label === 'dark-3d') assert.ok(!fx.signalRange);
+      else assert.ok(fx.signalRange > 0);
+    }
     await shot(label);
     await page.keyboard.press('KeyH');
     await close();
@@ -122,6 +139,94 @@ export async function captureEdition({
     profile.set('video.enhanced2D', true);
     profile.set('video.fieldWeather', 'full');
   });
+  if (lanterns) {
+    await visit('gate', null);
+    const command = async (s) => {
+      const chat = page.locator('.uo-chat-input');
+      await chat.fill(s);
+      await chat.press('Enter');
+    };
+    await lab.request('climate', { hour: 23, weather: 254, intensity: 0 });
+    await command('[gmland watch');
+    const waitLit = async (n) =>
+      page.waitForFunction(
+        (n) => {
+          const w = window.__uo.world,
+            ls = w.signalWatch?.lights;
+          return ls && ls.filter((l) => l.lit).length === n && ls.every((l) => w.items.has(l.serial));
+        },
+        n,
+        { timeout: 15000 },
+      );
+    try {
+      await waitLit(0);
+      await page.evaluate(() => window.__uo.gc.scene._zoomField(-1));
+      await go(1482, 1769, -2);
+      await shot('dark-2d');
+      await go(1481, 1767, -2);
+      await view('dark-3d', 128, -25, 'Night');
+      for (const [i, [x, y]] of [
+        [1481, 1764],
+        [1481, 1769],
+        [1483, 1769],
+      ].entries()) {
+        await go(x, y, -2);
+        await command('[watch');
+        await page.waitForTimeout(600);
+        if (!i) await shot('watch-menu');
+        await page.mouse.click(96, 446);
+        await waitLit(i + 1);
+        await page.waitForTimeout(550);
+        if(i===1)await shot('second-post');
+        await page.mouse.click(240, 253, { button: 'right' });
+      }
+      await go(1482, 1769, -2);
+      await page.waitForFunction(
+        () =>
+          [...window.__uo.world.items.values()].some(
+            (it) => it.x === 1492 && it.y === 1774 && it.multiId != null,
+          ),
+        undefined,
+        { timeout: 30000 },
+      );
+      await page.waitForTimeout(3000);
+      await shot('lit-2d');
+      await page.evaluate(() => window.__uo.gc.scene._zoomField(1));
+      await shot('close-2d');
+      await go(1481, 1767, -2);
+      await view('lit-3d', 128, -25, 'Night');
+      await go(1483, 1766, -2);
+      await view('sweep-3d', 140, -22, 'Night');
+      await go(1482, 1767, -2);
+      await view('deck-3d', 112, -23, 'Sunset');
+      await command('[watch');
+      await page.waitForTimeout(800);
+      await page.mouse.click(96, 446);
+      await shot('paid');
+      await direct('stop');
+      await page.waitForFunction(() => !window.__uo.world.signalWatch);
+      assert.deepEqual(errors, []);
+    } catch (error) {
+      console.log(
+        await page.evaluate(() => {
+          const w = window.__uo.world;
+          return {
+            signals: w.signalWatch,
+            actors: [...w.items.values()]
+              .filter((i) => i.x === 1492 || i.multiId != null)
+              .slice(0, 4)
+              .map(({ x, y, itemId, multiId }) => ({ x, y, itemId, multiId })),
+            x: w.player.x,
+            y: w.player.y,
+          };
+        }),
+        errors,
+      );
+      await page.screenshot({ path: path.join(dir, 'failed.png') });
+      throw error;
+    }
+    return;
+  }
   if (tide && !process.argv.includes('--realm-iso')) {
     await visit('gate', null);
     const command = async (s) => {

@@ -13,6 +13,27 @@ const clamp = (t) => Math.max(0, Math.min(1, t));
 const ease = (t) => t * t * (3 - 2 * t);
 const state = (w) => (w.nodeUORegional ??= { view: { front: null, scars: [], emitters: none } });
 
+function signals(w, watch) {
+  if (!watch || watch.map !== w.mapId || !Array.isArray(watch.lights) || watch.lights.length !== 3)
+    return null;
+  const lights = [];
+  let dark = false;
+  for (const l of watch.lights) {
+    if (
+      !point(l) ||
+      !integer(l.serial, 1, 0x7fffffff) ||
+      typeof l.lit !== 'boolean' ||
+      (dark && l.lit) ||
+      lights.some((a) => a.serial === l.serial)
+    )
+      return null;
+    dark = !l.lit;
+    const { serial, x, y, z, lit } = l;
+    lights.push({ serial, x, y, z, lit });
+  }
+  return watch.complete === !dark ? { map: watch.map, lights, complete: !dark } : null;
+}
+
 function segments(rows, map, weather) {
   const validKinds = weather ? fronts : scars;
   const output = [];
@@ -49,6 +70,7 @@ export function acceptRegionalScene(w, p, now = Date.now()) {
   const skew = p.at - now;
   const sync = w.nodeUOClock?.offsetMs;
   const offset = Number.isFinite(sync) && Math.abs(sync - skew) < 5000 ? sync : skew;
+  w.signalWatch = signals(w, p.signalWatch);
   const ship = p.ghostShip;
   w.maritime =
     point(ship) && ship.map === w.mapId && integer(ship.serial, 1, 0x7fffffff) && bound(ship.intensity, 0, 1)
@@ -112,6 +134,7 @@ export function regionalScene(w, now = Date.now()) {
   view.front = null;
   view.scars.length = 0;
   if (!valid(w, weather) || weather.until <= now) {
+    if (w.signalWatch) w.signalWatch = null;
     if (w.maritime) w.maritime = null;
     return view;
   }

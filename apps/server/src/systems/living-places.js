@@ -1,6 +1,6 @@
 import { alive, changed, clean, consume, inform, online, transaction } from './frontier-common.js';
 import { createTides } from './haunted-tide.js';
-import { directEvent } from './event-direction.js';
+import { suspendDirection } from './event-direction.js';
 import { createWildlife } from './realm-wildlife.js';
 import { recoverDistricts, relief } from './realm-recovery.js';
 import { remember } from './living-legends.js';
@@ -357,7 +357,7 @@ export function createLivingPlaces(ctx, lab = false) {
       ctx.commands.unregister('living');
       ctx.commands.unregister('relief');
       // Retire temporary actors and traces before the region registry goes away.
-      if (ctx.regionalScenes === regions) directEvent(ctx, { op: 'stop' });
+      if (ctx.regionalScenes === regions) suspendDirection(ctx);
       tides.dispose();
       if(ctx.tides===tides)delete ctx.tides;
       regions.dispose();

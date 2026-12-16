@@ -20,6 +20,8 @@ uniform int immersed;
 uniform vec3 anchor;
 uniform int ghost;
 uniform vec4 lamps[12];
+uniform float lampPower[12];
+uniform vec4 signalRay;
 uniform int lightCount;
 uniform int riding;
 uniform vec3 grip;
@@ -260,7 +262,10 @@ void main(){
      vec4 shore=cell(p.xz+vec2(i<2?-.166:.166,(i&1)==0?-.166:.166));
      if(int(shore.r*255.+.5)!=2||shore.a>.015)inland=false;
    }
-   if(inland)p.y+=(.014+.009*gust)*(swell+.51*cos(dot(wave,vec2(-.841,1.63))+time*2.16));
+   // A static sea tile can share its high corner with the sloping
+   // harbour bed. Keep troughs above that corner, including in storms.
+   float lift=.511+.328*(swell+.51*cos(dot(wave,vec2(-.841,1.63))+time*2.16));
+   if(inland)p.y+=(.033+.017*gust)*lift-.004;
  }
  gl_Position=project(p);
  if(immersed==0 && (kind==24 || kind==25))gl_Position=vec4(0.,0.,2.,1.);
@@ -467,7 +472,7 @@ void main(){
     for(int i=0;i<12;i++){
       if(i>=lightCount)break;
       vec3 l=lamps[i].xyz-p;
-      if(lamps[i].w>=0.)c+=albedo*vec3(.95,.55,.16)/(1.+dot(l,l));
+      if(lamps[i].w>=0.)c+=abs(lampPower[i])*albedo*vec3(.95,.55,.16)/(1.+dot(l,l));
     }
     colour=vec4(c,1.);
     return;
@@ -956,6 +961,15 @@ void main(){
  }
  float spec=pow(max(0.,dot(normalize(view+sun),n)),24.);
  vec3 lamp=vec3(0.);
+ vec3 wakeLight=vec3(0.);
+ bool glassy=night>.12&&range<19.&&cavern==0&&sheltered<.3&&immersed==1&&
+     ((kind==2&&ground.a<.99)||(wet>.04&&walking&&(kind==3||kind==4||kind==11)));
+ vec2 across=vec2(0.);
+ float horizonLength=0.;
+ if(glassy){
+   horizonLength=max(.001,length(view.xz));
+   across=vec2(view.z,-view.x)/horizonLength;
+ }
   bool metal=kind==16||armour;
   float polishLevel=metal?.32:kind==26?.42:kind==37?.53:kind==3?.68:kind==2?.25:kind==27||kind==15?.94:.76;
   float conductor=metal?.76:0.;
@@ -977,11 +991,33 @@ void main(){
     float facing=max(0.,dot(n,delta*inversesqrt(d2+.0001)));
     float fade=max(0.,1.-d2/40.);
     float transmission=.045+.955*textureLod(occlusion,vec3(.5-delta.xz/13.,slices[i]),0.).r;
-    float flicker=1.+.048*sin(8.7*time+lamps[i].x)+.027*sin(17.2*time+lamps[i].z);
+    vec2 wick=lamps[i].xz+anchor.xz;
+    float flicker=1.+.048*sin(8.7*time+wick.x)+.027*sin(17.2*time+wick.y);
+    transmission*=abs(lampPower[i]);
+    if(lampPower[i]<0. && p.y>=cover-.075 && lamps[i].y<cover) transmission=0.;
+    if(lampPower[i]>0. && sheltered>.5 && lamps[i].y>cover+.04) transmission=0.;
      bool hearth=lamps[i].w==.125;
      if(hearth)flicker*=1.24+.124*sin(4.93*time+lamps[i].x)+.054*sin(13.71*time+lamps[i].z);
      vec3 torch=(hearth?vec3(1.,.376,.086):mix(vec3(1.,.49,.136),vec3(.15,.80,1.),lamps[i].w))*transmission*flicker*fade*fade/(1.+.23*d2);
       lamp+=torch*(.16+.84*facing);
+      if(glassy && delta.y>.04 && lampPower[i]>0. && lamps[i].w<.1 && transmission>.08){
+        // A reflected lamp lies on the vertical plane through the eye
+        // and the flame. Wind perturbs the reflected path with the same
+        // normal that displaces the bank and sky in the water pass.
+        float along=-dot(delta.xz,view.xz)/horizonLength;
+        if(along>-.14){
+          float drift=dot(delta.xz,across);
+          float alongError=delta.y*horizonLength-along*view.y;
+          float wave=dot(n.xz,across);
+          float radius=.106+.033*along;
+          float acrossError=(drift+wave*(kind==2?2.16:.75))/radius;
+          float spread=kind==2?.61+.93*abs(wave):.37;
+          float longitudinal=alongError/(.48+spread*delta.y);
+          float line=exp2(-acrossError*acrossError*.75-longitudinal*longitudinal*1.73);
+          float shimmer=kind==2?.38+1.57*smoothstep(-.046,.147,n.z-.72*n.x):wet*(.19+.52*rise);
+          wakeLight+=vec3(1.,.61,.207)*line*shimmer*transmission*flicker*fade;
+        }
+      }
       if(detailed&&facing>0.)highlight+=torch*glint(n,view,normalize(delta),reflectance,surfaceRough)*(1.+night*2.);
   }
  }
@@ -1048,6 +1084,19 @@ void main(){
     }
  }
  if(kind==2)result+=vec3(.51,.54,.59)*spec*vis*(1.-night);
+ if(glassy){
+   result+=wakeLight*smoothstep(.12,.74,night)*(1.-smoothstep(14.,19.,range));
+   if(signalRay.z>0. && kind==2){
+     vec3 to=p-lamps[0].xyz;
+     float reach=dot(to.xz,signalRay.xy);
+     float span=dot(to.xz,vec2(signalRay.y,-signalRay.x));
+     float penumbra=.19+max(0.,reach)*.106;
+     vec2 miss=vec2(span,to.y+reach*signalRay.w)/penumbra;
+     float landing=exp2(-2.41*dot(miss,miss))*(1.-smoothstep(signalRay.z-2.,signalRay.z,reach));
+     float glimmer=smoothstep(-.061,.144,dot(n.xz,signalRay.xy));
+     result+=vec3(1.,.719,.291)*(.26+.82*glimmer)*landing*smoothstep(.24,.76,night);
+   }
+ }
  if(kind==37){
    float wax=pow(1.-clamp(dot(view,n),0.,1.),3.);
    vec3 reflected=vec3(.84,.80,.71)*vis*(1.-night)+min(vec3(.9),lamp);
@@ -1325,24 +1374,91 @@ export const haloVertex =
   head +
   `
 flat out float arcane;
+flat out float haloGain;
 void main(){
  vec4 lamp=lamps[gl_VertexID];
+ float energy=lampPower[gl_VertexID];
+ float airGlow=energy>0.?climate.z+.45*climate.x:0.;
+ float range=length(lamp.xyz-eye);
+ haloGain=abs(energy)*(1.-smoothstep(12.,23.,range))*(1.+.39*airGlow);
+ // Test the emitter as well as the point fragments. This suppresses
+ // light leaking around a roof edge when the flame itself is hidden.
+ if(haloGain>.001 && immersed==1 && economy==0){
+   for(int i=1;i<=12;i++){
+     float t=float(i)/13.;
+     vec3 q=mix(eye,lamp.xyz,t);
+     vec4 hit=terrainAt(q.xz);
+     float top=coverHeight(hit.g);
+     if(hit.b>.56&&top<=cutawayY&&q.y<top&&q.y>coverHeight(hit.r)-.06){
+       if(hit.b>.65&&hit.b<.9){haloGain=0.;break;}
+       if(hit.b>.9)haloGain*=.85;
+     }
+     float roof=coverHeight(cell(q.xz).b);
+     if(roof>min(lamp.y,eye.y)&&roof<max(lamp.y,eye.y)&&roof<=cutawayY){
+       if(abs(q.y-roof)<.094+.04*abs(lamp.y-eye.y)){haloGain=0.;break;}
+     }
+   }
+ }
  if(lamp.y>cutawayY){gl_Position=vec4(0.,0.,2.,1.);gl_PointSize=1.;arcane=0.;return;}
  arcane=lamp.w;
  gl_Position=project(lamp.xyz);
- gl_Position.z-=.004;
- gl_PointSize=clamp(lens.w*lens.y*1.9/max(gl_Position.w,.1),2.,340.);
+ // Clear the glass by a fixed world distance. A clip-space offset
+ // would make halos shine through a distant wall as the eye recedes.
+ gl_Position.z-=.105*.316/max(gl_Position.w-.316,.2);
+ gl_PointSize=clamp(lens.w*lens.y*(1.84+.81*airGlow)/max(gl_Position.w,.1),2.,340.);
 }`;
 export const haloFragment =
   head +
   `
 flat in float arcane;
+flat in float haloGain;
 out vec4 colour;
 void main(){
  float r=length(gl_PointCoord-.5)*2.;
  float alpha=pow(max(0.,1.-r),3.)*(.055+.42*max(night,float(cavern))+.19*arcane);
  vec3 glow=mix(vec3(1.,.51,.13),vec3(.05,.70,1.),arcane);
- colour=vec4(grade(glow)*alpha,0.);
+ colour=vec4(grade(glow)*alpha*haloGain,0.);
+}`;
+
+// One depth-tested ribbon follows the actual harbour lamp. It ends at
+// the first roof or wall in the worker field. No fullscreen ray march.
+export const signalVertex =
+  head +
+  `
+out vec3 where;
+out vec2 polar;
+void main(){
+ vec3 lamp=lamps[0].xyz;
+ vec3 axis=vec3(signalRay.x,-signalRay.w,signalRay.y);
+ vec3 side=cross(axis,lamp-eye);
+ side=dot(side,side)<.001?vec3(-axis.z,0.,axis.x):normalize(side);
+ float d=.224+float(gl_VertexID>>1)*(signalRay.z-.224);
+ float u=float(gl_VertexID&1)*2.-1.;
+ // Interpolate signed metres. A normalised coordinate would have
+ // different gradients on the two triangles of the widening ribbon.
+ polar=vec2(d,(.161+d*.118)*u);
+ where=lamp+axis*d+side*polar.y;
+ gl_Position=project(where);
+}`;
+export const signalFragment =
+  head +
+  `
+in vec3 where;
+in vec2 polar;
+out vec4 colour;
+void main(){
+ if(coverHeight(cell(where.xz).b)>where.y)discard;
+ float d=polar.x;
+ float f=1.-smoothstep(signalRay.z*.61,signalRay.z,d);
+ float across=polar.y/(.161+d*.118);
+ float u=across*across;
+ vec2 drift=(where.xz+anchor.xz)*.736-time*vec2(.107,.061);
+ float haze=economy==0?.79+.42*noise2(drift):1.;
+ float core=.31*exp2(-12.4*u)+.69*exp2(-3.45*u);
+ float streak=.96+.04*sin(across*19.+time*.68);
+ float falloff=(.84+.55*climate.z+.14*climate.x)/(1.+.154*d);
+ float gain=f*smoothstep(.24,.83,night)*falloff*core*streak*haze*(1.-smoothstep(.72,1.,u));
+ colour=vec4(grade(vec3(1.,.69,.294))*gain*.69,0.);
 }`;
 
 // Camera-relative instances use world-space seeds. They do not consume

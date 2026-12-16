@@ -42,6 +42,9 @@ This directory keeps documentation that is larger than the root quickstart.
 | [admin/gm-land.md](admin/gm-land.md) | isolated test town, flat meadow, classic TCP access, actors, checkpoints and script copies |
 | [admin/green-acres-vault.md](admin/green-acres-vault.md) | generating and completing a six-room physical dungeon in GM Land |
 | [game-systems/astral-archive.md](game-systems/astral-archive.md) | player-designed mazes, dreams and guild voyages |
+| [The Lantern Watch](game-systems/lantern-watch.md) | Britain harbour signals, a shared ship arrival, payment and a visual comparison |
+| [AI pulses](ai-pressure.md) | active NPC coverage, latency percentiles and a repeatable crowd test |
+| [Login waves](../tools/audit/mixed-entry.md) | world entry, transport timings and queue capacity |
 | [game-systems/living-towns.md](game-systems/living-towns.md) | merchant routines, supplies, public works, collective history and festivals |
 | [../apps/client/ATMOSPHERE.md](../apps/client/ATMOSPHERE.md) | rendering profiles, music, Silverglass photos and the Folio |
 | [architecture/performance-lab.md](architecture/performance-lab.md) | deterministic performance replays and their measurement limits |

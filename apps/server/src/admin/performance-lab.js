@@ -47,6 +47,66 @@ function chart(values, description, id, floor = 0) {
   </svg>`;
 }
 
+function loginView(login) {
+  if (!login) return '';
+  const { active, channels, work } = login;
+  const labels = {
+    request: 'First login request',
+    account: 'Account check · 0xA8',
+    selection: 'Player choosing server',
+    relay: 'Server relay · 0x8C',
+    gameLogin: 'Relay hand-off',
+    roster: 'Character list · 0xA9',
+    choice: 'Player choosing character',
+    character: 'Character entry · 0x1B',
+    world: 'World ready · 0x55',
+    negotiation: 'NodeUO acceptance',
+  };
+  const names = { tcp: 'TCP', ws: 'WebSocket', nodeuo: 'NodeUO' };
+  const arrivals = Object.values(channels);
+  const sum = (key) => arrivals.reduce((n, row) => n + row[key], 0);
+  const waits = Object.entries(active)
+    .map(([k, v]) => `<span>${labels[k]}</span><b>${v.waiting} · ${format(v.oldestMs)} ms</b>`)
+    .join('');
+  const percentile = (row) => (row?.samples ? format(row.p95) : '—');
+  const columns = ['account', 'relay', 'roster', 'character', 'world', 'negotiation'];
+  return `<section data-login-flow>
+    <div class="pl-line"><strong>World entry</strong><small>Waiting · oldest</small></div>
+    ${waits ? `<div class="pl-pairs">${waits}</div>` : '<p>No pending game logins.</p>'}
+    <div class="pl-pairs">
+      ${
+        work
+          ? `<span>Authentication workers</span><b>${work.active} / ${work.concurrency}</b>
+      <span>Queued now / capacity</span><b>${work.waiting} / ${work.maxWaiting}</b>
+      <span>Oldest queued job</span><b>${format(work.oldestWaitMs)} ms</b>
+      <span>Queue peak / rejected jobs</span><b>${work.peakWaiting} / ${work.rejected}</b>
+      <span>Queue / work p95</span><b>${percentile(work.queue)} / ${percentile(work.service)} ms</b>`
+          : ''
+      }
+      <span>Entered / left early</span><b>${sum('ready')} / ${sum('abandoned')}</b>
+      <span>Admission / login refusals</span><b>${sum('blocked')} / ${sum('rejected')}</b>
+      <span>Expired NodeUO offers</span><b>${sum('expired')}</b>
+    </div>
+    <details><summary>Server phases · p95 in ms</summary>
+      <div class="pl-pairs">
+      ${Object.entries(channels)
+        .map(
+          ([name, ch]) =>
+            `<span><strong>${names[name]}</strong></span><b>${ch.ready} entered</b>` +
+            columns
+              .filter((k) => ch.timings[k])
+              .map(
+                (k) =>
+                  `<span>${labels[k]}</span><b>${percentile(ch.timings[k])} <small>n=${ch.timings[k].samples}</small></b>`,
+              )
+              .join(''),
+        )
+        .join('')}
+      </div>
+      <small>Up to 256 recent samples per phase. Totals since startup. Authentication also serves the panel. Server timings stop when packets are handed to the socket.</small>
+    </details>
+  </section>`;
+}
 function liveView(live, esc) {
   const rows = (entries) =>
     entries
@@ -96,6 +156,7 @@ function liveView(live, esc) {
   </div>`
       : ''
   }
+  ${loginView(live.login)}
   <div class="pl-line"><strong>Slowest systems</strong><small>p99</small></div>
   <div class="pl-pairs">${live.systems.map((s) => `<span>${esc(s.name)}</span><b>${format(s.p99)} ms</b>`).join('') || '<span>No system samples yet</span>'}</div>
   <div class="pl-line"><strong>Script callbacks & AI</strong><small>${live.scripts?.count ?? 0} sampled · total time</small></div>
@@ -321,7 +382,10 @@ export async function mountPerformanceLab({ root, signal, api, esc }) {
     state = next;
     controls();
     if (rendered !== next.live.at) {
+      const expanded = get('live').querySelector('[data-login-flow] details')?.open;
       get('live').innerHTML = liveView(next.live, esc);
+      if (expanded && get('live').querySelector('[data-login-flow] details'))
+        get('live').querySelector('[data-login-flow] details').open = true;
       if (!get('incidents').contains(document.activeElement))
         showIncidentPlot(get('incidents'), next.live.incidents, esc);
       rendered = next.live.at;

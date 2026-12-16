@@ -15,7 +15,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { nearbyClients } from '../world/visibility.js';
+import { clientUpdateRange, inRange, inWorldLayer, MAX_UPDATE_RANGE, nearbyClients } from '../world/visibility.js';
+import { equipmentFor } from '../net/handlers/equipment-visibility.js';
 
 const SAIL_INTERVAL_MS = {
   stop: 0,
@@ -92,13 +93,32 @@ function destroyWorldMobile(api, serial) {
   else api.world?.destroyMobile?.(serial >>> 0);
 }
 
+function forget(api, state, serial) {
+  state._visibleItems?.delete(serial);
+  state._visibleMobiles?.delete(serial);
+  if (state.sendRemove) state.sendRemove(serial);
+  else if (api.protocol?.removeEntity) state.send?.(api.protocol.removeEntity(serial));
+}
+
+// Match the multi-anchor window in scenery-window.js. A larger NodeUO viewport
+// never extends the mobile, cargo, interaction or classic 0xC8 window.
+const MAX_SCENERY_RANGE = 64;
+function seesHull(viewer, hull, range) {
+  const dx = hull.x - viewer.x, dy = hull.y - viewer.y;
+  const distance = Math.max(Math.abs(dx), Math.abs(dy));
+  if (distance <= range) return true;
+  const window = viewer.client.nodeUOProtocol?.json && viewer.client.sceneryWindow;
+  if (!window || distance > Math.min(MAX_SCENERY_RANGE, Math.ceil((window.across + window.down) / 2) + 20)) return false;
+  const vertical = dx + dy - (((hull.z ?? 0) - (viewer.z ?? 0)) * 4) / 22;
+  return Math.abs(dx - dy) <= window.across + 34 && Math.abs(vertical) <= window.down + 42;
+}
+
 function broadcastRemoval(api, entity) {
   if (!entity) return;
-  for (const mobile of nearbyClients(api.world, entity)) {
-    try {
-      if (mobile.client?.sendRemove) mobile.client.sendRemove(entity.serial);
-      else if (api.protocol?.removeEntity) mobile.client?.send?.(api.protocol.removeEntity(entity.serial));
-    } catch { /* disconnected observer */ }
+  for (const viewer of nearbyClients(api.world, entity, null, entity.boat ? MAX_SCENERY_RANGE : MAX_UPDATE_RANGE)) {
+    const range = clientUpdateRange(viewer.client);
+    if (!(entity.boat ? seesHull(viewer, entity, range) : inRange(viewer, entity, range))) continue;
+    try { forget(api, viewer.client, entity.serial); } catch { /* disconnected observer */ }
   }
 }
 
@@ -579,9 +599,7 @@ function tillermanSay(boat, line, api) {
     hue: 0x03B2, font: 3, language: 'ENU',
     name: tiller.name ?? 'tillerman', text: line,
   });
-  for (const m of api.world.mobiles.values()) {
-    if (!m.client || m.map !== boat.map) continue;
-    if (Math.abs(m.x - boat.x) > 18 || Math.abs(m.y - boat.y) > 18) continue;
+  for (const m of nearbyClients(api.world, boat)) {
     try { m.client.send(pkt); } catch { /* disconnected observer */ }
   }
 }
@@ -713,113 +731,134 @@ export function startBoatSystem(api) {
     return [...found.values()];
   };
 
-  // Sector-aware fan-out — boat tick runs 4 Hz × all sailing boats;
-  // a full 11.7k mobile walk per tick was wasted CPU. Bug-hunt #5 D.
-  function nearbyClientIter(map, x, y, range) {
-    const sectors = api.world.sectors;
-    if (sectors?.mobileSerialsNear) {
-      return (function* () {
-        for (const s of sectors.mobileSerialsNear(map, x, y, range)) {
-          const m = api.world.mobiles.get(s);
-          if (m?.client && m.map === map
-              && Math.abs(m.x - x) <= range && Math.abs(m.y - y) <= range) yield m;
-        }
-      })();
-    }
-    return (function* () {
-      for (const m of api.world.mobiles.values()) {
-        if (!m.client || m.map !== map) continue;
-        if (Math.abs(m.x - x) > range || Math.abs(m.y - y) > range) continue;
-        yield m;
-      }
-    })();
+  function deckRow(entity) {
+    const { serial, x, y, z, hue } = entity;
+    const mobile = api.world.mobiles.get(serial) === entity;
+    const multi = entity.boat != null || entity.multiId != null;
+    const packet = mobile
+      ? api.protocol.mobileMoving?.({
+        serial, x, y, z, hue, body: entity.body, direction: entity.direction,
+        flags: entity.flags, notoriety: entity.notoriety,
+      })
+      : api.protocol.worldItemSA?.({
+        serial, x, y, z, hue, itemId: entity.multiId ?? entity.itemId, amount: entity.amount ?? 1,
+        flags: entity.movable === false ? 0 : 0x20, dataType: multi ? 2 : 0,
+      });
+    return { entity, mobile, packet };
   }
 
-  const broadcastBoatPos = (boat, { legacyOnly = false } = {}) => {
-    if (!api.protocol?.worldItemSA) return;
-    // Hulls are real type-2 multis; planks/cannons moved by the same helper
-    // are ordinary items and must remain type 0.
-    const isMulti = boat?.boat != null || boat?.multiId != null;
-    const wi = api.protocol.worldItemSA({
-      serial: boat.serial, itemId: isMulti ? (boat.multiId ?? boat.itemId) : boat.itemId, hue: boat.hue,
-      amount: 1, x: boat.x, y: boat.y, z: boat.z,
-      dataType: isMulti ? 2 : 0,
-    });
-    for (const m of nearbyClientIter(boat.map, boat.x, boat.y, 18)) {
-      if (legacyOnly && m.client._supportsBoatMoving) continue;
-      try { m.client.send(wi); } catch { /* disconnected observer */ }
-    }
-  };
-
-  const broadcastMobile = (mob, { legacyOnly = false } = {}) => {
-    if (!api.protocol?.mobileMoving) return;
-    const moving = api.protocol.mobileMoving({
-      serial: mob.serial, body: mob.body, x: mob.x, y: mob.y, z: mob.z,
-      direction: mob.direction, hue: mob.hue,
-      flags: mob.flags, notoriety: mob.notoriety,
-    });
-    for (const other of nearbyClientIter(mob.map, mob.x, mob.y, 18)) {
-      if (legacyOnly && other.client._supportsBoatMoving) continue;
-      try { other.client.send(moving); } catch { /* disconnected observer */ }
-    }
-  };
-
-  const broadcastAtomicBoatMove = (boat, entities) => {
-    if (!api.protocol?.boatMoving) return;
-    const b = boat.boat;
-    const speed = ({ stop: 0, slow: 1, medium: 2, full: 3 })[b.sailState] ?? 0;
-    const direction = Math.max(0, FACINGS.indexOf(b.facing)) * 2;
-    const passengers = [...new Map(entities.filter(Boolean)
-      .map((entity) => [entity.serial >>> 0, entity])).values()]
-      .map((entity) => ({ serial: entity.serial, x: entity.x, y: entity.y, z: entity.z }));
-    let packet;
-    try {
-      packet = api.protocol.boatMoving({
-        serial: boat.serial, speed, direction, facing: direction,
-        x: boat.x, y: boat.y, z: boat.z, passengers,
+  function sendDeckRow(state, row, entering) {
+    const { mobile, packet } = row;
+    if (entering && mobile && api.protocol.mobileIncoming) {
+      const mob = row.entity;
+      // A movement delta does not contain clothing or the initial health bar.
+      row.incoming ??= api.protocol.mobileIncoming({
+        serial: mob.serial, body: mob.body, x: mob.x, y: mob.y, z: mob.z,
+        direction: mob.direction, hue: mob.hue, flags: mob.flags, notoriety: mob.notoriety,
+        equipment: api.world._childrenByParent && !api.world._childrenByParent.has(mob.serial)
+          ? [] : equipmentFor(api.world, mob),
       });
-    } catch { return; }
-    for (const viewer of nearbyClientIter(boat.map, boat.x, boat.y, 18)) {
-      if (!viewer.client._supportsBoatMoving) continue;
-      try { viewer.client.send(packet); } catch { /* disconnected observer */ }
-    }
-  };
+      state.send(row.incoming);
+      if (api.protocol.healthUpdate) {
+        row.health ??= api.protocol.healthUpdate({
+          serial: mob.serial, current: mob.hp ?? 50, max: mob.hpMax ?? 50,
+        });
+        state.send(row.health);
+      }
+    } else if (packet) state.send(packet);
+    else return false;
+    return true;
+  }
 
-  const moveAttachedObjects = (boat, dx, dy, legacyOnly = false) => {
-    const b = boat?.boat;
-    if (!b) return 0;
-    let moved = 0;
-    if (b.planks?.length) {
-      for (const ps of b.planks) {
-        const p = api.world.items.get(ps >>> 0);
-        if (!p) continue;
-        p.x += dx; p.y += dy;
-        api.world.sectors?.moveItem?.(p);
-        broadcastBoatPos(p, { legacyOnly });
-        moved++;
-      }
+  // One bounded query per movement, including the previous footprint for
+  // departures. A quarter turn preserves each offset's Chebyshev radius.
+  function broadcastDeck(boat, entities, step = 0, attachmentsOnly = false) {
+    if (!api.protocol || (api.world._onlineMobilesAuthoritative && api.world._onlineMobiles?.size === 0)) return;
+    const hull = attachmentsOnly ? null : deckRow(boat);
+    const rows = [];
+    let reach = 0;
+    for (const entity of new Set(entities)) {
+      if (!entity) continue;
+      rows.push(deckRow(entity));
+      reach = Math.max(reach, Math.abs(entity.x - boat.x), Math.abs(entity.y - boat.y));
     }
-    if (b.cannons?.length) {
-      for (const cs of b.cannons) {
-        const c = api.world.items.get(cs >>> 0);
-        if (!c) continue;
-        c.x += dx; c.y += dy;
-        api.world.sectors?.moveItem?.(c);
-        broadcastBoatPos(c, { legacyOnly });
-        moved++;
-      }
+    const b = boat.boat;
+    const direction = Math.max(0, FACINGS.indexOf(b.facing)) * 2;
+    const speed = ({ slow: 1, medium: 2, full: 3 })[b.sailState] ?? 0;
+    const radius = Math.max(MAX_SCENERY_RANGE, MAX_UPDATE_RANGE + reach) + step;
+    let sharedMove;
+    for (const viewer of nearbyClients(api.world, boat, null, radius)) {
+      const state = viewer.client, range = clientUpdateRange(state);
+      const visibleHull = hull && boat.visible !== false && seesHull(viewer, boat, range);
+      if (!visibleHull && !inRange(viewer, boat, range + reach + step)
+          && !state._visibleItems?.has(boat.serial)) continue;
+      try {
+        const items = state._visibleItems ??= new Set();
+        const mobiles = state._visibleMobiles ??= new Set();
+        const atomic = visibleHull && state._supportsBoatMoving && api.protocol.boatMoving
+          && rows.length <= 6551; // 0xF6 length is a 16-bit field.
+        if (visibleHull) {
+          if (!atomic || !items.has(boat.serial)) {
+            if (sendDeckRow(state, hull, true)) items.add(boat.serial);
+          }
+        } else if (hull && items.has(boat.serial)) forget(api, state, boat.serial);
+
+        // Only visible deck members may appear in the atomic passenger list.
+        // When the bow crosses the edge before the hull, send ordinary UO rows.
+        const passengers = atomic ? [] : null;
+        for (const row of rows) {
+          const { entity, mobile } = row;
+          const serial = entity.serial;
+          const known = mobile ? mobiles : items;
+          const self = entity === viewer;
+          const visible = self || (entity.visible !== false && !entity.hidden
+            && (!mobile || (!entity.mounted && !(entity.flags & 0x80) && (!entity.isPlayer || entity.client)))
+            && inWorldLayer(viewer, entity) && inRange(viewer, entity, range));
+          if (!visible) {
+            if (known.has(serial)) forget(api, state, serial);
+            continue;
+          }
+          const entering = !self && !known.has(serial);
+          if (!atomic || entering) {
+            if (!sendDeckRow(state, row, entering)) continue;
+            if (entering) known.add(serial);
+          }
+          if (atomic) passengers.push(entity);
+        }
+        if (atomic) {
+          const full = passengers.length === rows.length;
+          const packet = (full && sharedMove) || api.protocol.boatMoving({
+            serial: boat.serial, speed, direction, facing: direction,
+            x: boat.x, y: boat.y, z: boat.z, passengers,
+          });
+          if (full) sharedMove = packet;
+          state.send(packet);
+        }
+      } catch { /* a disconnected observer does not stop the voyage */ }
     }
-    if (b.tillermanSerial) {
-      const t = api.world.mobiles.get(b.tillermanSerial >>> 0);
-      if (t) {
-        t.x += dx; t.y += dy;
-        api.world.sectors?.moveMobile?.(t);
-        broadcastMobile(t, { legacyOnly });
-        moved++;
-      }
+  }
+
+  function attachments(boat) {
+    const b = boat.boat;
+    return [
+      ...(b.planks ?? []).map((s) => api.world.items.get(s >>> 0)),
+      ...(b.cannons ?? []).map((s) => api.world.items.get(s >>> 0)),
+      api.world.mobiles.get(b.tillermanSerial >>> 0),
+    ].filter(Boolean);
+  }
+
+  function moveAttachedObjects(boat, dx, dy, deferred = false) {
+    if (!boat?.boat) return [];
+    const moved = attachments(boat);
+    for (const entity of moved) {
+      entity.x += dx;
+      entity.y += dy;
+      if (api.world.mobiles.get(entity.serial) === entity) api.world.sectors?.moveMobile?.(entity);
+      else api.world.sectors?.moveItem?.(entity);
     }
+    if (!deferred) broadcastDeck(boat, moved, Math.max(Math.abs(dx), Math.abs(dy)), true);
     return moved;
-  };
+  }
 
   const setFacing = (boat, facing) => mutateBoat(api, () => {
     const b = boat?.boat;
@@ -848,13 +887,11 @@ export function startBoatSystem(api) {
       const [dx, dy] = rotate((rider.x | 0) - (boat.x | 0), (rider.y | 0) - (boat.y | 0));
       rider.x = (boat.x | 0) + dx; rider.y = (boat.y | 0) + dy;
       api.world.sectors?.moveMobile?.(rider);
-      broadcastMobile(rider, { legacyOnly: true });
     }
     for (const item of looseItems) {
       const [dx, dy] = rotate((item.x | 0) - (boat.x | 0), (item.y | 0) - (boat.y | 0));
       item.x = (boat.x | 0) + dx; item.y = (boat.y | 0) + dy;
       api.world.sectors?.moveItem?.(item);
-      broadcastBoatPos(item, { legacyOnly: true });
     }
     for (const serial of [...(b.planks ?? []), ...(b.cannons ?? [])]) {
       const item = api.world.items.get(serial >>> 0);
@@ -868,7 +905,6 @@ export function startBoatSystem(api) {
         if (side >= 0) item.boatPlank.side = FACINGS[(side + turns) & 3];
       }
       api.world.sectors?.moveItem?.(item);
-      broadcastBoatPos(item, { legacyOnly: true });
     }
     if (b.tillermanSerial) {
       const tiller = api.world.mobiles.get(b.tillermanSerial >>> 0);
@@ -877,7 +913,6 @@ export function startBoatSystem(api) {
         tiller.x = (boat.x | 0) + dx;
         tiller.y = (boat.y | 0) + dy;
         api.world.sectors?.moveMobile?.(tiller);
-        broadcastMobile(tiller, { legacyOnly: true });
       }
     }
     b.facing = facing;
@@ -887,13 +922,7 @@ export function startBoatSystem(api) {
     boat.artId = boat.multiId;
     // The hull turns in place. No sector movement marks this row dirty.
     api.world.markEntityProperties?.(boat, 'item');
-    broadcastBoatPos(boat, { legacyOnly: true });
-    broadcastAtomicBoatMove(boat, [
-      ...passengers, ...looseItems,
-      ...(b.planks ?? []).map((serial) => api.world.items.get(serial >>> 0)),
-      ...(b.cannons ?? []).map((serial) => api.world.items.get(serial >>> 0)),
-      api.world.mobiles.get(b.tillermanSerial >>> 0),
-    ]);
+    broadcastDeck(boat, [...passengers, ...looseItems, ...attachments(boat)]);
     return true;
   });
 
@@ -922,25 +951,17 @@ export function startBoatSystem(api) {
     // initial sectors → `nearbyMobiles`/`nearbyItems` missed them
     // and observers from a distance saw frozen ghosts + plank desync.
     api.world.sectors?.moveItem?.(boat);
-    moveAttachedObjects(boat, dx, dy, true);
+    const attached = moveAttachedObjects(boat, dx, dy, true);
     for (const item of looseItems) {
       item.x += dx; item.y += dy;
       api.world.sectors?.moveItem?.(item);
-      broadcastBoatPos(item, { legacyOnly: true });
     }
     for (const r of passengers) {
       if (!r) continue;
       r.x += dx; r.y += dy;
       api.world.sectors?.moveMobile?.(r);
-      broadcastMobile(r, { legacyOnly: true });
     }
-    broadcastBoatPos(boat, { legacyOnly: true });
-    broadcastAtomicBoatMove(boat, [
-      ...passengers, ...looseItems,
-      ...(b.planks ?? []).map((serial) => api.world.items.get(serial >>> 0)),
-      ...(b.cannons ?? []).map((serial) => api.world.items.get(serial >>> 0)),
-      api.world.mobiles.get(b.tillermanSerial >>> 0),
-    ]);
+    broadcastDeck(boat, [...passengers, ...looseItems, ...attached], 1);
     // Storm damage and a castaway created by voyageStep are synchronous
     // consequences of this step and belong to the same journal group.
     api.world.events?.emit?.('boat:moved', { boat });
@@ -1139,7 +1160,7 @@ export function startBoatSystem(api) {
      *  hull. Text-command one-shot sailing uses this to share the same
      *  attachment path as the continuous boat tick. */
     moveAttachedObjects(boat, dx, dy) {
-      return moveAttachedObjects(boat, dx | 0, dy | 0);
+      return moveAttachedObjects(boat, dx | 0, dy | 0).length;
     },
     setFacing,
     footprintAt,

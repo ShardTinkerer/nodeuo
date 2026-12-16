@@ -13,6 +13,7 @@
 //   5 "inWorld"         logged in, accepting gameplay opcodes
 
 import { channel } from 'node:diagnostics_channel';
+import { startEntry, entryReceived, entrySent, entryClosed } from './login-phases.js';
 import {
   extHouseRevision,
   frameIncoming,
@@ -216,6 +217,7 @@ export class NetState {
     this.backpressureStats = { deferred: 0, coalesced: 0, flushed: 0, dropped: 0,
       staleDropped: 0, cappedTurns: 0, totalWaitMs: 0, maxWaitMs: 0, duplicateDeltas: 0 };
     this._admissionAcquired = ctx.admission?.acquire?.(this.id) ?? true;
+    startEntry(this);
     if (!this._admissionAcquired) {
       this._closed = true;
       this._closing = true;
@@ -400,6 +402,7 @@ export class NetState {
         continue;
       }
       const startedAt = performance.now();
+      if (this._entry) entryReceived(this, op, startedAt);
       const reportFailure = (error) => {
         console.error(`[net#${this.id}] handler 0x${op.toString(16)} threw:`, error);
         diagnostics.packet('rx', op, pkt.length, performance.now() - startedAt, true, this);
@@ -494,6 +497,7 @@ export class NetState {
     const useHuffman = this.ctx.config.huffmanOutgoing && inGamePhase;
     const payload = useHuffman ? huffmanCompress(packet) : packet;
     this.ws.send(payload, { binary: true, compress: false });
+    if (this._entry) entrySent(this, packet[0]);
     if (packet[0] === 0x78 && this.nodeUOJsonTransport) queueAppearance(this, packet);
     diagnostics.recordPacketReplay('tx', packet, this);
     diagnostics.packet('tx', packet[0], payload.length, 0, false, this);
@@ -990,6 +994,7 @@ export class NetState {
   _onClose() {
     if (this._cleanupDone) return;
     this._cleanupDone = true;
+    entryClosed(this);
     this._classicMenus?.clear();
     this._classicTips = null;
     try { leaveMahjong(this); } catch (error) { console.error('[mahjong] session cleanup failed', error); }

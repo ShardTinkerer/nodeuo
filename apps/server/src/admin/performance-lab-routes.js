@@ -1,3 +1,4 @@
+import { loginSnapshot } from '../net/login-phases.js';
 import { positionBacklogMetrics } from '../net/position-backlog.js';
 import { saveCounters } from '../world/persistence.js';
 import { createCostTrace } from '../systems/incident-costs.js';
@@ -37,6 +38,7 @@ function liveMetrics(world, now, scriptRuntime, ai, connections) {
     at: now,
     incidents: incidents.snapshot(now),
     scripts: scriptCosts(scriptRuntime, ai),
+    login: loginSnapshot(connections),
     positions: positionBacklogMetrics(connections, now),
     online: world?._onlineMobilesAuthoritative ? world._onlineMobiles.size : null,
     levels: runtimeServiceLevels.snapshot(now),

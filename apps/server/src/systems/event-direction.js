@@ -1,3 +1,4 @@
+import { watchPier, approachStart, approachPath } from './harbour-watch.js';
 import { course, darkWater, launch, retire, tideLedger } from './tide-route.js';
 import { districtOutcome, retireDistrict } from './realm-recovery.js';
 import { playSound, removeEntity } from '@uo/protocol';
@@ -26,10 +27,16 @@ const cues = [
   'decision',
   'outcome',
   'haunt',
+  'watch',
   'ferry',
   'caravan',
 ];
 const managers = new WeakMap();
+const suspend = Symbol('suspend');
+export function suspendDirection(ctx) {
+  managers.get(ctx)?.(suspend);
+  managers.delete(ctx);
+}
 function number(n, lo, hi) {
   if (!Number.isInteger(n) || n < lo || n > hi) throw Error(`Expected an integer between ${lo} and ${hi}.`);
   return n;
@@ -84,6 +91,20 @@ export function eventPlan(data) {
         throw Error('Unknown condition.');
       const minimum = test === 'crowd' ? number(s.minimum ?? 2, 1, 100) : 1;
       const cue = { kind, at, duration, dx, dy, text, drift, when, test, minimum };
+      if (kind === 'watch') {
+        if (++routes > 1) throw Error('Use one travelling party per score.');
+        if (
+          dx ||
+          dy ||
+          map !== watchPier.map ||
+          z !== watchPier.z ||
+          x !== watchPier.x ||
+          y !== watchPier.y ||
+          duration < 45
+        )
+          throw Error('Use Britain pier (Trammel 1482, 1766, Z -2), zero offsets and at least 45 seconds.');
+        actors += 2;
+      }
       if (['haunt', 'ferry', 'caravan'].includes(kind)) {
         if (++routes > 1) throw Error('Use one travelling party per score.');
         if (kind !== 'caravan' && z !== -5) throw Error('Set sea level to Z -5.');
@@ -171,8 +192,11 @@ function stage(ctx) {
     const { x, y, z, map } = run.plan.origin,
       p = { x: x + s.dx, y: y + s.dy, z, map };
     const { kind } = s;
-    if (s.path) {
-      const route = launch(ctx, p, kind, s.path, expires);
+    if (s.path || kind === 'watch') {
+      const route =
+        kind === 'watch'
+          ? launch(ctx, approachStart, kind, approachPath, expires)
+          : launch(ctx, p, kind, s.path, expires);
       run.route = route;
       run.owned.add({ kind, route, expires });
       return;
@@ -260,13 +284,43 @@ function stage(ctx) {
       { ...p, kind, dx: s.drift, radius: fronts.includes(kind) ? 42 : 3, durationMs: s.duration * 1000 },
       expires - s.duration * 1000,
     );
+    const tide = tideLedger(world);
+    if (
+      kind === 'fog' &&
+      tide?.watch &&
+      tide.id === run.route &&
+      tide.expires === expires &&
+      !tide.watch.fogId
+    ) {
+      tide.watch.fogId = effect.id;
+      world.mutationJournal?.markMetaDirty?.();
+    }
     run.owned.add({ kind, effect: effect.id, expires });
   }
   function status() {
-    if (!run) return { active: false, last };
+    const tide = tideLedger(world);
+    const watch = tide?.watch && {
+      lit: tide.watch.lights.filter((l) => l.lit).length,
+      phase: tide.arrived ? 'At anchor' : tide.watch.complete ? 'Approaching' : 'Waiting',
+    };
+    if (!run) {
+      if (!watch) return { active: false, last };
+      const { started } = tide.watch;
+      return {
+        active: true,
+        title: 'The Lantern Watch (resumed)',
+        started,
+        index: 1,
+        total: 1,
+        seconds: Math.floor((Date.now() - started) / 1000),
+        length: Math.ceil((tide.expires - started) / 1000),
+        watch,
+      };
+    }
     const { plan, started, index } = run;
     return {
       active: true,
+      watch,
       title: plan.title,
       started,
       index,
@@ -280,6 +334,7 @@ function stage(ctx) {
   }
   function stop(reason) {
     clearTimeout(timer);
+    if (!run && tideLedger(world)?.watch) retire(ctx, tideLedger(world).id);
     if (run) {
       last = { ...status(), reason };
       if (reason !== 'complete' && run.district) retireDistrict(ctx, run.district);
@@ -319,12 +374,24 @@ function stage(ctx) {
     }
   }
   return (input) => {
+    if (input === suspend) {
+      clearTimeout(timer);
+      if (!run) return;
+      // Preserve the saved ship and its matching fog, but release all other
+      // transient actors. A graceful restart must not act like Stop & clear.
+      const tide = tideLedger(world);
+      if (!tide?.watch || run.route !== tide.id) return stop('stopped');
+      clear((r) => r.route !== tide.id && !(r.effect && r.effect === tide.watch.fogId));
+      if (run.district) retireDistrict(ctx, run.district);
+      run = null;
+      return;
+    }
     if (input.op === 'status') return status();
     if (input.op === 'stop') return stop('stopped');
     if (!['preview', 'start'].includes(input.op)) throw Error('Unknown event action.');
     const plan = eventPlan(input.plan);
     if (input.op === 'preview') return { plan };
-    if (run) throw Error('Stop the current event first.');
+    if (run || tideLedger(world)?.watch) throw Error('Stop the current event first.');
     if (plan.requires === 'weather' && !darkWater(ctx, plan.origin, Date.now()))
       throw Error('Wait for a storm or a fog bank.');
     if (plan.requires === 'night') {

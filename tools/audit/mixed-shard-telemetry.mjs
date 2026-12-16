@@ -1,5 +1,7 @@
 import { subscribe } from 'node:diagnostics_channel';
 import { positionBacklogMetrics } from '../../apps/server/src/net/position-backlog.js';
+import { loginSnapshot } from '../../apps/server/src/net/login-phases.js';
+import { runtimeAdmission } from '../../apps/server/src/systems/load-shedding.js';
 import { runtimeGovernor } from '../../apps/server/src/systems/runtime-governor.js';
 
 let peers;
@@ -44,6 +46,20 @@ if (process.env.NODEUO_AUDIT_SLOW === '1' && process.send) {
 // Capture the last per-process counts before each graceful shutdown.
 // Keep only script basenames and kinds, never a deployment's full paths.
 process.on('message', (message) => {
+  if (message?.type === 'entry') {
+    const first = peers?.values().next().value;
+    process.send?.({
+      type: 'entry',
+      value: {
+        connections: peers?.size ?? 0,
+        negotiated: [...(peers ?? [])].filter((p) => p.nodeUOJsonTransport && p.nodeUOProtocol).length,
+        admission: runtimeAdmission.snapshot(),
+        auth: first?.ctx.accounts?.loginWork?.snapshot(),
+        phases: loginSnapshot(peers),
+      },
+    });
+    return;
+  }
   if (message?.type !== 'costs') return;
   const rows = [];
   for (const { name, calls, totalMs, maxMs } of runtimeGovernor.watchdog.phases.values()) {

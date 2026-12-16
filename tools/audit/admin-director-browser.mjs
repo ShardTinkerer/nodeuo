@@ -113,6 +113,13 @@ try{
   await page.setInputFiles('[data-file]',{name:'passage.json',mimeType:'application/json',buffer});
   await page.waitForFunction(()=>document.querySelector('.score [data-status]')?.textContent.includes('Score imported'));
   assert.match(await page.innerText('[data-cost]'),/7 route tiles/);
+  await page.selectOption('[data-template]','5');
+  await click('[data-load]');
+  await click('[data-check]');
+  await page.waitForFunction(()=>document.querySelector('.score [data-status]')?.textContent.includes('3 cues'));
+  assert.equal(await page.locator('[data-signals]').count(),1);
+  assert.match(await page.innerText('[data-cost]'),/3 actors .* 9 route tiles/);
+  await page.locator('.score').screenshot({path:join(out,'lantern-watch.png')});
   await page.setViewportSize(originalViewport);
   await click('[data-tool=calendar]');
   await click('[data-add-zone]');

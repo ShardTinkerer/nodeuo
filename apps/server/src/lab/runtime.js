@@ -1,4 +1,5 @@
 import { calendarRequest } from '../systems/realm-calendar.js';
+import { lanternWatch } from '../admin/director-course.js';
 import { hauntedPlan } from '../systems/haunted-tide.js';
 import { directEvent } from '../systems/event-direction.js';
 import path from 'node:path';
@@ -505,6 +506,18 @@ export function createLabRuntime(ctx) {
           });
         }
         if (tab === 'gate' || tab === 'legends' || tab === 'living') stopIsland(state);
+        if (tab === 'watch') {
+          const tide = ctx.world._livingWorld?.tide;
+          if (!tide && !directEvent(ctx, { op: 'status' }).active)
+            directEvent(ctx, { op: 'start', plan: lanternWatch() });
+          else if (!tide?.watch) return state.sendSystemMessage('Finish the active event first.');
+          stopIsland(state);
+          stopLegends(state);
+          teleport(ctx, sender, { map: 1, x: 1482, y: 1764, z: -2 });
+          leaveHarbor(ctx, sender);
+          state.sendSystemMessage('Britain south pier / Use [watch or double-click the north post to begin.');
+          return;
+        }
         if (tab === 'tide') {
           stopIsland(state);
           stopLegends(state);

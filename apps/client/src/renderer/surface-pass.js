@@ -12,6 +12,7 @@ import { settleShadow, shadowVector, singleShadowVector } from './atmosphere-set
 import { releaseTexture, retainTexture, spriteLeaseValid } from './sprite-pool.js';
 import { isOriginalsAcidPlane, isShorelineStatic } from './water-shoreline.js';
 import { mirrorStrip, SLICES, triangleStripIndices } from './surface-projection.js';
+import { coveredWater, quayLights } from './quay-light.js';
 
 const key = (x,y) => (y<<16) | (x & 65535);
 const QUAD = triangleStripIndices(1), STRIP = triangleStripIndices(SLICES);
@@ -89,6 +90,7 @@ export class SurfacePass {
   clear() {
     this.finish(0,0);
     this.reflections=this.castShadows=0;
+    this.lampReflections=this.signalReflections=0;
     this.nextScan = 0;
     this.surfaces.clear();
     this.sources.length = 0;
@@ -156,6 +158,9 @@ export class SurfacePass {
       }
     }
     this.sources.sort((a,b)=>a.d-b.d);
+    if(water)for(const [id,t] of this.surfaces) {
+      if(!t.puddle && coveredWater(this.tiles,t.x,t.y,t.z,assets.tiledata))this.surfaces.delete(id);
+    }
     this.scanMoving(p,r);
   }
   scanMoving(p,r) {
@@ -254,11 +259,13 @@ export class SurfacePass {
     this.finish(count,shadows);
     this.reflections=count;
     this.castShadows=shadows;
+    this.lampReflections=quayLights(this,lights,now,assets.tiledata,rain);
+    const otherLights = lights?.some(l=>!l.streetLamp);
     let patches=0;
     const width=camera.viewW/(2*camera.zoom)+22,height=camera.viewH/(2*camera.zoom)+22;
     for(const tile of this.surfaces.values()){
       if(Math.abs(tile.cx-camera.cx)>width || Math.abs(tile.cy-camera.cy)>height || (tile.sprite && !valid(tile))) continue;
-      if(!tile.puddle && !lights?.length) continue;
+      if(!tile.puddle && !otherLights) continue;
       const {cx,cy}=tile;
       if(tile.puddle) {
         const g=this.row(tile);
@@ -272,6 +279,7 @@ export class SurfacePass {
       }
       if(lights?.length) {
         for(const light of lights) {
+          if(light.streetLamp&&!tile.puddle)continue;
           if(Math.abs(light.tileZ-tile.z)>10) continue;
           const dx=light.groundX-cx,dy=cy-light.groundY;
           if(Math.abs(dx)>tile.rx+4 || dy<0 || dy>134) continue;

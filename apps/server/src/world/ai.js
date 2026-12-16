@@ -12,6 +12,7 @@
 import { clientUpdateRange, inRange, MAX_UPDATE_RANGE, nearbyClients } from './visibility.js';
 import { resolveStep } from './movement.js';
 import { PathfindingGovernor } from './pathfind.js';
+import { playerBand, playerCells } from './ai-proximity.js';
 import { dispatchTileWalkEvents } from './item-scripts.js';
 import { runtimeGovernor } from '../systems/runtime-governor.js';
 import { simulationReplay } from '../systems/simulation-replay.js';
@@ -78,6 +79,7 @@ export class AIScheduler {
     // pulse. Packs no longer repeat the same sector traversal merely to pick
     // their nearest online target; per-NPC hostility filters still run.
     this._perceptionCache = new Map();
+    this._proximity = null;
     /** @type {NodeJS.Timeout | null} */
     this._timer = null;
     this.tickIntervalMs = 500;
@@ -86,6 +88,8 @@ export class AIScheduler {
     this.scheduler = deps?.scheduler ?? null;
     this.pathfinding = new PathfindingGovernor(world, deps?.pathfinding);
     this._tickCursor = 0;
+    this._pulseTimes = new Float64Array(256);
+    this._worstOverrun = null;
     this.schedulerDiagnostics = {
       pulses: 0, budgetYields: 0, maxPulseMs: 0, lastPulseMs: 0,
       checked: 0, ticked: 0, hibernating: 0, circuitSkips: 0,
@@ -246,7 +250,10 @@ export class AIScheduler {
         const centerX = Math.floor((mob.x | 0) / cellSize) * cellSize + (cellSize >> 1);
         const centerY = Math.floor((mob.y | 0) / cellSize) * cellSize + (cellSize >> 1);
         const queryRadius = radius + cellSize;
-        for (const serial of sectors.mobileSerialsNear(mob.map, centerX, centerY, queryRadius)) {
+        const serials = this.world._onlineMobilesAuthoritative && sectors.onlineMobileSerialsNear
+          ? sectors.onlineMobileSerialsNear(mob.map, centerX, centerY, queryRadius)
+          : sectors.mobileSerialsNear(mob.map, centerX, centerY, queryRadius);
+        for (const serial of serials) {
           const candidate = this.world.mobiles.get(serial);
           if (candidate?.client && candidate.map === mob.map && !candidate.ghost && (candidate.hp ?? 0) > 0) {
             candidates.push(candidate);
@@ -265,7 +272,8 @@ export class AIScheduler {
     let best = null;
     let bestDistance = radius + 1;
     for (const candidate of candidates) {
-      if (candidate === mob || (predicate && !predicate(candidate))) continue;
+      if (candidate === mob || !candidate.client || candidate.map !== mob.map
+        || candidate.ghost || !(candidate.hp > 0) || (predicate && !predicate(candidate))) continue;
       const distance = Math.max(Math.abs(candidate.x - mob.x), Math.abs(candidate.y - mob.y));
       if (distance <= radius && distance < bestDistance) { best = candidate; bestDistance = distance; }
     }
@@ -275,6 +283,9 @@ export class AIScheduler {
   /** Spatial wake-up used when an online player moves/teleports. */
   wakeNear(center, range = 48) {
     if (!center || !this.world.sectors?.mobileSerialsNear) return 0;
+    // A script can teleport a player while other creatures are still due.
+    this._proximity = null;
+    this._perceptionCache.clear();
     let count = 0;
     for (const serial of this.world.sectors.mobileSerialsNear(center.map, center.x, center.y, range)) {
       if (serial === (center.serial >>> 0)) continue;
@@ -283,9 +294,28 @@ export class AIScheduler {
     return count;
   }
 
+  _recordPulse(ms, slowestBehavior = null, slowestMs = 0) {
+    const stats = this.schedulerDiagnostics;
+    this._pulseTimes[stats.pulses++ % this._pulseTimes.length] = ms;
+    stats.lastPulseMs = Math.round(ms * 1000) / 1000;
+    stats.maxPulseMs = Math.max(stats.maxPulseMs, stats.lastPulseMs);
+    if (ms > this.tickBudgetMs && (!this._worstOverrun || stats.lastPulseMs > this._worstOverrun.durationMs)) {
+      this._worstOverrun = {
+        pulse: stats.pulses, durationMs: stats.lastPulseMs,
+        slowestBehavior, slowestMs: Math.round(slowestMs * 1000) / 1000,
+      };
+    }
+    runtimeGovernor.watchdog.record('ai', ms);
+  }
+
   runtimeSnapshot() {
+    // Sorting is confined to diagnostics reads. A pulse only writes one sample.
+    const timings = this._pulseTimes.slice(0, this.schedulerDiagnostics.pulses).sort();
+    const quantile = (p) => Math.round((timings[Math.ceil(p * timings.length) - 1] ?? 0) * 1000) / 1000;
     return {
       ...this.schedulerDiagnostics,
+      pulseSamples: timings.length, pulseP95Ms: quantile(.95), pulseP99Ms: quantile(.99),
+      worstOverrun: this._worstOverrun && { ...this._worstOverrun },
       bindings: this.bindings.size,
       orderSlots: this._bindingOrder.length,
       orderHoles: this._bindingHoles,
@@ -403,6 +433,7 @@ export class AIScheduler {
     const now = Date.now();
     simulationReplay.beginTick('ai', now);
     this.pathfinding.beginPulse();
+    this._proximity = null;
     this._perceptionCache.clear();
     const ctx = {
       world: this.world,
@@ -428,11 +459,7 @@ export class AIScheduler {
         ?? [...this.world.mobiles.values()].some((m) => !!m.client))
       : false;
     if (this.pauseWhenNoPlayers && !anyOnline) {
-      const pulseMs = performance.now() - pulseStarted;
-      this.schedulerDiagnostics.pulses++;
-      this.schedulerDiagnostics.lastPulseMs = Math.round(pulseMs * 1000) / 1000;
-      this.schedulerDiagnostics.maxPulseMs = Math.max(this.schedulerDiagnostics.maxPulseMs, this.schedulerDiagnostics.lastPulseMs);
-      runtimeGovernor.watchdog.record('ai', pulseMs);
+      this._recordPulse(performance.now() - pulseStarted);
       return;
     }
     const hibernateEnabled = anyOnline && !!sectors?.mobileSerialsNear;
@@ -445,6 +472,9 @@ export class AIScheduler {
     let scanned = 0;
     let ticked = 0;
     let sleeping = 0;
+    let slowestBehavior = null;
+    let slowestMs = 0;
+    const indexedPlayers = this.world._onlineMobilesAuthoritative && typeof this.world.onlineMobiles === 'function';
     for (; scanned < slotCount && ticked < mobileBudget; scanned++) {
       const entry = slots[(start + scanned) % slotCount];
       if (!entry) continue;
@@ -504,17 +534,19 @@ export class AIScheduler {
         // mid-pursuit when its target steps past the 24-tile gate.
         const forceActive = needsAttention(binding, mob, now);
         if (!forceActive && (mob._aiActiveUntil ?? 0) <= now) {
-          const nearest = this.world._onlineMobilesAuthoritative && sectors.nearestOnlineDistance
-            ? sectors.nearestOnlineDistance(this.world, mob.map, mob.x, mob.y, 48)
-            : (() => {
-              let distance = Number.POSITIVE_INFINITY;
-              for (const s of sectors.mobileSerialsNear(mob.map, mob.x, mob.y, 48)) {
-                const m = this.world.mobiles.get(s);
-                if (!m?.client || m.map !== mob.map) continue;
-                distance = Math.min(distance, Math.max(Math.abs(m.x - mob.x), Math.abs(m.y - mob.y)));
-              }
-              return distance;
-            })();
+          let nearest = Infinity;
+          if (indexedPlayers) {
+            this._proximity ??= playerCells(this.world);
+            nearest = playerBand(this._proximity, mob);
+          } else if (this.world._onlineMobilesAuthoritative && sectors.nearestOnlineDistance) {
+            nearest = sectors.nearestOnlineDistance(this.world, mob.map, mob.x, mob.y, 48);
+          } else {
+            for (const serial of sectors.mobileSerialsNear(mob.map, mob.x, mob.y, 48)) {
+              const player = this.world.mobiles.get(serial);
+              if (!player?.client || player.map !== mob.map) continue;
+              nearest = Math.min(nearest, Math.max(Math.abs(player.x - mob.x), Math.abs(player.y - mob.y)));
+            }
+          }
           if (Number.isFinite(nearest)) {
             binding.lod = nearest <= 24 ? 'active' : 'background';
             mob._aiActiveUntil = now + 1000;
@@ -550,9 +582,10 @@ export class AIScheduler {
       }
       const started = performance.now();
       ticked++;
+      let elapsed;
       try {
         b.tick(ctx, mob, binding.state);
-        const elapsed = performance.now() - started;
+        elapsed = performance.now() - started;
         const diag = this.diagnostics.get(serial) ?? { tickCount: 0, skippedCount: 0 };
         diag.status = binding.lod === 'background' ? 'background' : 'active';
         diag.lastTickAt = now;
@@ -576,7 +609,7 @@ export class AIScheduler {
           behaviorStats.disabledUntil = 0;
         }
       } catch (e) {
-        const elapsed = performance.now() - started;
+        elapsed = performance.now() - started;
         const diag = this.diagnostics.get(serial) ?? { tickCount: 0, skippedCount: 0 };
         diag.status = 'error';
         diag.lastTickAt = now;
@@ -596,20 +629,22 @@ export class AIScheduler {
         }
         console.error(`[ai] ${binding.behavior} tick threw:`, e);
       }
+      if (elapsed > slowestMs) {
+        slowestMs = elapsed;
+        slowestBehavior = binding.behavior;
+      }
       binding.nextEligibleAt = hibernateEnabled ? now + cadenceMs : 0;
     }
     if (slotCount > 0) this._tickCursor = (start + Math.max(1, scanned)) % slotCount;
+    this._proximity = null;
     this._compactBindingOrder();
     const pulseMs = performance.now() - pulseStarted;
     adaptiveBudget.observe(pulseMs);
     if (scanned < slotCount || ticked >= mobileBudget) adaptiveBudget.noteSkipped(Math.max(0, total - ticked));
-    this.schedulerDiagnostics.pulses++;
     this.schedulerDiagnostics.checked += scanned;
     this.schedulerDiagnostics.sleepSkips += sleeping;
     this.schedulerDiagnostics.ticked += ticked;
-    this.schedulerDiagnostics.lastPulseMs = Math.round(pulseMs * 1000) / 1000;
-    this.schedulerDiagnostics.maxPulseMs = Math.max(this.schedulerDiagnostics.maxPulseMs, this.schedulerDiagnostics.lastPulseMs);
-    runtimeGovernor.watchdog.record('ai', pulseMs);
+    this._recordPulse(pulseMs, slowestBehavior, slowestMs);
   }
 
   _broadcastMove(mob) {

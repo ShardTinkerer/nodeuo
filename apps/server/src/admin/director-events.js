@@ -1,4 +1,4 @@
-import { chartMarkup, chartPath, courseEditor, travelling } from './director-course.js';
+import { chartMarkup, chartPath, courseEditor, travelling, lanternWatch } from './director-course.js';
 const names = {
   herald: 'Herald',
   bell: 'Bell',
@@ -23,6 +23,7 @@ const names = {
   haunt: 'Ghost ship',
   ferry: 'Ferry',
   caravan: 'Caravan',
+  watch: 'Lantern watch',
 };
 const palette = [
   '#edc07c',
@@ -96,8 +97,9 @@ const examples = [
       [5, 'herald', 0, 0, 1, 'Make way for the quartermaster!'],
     ],
   ],
+  [lanternWatch().title, lanternWatch],
 ];
-export const preset = (i) => ({
+export const preset = (i) => typeof examples[i][1] === 'function' ? examples[i][1]() : ({
   title: examples[i][0],
   origin:
     i === 3
@@ -451,6 +453,7 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
         ? `${r.last.title} · ${r.last.reason}`
         : 'Idle';
     const result = running ? r : r.last;
+    if (r.watch) $('[data-progress]').textContent += ' · ' + r.watch.lit + '/3 lights · ' + r.watch.phase;
     if (result?.branch)
       $('[data-progress]').textContent +=
         ' · ' + (result.branch === 'win' ? 'Yes' : 'No') + ' · ' + result.skipped + ' skipped';

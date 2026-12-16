@@ -8,6 +8,8 @@ import { chromium } from '../../apps/client/node_modules/playwright/index.mjs';
 import { World } from '../../apps/server/src/world/world.js';
 import { startAdminServer } from '../../apps/server/src/admin/admin-server.js';
 import { NodeUOSettingsStore } from '../../apps/server/src/systems/nodeuo-settings.js';
+import { startEntry, entryReceived, entrySent, entryClosed } from '../../apps/server/src/net/login-phases.js';
+import { LoginWork } from '../../apps/server/src/net/login-work.js';
 import { incidents } from '../../apps/server/src/systems/incident-window.js';
 import { runtimeProfiler } from '../../apps/server/src/systems/runtime-profiler.js';
 
@@ -23,6 +25,7 @@ const accounts = {
     return account && pass === password ? { ok: true, account } : { ok: false };
   },
 };
+accounts.loginWork = new LoginWork();
 const world = new World();
 world.enableOnlineMobileIndex();
 const sharedCtx = {
@@ -65,9 +68,28 @@ try {
   incidents.frame([{at:now-4700,frameMs:136,drawMs:114}],'3D',now);
   incidents.sample([],now);
   for(let i=0;i<80;i++)incidents.touch({location:{map:1,x:1430+(i%7)*32,y:1650+(i%5)*32}},now);
+  // A finished synthetic session leaves no live socket or player behind.
+  const entryFixture = { ctx:{connections:sharedCtx.connections,accounts}, transportKind:'websocket', _admissionAcquired:true };
+  startEntry(entryFixture, 0);
+  entryReceived(entryFixture, 0x80, 5);
+  entrySent(entryFixture, 0xa8, 77);
+  entryReceived(entryFixture, 0xa0, 90);
+  entrySent(entryFixture, 0x8c, 91);
+  entryReceived(entryFixture, 0x91, 93);
+  entrySent(entryFixture, 0xa9, 97);
+  entryReceived(entryFixture, 0x5d, 130);
+  entrySent(entryFixture, 0x1b, 142);
+  entrySent(entryFixture, 0x55, 144);
+  entryClosed(entryFixture);
   await page.goto(base + '/#performance');
   await page.waitForSelector('[data-position-recovery]');
   assert.match(await page.innerText('[data-position-recovery]'), /Evictions/);
+  const entry=page.locator('[data-login-flow]');
+  await entry.locator('summary').click();
+  assert.match(await entry.innerText(),/WebSocket/);
+  assert.match(await entry.innerText(),/Account check · 0xA8\s+72/);
+  assert.match(await entry.innerText(),/Oldest queued job/);
+  assert.match(await entry.innerText(),/No pending game logins/);
   const clips=page.locator('[data-pl=incidents] select[aria-label="Inspect a captured incident"]');
   await clips.selectOption({index:1});
   assert.match(await page.innerText('[data-pl=incidents]'),/Client frame 136/);

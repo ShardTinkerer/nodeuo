@@ -43,7 +43,7 @@ async function control(action, params) {
   if (lab.info) assert.equal(lab.info.failed, 0);
 }
 let current;
-async function checkClassicRelay({ username, password }, create = true, name = 'Kellen') {
+async function checkClassicRelay({ username, password }, create = true, name = 'Kellen', onReady) {
   const socket = createConnection({ host: '127.0.0.1', port: lab.ports.tcp });
   socket.setTimeout(8000, () => socket.destroy(Error('TCP shard selection timed out.')));
   const read = async (n) => {
@@ -96,12 +96,72 @@ async function checkClassicRelay({ username, password }, create = true, name = '
       await wait(0x55);
       assert(seen.has(0x1b));
       console.log('Classic TCP relay, character list and login OK');
+      if(onReady)await onReady(client, game);
       return Buffer.from(seen.get(0x1b)).readUInt32BE(1);
     } finally {
       game.destroy();
     }
   } finally {
     socket.destroy();
+  }
+}
+// A TCP character plays through the watch without accepting any NodeUO features.
+async function checkClassicWatch(client, game) {
+  const lamps = new Map(),
+    gumps = [];
+  client.on(0xf3, (bytes) => {
+    const packet = Buffer.from(bytes);
+    const art = packet.readUInt16BE(8);
+    if (art === 0xb21 || art === 0xb20) {
+      const xy = packet.readUInt16BE(15) + ',' + packet.readUInt16BE(17);
+      lamps.set(xy, { art, serial: packet.readUInt32BE(4) });
+    }
+  });
+  for (const id of [0xb0, 0xdd]) client.on(id, (p) => gumps.push(p.slice()));
+  async function response(request) {
+    gumps.length = 0;
+    game.write(request);
+    for (let i = 0; i < 180; i++) {
+      while (gumps.length) {
+        const p = gumps.shift();
+        const doc = await (p[0] === 0xb0 ? decodeOpenGump : decodeCompressedGump)(p);
+        if (doc.gumpSerial === 0x57415443) return doc;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 35));
+    }
+    throw Error('Missing Lantern Watch gump over TCP');
+  }
+  const speech = (text) => game.write(buildUnicodeSpeech(text));
+  speech('[gmland watch');
+  try {
+    const menu = await response(buildUnicodeSpeech('[watch'));
+    assert(menu.textLines.includes('Light North post'), menu.textLines.join(' | '));
+    for (const [x, y, px, py] of [
+      [1480, 1764, 1481, 1764],
+      [1480, 1770, 1481, 1769],
+      [1484, 1770, 1483, 1769],
+    ]) {
+      const key = x + ',' + y;
+      assert.equal(lamps.get(key)?.art, 0xb21);
+      speech('[go ' + px + ' ' + py + ' -2');
+      const reply = await response(buildUseReq(lamps.get(key).serial));
+      assert.equal(lamps.get(key)?.art, 0xb20, reply.textLines.join(' | '));
+    }
+    let claim;
+    for (let i = 0; i < 26; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      claim = await response(buildUnicodeSpeech('[watch'));
+      if (claim.textLines.includes('Collect 35 gold')) break;
+    }
+    assert(claim.textLines.includes('Collect 35 gold'), claim.textLines.join(' | '));
+    const buttonId = Number(claim.layout.match(/4005 4007 1 0 (\d+)/)[1]);
+    const paid = await response(buildGumpResponse({ ...claim, buttonId }));
+    assert(paid.textLines.includes('You received 35 gold.'), paid.textLines.join(' | '));
+    assert(!paid.textLines.includes('Collect 35 gold'));
+    console.log('Lantern Watch over native TCP: three double-clicks, lamp packets, arrival and payment OK');
+  } finally {
+    await lab.request('direction', { op: 'stop' });
+    speech('[gmland gate');
   }
 }
 // Exercise the actual UO layout, including the text entries a client sends
@@ -142,7 +202,8 @@ async function checkWorkbench({ c, receive, messages, next, player }) {
     return lab.info.players.find(m => m.serial === player.serial);
   };
   await open();
-  has('Travel to a district');
+  has('GM Land   /   Travel');
+  has('Bestiary Island');
   await click('Studios');
   await click('Protocol bench');
   has('Housing · standard gump');
@@ -292,7 +353,8 @@ async function checkWorkbench({ c, receive, messages, next, player }) {
   // return to Travel without applying a change or offering staff buttons.
   await lab.request('role', { serial: player.serial, role: 'Player' });
   await click('Noon');
-  has('Travel to a district');
+  has('GM Land   /   Travel');
+  has('Bestiary Island');
   has('Weather · GM');
   await poll();
   assert.equal(lab.info.hour, 0);
@@ -391,7 +453,9 @@ try {
   );
   const staffPass = await staffLogin();
   assert.match(staffPass.username, /^staff_[a-f0-9]{20}$/);
-  const staffSerial = await checkClassicRelay(staffPass, true, 'Edwin');
+  const staffSerial = await checkClassicRelay(
+    staffPass, true, 'Edwin', process.argv.includes('--watch') ? checkClassicWatch : null,
+  );
   assert.notEqual(staffSerial, guestSerial);
   lab.revokeSession('gm-test');
   for (const route of ['/api/studio/server-source', '/api/assets/editor/patches']) {

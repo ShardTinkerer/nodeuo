@@ -1,3 +1,30 @@
+// The lab and the browser start fresh copies of the same score.
+export function lanternWatch() {
+  return {
+    title: 'The Lantern Watch',
+    origin: { map: 1, x: 1482, y: 1766, z: -2 },
+    steps: [
+      { kind: 'watch', duration: 300 },
+      { kind: 'fog', dx: 7, dy: 6, duration: 300 },
+      {
+        kind: 'herald',
+        at: 1,
+        text: 'Bring the Amber Tern home. Read [watch and light the north post first.',
+      },
+    ].map((step) => ({
+      at: 0,
+      dx: 0,
+      dy: 0,
+      duration: 1,
+      text: '',
+      drift: 0,
+      when: 'always',
+      test: 'defended',
+      minimum: 2,
+      ...step,
+    })),
+  };
+}
 export const travelling = (kind) => ['haunt', 'ferry', 'caravan'].includes(kind);
 export function chartMarkup(score) {
   const rows = score.steps;
@@ -6,7 +33,11 @@ export function chartMarkup(score) {
     steps = 0,
     effects = 0;
   for (const r of rows) {
-    if (travelling(r.kind)) {
+    if (r.kind === 'watch') {
+      actors += 3;
+      objects += 10;
+      steps += 9;
+    } else if (travelling(r.kind)) {
       actors += r.kind === 'caravan' ? 2 : 3;
       objects += r.kind === 'caravan' ? 0 : r.kind === 'haunt' ? 8 : 5;
       let a = 0,
@@ -23,6 +54,8 @@ export function chartMarkup(score) {
   return `<div class="dir-row" aria-label="Planned workload"><b>Estimate</b> · ${actors} actors · ${objects} props &amp; hulls · ${effects} effects · ${steps} route tiles</div>`;
 }
 export function chartPath(s) {
+  if (s.kind === 'watch')
+    return '<g data-signals="" fill="#ffd385" stroke="#13242b"><path d="M94.8 61.7V71.6H105.2" stroke="#ffc765" fill="none"/><circle cx="94.8" cy="61.7" r="3"/><circle cx="94.8" cy="71.6" r="3"/><circle cx="105.2" cy="71.6" r="3"/><path d="M126 93V78L122 83M126 78L130 83" stroke="#6be7dc" stroke-width="2" fill="none"/><text x="131" y="92" font-size="7" stroke="none">Amber Tern</text></g>';
   if (!travelling(s.kind)) return '';
   const list = s.path ?? [],
     points = [{ dx: 0, dy: 0 }, ...list].map((p) => [100 + 2.6 * (s.dx + p.dx), 65 + 1.65 * (s.dy + p.dy)]);
@@ -41,6 +74,8 @@ export function chartPath(s) {
   );
 }
 export function courseEditor(s) {
+  if (s.kind === 'watch')
+    return '<section class="dir-course"><strong>Britain south pier</strong><p>Trammel · 1482, 1766, Z −2. Keep both offsets at zero. Allow at least 45 seconds. The final 30 seconds are reserved for arrival and payment. Players use [watch to light the three posts in order, then collect pay after the ship arrives.</p></section>';
   if (!travelling(s.kind)) return '';
   return `<section class="dir-course"><strong>Chart a route</strong><p>Click the grid to add stops, or edit offsets from the departure tile. Ships sail east/west first. Allow one second per tile, two in storms.</p>
  ${(s.path ?? []).map((p, i) => `<div class="dir-row">${i + 1}<label>East<input type="number" min="-32" max="32" data-point="${i}" data-axis="dx" value="${Number(p.dx)}"></label><label>South<input type="number" min="-32" max="32" data-point="${i}" data-axis="dy" value="${Number(p.dy)}"></label><button data-erase="${i}" aria-label="Delete waypoint ${i + 1}">×</button></div>`).join('')}

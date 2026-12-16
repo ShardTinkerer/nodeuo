@@ -17,6 +17,7 @@ const volumes = new Map([
   [0x41535452, [592, 468, 94, 'astral-archive']],
   [0x474d4c42, [530, 480, 88, 'green-acres']],
   [0x54494445, [558, 390, 58, 'vesper-night']],
+  [0x57415443, [558, 390, 58, 'seven-ports']],
   [0x59415244, [590, 428, 71, 'vesper-night']],
   [0x56455350, [520, 434, 74, 'vesper-night']],
   [0x43495649, [542, 438, 74, 'seven-ports']],
@@ -68,6 +69,30 @@ function decorateArchive(children, base, brass, accent) {
     tile._label.setHue(fog ? 0x82969c : here ? 0xffdda3 : open ? 0x93f1db : 0xe9edec);
     tile.setPosition(Math.round(cx - tile._label.width / 2), y + 24);
   }
+}
+// Repeat the server's text cues below the two standard gump buttons. The
+// frieze is decorative only. Classic clients receive the full instructions.
+function watchFrieze(g, lines, brass, accent) {
+  const y = 335;
+  g.moveTo(56, y).lineTo(502, y).stroke({ color: brass, width: 1, alpha: 0.4 });
+  for (let i = 0; i < 3; i++) {
+    const x = 139 + 140 * i;
+    const lit = lines[i + 2]?.endsWith('    Lit');
+    const ink = lit ? 0xffcd6c : brass;
+    if (lit) for (const r of [36, 26, 17, 11]) g.circle(x, y, r).fill({ color: 0xffae36, alpha: 0.08 });
+    g.poly([x - 21, y, x, y - 21, x + 21, y, x, y + 21], true)
+      .fill(0x0b191d)
+      .stroke({ color: ink, width: 1, alpha: lit ? 1 : 0.6 });
+    g.poly([x - 6, y - 5, x + 6, y - 5, x + 4, y + 7, x - 4, y + 7], true)
+      .fill(lit ? 0xffbb4a : 0x203337)
+      .stroke({ color: ink, width: 1.3 });
+    g.poly([x - 8, y - 6, x, y - 13, x + 8, y - 6], true).fill(ink);
+    g.moveTo(x - 6, y + 9)
+      .lineTo(x + 6, y + 9)
+      .stroke({ color: ink, width: 2 });
+    if (lit) g.ellipse(x, y + 1, 2.4, 5).fill(0xfff9cd);
+  }
+  for (const x of [56, 502]) g.poly([x - 4, y, x, y - 4, x + 4, y, x, y + 4], true).fill(accent);
 }
 export function decorateChronicle(gump, info) {
   if (info.gumpSerial === 0x41524353) return decorateArcaneStage(gump, info);
@@ -126,7 +151,10 @@ export function decorateChronicle(gump, info) {
     ],
   });
   trim.roundRect(9, 9, w - 18, header - 10, 4).fill(shade);
-  const tide = info.gumpSerial === 0x54494445;
+  const watch = info.gumpSerial === 0x57415443;
+  const tide = watch || info.gumpSerial === 0x54494445;
+  if (watch && info.textLines?.[0]?.endsWith('The Amber Tern') && !gump.children.some((c) => c.y >= 300))
+    watchFrieze(base, info.textLines, brass, accent);
   if (tide) {
     for (const child of gump.children)
       if (child instanceof CroppedText && child.y >= 262) {

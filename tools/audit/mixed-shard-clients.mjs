@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { failureType } from './mixed-entry.mjs';
 import { once } from 'node:events';
 import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -91,32 +92,38 @@ export class Participant {
       if (animation.getUint32(1) !== this.identity.serial || animation.getUint16(5) !== 0x09) return;
     }
     if (opcode === 0x78 && new DataView(packet.buffer, packet.byteOffset).getUint16(7) !== 197) return;
-    if (opcode === 0x82 || opcode === 0x85) this.error = new Error(`login refused: ${packet[1]}`);
+    if (opcode === 0x82 || opcode === 0x85) {
+      this.refused = true;
+      this.error = new Error('login refused');
+    }
     // NetClient reuses its receive buffer. Timestamp before polling to measure real RTT.
     this.received.set(opcode, { packet: Uint8Array.from(packet), at: performance.now() });
   }
-  take(...codes) {
-    return waitFor(
-      () => {
-        if (this.error) throw this.error;
-        for (const opcode of codes) {
-          const response = this.received.get(opcode);
-          if (response) {
-            this.received.delete(opcode);
-            return response;
-          }
+  async take(...codes) {
+    const until = performance.now() + 15000;
+    for (;;) {
+      if (this.error) throw this.error;
+      for (const op of codes) {
+        const packet = this.received.get(op);
+        // A suspended driver can resume after the polling deadline even
+        // when the response had been received in time. Keep that evidence.
+        if (packet && packet.at <= until) {
+          this.received.delete(op);
+          return packet;
         }
-        if (this.socket?.destroyed)
-          throw Error(
-            'TCP closed before ' +
-              codes.map((id) => '0x' + id.toString(16)).join('/') +
-              ' after ' +
-              this.socket.bytesRead +
-              ' bytes',
-          );
-      },
-      this.identity.transport + ' ' + codes.map((id) => '0x' + id.toString(16)).join('/'),
-    );
+      }
+      if (this.closeCode != null)
+        throw Error('WebSocket closed with code ' + this.closeCode + ' before 0x' + codes[0].toString(16));
+      if (this.socket?.destroyed) throw Error('TCP closed before 0x' + codes[0].toString(16));
+      if (performance.now() >= until)
+        throw Error(
+          'Timed out waiting for ' +
+            this.identity.transport +
+            ' ' +
+            codes.map((id) => '0x' + id.toString(16)).join('/'),
+        );
+      await sleep(10);
+    }
   }
   async openTcp(port, game = false) {
     const socket = net.connect({ host: '127.0.0.1', port });
@@ -173,51 +180,110 @@ export class Participant {
       return true;
     });
     await client.connect(`ws://127.0.0.1:${port}/game`, { bridge: !enhanced });
+    client.ws.addEventListener(
+      'close',
+      (event) => {
+        this.closeCode = event.code;
+      },
+      { once: true },
+    );
+    if (enhanced)
+      client.ws.addEventListener('message', () => {
+        // Character selection offers an empty feature set. Only the later
+        // world offer enables deltas and counts as negotiated gameplay.
+        if (client.nodeUONegotiated && client.nodeUOFeatures.size && this.negotiatedAt === undefined)
+          this.negotiatedAt = performance.now();
+      });
     client.setServerHuffman(true);
     this.send = (packet) => client.send(packet);
   }
-  async enter({ port, tcpPort }, reconnect) {
+  async enter({ port, tcpPort }, reconnect, probe = false) {
     const { transport, username, password, name } = this.identity;
-    const start = performance.now();
     const tcp = transport === 'tcp',
       enhanced = transport === 'nodeuo';
-    if (tcp) await this.openTcp(tcpPort);
-    else await this.openWeb(port, enhanced);
-    this.send(buildLoginSeed());
-    this.send(buildAccountLogin(username, password));
-    await this.take(0xa8);
-    this.send(buildPlayServer(0));
-    const { authKey } = decodePlayServerAck((await this.take(0x8c)).packet);
-    if (tcp) {
-      this.socket.destroy();
-      await this.openTcp(tcpPort, true);
-      this.send(buildLoginSeedOld(authKey));
+    const started = performance.now();
+    const entry = (this.entry = { phase: 'open', ms: {} });
+    let sent = started;
+    const begin = (phase) => {
+      entry.phase = phase;
+      sent = performance.now();
+    };
+    const end = (at = performance.now()) => {
+      entry.ms[entry.phase] = Math.max(0, at - sent);
+    };
+    try {
+      if (tcp) await this.openTcp(tcpPort);
+      else await this.openWeb(port, enhanced);
+      end();
+      begin('account0xA8');
+      this.send(buildLoginSeed());
+      this.send(buildAccountLogin(username, password));
+      end((await this.take(0xa8)).at);
+      begin('relay0x8C');
+      this.send(buildPlayServer(0));
+      const relay = await this.take(0x8c);
+      end(relay.at);
+      const { authKey } = decodePlayServerAck(relay.packet);
+      if (tcp) {
+        this.socket.destroy();
+        begin('gameSocket');
+        await this.openTcp(tcpPort, true);
+        end();
+        this.send(buildLoginSeedOld(authKey));
+      }
+      begin('roster0xA9');
+      this.send(buildGameLogin(authKey, username, tcp ? '' : password));
+      const list = await this.take(0xa9);
+      end(list.at);
+      const roster = decodeCharacterList(list.packet);
+      if (reconnect) assert.equal(roster.characters[0].name, name);
+      begin('character0x1B');
+      this.send(reconnect ? buildPlayCharacter(name, 0) : buildCreateCharacter({ slot: 0, name }));
+      const confirm = await this.take(0x1b);
+      end(confirm.at);
+      entry.phase = 'world0x55';
+      sent = confirm.at;
+      this.spawn = decodeLoginConfirm(confirm.packet);
+      this.identity.home ??= { x: this.spawn.x, y: this.spawn.y };
+      this.x = this.spawn.x;
+      this.facing = this.spawn.direction & 7;
+      const serial = this.spawn.serial;
+      if (reconnect) assert.equal(serial, this.identity.serial);
+      else this.identity.serial = serial;
+      const { at } = await this.take(0x55);
+      end(at);
+      this.timing[reconnect ? 'reconnect' : 'create'].push(at - started);
+      if (enhanced) {
+        begin('negotiation');
+        await waitFor(() => {
+          if (this.closeCode != null) throw Error('closed during negotiation');
+          return (
+            this.client.nodeUONegotiated && this.client.nodeUOJsonTransport && this.negotiatedAt !== undefined
+          );
+        }, 'NodeUO handshake');
+        entry.ms.negotiationWait = Math.max(0, (this.negotiatedAt ?? performance.now()) - at);
+      } else assert.ok(!this.client?.nodeUONegotiated);
+      if (probe) {
+        begin('firstPing');
+        end(await this.ping());
+      }
+      entry.ms.total = performance.now() - started;
+      entry.phase = 'ready';
+    } catch (error) {
+      entry.failure = {
+        phase: entry.phase,
+        type: failureType(this, error),
+        ms: Math.round(performance.now() - sent),
+        closeCode: this.closeCode,
+      };
+      throw error;
     }
-    this.send(buildGameLogin(authKey, username, tcp ? '' : password));
-    const roster = decodeCharacterList((await this.take(0xa9)).packet);
-    if (reconnect) assert.equal(roster.characters[0].name, name);
-    this.send(reconnect ? buildPlayCharacter(name, 0) : buildCreateCharacter({ slot: 0, name }));
-    const { packet } = await this.take(0x1b);
-    this.spawn = decodeLoginConfirm(packet);
-    this.identity.home ??= { x: this.spawn.x, y: this.spawn.y };
-    this.x = this.spawn.x;
-    this.facing = this.spawn.direction & 7;
-    const serial = this.spawn.serial;
-    if (reconnect) assert.equal(serial, this.identity.serial);
-    else this.identity.serial = serial;
-    const { at } = await this.take(0x55);
-    this.timing[reconnect ? 'reconnect' : 'create'].push(at - start);
-    if (enhanced)
-      await waitFor(
-        () => this.client.nodeUONegotiated && this.client.nodeUOJsonTransport,
-        'NodeUO handshake',
-      );
-    else assert.ok(!this.client?.nodeUONegotiated);
   }
   async ping() {
     this.send(buildPing(191));
     const response = await this.take(0x73);
     assert.equal(response.packet[1], 191);
+    return response.at;
   }
   async step(i) {
     const seq = this.nextSequence;

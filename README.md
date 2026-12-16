@@ -464,6 +464,15 @@ Use **Director → Seasons & wildlife** to try a short year in Yew or pin a
 climate to a district. [A year in Trammel](docs/operations/realm-cycle.md)
 covers the two siege outcomes, player-led repairs and a local comparison
 gallery for both graphics sets.
+Set **Weather → Midnight** in GM Land, then enter `[gmland watch` to bring
+the Amber Tern home. Read `[watch`, light three posts on Britain south pier
+and face southeast. [The Lantern Watch](docs/game-systems/lantern-watch.md)
+covers the group activity, Director controls and the 2D and 3D comparison.
+
+See [AI pulse measurements](docs/ai-pressure.md) for a crowded shard and
+[login waves](tools/audit/mixed-entry.md) for **Performance lab → World entry**,
+queue settings and a repeatable local test.
+
 For a crewed ghost ship, try `[gmland tide`, wait for the vessel to arrive
 and enter `[tide`. [The Haunted Tide](docs/game-systems/haunted-tide.md)
 covers the two endings, freight, rescue, the route editor and the local gallery.

@@ -3,6 +3,7 @@ import { adaptiveDetail } from '../renderer/diorama-load.js';
 import { frameGovernor } from './diorama-benchmark.js';
 import { regionalScene } from '../world/regional-scene.js';
 import { ghostWaters, movingKeels } from '../renderer/diorama-harbour.js';
+import { watchLight } from '../renderer/diorama-signal.js';
 import { regionalMarks } from '../renderer/diorama-regional-marks.js';
 import { livingScene } from '../world/living-scene.js';
 import { world } from '../world/world.js';
@@ -760,7 +761,10 @@ export function openDiorama(scene, eyes = false) {
       const lensZoom = first ? zoom * zoomForFov(options.fov) * closeScale : plot ? zoom * 2.6 : zoom;
       if (rendered?.zoom !== lensZoom) changed = true;
       if (plot?.offset !== rendered?.plot?.offset || plot?.y !== rendered?.plot?.y) changed = true;
+      const signal = watchLight(world, model);
+      if (signal !== rendered?.watchLight) changed = true;
       rendered = {
+        watchLight: signal,
         first,
         eye: lensEye,
         origin: shoulderView?.body || step ? pos : null,
@@ -832,7 +836,8 @@ export function openDiorama(scene, eyes = false) {
           limited = pixels < 1400;
         }
         effectsDue = now + (still ? 100 : limited ? 32 : 15);
-        animationDue = now + (limited ? 132 : climate.rain || climate.snow ? 33 : 84);
+        animationDue =
+          now + (limited ? 132 : climate.rain || climate.snow || (signal && night > 0.24) ? 33 : 84);
         const fx =
           effects.active || dragonFire ? effects.frame(model, now, still, travellers, playerFigure) : null;
         const gestureMotion = fx?.motion ?? (!still && director.gesture(now));

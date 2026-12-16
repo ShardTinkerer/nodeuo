@@ -17,6 +17,8 @@ import { airField } from './diorama-air-field.js';
 export function sceneLamps(objects) {
   const lights = [];
   for (const o of objects) {
+    if (o.hidden) continue;
+    const before = lights.length;
     const forge = workshopLamp(o) ?? furnishingLight(o);
     if (forge) lights.push(o.name === 'fireplace' || o.name === 'oven' ? { ...forge, hearth: true } : forge);
     else if (o.name === 'light' && o.flags & 0x800000)
@@ -41,6 +43,12 @@ export function sceneLamps(objects) {
         magic,
       });
     }
+    if (o.serial && lights.length !== before)
+      Object.assign(lights[before], {
+        serial: o.serial,
+        art: o.id,
+        baseZ: Math.round(o.y * 7),
+      });
   }
   return lights
     .sort((a, b) => a.x * a.x + a.z * a.z - (b.x * b.x + b.z * b.z))

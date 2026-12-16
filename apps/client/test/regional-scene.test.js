@@ -161,3 +161,41 @@ describe('regional ambience', () => {
     expect(regionalWeather(null, { kind: 'fog' })).toBeNull();
   });
 });
+
+it('copies only ordered, bounded signal states, then expires or clears them with the scene', () => {
+  const w = { player: { serial: 4, x: 1430, y: 1600 }, mapId: 1 };
+  const lights = [1, 2, 3].map((serial, i) => ({
+    serial,
+    x: 1430 + i,
+    y: 1600,
+    z: -2,
+    lit: i === 0,
+    keeper: 1,
+  }));
+  const watch = { map: 1, complete: false, lights };
+  const accept = (signalWatch) =>
+    acceptRegionalScene(w, { at: 100, viewer: 4, map: 1, fronts: [], scars: [], signalWatch }, 100);
+  expect(accept(watch)).toBe(true);
+  expect(w.signalWatch.lights[0]).toEqual({ serial: 1, x: 1430, y: 1600, z: -2, lit: true });
+  lights[0].x++;
+  expect(w.signalWatch.lights[0].x).toBe(1430);
+  for (const payload of [
+    { ...watch, complete: true },
+    { ...watch, map: 0 },
+    { ...watch, lights: lights.slice(1) },
+    { ...watch, lights: [lights[1], lights[0], lights[2]] },
+    { ...watch, lights: [lights[0], lights[1], lights[1]] },
+    { ...watch, lights: [null, ...lights.slice(1)] },
+    { ...watch, lights: [{ ...lights[0], z: -129 }, ...lights.slice(1)] },
+  ]) {
+    accept(payload);
+    expect(w.signalWatch).toBeNull();
+  }
+  accept(watch);
+  regionalScene(w, 20100);
+  expect(w.signalWatch).toBeNull();
+  accept(watch);
+  w.mapId = 0;
+  regionalScene(w, 200);
+  expect(w.signalWatch).toBeNull();
+});

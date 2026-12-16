@@ -10,6 +10,7 @@ import {
   transaction,
   traveller,
 } from './frontier-common.js';
+import { createWatch, clearWatch, dockWatch } from './harbour-watch.js';
 import { placeGalleon } from './boats.js';
 import { nearbyClients, MAX_UPDATE_RANGE } from '../world/visibility.js';
 import { marketBook } from './living-markets.js';
@@ -131,7 +132,8 @@ function depart(ctx, p, kind, path, expires, now) {
       {
         ...p,
         kind: 'large',
-        name: kind === 'haunt' ? 'The Pale Meridian' : 'The Night Ferry',
+        name:
+          kind === 'haunt' ? 'The Pale Meridian' : kind === 'watch' ? 'The Amber Tern' : 'The Night Ferry',
         ownerSerial: 0xffffffff,
       },
     );
@@ -164,6 +166,7 @@ function depart(ctx, p, kind, path, expires, now) {
         t.people.push([npc.serial, 'meridian']);
         h.boat.riders.add(npc.serial);
       }
+      if (kind === 'watch') createWatch(ctx, t, now);
       refresh(ctx, p);
       bell(ctx, p);
     }
@@ -188,6 +191,10 @@ function furnish(ctx, t, h) {
     place(0, -3, 0x3eae, 'A hidden scuttle');
     place(1, 4, 0xa15, 'The widow’s lantern', 0x47e);
   } else {
+    if (t.kind === 'watch') {
+      place(-1, -2, 0xa15, 'The bow lantern');
+      place(-1, 3, 0xa15, 'The stern lantern');
+    }
     place(0, 3, 0xe3c, 'Mail for the islands');
     place(-1, 1, 0x14f8, 'Coil of rope');
   }
@@ -234,6 +241,8 @@ function clearPassage(ctx, id) {
   if (!t) return;
   const h = vessel(world, t);
   if (!t.retiring) {
+    if (t.watch?.fogId) ctx.regionalScenes?.remove(t.watch.fogId);
+    clearWatch(world, t);
     t.retiring = true;
     for (const [serial, k] of t.people) {
       h?.boat.riders.delete(serial);
@@ -297,7 +306,7 @@ export function advance(ctx, now) {
   for (const old of w._livingWorld?.moorings ?? []) if (old.next <= now) retire(ctx, old.id);
   if (!t || (t.retiring && t.next > now)) return;
   if (t.retiring || now >= t.expires) return retire(ctx, t.id);
-  if (t.arrived || t.next > now) return;
+  if (t.arrived || t.next > now || (t.kind === 'watch' && !t.watch?.complete)) return;
   return transaction(w, () => movePassage(ctx, t, now));
 }
 function movePassage(ctx, t, now) {
@@ -320,6 +329,7 @@ function movePassage(ctx, t, now) {
     if (h) {
       h.boat.anchored = true;
       furnish(ctx, t, h);
+      if (t.kind === 'watch') dockWatch(w, now);
       bell(ctx, h);
       refresh(ctx, h);
     }

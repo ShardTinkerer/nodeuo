@@ -7,6 +7,7 @@ import { sceneEmitters } from './regional-audio.js';
 import { visibleRegion } from './regional-scenes.js';
 import { partItem } from './living-yards.js';
 
+import { watchSnapshot } from './harbour-watch.js';
 import { vessel } from './tide-route.js';
 import { calendarAt } from './realm-calendar.js';
 export const negotiated = (state) => !!state?.nodeUOJsonTransport && !!state.supportsNodeUO?.('world.living');
@@ -182,6 +183,8 @@ const sameSound = (a, b) =>
 const sameAudio = (a, b) => sameList(a.emitters, b.emitters, sameSound);
 const sameId = (a, b) => a.id === b.id;
 const sameRegion = (a, b) =>
+  a.signalWatch?.lights[0].serial === b.signalWatch?.lights[0].serial &&
+  a.signalWatch?.lights.findIndex((l) => !l.lit) === b.signalWatch?.lights.findIndex((l) => !l.lit) &&
   a.ghostShip?.serial === b.ghostShip?.serial && a.ghostShip?.x===b.ghostShip?.x && a.ghostShip?.y===b.ghostShip?.y &&
   a.calendar?.index === b.calendar?.index &&
   a.calendar?.at === b.calendar?.at &&
@@ -260,6 +263,7 @@ export function createSceneSender(ctx) {
       // Authored UO regions retain their own season (including Desolation).
       if (calendar && ctx.regions?.at?.(actor.map, actor.x, actor.y)?.at(-1)?.season != null) calendar = undefined;
       const tide=ctx.world._livingWorld?.tide;
+      const signalWatch = tide?.watch && watchSnapshot(ctx.world, actor, clientUpdateRange(state), now);
       const ship=tide?.kind==='haunt'&&!tide.retiring&&vessel(ctx.world,tide);
       const ghostShip=ship&&distance(actor,ship)<=clientUpdateRange(state)?{serial:ship.serial,x:ship.x,y:ship.y,z:ship.z,map,intensity:1}:null;
       weather.publish(
@@ -268,6 +272,7 @@ export function createSceneSender(ctx) {
         {
           regional: true,
           ...(ghostShip&&{ghostShip}),
+          ...(signalWatch && { signalWatch }),
           ...(calendar && {calendar}),
           viewer,
           map,
@@ -275,7 +280,7 @@ export function createSceneSender(ctx) {
           fronts: region?.fronts.map(publicEffect) ?? [],
           scars: region?.scars.map(publicEffect) ?? [],
         },
-        !!(region||calendar||ghostShip),
+        !!(region || calendar || ghostShip || signalWatch),
       );
     } else weather.forget(state);
     if (state.supportsNodeUO?.('world.audio-scene')) {

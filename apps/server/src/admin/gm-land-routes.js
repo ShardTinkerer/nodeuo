@@ -6,7 +6,7 @@ import { inspectNpc, npcProfile } from '../lab/npc-trace.js';
 import { projectMarket } from '../lab/market-trial.js';
 import { getTemplate } from '../world/templates.js';
 import { calendarRequest } from '../systems/realm-calendar.js';
-import { directEvent } from '../systems/event-direction.js';
+import { directEvent, suspendDirection } from '../systems/event-direction.js';
 import { unpackProject } from '../systems/atelier.js';
 
 export function rehearsalProfile(ctx, serial) {
@@ -64,7 +64,7 @@ export function registerLabRoutes(routes, ctx, { saveDir, scriptsDir, signal }) 
       return { error: error.message };
     }
   };
-  signal?.addEventListener('abort',()=>directEvent(ctx,{op:'stop'}),{once:true});
+  signal?.addEventListener('abort',()=>suspendDirection(ctx),{once:true});
   routes.push({
     method:'POST',path:'/api/gm-land/calendar',
     run:safe(async ({body,session})=>{

@@ -26,6 +26,16 @@ For the full environment, enable **Environmental details**, weather and animated
 
 Cast **Heal** from the book or a macro. Aim at a visible character, then select yourself. Try another cast and dismiss the cursor with **Esc**. Cancellation contracts the seal. A recognized disruption breaks it apart. A school-specific release requires a matching effect. Unknown graphics, thrown objects and arrows keep the shard's visuals. Spell IDs come from the normal cast intent, explicit effect metadata or a negotiated NodeUO spell cooldown start. Ordinary UO effects do not always identify a caster or school. On shards without that information, unidentified effects retain their regular appearance. Local reticles make no predictions about spell success, range or line of sight.
 
+## Harbour lights
+
+Visit the south pier in Britain at night. When the harbour watch is active, a gold compass points to the next unlit post. A turquoise compass with side ornaments marks the last post when the watch succeeds. Both markers work in Classic atmosphere and reduced motion. A missing, moved or hidden lamp cannot display a marker. Use `[watch` to check the order.
+
+With Enhanced or Cinematic atmosphere and animated water, visible street lamps cast broken reflections onto open water. Static plank decks and bridges mask the water underneath. Wet boards catch fine highlights in the rain. During the completed watch the moving reflection shares the direction of the 3D beacon. The Classic atmosphere preset and reduced motion suppress animated glints.
+
+The local pass considers up to nine visible lamp posts, with at most 14 reflected tiles on Enhanced or 27 on Cinematic. It samples the existing surface map and draws at the receiving tile's depth, keeping players and ships in front of the light. The signal uses at most ten or eighteen additional water tiles respectively.
+
+Under critical frame pressure, the harbour watch samples only its three live posts, with a limit of six reflected tiles for lamps and six for the signal. This keeps the objective visible while the general surface pass is suspended.
+
 ## Windows and panel finishes
 
 Open Skills, Status and a bag, then choose **Field → Windows**. **Manual** is the default. **Explore** favors a high map position, **Combat** places stats and combat tools near the upper corners, and **Workshop** puts supplies and character equipment on opposite sides. The presets also place newly opened local windows. Dragging a window keeps that placement for the current preset. **Arrange now** recomputes placement and **Undo** restores the previous positions in Manual mode. When there is insufficient space the solver minimizes overlap, with extra weight on title bars.

@@ -11,6 +11,7 @@ import {
   schemaFingerprintForFeature,
 } from '@uo/nodeuo-protocol';
 import { randomUUID } from 'node:crypto';
+import { entryNegotiated } from '../login-phases.js';
 import * as diagnostics from '../../systems/operational-diagnostics.js';
 import { withNodeUORequestContext } from '../../systems/request-context.js';
 import { handleNodeUOJsonMessage, initializeNodeUOModern } from './nodeuo-modern.js';
@@ -149,6 +150,7 @@ export function offerNodeUOSession(state, now = Date.now(), { phase = 'world' } 
         state.nodeUOProtocol = null;
         state.nodeUOFeatures.clear();
         offer.expired = true;
+        entryNegotiated(state, offer, false);
         diagnostics.connectionUpdated(state);
       }
     },
@@ -209,6 +211,7 @@ export function handleNodeUOSessionText(state, text, {
       cancelScheduled(state._nodeUOSessionTimer);
       state._nodeUOSessionTimer = null;
       state.nodeUOProtocol = { major: NODEUO_JSON_PROTOCOL, minor: 0, json: true };
+      entryNegotiated(state, offer, true, now);
       state.nodeUOFeatures = new Map(selected.map((entry) => [entry.id, entry.version]));
       state.nodeUOProfile = String(message.payload?.profile ?? 'full').slice(0, 32);
       diagnostics.connectionUpdated(state);

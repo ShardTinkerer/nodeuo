@@ -21,6 +21,7 @@ import { groundStories } from './ground-stories.js';
 import { wearWeather } from '../world/garment-weather.js';
 import { Landscape } from './realm-landscape.js';
 import { harbourLight } from './tide-atmosphere.js';
+import { coveredWater, signalTarget, signalRune, traceSignal, harbourFallback } from './quay-light.js';
 import { FieldVeil } from './field-veil.js';
 
 export function surfaceKind(id, meta) {
@@ -46,6 +47,7 @@ export class TerrainAtmosphere {
     this.steps = [];
     this.cover = 0;
     this.pass = tiles && mobiles ? new SurfacePass(tiles, mobiles) : null;
+    this.tiles = tiles;
     this.echo = tiles?.parent ? new EchoReplay(tiles.parent) : null;
     this.landscape = tiles?.parent ? new Landscape(tiles, renderer) : null;
     this.fixtures = tiles?.parent ? new Fixtures(tiles) : null;
@@ -68,6 +70,7 @@ export class TerrainAtmosphere {
       const tile = assets.landAt?.(x,y);
       if (!tile) continue;
       const kind = surfaceKind(tile.id, landEntry(assets.tiledata,tile.id));
+      if (kind==='water' && coveredWater(this.tiles,x,y,tile.z,assets.tiledata)) continue;
       if (kind || this.cover) this.samples.push({x,y,z:tile.z ?? 0,kind,phase:(hash%997)/997,d:dx*dx+dy*dy});
     }
     this.samples.sort((a,b)=>a.d-b.d);
@@ -90,6 +93,18 @@ export class TerrainAtmosphere {
     }
     const enabled = !!p && tier.surfaces && !this.reduced?.matches && !document.hidden
       && !isWeatherSheltered(world.playerIndoors && !field?.roofs.size,world.lastRegionKind);
+    // Keep the objective readable in classic mode and reduced motion.
+    // It is attached to a real fixture and released with the world layer.
+    const target = !document.hidden && signalTarget(world,this.tiles,field);
+    if (target) {
+      this.cue ??= this.tiles.parent.addChild(new Graphics());
+      this.cue.eventMode='none';
+      this.cue.visible=true;
+      signalRune(this.cue.clear(),target,now,!enabled || world.lightLevel<8);
+    } else if (this.cue?.visible) {
+      this.cue.clear();
+      this.cue.visible=false;
+    }
     this.fixtures?.tick(document.hidden?null:p,tier,lightPoints.visibleLights,now,
       world.playerIndoors,weather===0||weather===1);
     // Still landscapes stay in place when the motion governor sheds particles.
@@ -106,6 +121,12 @@ export class TerrainAtmosphere {
       this.prints.length = 0;
       this.steps.length = 0;
       this.pass?.clear();
+      if (target && this.pass && world.lightLevel>=12 && clientPerformanceGovernor.level==='critical'
+          && profile.get('graphics.atmosphereProfile')!=='classic' && !this.reduced?.matches
+          && !profile.get('ui.reducedMotion') && profile.get('graphics.localAtmosphere')!==false
+          && profile.get('graphics.animatedWater')!==false && profile.get('graphics.waterIntensity')!==0) {
+        harbourFallback(this.pass,world,target,lightPoints.visibleLights,now,assets,field,weather===0||weather===1);
+      }
       this.veil?.clear();
       this.tracks?.clear();
       this.habitat?.clear();
@@ -132,6 +153,7 @@ export class TerrainAtmosphere {
     this.cover = weatherCover(this.cover, now-(this.lastTick ?? now), weather===2, true);
     this.lastTick = now;
     this.pass?.tick(p,tier,rain,lightPoints.visibleLights,now,field);
+    if (this.pass) this.pass.signalReflections=traceSignal(this.pass,target,now,night);
     if(this.pass&&profile.get('video.enhanced2D'))groundStories(this.pass,p,tier,field);
     if (now >= this.nextSample || Math.abs(p.x-this.px) > 3 || Math.abs(p.y-this.py) > 3) this.sample(p, now, tier.radius);
     this.habitat?.tick(p,tier,this.samples,this.pass,now,weather);
@@ -224,6 +246,7 @@ export class TerrainAtmosphere {
     }
   }
   destroy() {
+    this.cue?.destroy();
     this.landscape?.destroy();
     this.veil?.destroy();
     this.tracks?.destroy();
