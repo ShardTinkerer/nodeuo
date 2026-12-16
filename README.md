@@ -78,6 +78,20 @@ before publishing a model override.
 
 </details>
 
+### Living districts and the Director
+
+Visit `[gmland living` and try **Magic → Sanctuary** at Ember Yard. Close the
+register, then press **F8** to see the archways at eye level. Use **Alt+Shift+2**
+in 2D for the Field kit. In 3D open **Adventure → Display** to measure frame
+times, capture a local take and export a silent WebM. The world stays live.
+
+| Ember Yard · Sanctuary | 3D Studio · Dye protection |
+| --- | --- |
+| [![A glowing arch over the lamp-lit workshop](docs/screenshots/ember-yard.jpg)](docs/screenshots/ember-yard.jpg) | [![Comparing the base hue with a painted protection mask](docs/screenshots/dye-atelier.jpg)](docs/screenshots/dye-atelier.jpg) |
+
+Follow the [five-minute route](docs/field-rehearsal.md), explore the
+[Field kit](docs/2d-enhanced.md) or test [workshop repairs and house spells](docs/3d-living-world.md).
+
 ## What you can do
 
 - **Play in the browser.** The isometric client streams map chunks, animates

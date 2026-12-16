@@ -15,6 +15,7 @@ const volumes = new Map([
   [0x46524e54, [604, 486, 80, 'seven-ports']],
   [0x41535452, [592, 468, 94, 'astral-archive']],
   [0x474d4c42, [530, 480, 88, 'green-acres']],
+  [0x59415244, [590, 428, 71, 'vesper-night']],
   [0x56455350, [520, 434, 74, 'vesper-night']],
   [0x43495649, [542, 438, 74, 'seven-ports']],
   [0x57415946, [590, 456, 49, 'noticeboard']],

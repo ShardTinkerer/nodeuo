@@ -1,6 +1,6 @@
 // Build the real client geometry and WebGL shaders into the authenticated
 // admin bundle. No connection to a game session, world mutation or Pixi app.
-import { mountMesh } from '../../../client/src/renderer/diorama-gl.js';
+import { mountMesh, cameraFrame } from '../../../client/src/renderer/diorama-gl.js';
 import { createGeometry, STRIDE } from '../../../client/src/renderer/diorama-geometry.js';
 import { rig } from '../../../client/src/renderer/diorama-craft.js';
 import { drawModel } from '../../../client/src/renderer/diorama-model-kit.js';
@@ -199,6 +199,7 @@ function bounds(data) {
   return { lo, hi, size: hi.map((n, i) => n - lo[i]) };
 }
 export function createPreview(canvas, onError) {
+  let camera;
   let frame = 0,
     token = 0,
     drag,
@@ -232,6 +233,11 @@ export function createPreview(canvas, onError) {
         const time = performance.now();
         const combat = stageMode === 'combat',
           rain = stageMode === 'rain';
+        camera = {
+          ...cameraFrame({ first: true, eye, yaw, pitch, zoom: 1 }, canvas.clientWidth, canvas.clientHeight),
+          width: canvas.clientWidth,
+          height: canvas.clientHeight,
+        };
         gpu.render({
           first: true,
           eye,
@@ -443,6 +449,7 @@ export function createPreview(canvas, onError) {
       ready = true;
       schedule();
       return {
+        inspect: context.editing && prepared ? { prepared, data: data.slice(0, count * 3 * STRIDE) } : null,
         count,
         size: modelSize ?? size,
         fit,
@@ -458,6 +465,13 @@ export function createPreview(canvas, onError) {
   }
   return {
     show,
+    camera: () => camera,
+    orient(angle, tilt, scale) {
+      yaw = angle;
+      pitch = tilt;
+      zoom = scale;
+      schedule();
+    },
     light(n) {
       stageMode = n;
       night = n === 'rain' ? 0.52 : n === 'combat' ? 0.74 : Number(n);

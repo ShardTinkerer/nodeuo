@@ -49,7 +49,7 @@ export function equinePose(m) {
       ? 0
       : Math.max(0, Math.sin(t * 0.56) * 3 - 2) ** 2;
   const pitch = -1.39 * graze - (moving ? lift * (m.running ? 1.2 : 0.83) : 0.044 * Math.sin(t * 1.74));
-  const yaw = moving ? -step * 0.117 : 0.085 * Math.sin(t * 0.75);
+  const yaw = (moving ? -step * 0.117 : 0.085 * Math.sin(t * 0.75)) - (m.saddleRoll ?? 0) * 0.46;
   const sp = Math.sin(pitch),
     cp = Math.cos(pitch),
     sy = Math.sin(yaw),
@@ -65,7 +65,7 @@ export function equinePose(m) {
     point,
     flick: (s) => Math.pow(Math.max(0, Math.sin(t * 2.67 + s * 0.65)), 10) * (t ? 1 : 0),
     tail: 0.128 * Math.sin(t * 1.39) + 0.184 * Math.sin(t * 3.2) ** 7,
-    mane: Math.sin(t * 2.8) * 0.012 - step * 0.17,
+    mane: Math.sin(t * 2.8) * 0.012 - step * 0.17 + (m.drape ?? 0) * 0.2,
     graze,
   };
 }
@@ -92,7 +92,11 @@ export function reins(r, m, side, palm, build) {
   const start = [bit[0] * (build?.[0] ?? 1), bit[1], bit[2] * (build?.[2] ?? 1)];
   // A busy hand releases the leather at the saddle horn.
   const end = palm ?? [side * 0.097, 1.408, 0.231];
-  const mid = [(side * 0.29 + end[0]) * 0.61, (start[1] + end[1]) * 0.5 - (palm ? 0.132 : 0.197), 0.647];
+  const mid = [
+    (side * 0.29 + end[0]) * 0.61 + (m.saddleRoll ?? 0) * 0.32,
+    (start[1] + end[1]) * 0.5 - (palm ? 0.132 : 0.197) + (m.seatBob ?? 0) * 0.42,
+    0.647,
+  ];
   r.link(start, mid, 0.014, 0.011, leather, 3, 5);
   r.link(mid, end, 0.011, 0.012, leather, 3, 5);
 }

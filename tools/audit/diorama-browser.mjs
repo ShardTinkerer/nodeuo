@@ -524,7 +524,11 @@ try {
     return batch && [batch[0][0], batch[1].length];
   });
   assert.deepEqual(decoded, [{ id: 0xb20, x: 2, y: 3, z: -3, hue: 14 }, 320]);
-  if (process.argv.includes('--island')) {
+  if (process.argv.includes('--living')) {
+    const { living } = await import('./diorama-living.mjs');
+    await living({page,face,originals,setClimate,out,openCamera,close});
+    assert.deepEqual(errors,[]);
+  } else if (process.argv.includes('--island')) {
     const { island } = await import('./diorama-island.mjs');
     await island({page,visit,face,originals,setClimate,out,openCamera,close});
     assert.deepEqual(errors,[]);
@@ -535,6 +539,10 @@ try {
   }else if (process.argv.includes('--stride')) {
     const { stride } = await import('./diorama-stride.mjs');
     await stride({ page, visit, face, frame, originals, setClimate, out });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes('--actors')) {
+    const { actors } = await import('./diorama-actors.mjs');
+    await actors({ page, visit, face, originals, setClimate, out, openCamera, close });
     assert.deepEqual(errors, []);
   } else if (process.argv.includes('--fitting')) {
     const { fitting } = await import('./diorama-fitting.mjs');
@@ -567,6 +575,10 @@ try {
     const { runEndurance } = await import('./diorama-endurance.mjs');
     await runEndurance({ page, visit, face, frame, setClimate, out });
     assert.deepEqual(errors, []);
+  } else if (process.argv.includes('--evolution')) {
+    const { evolution } = await import('./diorama-evolution.mjs');
+    await evolution({page,visit,face,originals,setClimate,out,close});
+    assert.deepEqual(errors,[]);
   } else if (process.argv.includes('--windows')) {
     const { checkWindows } = await import('./diorama-windows.mjs');
     await checkWindows({ page, visit, face, frame, close, originals });

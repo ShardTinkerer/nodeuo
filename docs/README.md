@@ -10,6 +10,10 @@ This directory keeps documentation that is larger than the root quickstart.
 | [../QUICKSTART.md](../QUICKSTART.md) | shortest local setup path |
 | [atelier.md](atelier.md) | GM Land studios, client inspector, visual editor, module deployment and rollback |
 | [diorama.md](diorama.md) | first-person, shoulder and orbit cameras, inventory, combat, housing and browser checks |
+| [Field rehearsal](field-rehearsal.md) | shared quality profiles, benchmark, local replay, camera keys, dye masks and screenshot comparisons |
+| [Enhanced 2D](2d-enhanced.md) | lighting, precision targeting, outfits, HUD layouts and the Field kit |
+| [Living actors](3d-living-actors.md) | character movement, ground contacts, portraits, gesture timing and combat feedback |
+| [Living districts](3d-living-world.md) | residents, settlement workshops, reconstruction, chronicle and five runes |
 | [The Unlit Lantern](game-systems/bridge-watch.md) | both GM Land quests, multiplayer checks and 3D spell effects |
 | [Playing in 3D](audits/3d-adventure-2026-12-15.md) | gameplay checks, performance measurements and limitations |
 | [Living Trammel](3d-legends.md) | the GM Land rehearsal, 3D development milestones and benchmark notes |

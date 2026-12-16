@@ -1,6 +1,6 @@
 {
   "schemaVersion": 8,
-  "fingerprint": "fnv1a64:a84ce5d5fee8ba94",
+  "fingerprint": "fnv1a64:b712d63028caa13a",
   "fixtures": [
     {
       "feature": "accessibility.spatial-cues",
@@ -869,6 +869,18 @@
       "feature": "world.live-event-director",
       "schema": "fnv1a64:6b823fe24295dacc",
       "payload": {},
+      "valid": true,
+      "errors": []
+    },
+    {
+      "feature": "world.living",
+      "schema": "fnv1a64:37cc2612bb11566b",
+      "payload": {
+        "map": 0,
+        "viewer": 0,
+        "sites": [],
+        "residents": []
+      },
       "valid": true,
       "errors": []
     },

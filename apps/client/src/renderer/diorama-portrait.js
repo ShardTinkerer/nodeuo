@@ -15,8 +15,15 @@ export function portraitShape(m, feminine) {
     mouth: 0.029 + 0.006 * feature(25),
     brow: feature(2) * 0.004,
     iris: irises[(seed >>> 18) % irises.length],
+    pigment: seed,
   };
 }
+const jawDrop = (m) =>
+  m.lips != null
+    ? 0.011 * m.lips
+    : m.talking || m.activity === 'talking' || m.action === 'cast'
+      ? 0.004 + (m.idle ?? 0) * 0.004
+      : 0;
 function features(r, m, skin, shape) {
   const { nose } = shape;
   const rows = [
@@ -51,14 +58,18 @@ function features(r, m, skin, shape) {
     r.tri([s * 0.014, 1.551, 0.13], p, [s * 0.013, 1.554, 0.131], tint(skin, 0.57), 17);
   }
   const tension = m.action === 'hit' || m.action === 'attack' || m.warMode;
-  const speech =
-    m.talking || m.activity === 'talking' || m.action === 'cast' ? 0.004 + (m.idle ?? 0) * 0.004 : 0;
-  const corner = tension ? -0.003 : m.action === 'cast' ? 0.001 : 0.002;
+  const speech = jawDrop(m);
+  const corner = (tension ? -0.003 : m.action === 'cast' ? 0.001 : 0.002) - (m.flinch ?? 0) * 0.004;
+  const purse = m.round ?? 0,
+    press = m.press ?? 0;
   const mouth = (dy, z, peak = 0) =>
     [-1, -0.65, -0.32, 0, 0.32, 0.65, 1].map((t) => [
-      t * shape.mouth,
-      1.523 + dy * (1 - 0.85 * t * t) + corner * t * t + (Math.abs(t) === 0.32 ? peak : 0),
-      z - 0.008 * t * t,
+      t * shape.mouth * (1 - 0.26 * purse + 0.087 * press),
+      1.523 +
+        dy * (1 - 0.85 * t * t) * (1 - press * 0.49) +
+        corner * t * t +
+        (Math.abs(t) === 0.32 ? peak : 0),
+      z - 0.008 * t * t + purse * 0.0041,
     ]);
   const mouthTone = (tint(skin, 0.96) & 0xff0000) | (tint(skin, 0.76) & 0xff00) | (tint(skin, 0.85) & 0xff);
   r.surface([mouth(0.001, 0.123), mouth(0.003, 0.126), mouth(0.005, 0.119, 0.002)], tint(mouthTone, 0.91));
@@ -71,7 +82,7 @@ function features(r, m, skin, shape) {
 
 // Forehead, cheeks, jaw and chin share the same meridians. The eye planes
 // follow the curve of the sockets, under a narrow, separate upper lid.
-export function face(r, m, skin, hair, elven, gargoyle, feminine, detail, premium = false) {
+export function face(r, m, skin, hair, elven, gargoyle, feminine, detail, premium = false, refine = false) {
   const { profile, link, tri, quad } = r;
   const shape = portraitShape(m, feminine);
   const { chin, jaw } = shape;
@@ -92,7 +103,7 @@ export function face(r, m, skin, hair, elven, gargoyle, feminine, detail, premiu
       3,
     );
   } else if (premium) {
-    skull(r, skin, shape, feminine);
+    skull(r, skin, shape, feminine, refine, m.lips != null ? jawDrop(m) : 0);
   } else {
     profile(
       0,
@@ -127,6 +138,7 @@ export function face(r, m, skin, hair, elven, gargoyle, feminine, detail, premiu
   for (const s of [-1, 1]) {
     const arch =
       shape.brow +
+      (m.flinch ?? 0) * (s === m.impactSide ? -0.0044 : 0.0029) +
       (m.action === 'hit' || m.action === 'attack' || m.warMode
         ? -0.004
         : m.talking
@@ -238,7 +250,7 @@ export function face(r, m, skin, hair, elven, gargoyle, feminine, detail, premiu
 
 // A curved lock has a ridge that catches the key light. Reuse shared
 // endpoints at the roots so there is no visible gap at the hairline.
-export function locks(r, hair, color, pose, detail, premium = false) {
+export function locks(r, hair, color, pose, detail, premium = false, refine = false) {
   const long = /long/.test(hair.name) || hair.id === 0x203c;
   const { profile, link, tri, quad } = r;
   profile(
@@ -262,7 +274,13 @@ export function locks(r, hair, color, pose, detail, premium = false) {
     0,
     0,
     [
-      [long ? 1.316 : 1.5, 0.062, 0.029, -0.091 - Math.abs(pose.step) * 0.142, pose.step * 0.105],
+      [
+        long ? 1.316 : 1.5,
+        0.062,
+        0.029,
+        -0.091 - Math.abs(pose.step) * 0.142 - (pose.drag ?? 0) * 0.071,
+        pose.step * 0.105 + (pose.lockSway ?? 0),
+      ],
       ...(premium ? [[long ? 1.433 : 1.524, 0.093, 0.046, -0.092]] : []),
       [1.59, 0.114, 0.072, -0.084],
       ...(premium ? [[1.65, 0.112, 0.079, -0.066]] : []),
@@ -286,7 +304,14 @@ export function locks(r, hair, color, pose, detail, premium = false) {
       [p, 0.043, 0.033],
       [strand(0.089, 1.665, 0.044), 0.041, 0.03],
       [mid, 0.027, 0.019],
-      [strand(0.094 + pose.step * 0.037, long ? 1.453 : 1.55, 0.072 + pose.lift * 0.284), 0],
+      [
+        strand(
+          0.094 + pose.step * 0.037 + s * (pose.lockSway ?? 0) * 0.35,
+          long ? 1.453 : 1.55,
+          0.072 + pose.lift * 0.284,
+        ),
+        0,
+      ],
     ];
     r.sweep(section, [0, 0, 1], color, 0, 7);
     for (let i = 0; i < 5; i++) {
@@ -325,7 +350,8 @@ export function locks(r, hair, color, pose, detail, premium = false) {
           pose.lift * 0.092 -
           Math.abs(pose.step) * 0.069 +
           pose.breath * (0.008 + i * 0.0012) -
-          pose.recoil * 0.066;
+          pose.recoil * 0.066 -
+          (pose.drag ?? 0) * 0.089;
         const strandRows = [
           [strand(0.076, 1.677, root * 0.8), 0.023, 0.025],
           [strand(x, 1.612, root), 0.032, 0.018],
@@ -336,9 +362,31 @@ export function locks(r, hair, color, pose, detail, premium = false) {
             0.019,
             0.01,
           ],
-          [strand(x - 0.028, 1.309 + 0.025 * Math.cos(phase), tail + 0.055 + sweep), 0],
+          [
+            strand(
+              x - 0.028 + s * (pose.lockSway ?? 0),
+              1.309 + 0.025 * Math.cos(phase),
+              tail + 0.055 + sweep,
+            ),
+            0,
+          ],
         ];
-        r.sweep(strandRows, [0, 0, 1], dark, 0, 5);
+        r.sweep(strandRows, [0, 0, 1], dark, 0, refine ? 7 : 5);
+        if (refine) {
+          for (let j = 1; j < strandRows.length; j++) {
+            const [a, ra] = strandRows[j - 1],
+              [b, rb] = strandRows[j];
+            const point = (p, r, w) => [p[0] + s * r * 0.51, p[1], p[2] + r * 0.61 + w];
+            r.quad(
+              point(a, ra, 0),
+              point(a, ra, 0.003),
+              point(b, rb, 0.002),
+              point(b, rb, 0),
+              tint(dark, 1.32),
+              0,
+            );
+          }
+        }
       }
     }
   }

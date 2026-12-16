@@ -65,6 +65,12 @@ export class HealthLinesManager {
     });
   }
 
+  /** Reuse already projected HP bars when placing names and damage text. */
+  forEachVisibleBar(visit) {
+    if (!this.container.visible || this._lastDrawCount <= 0) return;
+    for (const b of this._bars) visit(b.sx, b.sy, BAR_W, BAR_H);
+  }
+
   /** Per-frame draw. Cheap: one clear + N immediate-mode rectangles. */
   draw(_now) {
     if (!this._showHealthOverhead) {

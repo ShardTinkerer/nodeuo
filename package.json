@@ -32,6 +32,7 @@
     "audit:gm-land:images": "node tools/audit/gm-land-images.mjs",
     "audit:atelier": "node tools/audit/atelier-browser.mjs",
     "audit:diorama": "node tools/audit/diorama-browser.mjs",
+    "audit:regression": "node tools/audit/diorama-regression.mjs",
     "originals:check": "node packages/extractor/check-originals.mjs",
     "audit:equipment-window": "node tools/audit/equipment-window.mjs",
     "audit:performance-lab": "node tools/audit/performance-lab.mjs --all && node tools/audit/performance-lab-browser.mjs",

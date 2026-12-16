@@ -1,4 +1,5 @@
 import { Container, Sprite, Graphics, TextStyle } from 'pixi.js';
+import { ChunkTextureBatch } from './chunk-texture-batch.js';
 import { CHUNK_SIZE } from '../world/map.js';
 import {
   TILE_W, TILE_HALF_W, TILE_HALF_H, Z_STEP, worldToScreenX, worldToScreenY,
@@ -520,17 +521,20 @@ export class ChunkVisual {
     // pre-loaded so each `mountLandSprite` await is just a Texture-create.
     /** @type {Promise<import('pixi.js').DisplayObject|null>[]} */
     const landPromises = [];
+    const textures = new ChunkTextureBatch(assets);
+    textures.sampleGround(x0, y0, CHUNK_SIZE);
+    this.textureBatch = textures.stats;
     for (let dy = 0; dy < CHUNK_SIZE; dy++) {
       for (let dx = 0; dx < CHUNK_SIZE; dx++) {
         const wx = x0 + dx, wy = y0 + dy;
         // One authoritative terrain path. landAt() applies live map-editor
         // overlays and performs bounds checks; reading the raw block here
         // made rendered land disagree with walkability and slope neighbours.
-        const tile = assets.landAt(wx, wy);
+        const tile = textures.landAt(wx, wy);
         if (!tile) continue;
         const id = tile.id | 0;
         const z = tile.z | 0;
-        landPromises.push(this._mountLandSprite(seasonManager.remapLand(id), wx, wy, z));
+        landPromises.push(this._mountLandSprite(seasonManager.remapLand(id), wx, wy, z, textures));
       }
     }
     // allSettled instead of all so a single failed land mesh (corrupt
@@ -632,7 +636,7 @@ export class ChunkVisual {
         const finalHue  = it.hue || seasonHue || 0;
         const pavedPool = poolPavers && isOriginalsPoolPlane(remappedId) && poolPavers.has(poolPaverKey(it.x, it.y, it.z));
         staticPromises.push(
-          this._mountStaticSprite(remappedId, wx, wy, it.z, finalHue, lavaDecks, pavedPool, facet)
+          this._mountStaticSprite(remappedId, wx, wy, it.z, finalHue, lavaDecks, pavedPool, facet, textures)
             .then((sp) => ({ sp, it, wx, wy }))
             .catch(() => ({ sp: null, it, wx, wy })),
         );
@@ -652,6 +656,9 @@ export class ChunkVisual {
     const extent = statics?.length ? emptyBounds() : null;
     for (const { sp, it, wx, wy } of staticResults) {
       if (!sp) continue;
+      // The visible sprite can be seasonally remapped (e.g. tree to stump).
+      // Target replies still need the original static graphic in this block.
+      sp._uoTargetArt = it.id;
       // Suppress only the door leaf itself. Keep the rest of the block
       // mounted while a live door swings, including signs and lamp posts.
       const releaseDoor = doorTileIndex.trackStatic(it.id, wx, wy, it.z, sp);
@@ -742,7 +749,9 @@ export class ChunkVisual {
       // the player. Never include generic impassable objects here.
       const isFoliage = _isFoliageFlags(flags, it.id);
       if (isFoliage && it.z >= 0) {
-        this._foliage.push({ sprite: sp, x: wx, y: wy, z: it.z });
+        const tall = this._tallStatics.at(-1);
+        if (tall?.sprite === sp) tall.isFoliage = true;
+        this._foliage.push({ sprite: sp, x: wx, y: wy, z: it.z, tall: tall?.sprite === sp });
       }
       // Flex leaves and cloth from the base. Trunks may be tagged
       // impassable and share a tile with the foliage, so leave those fixed.
@@ -778,7 +787,7 @@ export class ChunkVisual {
     return this._tallStaticsByTile.get(_tallTileKey(x, y)) ?? EMPTY_ARRAY;
   }
 
-  async _mountLandSprite(id, wx, wy, z) {
+  async _mountLandSprite(id, wx, wy, z, textures = new ChunkTextureBatch(assets)) {
     // The map reserves land graphics 0–2 for non-rendered cells.
     if (id <= 2) return null;
     // Read the 4 corner Z heights for slope warping. Mirrors CUO
@@ -789,9 +798,9 @@ export class ChunkVisual {
     // is what gives UO its 3-D isometric look (slopes, hills, stairs)
     // instead of looking like an aerial top-down map.
     const zTop    = z;
-    const zRight  = assets.landAt(wx + 1, wy)?.z ?? z;
-    const zLeft   = assets.landAt(wx,     wy + 1)?.z ?? z;
-    const zBottom = assets.landAt(wx + 1, wy + 1)?.z ?? z;
+    const zRight  = textures.landAt(wx + 1, wy)?.z ?? z;
+    const zLeft   = textures.landAt(wx,     wy + 1)?.z ?? z;
+    const zBottom = textures.landAt(wx + 1, wy + 1)?.z ?? z;
     const cornersDiffer = (zTop !== zRight) || (zTop !== zLeft) || (zTop !== zBottom);
     // ClassicUO Land.ApplyStretch does NOT stretch every tile whose four
     // corner heights differ. It first requires a valid texmaps.mul entry;
@@ -847,7 +856,8 @@ export class ChunkVisual {
       const gentleArt = cornerDelta <= GENTLE_ART_SLOPE_DELTA
         && ((landInfo?.flags ?? 0) & FLAG_WET) === 0;
       if (gentleArt) {
-        const artTex = assets.landTextureSync?.(id) ?? await assets.landTexture(id);
+        const art = textures.resolve(0, id);
+        const artTex = art.texture ?? await art.pending;
         if (artTex) {
           return makeStretchedLandArt(artTex, centerX, centerY, wx, wy, avgZ,
                                       zTop, zRight, zLeft, zBottom);
@@ -856,7 +866,7 @@ export class ChunkVisual {
       // Canonical CUO LandView path: stretched terrain is sampled from
       // texmaps.mul (a square colour map whose corners map onto the four
       // land vertices). Raw art.mul diamonds are only for flat land.
-      const tmTex = await assets.texmapTexture(texId);
+      const tmTex = await textures.resolve(2, texId).pending;
       if (tmTex) {
         return makeStretchedTexmap(tmTex, centerX, centerY, wx, wy, avgZ,
                                    zTop, zRight, zLeft, zBottom);
@@ -865,7 +875,8 @@ export class ChunkVisual {
       // through to flat art, matching CUO's invalid-texmap safety path.
     }
     {
-      const tex = assets.landTextureSync?.(id) ?? await assets.landTexture(id);
+      const art = textures.resolve(0, id);
+      const tex = art.texture ?? await art.pending;
       if (tex) {
         const sp = acquireSprite(tex);
         sp.anchor.set(0.5, 0.5);
@@ -893,7 +904,7 @@ export class ChunkVisual {
     // Some flat land IDs are represented only by a texmap. Originals can
     // sample the authored square on the same diamond at the native elevation.
     if (!cornersDiffer && hasTexmap && assets.graphicsVersion === 'originals') {
-      const texture = await assets.texmapTexture(texId);
+      const texture = await textures.resolve(2, texId).pending;
       if (ORIGINALS_FILE.test(texture?._uoGfxV2File ?? '')) {
         const mesh = makeStretchedTexmap(texture, centerX, centerY, wx, wy, avgZ, zTop, zRight, zLeft, zBottom);
         mesh._uoLandTextureMode = 'flat-texmap';
@@ -926,9 +937,13 @@ export class ChunkVisual {
     return g;
   }
 
-  async _mountStaticSprite(id, wx, wy, z, hue, lavaDecks, pavedPool, facet) {
+  async _mountStaticSprite(id, wx, wy, z, hue, lavaDecks, pavedPool, facet, textures = new ChunkTextureBatch(assets)) {
     const placedArt = assets.mapStaticPlacementTexture(facet, id, wx, wy, z);
-    const tex = (placedArt && await placedArt) ?? assets.staticTextureSync?.(id) ?? await assets.staticTexture(id);
+    let tex = placedArt && await placedArt;
+    if (!tex) {
+      const art = textures.resolve(1, id);
+      tex = art.texture ?? await art.pending;
+    }
     if (!tex) return null;
     const centerX = worldToScreenX(wx, wy);
     const centerY = worldToScreenY(wx, wy, z);

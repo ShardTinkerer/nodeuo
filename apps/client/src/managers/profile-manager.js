@@ -362,6 +362,11 @@ const DEFAULTS = Object.freeze({
     hostileOnly: false,
     asAnchor: false,                  // spawn a healthbar gump per selected mob
   },
+  video: {
+    enhanced2D: false,
+    fieldFloors: 'smart',
+    fieldHud: 'default',
+  },
   // Audit #46 P2 — graphics-specific toggles. Most renderers also read
   // some `ui.*` keys; the `graphics.*` block aggregates the strictly
   // visual feature flags that map 1:1 to CUO Profile.cs visual options.

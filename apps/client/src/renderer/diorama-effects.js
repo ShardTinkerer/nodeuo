@@ -4,12 +4,13 @@ import { bus } from '../core/event-bus.js';
 import { family } from './diorama-species.js';
 import { dragonMouth } from './diorama-bestiary.js';
 import { spellInk, paintSignature, paintBreath, addBurst } from './diorama-sorcery.js';
-import { paintBolt, paintStorm, paintSwing, pathPoint } from './diorama-impact.js';
+import { paintBolt, paintStorm, paintSwing, paintContact, pathPoint } from './diorama-impact.js';
+import { swingStyle } from './diorama-action.js';
 import { choreography } from './diorama-choreography.js';
 import { mobilePosition } from './diorama-walk.js';
 import { archeryItem } from './diorama-wardrobe.js';
 import { paintArcana, phaseChange } from './diorama-arcana.js';
-import { paintSchool, schoolFor, schoolLight } from './diorama-schools.js';
+import { paintSchool, paintChannel, schoolFor, schoolLight } from './diorama-schools.js';
 const TAU = Math.PI * 2;
 const colours = {
   fire: [1, 0.34, 0.055],
@@ -33,17 +34,20 @@ const mix = (a, b, t) => [between(a[0], b[0], t), between(a[1], b[1], t), betwee
 export function createDioramaEffects(world, events = bus, stage = null) {
   const queue = [],
     buffer = new Float32Array(2200 * 8);
+  const entity = (serial) =>
+    serial && (serial === world.player?.serial ? world.player : world.mobiles?.get(serial));
+  const visible = (m) => !m || ((!m.hidden || m === world.player) && (m.map ?? world.mapId) === world.mapId);
   const point = (serial, x, y, z) => {
-    const m = world.mobiles?.get(serial) ?? (world.player?.serial === serial ? world.player : null);
-    if ((m?.hidden && m !== world.player) || (m?.map ?? world.mapId) !== world.mapId) return null;
+    const m = entity(serial);
+    if (!visible(m)) return null;
     if (m) {
       const p = mobilePosition(m);
       return [p.x, p.z / 7 + (m.isMounted || m.equipment?.has?.(25) ? 1.89 : 1.04), p.y];
     }
-    if (![x, y].every(Number.isFinite) || (!x && !y)) return null;
+    if (![x, y, z ?? 0].every(Number.isFinite) || (!x && !y)) return null;
     return [x, (z ?? 0) / 7 + 0.6, y];
   };
-  function add(type, source, target, style, ms, follow, delay = 0, signature, caster, school) {
+  function add(type, source, target, style, ms, options = {}) {
     if (!source || !target || !world.player) return;
     if (
       Math.min(
@@ -54,23 +58,28 @@ export function createDioramaEffects(world, events = bus, stage = null) {
     )
       return;
     if (queue.length >= 22) queue.shift();
-    queue.push({
+    const e = {
       type,
       source,
       target,
       style,
       ms,
-      follow,
-      signature,
-      caster,
-      school,
-      start: performance.now() + delay,
+      ...options,
+      originator: entity(options.caster),
+      recipient: entity(options.follow),
+      start: performance.now() + (options.delay ?? 0),
       map: world.mapId,
-    });
+    };
+    queue.push(e);
+    return e;
   }
   const actions = choreography(world);
-  const release = (e, style) => {
-    const local = actions.release(e, style);
+  const release = (e, style, signature) => {
+    const ink = signature?.ink;
+    const tint = ink
+      ? (Math.round(ink[0] * 255) << 16) | (Math.round(ink[1] * 255) << 8) | Math.round(ink[2] * 255)
+      : undefined;
+    const local = actions.release(e, style, tint);
     return schoolFor(e.spellId) ?? local;
   };
   let attackTarget, phase;
@@ -89,6 +98,7 @@ export function createDioramaEffects(world, events = bus, stage = null) {
       queue.some(
         (e) =>
           e.type === 'archery' &&
+          e.caster === attacker &&
           e.follow === defender &&
           e.start > now - 165 &&
           e.source[0] === a[0] &&
@@ -97,15 +107,24 @@ export function createDioramaEffects(world, events = bus, stage = null) {
     )
       return;
     a[1] += 0.294;
-    add(
-      'archery',
-      a,
-      b,
-      'archery',
-      246 + Math.min(390, Math.hypot(a[0] - b[0], a[2] - b[2]) * 34),
-      defender,
+    add('archery', a, b, 'archery', 246 + Math.min(390, Math.hypot(a[0] - b[0], a[2] - b[2]) * 34), {
+      follow: defender,
+      caster: attacker,
       delay,
-    );
+    });
+  }
+  function melee(attacker, defender, action) {
+    const now = performance.now();
+    const recent = queue.findLast((q) => q.type === 'swing' && q.caster === attacker && q.start > now - 165);
+    if (recent && (action != null || recent.follow === defender)) {
+      if (action != null) recent.action = action;
+      return;
+    }
+    if (!attacker || !defender) return;
+    const a = point(attacker),
+      b = point(defender);
+    if (!a || !b || Math.hypot(a[0] - b[0], a[2] - b[2]) > 3.1) return;
+    add('swing', a, b, 'swing', 438, { caster: attacker, follow: defender, delay: 74, action });
   }
   const clear = () => {
     queue.length = 0;
@@ -140,18 +159,21 @@ export function createDioramaEffects(world, events = bus, stage = null) {
       // The stage owns the validated footprint and its lifetime in both
       // cameras. Never draw a generic impact at a rejected cue's coordinates.
       if (e.sceneCue || e.stage) return;
+      if (!visible(entity(e.sourceSerial)) || !visible(entity(e.targetSerial))) return;
       const a = point(e.sourceSerial, e.sx, e.sy, e.sz),
         b = point(e.targetSerial, e.tx, e.ty, e.tz);
       const id = e.graphic & 65535;
-      if (e.type === 0 && a && b) {
+      if (e.type === 0) {
+        if (!a || !b) return;
         if ([0xf3f, 0x1bfb, 0x1bfe].includes(id) && e.targetSerial && e.sourceSerial) {
           trail(e.sourceSerial, e.targetSerial);
           return;
         }
-        const school = release(e, palette(id));
+        const style = e.hue === 0x40 ? 'poison' : e.hue === 0x80 ? 'frost' : palette(id);
+        const sig = e.hue || e.renderMode ? spellInk(e, colours[style]) : undefined;
+        const school = release(e, style, sig);
         const length = Math.hypot(a[0] - b[0], a[2] - b[2]);
         const mob = world.mobiles?.get(e.sourceSerial);
-        const style = e.hue === 0x40 ? 'poison' : e.hue === 0x80 ? 'frost' : palette(id);
         if (
           mob &&
           length > 0.6 &&
@@ -159,48 +181,39 @@ export function createDioramaEffects(world, events = bus, stage = null) {
           family(mob.body, mob.name, mob.visualKey) === 'dragon'
         ) {
           actions.set(e.sourceSerial, 'attack', performance.now());
-          add(
-            'breath',
-            a,
-            b,
-            style,
-            880 + Math.min(450, length * 37),
-            e.targetSerial,
-            0,
-            null,
-            e.sourceSerial,
-          );
+          add('breath', a, b, style, 880 + Math.min(450, length * 37), {
+            follow: e.targetSerial,
+            caster: e.sourceSerial,
+          });
           return;
         }
         if (e.sourceSerial === world.player?.serial) a[1] += 0.31;
-        add('bolt', a, b, style, Math.min(1290, 656 + length * 55), e.targetSerial, 0, null, null, school);
+        add('bolt', a, b, style, Math.min(1290, 656 + length * 55), {
+          follow: e.targetSerial,
+          caster: e.sourceSerial,
+          school,
+          signature: sig,
+        });
       } else if (e.type === 1 || id === 0x3779) {
         const school = release(e, 'frost');
-        add('storm', a ?? b, a ?? b, 'frost', 755, 0, 0, null, null, school);
+        add('storm', a ?? b, a ?? b, 'frost', 755, { school, follow: a ? e.sourceSerial : e.targetSerial });
       } else {
         const hit = e.type === 3 && e.targetSerial ? (b ?? a) : (a ?? b);
         if (!hit) return;
-        const school = release(e, palette(id));
         const signature = spellInk(e, colours[palette(id)]);
+        const school = release(e, palette(id), e.hue ? signature : undefined);
         if (hit && signature && e.type === 2) hit[1] += 0.44;
-        add(
-          'aura',
-          hit,
-          hit,
-          palette(id),
-          Math.min(2000, Math.max(400, (e.duration || 15) * 50)),
-          e.type === 3 ? e.targetSerial || e.sourceSerial : 0,
-          0,
+        add('aura', hit, hit, palette(id), Math.min(2000, Math.max(400, (e.duration || 15) * 50)), {
+          follow: e.type === 3 ? e.targetSerial || e.sourceSerial : 0,
           signature,
-          null,
           school,
-        );
+        });
       }
     }),
     events.on('damage:apply', (e) => {
       const at = point(e.serial);
-      if (e.amount > 0 && at) {
-        add('hit', at, at, 'hit', 490);
+      if (Number.isFinite(e.amount) && e.amount > 0 && at) {
+        add('hit', at, at, 'hit', 490, { follow: e.serial, amount: e.amount });
         actions.set(e.serial, 'hit', performance.now());
       }
     }),
@@ -209,24 +222,18 @@ export function createDioramaEffects(world, events = bus, stage = null) {
       if (own) attackTarget = e.defender;
       const ranged = isArcher(own ? world.player : world.mobiles?.get(e.attacker));
       if (ranged) trail(e.attacker, e.defender, 340);
-      else add('swing', point(e.attacker), point(e.defender), 'swing', 438);
+      else melee(e.attacker, e.defender);
       actions.set(e.attacker, ranged ? 'archery' : 'attack', performance.now());
     }),
     events.on('anim:custom', (e) => {
       const kind = actions.animation(e);
+      if (kind === 'block') {
+        const p = point(e.serial);
+        add('guard', p, p, 'swing', 378, { follow: e.serial });
+      }
+      if (kind === 'attack') melee(e.serial, e.serial === world.player?.serial ? attackTarget : 0, e.action);
       if (e.serial !== world.player?.serial) return;
       if (kind === 'archery') trail(e.serial, attackTarget, 365);
-      if (kind === 'attack' && attackTarget) {
-        const a = point(e.serial),
-          b = point(attackTarget);
-        if (
-          a &&
-          b &&
-          Math.hypot(a[0] - b[0], a[2] - b[2]) <= 2.85 &&
-          !queue.some((q) => q.type === 'swing' && q.start > performance.now() - 120)
-        )
-          add('swing', a, b, 'swing', 430, 0, 85);
-      }
     }),
     events.on('player:teleported', clear),
     events.on('player:map', clear),
@@ -234,12 +241,14 @@ export function createDioramaEffects(world, events = bus, stage = null) {
   ];
   function frame(origin, now, reduced = false, travellers = []) {
     let size = 0;
+    let limit = buffer.length;
+    const sceneReserve = hasArcana() ? 160 * 8 : 0;
     let light = [0, 0, 0, 0];
     const bursts = [];
     let skyFlash = 0;
     const local = (a) => [a[0] - origin.ox, a[1] - origin.height / 7, a[2] - origin.oz];
     function emit(p, c, width, intensity) {
-      if (size >= buffer.length || intensity <= 0) return;
+      if (size >= limit || intensity <= 0) return;
       buffer[size++] = p[0];
       buffer[size++] = p[1];
       buffer[size++] = p[2];
@@ -252,19 +261,29 @@ export function createDioramaEffects(world, events = bus, stage = null) {
     for (let k = queue.length - 1; k >= 0; k--) {
       const e = queue[k],
         t = Math.max(0, (now - e.start) / e.ms);
-      if (t >= 1 || e.map !== origin.map) {
+      if (
+        t >= 1 ||
+        e.map !== origin.map ||
+        (e.originator && (e.originator !== entity(e.caster) || !visible(e.originator))) ||
+        (e.recipient && (e.recipient !== entity(e.follow) || !visible(e.recipient)))
+      ) {
         queue.splice(k, 1);
         continue;
       }
-      if (size >= buffer.length || now < e.start) continue;
-      const target = e.follow ? point(e.follow) : e.target;
-      if (!target && (e.type === 'archery' || world.mobiles?.get(e.follow)?.hidden)) continue;
-      const source = e.caster ? point(e.caster) : e.source;
-      if (!source || (e.caster && !target)) continue;
+      // Reserve a small share for every older trail. A full-size school
+      // glyph must never erase the leading particles of an earlier volley.
+      limit = buffer.length - sceneReserve - k * 52 * 8;
+      if (size >= limit || now < e.start) continue;
+      const target = e.recipient ? point(e.follow) : e.target;
+      const source = e.originator && (e.type === 'breath' || e.type === 'swing') ? point(e.caster) : e.source;
+      if (!source || !target) continue;
       const a = local(source),
-        b = local(target || e.target);
+        b = local(target);
       const c = e.signature?.ink ?? schoolLight[e.school] ?? colours[e.style],
         fade = Math.min(1, (1 - t) * 4);
+      // The short-range missile light, source and contact can all reach
+      // a face at once. Attenuate the overlapping lobes, not the hue.
+      const short = e.type === 'bolt' ? Math.min(1, 0.27 + Math.hypot(a[0] - b[0], a[2] - b[2]) * 0.138) : 1;
       const at =
         e.type === 'bolt' ? pathPoint(a, b, Math.min(1, t / 0.705)) : e.type === 'archery' ? mix(a, b, t) : b;
       if (reduced) {
@@ -283,7 +302,7 @@ export function createDioramaEffects(world, events = bus, stage = null) {
           bursts,
           at,
           schoolLight[e.school] ?? c,
-          fade * (e.school ? 1.96 : (e.signature?.glow ?? 1.32)),
+          short * fade * (e.school ? 1.79 : (e.signature?.glow ?? 1.32)),
         );
       }
       // Emit a sigil only on a real effect, never on a requested or held
@@ -294,7 +313,7 @@ export function createDioramaEffects(world, events = bus, stage = null) {
         // hue or signature still gets its own effect on top.
         if (e.type === 'aura' && !e.signature && e.school !== 'magery') continue;
       }
-      if (e.signature) {
+      if (e.signature && e.type === 'aura') {
         paintSignature(emit, b, e.signature, t, fade);
         continue;
       }
@@ -307,53 +326,76 @@ export function createDioramaEffects(world, events = bus, stage = null) {
         }
         continue;
       }
-      if (e.type !== 'swing' && (!light[3] || e.type === 'bolt'))
+      if (e.type === 'swing') {
+        const owner = travellers.find((m) => m.serial === e.caster);
+        const style =
+          e.action != null
+            ? swingStyle(e.action, owner?.gear)
+            : (owner?.style ?? swingStyle(null, owner?.gear));
+        paintSwing(emit, a, b, t, fade, style);
+        continue;
+      }
+      if (e.type === 'guard' || e.type === 'hit') {
+        const owner = travellers.find((m) => m.serial === e.follow) ?? {
+          dir: e.recipient?.direction ?? e.recipient?.dir,
+        };
+        paintContact(emit, b, t, fade, owner, e.amount, e.type === 'guard');
+        if (e.type === 'guard') continue;
+      }
+      if (!light[3] || e.type === 'bolt')
         light = [
           ...at,
-          (e.style === 'fire' || e.style === 'hit' ? 1 : -1) * fade * (e.type === 'hit' ? 1.5 : 3.1),
+          (e.style === 'fire' || e.style === 'hit' ? 1 : -1) *
+            fade *
+            (e.type === 'hit'
+              ? 1.5
+              : e.type === 'bolt'
+                ? short * (e.school || e.signature ? 0.68 : 1.55)
+                : 3.1),
         ];
       if (e.type === 'bolt') {
         paintBolt(emit, a, b, at, c, t, fade, e.style === 'fire');
-        if (e.school && t < 0.705) {
+        if (size < limit && (e.school || e.signature))
+          paintChannel(emit, a, b, at, e.school, e.signature, t, fade, c);
+        if (size < limit && e.signature && t >= 0.705)
+          paintSignature(emit, b, e.signature, (t - 0.705) / 0.295, fade);
+        if (size < limit && e.school && t < 0.705) {
           paintSchool(emit, a, e.school, t / 0.705, 0.69, c);
-          addBurst(bursts, a, schoolLight[e.school] ?? c, 0.97 * (1 - t / 0.705));
+          addBurst(bursts, a, schoolLight[e.school] ?? c, short * 0.91 * (1 - t / 0.705));
         }
       } else if (e.type === 'storm') {
         paintStorm(emit, at, c, t, fade);
-      } else if (e.type === 'swing') {
-        paintSwing(emit, a, b, t, fade);
-      } else {
-        const spark = e.type === 'hit';
-        for (let i = 0; i < (spark ? 20 : 70); i++) {
+      } else if (e.type === 'aura') {
+        for (let i = 0; i < 70; i++) {
           const ph = (i * 0.618 + t) % 1;
-          const rad = spark ? t * (i % 6) * 0.18 : 0.45 + 0.15 * Math.sin(i * 8 + t * 4);
-          const angle = i * 2.4 + (spark ? 0 : t * 4);
-          const y = spark ? t * (i % 4) * 0.36 - 1.6 * t * t : -0.92 + 2.35 * ph;
+          const rad = 0.45 + 0.15 * Math.sin(i * 8 + t * 4);
+          const angle = i * 2.4 + t * 4;
+          const y = -0.92 + 2.35 * ph;
           const p = [at[0] + rad * Math.cos(angle), at[1] + y, at[2] + rad * Math.sin(angle)];
-          emit(p, c, spark ? 0.08 : 0.096, fade * (1 - ph) * 1.6);
+          emit(p, c, 0.096, fade * (1 - ph) * 1.6);
         }
-        if (!spark)
-          for (let i = 0; i < 104; i++) {
-            const theta = (TAU * i) / 104 + t,
-              rad = 0.65 + 0.11 * Math.cos(6 * theta + t * 4);
+        for (let i = 0; i < 104; i++) {
+          const theta = (TAU * i) / 104 + t,
+            rad = 0.65 + 0.11 * Math.cos(6 * theta + t * 4);
+          emit(
+            [at[0] + Math.cos(theta) * rad, at[1] - 0.74, at[2] + Math.sin(theta) * rad],
+            c,
+            0.157,
+            fade * 0.62,
+          );
+          if (i % 2 === 0 && e.style === 'restore') {
+            const s = theta - 2.5 * t;
             emit(
-              [at[0] + Math.cos(theta) * rad, at[1] - 0.74, at[2] + Math.sin(theta) * rad],
+              [at[0] + Math.cos(s) * 0.356, at[1] - 0.813 + 1.972 * (i / 104), at[2] + Math.sin(s) * 0.356],
               c,
-              0.157,
-              fade * 0.62,
+              0.067,
+              fade * 0.588,
             );
-            if (i % 2 === 0 && e.style === 'restore') {
-              const s = theta - 2.5 * t;
-              emit(
-                [at[0] + Math.cos(s) * 0.356, at[1] - 0.813 + 1.972 * (i / 104), at[2] + Math.sin(s) * 0.356],
-                c,
-                0.067,
-                fade * 0.588,
-              );
-            }
           }
+        }
       }
     }
+    limit = buffer.length;
     if (phase && (now >= phase.expires || phase.map !== world.mapId || stage?.enabled === false))
       phase = null;
     hadArcana = hasArcana();
@@ -381,7 +423,7 @@ export function createDioramaEffects(world, events = bus, stage = null) {
       }
     const me = world.player?.serial;
     const pose = actions.pose(me, now);
-    const motion = !reduced && pose?.kind !== 'hit' ? pose : null;
+    const motion = reduced ? null : pose;
     return { data: buffer.subarray(0, size), light, motion, bursts, skyFlash };
   }
   return {

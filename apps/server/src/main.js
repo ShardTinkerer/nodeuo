@@ -10,6 +10,7 @@ import { createLivingWorld } from './systems/living-world.js';
 import { createAstralArchive } from './systems/astral-archive.js';
 import { createArcaneStage } from './systems/arcane-stage.js';
 import { createFrontier } from './systems/frontier-world.js';
+import { createLivingPlaces } from './systems/living-places.js';
 import { createAtelier } from './systems/atelier.js';
 import { attachLaboratory, labScripts, isLaboratory } from './lab/runtime.js';
 import { World } from './world/world.js';
@@ -928,6 +929,8 @@ const scriptRuntime = await loadScripts(scriptsDir, {
   log: (msg) => console.log(`[scripts] ${msg}`),
 });
 sharedCtx.scriptRuntime = scriptRuntime;
+sharedCtx.livingPlaces = createLivingPlaces(sharedCtx, isLaboratory);
+every('living-places', 1000, () => sharedCtx.livingPlaces.tick());
 sharedCtx.atelier = createAtelier(sharedCtx);
 every('world-atelier', 500, () => sharedCtx.atelier.tick());
 try {
@@ -1762,6 +1765,7 @@ const SHUTDOWN_DEADLINE_MS = Math.max(10_000,
 if (isLaboratory) await attachLaboratory(sharedCtx, { http_server, tcpServer, adminServer });
 function stopPeriodicSubsystems() {
   engineSystems.livingWorld.dispose?.();
+  sharedCtx.livingPlaces.dispose();
   engineSystems.frontier.dispose?.();
   try { gameSystems.dispose(); } catch (e) { console.error(`[uo-node] gameSystems.dispose failed: ${e.message}`); }
   nodeUOReplication.close();

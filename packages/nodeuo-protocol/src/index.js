@@ -143,6 +143,7 @@ export const NODEUO_FEATURE_CATALOG = Object.freeze([
   feature('inventory.views', { channel: 'inventory' }),
   feature('crafting.plan', { channel: 'authoring' }),
   feature('world.environment', { channel: 'world', delivery: NodeUODelivery.Latest }),
+  feature('world.living', { channel: 'world', direction: 'server-to-client', delivery: NodeUODelivery.Latest }),
   feature('world.audio-scene', { channel: 'effects', delivery: NodeUODelivery.Latest }),
   feature('accessibility.spatial-cues', { channel: 'interface', delivery: NodeUODelivery.Latest }),
   feature('quest.guidance', { channel: 'quest' }),

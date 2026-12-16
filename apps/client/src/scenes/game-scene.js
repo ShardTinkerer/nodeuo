@@ -154,6 +154,7 @@ import { nameOverheadManager } from '../managers/name-overhead-manager.js';
 import { worldTextManager } from '../managers/world-text-manager.js';
 import { Weather } from '../renderer/weather.js';
 import { TerrainAtmosphere } from '../renderer/terrain-atmosphere.js';
+import { FieldMode } from './field-mode.js';
 import { DeathScreen } from '../renderer/death-screen.js';
 import { HouseCustomState, houseCustomization } from '../managers/house-customization-manager.js';
 import { spellbookTypeFromKind } from '../shared/spellbook-types.js';
@@ -260,8 +261,8 @@ export class GameScene extends Scene {
 
     // Zoom buttons (top-right of viewport). CUO uses keyboard +/- and
     // mouse wheel; we add visible buttons for discoverability.
-    this._zoomInBtn = this._makeZoomButton('+', () => camera.zoomIn());
-    this._zoomOutBtn = this._makeZoomButton('-', () => camera.zoomOut());
+    this._zoomInBtn = this._makeZoomButton('+', () => this._zoomField(1));
+    this._zoomOutBtn = this._makeZoomButton('-', () => this._zoomField(-1));
     const uiIdx3 = this.gc.app.stage.getChildIndex(this.gc.ui);
     this.gc.app.stage.addChildAt(this._zoomInBtn, uiIdx3);
     const uiIdx4 = this.gc.app.stage.getChildIndex(this.gc.ui);
@@ -279,6 +280,7 @@ export class GameScene extends Scene {
       // (or any container) zoomed the world map. Mirror of the same
       // pickAtScreen short-circuit used in the click handler.
       if (this._ui?.pickAtScreen?.(e.clientX, e.clientY)) return;
+      if (e.altKey && this._field?.cycle(e)) { e.preventDefault(); return; }
       // Audit #39 client P2 #8 — CUO blocks wheel-zoom while a target
       // cursor is active. Without this, scrolling away from the cursor
       // mid-cast (e.g. casting Flamestrike then bumping the wheel)
@@ -295,8 +297,7 @@ export class GameScene extends Scene {
       if (profile.get('input.mouseWheelZoom') === false || profile.get('camera.wheelZoom') === false) return;
       if (e.deltaY < 0 && camera.atMaxZoom) {
         this._requestFirstPerson();
-      } else if (e.deltaY < 0) camera.zoomIn();
-      else if (e.deltaY > 0) camera.zoomOut();
+      } else if (e.deltaY) this._zoomField(-Math.sign(e.deltaY));
       e.preventDefault();
     };
     this.gc.app.canvas.addEventListener('wheel', this._onWheel, { passive: false });
@@ -403,6 +404,7 @@ export class GameScene extends Scene {
     // UI manager mounts under the scene's UI overlay container.
     this._ui = new UIManager(this.gc.ui);
     uiManagerInstance.set(this._ui);
+    this._field = new FieldMode(this);
     this._voyage = new VoyageService(this.gc, this._ui, async point => {
       const current = this._ui;
       const WorldMap = await lazyWorldmap();
@@ -798,6 +800,7 @@ export class GameScene extends Scene {
         return;
       }
       switch (kind) {
+        case 'field': this._field.show(); break;
         case 'paperdoll':
           this._toggleGump('paperdoll', () => new PaperdollGump(world.player?.serial ?? 0, { renderer: this.gc.app.renderer }));
           break;
@@ -1722,7 +1725,7 @@ export class GameScene extends Scene {
       e.preventDefault();
       const ds = e.scale / this._gestureBaseScale;
       if (Math.abs(ds - 1) > 0.05) {
-        if (ds > 1) camera.zoomIn(); else camera.zoomOut();
+        this._zoomField(ds > 1 ? 1 : -1);
         this._gestureBaseScale = e.scale;
       }
     };
@@ -1746,6 +1749,7 @@ export class GameScene extends Scene {
 
   unload() {
     this.viewOverlay?.dispose();
+    this._field?.destroy();
     this._openingEyes = null;
     this._cancelAutowalk();
     this._director?.destroy();
@@ -1937,6 +1941,7 @@ export class GameScene extends Scene {
     p.drainNextStep(now);
     camera.followWithOffset(p.x, p.y, p.z, p.offsetX, p.offsetY);
     this._director?.tick(p, now);
+    this._field?.before(now);
     // Client perf round 2 #14: per-frame `setViewport(innerW, innerH)`
     // was pointless work — `resize(w, h)` already covers it on every
     // window resize via game-controller's `resize` listener.
@@ -1981,6 +1986,7 @@ export class GameScene extends Scene {
     audio.updateEnvironment(assets, this._tiles, now);
     if (nameOverheadManager.hasActive?.()) nameOverheadManager.tick(now);
     if (worldTextManager.hasActive?.()) worldTextManager.tick(now);
+    this._field?.after(now);
     if (questArrow.hasTarget?.()) questArrow.update(this.gc.ui);
     // Audit #40 client P1 #2 — pump the useItemQueue. CUO drives this
     // from `Engine.Update`; we never called it, so the queue manager
@@ -2483,8 +2489,7 @@ export class GameScene extends Scene {
       const delta = dist - this._touchPinchDist;
       // Each ~40 px of pinch = one zoom step.
       if (Math.abs(delta) >= 40) {
-        if (delta > 0) camera.zoomIn?.();
-        else           camera.zoomOut?.();
+        this._zoomField(delta > 0 ? 1 : -1);
         this._touchPinchDist = dist;
       }
       e.preventDefault();
@@ -3071,30 +3076,28 @@ export class GameScene extends Scene {
    *  flag mirrors server-side ground-drop emission (0x1A flags & 0x20)
    *  so the click handler can decide lift vs use without a round trip. */
   _pickWorldItem(sx, sy) {
+    if (this._field?.enhanced) return this._field.pick('item', sx, sy);
     return this._worldPicker.pickItem(sx, sy);
   }
 
   /** Hit-test map statics so target cursors can select sta*.mul doors,
    * signs and decorations, not only runtime items. */
   _pickWorldStatic(sx, sy) {
+    if (this._field?.enhanced) return this._field.pick('static', sx, sy);
     return this._worldPicker.pickStatic(sx, sy);
   }
 
-  /** Return `{ serial }` of the topmost world mobile under (sx, sy), or null.
-   *  Cheap: scans the nearby mobile spatial bucket once per call.
-   *
-   *  Hit-test geometry is sprite-aware: a UO body sprite occupies roughly
-   *  a 22 px wide × 78 px tall rectangle anchored at the foot tile.
-   *  The earlier `max(|sx-screenX|,|sy-screenY|) < TOL` only matched
-   *  clicks within ~14-18 px of the FOOT — clicking the head or torso
-   *  reported "no entity" → caller (target prompt, attack click) treated
-   *  it as a miss and sent CANCEL to the server, leaving the cast unresolved.
-   *
-   *  Box matches CUO `Animations.cs:GetSpriteHitArea` — wide enough to
-   *  cover the body silhouette while still letting adjacent mobs win
-   *  the closest-foot tie-break. */
+  /** Enhanced mode shares a depth-sorted silhouette stack with items and
+   *  statics. Classic uses the wide body bounds in GameWorldPicker. */
   _pickWorldEntity(sx, sy) {
+    if (this._field?.enhanced) return this._field.pick('mobile', sx, sy);
     return this._worldPicker.pickEntity(sx, sy);
+  }
+
+  _zoomField(direction) {
+    if (this._field) this._field.zoom(direction);
+    else if (direction > 0) camera.zoomIn();
+    else camera.zoomOut();
   }
 
   /** Hit-test all viewport-corner Pixi widgets (zoom buttons + resize
@@ -3191,6 +3194,7 @@ export class GameScene extends Scene {
   _onKey = (e) => {
     if (e.__uoUiHandled || this.viewOverlay || this.opaqueView?.isConnected || ownsGumpKey(e)) return;
     if (editingText(e.target) || editingText(document.activeElement)) return;
+    if (this._field?.key(e)) return;
     if (isViewHotkey(e)) {
       if (this._requestFirstPerson()) e.preventDefault();
       return;
@@ -3667,8 +3671,10 @@ export class GameScene extends Scene {
     // Audit #46 P1 — pass gumpId so containerManager._posMemo lookup
     // can return the per-graphic remembered position.
     const cached = profile?.loadGumpState?.(`container:${info.serial >>> 0}`);
+    const bar = this._ui.findGump(g => g._toggleKey === 'topbar' && g._docked && g.node?.visible);
     const pos = containerManager.calculateOpenPosition({
       gumpId: id,
+      cascadeTop: bar ? bar.y + bar.height * (bar.contentScale || 1) + 6 : 0,
       lastPosition: cached ? { x: cached.x, y: cached.y } : null,
     });
     const factory = (id >= 0xFFB1 && id <= 0xFFB7)

@@ -3,9 +3,75 @@ import { tint } from './diorama-craft.js';
 const meridians = [0, 0.18, 0.37, 0.565, 0.77, 0.933, 1];
 const back = [0.924, 0.707, 0.383, 0, -0.383, -0.707, -0.924].map((x) => [x, Math.sqrt(1 - x * x)]);
 
+// Interpolate the curved surface of the skull, never the sharp borders of
+// a helmet or the lash line. The closed ring uses the opposite edge for
+// its tangent, preserving the profile from the back of the head, too.
+function roundRing(row) {
+  const out = [];
+  for (let i = 0; i < row.length; i++) {
+    const a = row[(i + row.length - 1) % row.length],
+      b = row[i],
+      c = row[(i + 1) % row.length],
+      d = row[(i + 2) % row.length];
+    out.push(
+      b,
+      b.map((v, k) => (v + c[k]) * 0.5625 - (a[k] + d[k]) * 0.0625),
+    );
+  }
+  return out;
+}
+
+// Small variations belong to a stable portrait, not a random frame.
+// Place pigment directly on the same cheek contour used for the face.
+function complexion(r, skin, shape, rings) {
+  const tone = shape.pigment;
+  const along = (row, t) => {
+    const i = Math.floor(t);
+    const a = row[i],
+      b = row[i + 1];
+    return a.map((v, k) => v + (b[k] - v) * (t - i));
+  };
+  const onCheek = (s, u, v) => {
+    const i = Math.floor(v);
+    const a = along(rings[i], 12 + s * u),
+      b = along(rings[i + 1], 12 + s * u);
+    return a.map((x, k) => x + (b[k] - x) * (v - i) + (k === 2 ? 0.0007 : 0));
+  };
+  if ((tone & 7) < 3) {
+    for (const s of [-1, 1])
+      for (let j = 0; j < 5; j++) {
+        const noise = Math.imul(tone + 13 * j + s, 0x9e3779b1) >>> 0;
+        const u = 3.2 + (noise & 255) * 0.016,
+          v = 6.43 + ((noise >>> 8) & 255) * 0.0048;
+        const q = 0.084 + ((noise >>> 16) & 63) * 0.0015;
+        r.tri(
+          onCheek(s, u - q, v),
+          onCheek(s, u + q, v + 0.03),
+          onCheek(s, u, v + 0.164),
+          tint(skin, 0.758),
+          17,
+        );
+      }
+  } else if ((tone & 7) === 3) {
+    const s = tone & 32 ? -1 : 1;
+    for (let j = 0; j < 3; j++) {
+      const u = 6.8 - j * 0.56,
+        v = 7.79 - j * 0.689;
+      r.quad(
+        onCheek(s, u - 0.09, v),
+        onCheek(s, u + 0.085, v),
+        onCheek(s, u - 0.475, v - 0.689),
+        onCheek(s, u - 0.65, v - 0.689),
+        tint(skin, j === 1 ? 0.755 : 0.846),
+        17,
+      );
+    }
+  }
+}
+
 // Each ring passes from the centre of the face over the cheekbone to the
 // temple and around the cranium. Eye sockets, brow and jaw share vertices.
-export function skull(r, skin, shape, feminine) {
+export function skull(r, skin, shape, feminine, refine = false, speech = 0) {
   const { jaw, chin } = shape;
   const cheek = feminine ? 0.003 : 0;
   // Elevation, half width, nape, then frontal depths along the meridians.
@@ -32,12 +98,17 @@ export function skull(r, skin, shape, feminine) {
     const row = [];
     for (let i = -6; i <= 6; i++) row.push([Math.sign(i) * meridians[Math.abs(i)] * w, y, z[Math.abs(i)]]);
     for (const [x, v] of back) row.push([x * w, y, z[6] + v * (nape - z[6])]);
-    return row;
+    if (speech && y < 1.53) {
+      const drop = Math.min(1, (1.53 - y) / 0.022) * speech;
+      for (const p of row) p[1] -= drop * Math.max(0, 0.57 + p[2] * 3);
+    }
+    return refine ? roundRing(row) : row;
   });
   r.surface(rings, skin, 17, true);
+  if (refine) complexion(r, skin, shape, rings);
   for (const ring of [rings[0], rings.at(-1)]) {
     const top = ring === rings.at(-1);
-    const centre = [0, top ? 1.737 : 1.468, top ? -0.014 : 0.056];
+    const centre = [0, top ? 1.737 : 1.468 - speech * 0.738, top ? -0.014 : 0.056];
     for (let i = 0; i < ring.length; i++) r.tri(centre, ring[i], ring[(i + 1) % ring.length], skin, 17);
   }
 }
@@ -45,7 +116,7 @@ export function skull(r, skin, shape, feminine) {
 // The lids wrap the cornea. Scale the iris and its reflection into the lash
 // line on a blink so the vertex stream remains stable for skinned poses.
 export function orbit(r, m, s, skin, hair, iris, glint, arch, feminine) {
-  const amount = m.blink ? 0.035 : 1;
+  const amount = m.blink ? 0.035 : 1 - (m.eyelid ?? 0) * 0.96;
   const upper = [],
     lower = [],
     rim = [],
@@ -73,7 +144,12 @@ export function orbit(r, m, s, skin, hair, iris, glint, arch, feminine) {
   sheet([upper, lash], tint(hair, 0.54), 0);
   sheet([lash, rim], tint(skin, 0.85));
   sheet([rim, fold], tint(skin, 0.96));
-  const irisPoint = (u, v) => [s * (0.034 + 0.0062 * u), 1.5973 + v * 0.00545 * amount, 0.1171 - 0.00267 * u];
+  const shift = (m.eyeShift ?? 0) * s;
+  const irisPoint = (u, v) => [
+    s * (0.034 + 0.0062 * (u + shift)),
+    1.5973 + v * 0.00545 * amount,
+    0.1171 - 0.00267 * (u + shift),
+  ];
   const pupil = irisPoint(0, 0);
   pupil[2] += 0.0008;
   let a = irisPoint(1, 0),

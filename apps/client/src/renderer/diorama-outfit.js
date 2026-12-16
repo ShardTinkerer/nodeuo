@@ -149,21 +149,22 @@ export function shoulderWear(r, m, side, arm, base, edge, hideColor, cloth, isMe
   }
   // The convex shell sits on the shoulder. Only the lower lames move
   // with the upper arm, keeping the seam tucked under the cape clasp.
+  const soft = !solid && m.detailTier >= 2 && !m.bindSkin && !hide.test(n);
   r.profile(
     x,
     0,
     0,
     [
       [1.252, 0.111 * scale, 0.117 * scale, drift],
-      [1.3, 0.127 * scale, 0.138 * scale, drift * 0.58],
-      [1.362, 0.114 * scale, 0.121 * scale, drift * 0.23],
-      [1.399, 0.079 * scale, 0.084 * scale, 0, -0.016 * side],
-      [1.414, 0.041 * scale, 0.047 * scale, 0, -0.022 * side],
-      [1.421, 0, 0, 0, -0.026 * side],
+      [1.3, (soft ? 0.112 : 0.127) * scale, (soft ? 0.121 : 0.138) * scale, drift * 0.58],
+      [soft ? 1.341 : 1.362, 0.114 * scale, 0.121 * scale, drift * 0.23, soft ? -0.009 * side : 0],
+      [soft ? 1.377 : 1.399, 0.079 * scale, 0.084 * scale, 0, (soft ? -0.029 : -0.016) * side],
+      [soft ? 1.394 : 1.414, 0.041 * scale, 0.047 * scale, 0, (soft ? -0.048 : -0.022) * side],
+      [soft ? 1.405 : 1.421, 0, 0, 0, (soft ? -0.081 : -0.026) * side],
     ],
     c,
     mat,
-    8,
+    soft ? 12 : 8,
   );
   r.taper(
     x,
@@ -266,7 +267,7 @@ export function neckWear(r, m, base, edge, cloth, detailed) {
   if (m.ghost || cloth === 4) return;
   if (collar) r.taper(0, 1.438, 0, 0.11, 0.098, 0.093, 0.091, 0.034, tint(c, 1.21), mat, 8, 0, 0, 0);
   if (!detailed) return;
-  waistWear(r, eq, edge, base);
+  waistWear(r, eq, edge, base, m);
   if (ears) {
     if (label(ears).includes('glasses')) spectacles(r, ears.color ?? edge);
     else
@@ -291,7 +292,7 @@ export function neckWear(r, m, base, edge, cloth, detailed) {
     gem(r, 0.107, 1.14, 0.167, 0.021, jewel(eq[9]));
   }
 }
-function waistWear(r, eq, edge, base) {
+function waistWear(r, eq, edge, base, m) {
   const { taper, quad, tri } = r;
   const belt = eq[12],
     outer = label(eq[17]),
@@ -307,18 +308,52 @@ function waistWear(r, eq, edge, base) {
       const strap = /harness|amazon/.test(name);
       const c = fabric(top, base);
       const trim = formal ? ivory : coat ? edge : tint(c, 1.42);
+      const fitted = m.detailTier >= 2 && !m.bindSkin;
       if (coat) {
         const long = /surcoat|tunic|baori/.test(name);
         const y = long ? 0.57 : 0.742;
-        taper(0, y, -0.009, 0.255, 0.189, 0.215, 0.165, 0.91 - y, c, top.surface ?? 15, 10, 0, 0, 0);
-        taper(0, y, -0.009, 0.257, 0.193, 0.256, 0.192, 0.03, trim, 15, 10, 0, 0, 0);
+        if (fitted && !m.mounted && !m.sitting) {
+          const travel = Math.min(0.229, Math.abs(m.stride ?? 0) * 0.43 + Math.abs(m.lift ?? 0) * 0.74);
+          const flare = (long ? 0.214 : 0.185) + travel * 0.71;
+          const forward = 0.012 + travel * 0.36;
+          const side = (m.drape ?? 0) * 0.124;
+          r.profile(
+            0,
+            0,
+            0,
+            [
+              [y, 0.259, flare, forward, side],
+              [y + 0.058, 0.248, flare - 0.007, forward, side * 0.813],
+              [0.846, 0.226, 0.173, 0.007, 0],
+              [0.91, 0.198, 0.149],
+            ],
+            c,
+            top.surface ?? 15,
+            14,
+          );
+          r.profile(
+            0,
+            0,
+            0,
+            [
+              [y, 0.261, flare + 0.004, forward, side],
+              [y + 0.023, 0.258, flare + 0.003, forward, side * 0.93],
+            ],
+            trim,
+            15,
+            14,
+          );
+        } else {
+          taper(0, y, -0.009, 0.255, 0.189, 0.215, 0.165, 0.91 - y, c, top.surface ?? 15, 10, 0, 0, 0);
+          taper(0, y, -0.009, 0.257, 0.193, 0.256, 0.192, 0.03, trim, 15, 10, 0, 0, 0);
+        }
       }
       for (const s of sides) {
-        const a = [s * 0.061, 1.439, 0.093],
-          b = [s * 0.153, 1.369, 0.107];
-        const d = [s * 0.028, 1.273, 0.171];
+        const a = [s * 0.061, 1.439, fitted ? 0.105 : 0.093],
+          b = [s * 0.153, 1.369, fitted ? 0.129 : 0.107];
+        const d = [s * 0.028, 1.273, fitted ? 0.179 : 0.171];
         tri(a, b, d, trim, 15);
-        tri(a, d, [0, 1.374, 0.137], tint(trim, 0.736), 15);
+        tri(a, d, [0, 1.374, fitted ? 0.152 : 0.137], tint(trim, 0.736), 15);
         if (strap) r.link(b, [s * 0.132, 0.963, 0.119], 0.023, 0.021, leather, 15, 5);
         if (formal)
           for (let i = 0; i < 5; i++) {

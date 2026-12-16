@@ -1,5 +1,6 @@
 // Skin contacts run in the imported bind-space coordinates, after the clip
 // blend but before the actor-to-world transform. Only complete chains qualify.
+import { footHeight } from './diorama-footing.js';
 const anatomy = new WeakMap();
 export function jointCode(name) {
   return name
@@ -44,6 +45,9 @@ function bonesFor(rig) {
   const result = {
     chains,
     layer,
+    feet: codes
+      .map((code, i) => (/^(?:front|rear)?(?:paw|leg|foot)[lr]\d+$/.test(code) ? i : -1))
+      .filter((i) => i >= 0),
     codes,
     biped: chains.length === 2 && codes.includes('head') && codes.includes('hips'),
   };
@@ -187,21 +191,63 @@ export function lockFeet(rig, clip, actor, state, palette, sample, size, yaw) {
     // swinging toe too soon would drag the hind leg under the torso.
     if (!state.contacts[i] && previousZ != null && tip[2] > previousZ) continue;
     // Keep an anchor in the actor's current world frame during stance.
+    const x = actor.trackX ?? actor.x,
+      z = actor.trackZ ?? actor.z;
     const anchor = (state.contacts[i] ??= {
-      x: actor.x + (tip[0] * c + tip[2] * s) * size,
-      z: actor.z + (tip[2] * c - tip[0] * s) * size,
+      x: x + (tip[0] * c + tip[2] * s) * size,
+      z: z + (tip[2] * c - tip[0] * s) * size,
     });
-    const dx = (anchor.x - actor.x) / size,
-      dz = (anchor.z - actor.z) / size;
+    const dx = (anchor.x - x) / size,
+      dz = (anchor.z - z) / size;
+    const floor = footHeight(
+      actor,
+      (dx * c - dz * s) * size,
+      (dz * c + dx * s) * size,
+      yaw,
+      (actor.grade ?? 0) * tip[2] * size,
+    );
     const target = [
       dx * c - dz * s + foot[0] - tip[0],
-      foot[1] + Math.min(0.048, Math.max(-0.048, (actor.grade ?? 0) * tip[2])),
+      foot[1] + Math.min(0.048, Math.max(-0.048, floor / size)),
       dz * c + dx * s + foot[2] - tip[2],
     ];
     const delta = minus(target, foot);
     // Badly scaled or mirrored exports should never dislocate a limb.
     const fraction = weight * Math.min(1, 0.1 / Math.max(0.0001, length(delta)));
     if (fraction * length(delta) > 0.00005) solve(rig, palette, chain, foot, add(foot, delta, fraction));
+  }
+}
+// Imported chains can be solved even at rest. Native skins use a cloud
+// of skinning anchors instead of a single parent chain per paw. Offset
+// those anchors by their own surface samples, fading up to the shoulder.
+export function groundRig(rig, actor, record, palette, yaw) {
+  if (!actor.footing || !rig.origins || actor.fall != null || actor.rigLod) return;
+  const { feet, chains } = bonesFor(rig);
+  const size = record.scale;
+  if (record.nativeSkin) {
+    for (const joint of feet) {
+      const tip = skinOrigin(rig, palette, joint);
+      const support = Math.max(0, Math.min(1, 1.31 - tip[1] * size * 2.9));
+      if (!support) continue;
+      const offset = footHeight(actor, tip[0] * size, tip[2] * size, yaw, 0, Math.min(0.152, 0.12 * size));
+      palette[joint * 12 + 7] += (offset * support) / size;
+    }
+  } else if (record.footLock !== false) {
+    for (const chain of chains) {
+      const tip = skinOrigin(rig, palette, chain.at(-1));
+      if (tip[1] > 0.109) continue;
+      const delta = footHeight(
+        actor,
+        (tip[0] - (record.anchorX ?? 0)) * size,
+        (tip[2] - (record.anchorZ ?? 0)) * size,
+        yaw,
+        0,
+        Math.min(0.146, 0.071 * size),
+      );
+      if (Math.abs(delta) < 0.001) continue;
+      const foot = skinOrigin(rig, palette, chain[2]);
+      solve(rig, palette, chain, foot, [foot[0], foot[1] + delta / size, foot[2]]);
+    }
   }
 }
 export function supportCount(rig) {

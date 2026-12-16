@@ -36,6 +36,25 @@ function cameraArm(r, actor, p, side, cast, reach) {
   wristWear(r, actor, side, wrist, p, elbow, true, mode);
 }
 
+function restPalm(actor, item, side) {
+  const t = 1 - (actor.equip ?? 1);
+  return [
+    side * ((item ? 0.391 : 0.303) + 0.091 * t),
+    (isLantern(item) ? -0.012 : item ? -0.213 : -0.301) - 0.414 * t,
+    0.689 - 0.254 * t,
+  ];
+}
+
+// Start and finish an action exactly at the held socket. Unarmed hands
+// enter from below the lens when there is no corresponding idle mesh.
+export function gesturePalm(actor, item, side, t, target) {
+  const f = Math.min(1, Math.max(0, t / 0.217), Math.max(0, (1 - t) / 0.241));
+  if (f === 1) return target;
+  const blend = f * f * (3 - 2 * f);
+  const idle = item || actor.warMode ? restPalm(actor, item, side) : [side * 0.366, -0.571, 0.458];
+  return idle.map((v, i) => v + (target[i] - v) * blend);
+}
+
 // The idle mesh stays cached until a new item, hue or hand animation replaces it.
 export function drawHeld(g, actor) {
   if (!actor?.humanoid || actor.ghost) return null;
@@ -47,12 +66,7 @@ export function drawHeld(g, actor) {
     const item = gear[side === 1 ? 1 : 2];
     if (!item && kind !== 'unarmed') continue;
     const lanternHeld = isLantern(item);
-    const t = 1 - (actor.equip ?? 1);
-    const p = [
-      side * ((item ? 0.391 : 0.303) + 0.091 * t),
-      (lanternHeld ? -0.012 : item ? -0.213 : -0.301) - 0.414 * t,
-      0.689 - 0.254 * t,
-    ];
+    const p = restPalm(actor, item, side);
     cameraArm(r, actor, p, side, false, 0);
     if (!item || drawHandOverride(r, p, item, 0, 0.86)) continue;
     if (isFolio(item)) openFolio(r, p, item, side, 0.84);
@@ -77,13 +91,20 @@ export function drawGesture(g, player, motion) {
   const react = ['block', 'dodge', 'hit'].includes(motion.kind);
   const style = player.style ?? (player.mounted ? 'mounted' : swingStyle(null, gear));
   const loose = t < 0.63 ? 1 - (1 - t / 0.63) ** 2 : Math.exp(-34 * (t - 0.63));
-  const other = [0.246 - 0.154 * reach, -0.283 + 0.164 * reach, 0.52 - 0.147 * loose];
+  const other =
+    archery &&
+    gesturePalm(player, gear[1], 1, t, [0.246 - 0.154 * reach, -0.283 + 0.164 * reach, 0.52 - 0.147 * loose]);
   const offhand = gear[2];
   const leftLeads = !gear[1] && offhand && !isLantern(offhand) && !/shield|buckler/.test(offhand.name);
-  for (const s of cast || archery || offhand || react || style === 'hook' ? [-1, 1] : [1]) {
+  const pair = player.warMode && !gear[1] && !gear[2];
+  for (const s of cast || archery || offhand || react || pair || style === 'hook' ? [-1, 1] : [1]) {
     const item = gear[s > 0 ? 1 : 2];
     if (cast && isFolio(item)) {
-      const p = [s * (0.391 - reach * 0.116), -0.213 - 0.012 * reach, 0.689 - 0.098 * reach];
+      const p = gesturePalm(player, item, s, t, [
+        s * (0.391 - reach * 0.116),
+        -0.213 - 0.012 * reach,
+        0.689 - 0.098 * reach,
+      ]);
       cameraArm(r, player, p, s, false, reach);
       if (!drawHandOverride(r, p, item, reach, 0.84))
         openFolio(r, p, item, s, 0.84, t, motion.tint ?? 0x79c6ce);
@@ -97,11 +118,11 @@ export function drawGesture(g, player, motion) {
       const stagger = motion.kind === 'hit' ? reach : 0;
       const sidestep = motion.kind === 'dodge' ? reach : 0;
       const lamp = isLantern(item);
-      const hand = [
+      const hand = gesturePalm(player, item, s, t, [
         s * (0.375 - 0.184 * cover + 0.125 * stagger) - sidestep * 0.171,
         (lamp ? -0.012 : -0.224) + 0.196 * cover - 0.119 * stagger - 0.063 * sidestep,
         0.666 + 0.026 * cover - 0.238 * stagger - 0.152 * sidestep,
-      ];
+      ]);
       cameraArm(r, player, hand, s, false, cover);
       if (item && !drawHandOverride(r, hand, item, cover * 0.284, 0.86)) {
         if (lamp) lantern(r, hand, item);
@@ -118,13 +139,25 @@ export function drawGesture(g, player, motion) {
         z = 0.526 + 0.311 * reach;
         const glow = loose > 0.196 ? [other[0] - 0.031, other[1] + 0.029, other[2] + 0.086] : null;
         const bow = gear[2] ?? gear[1];
-        const p = [x, y, z];
+        const p = gesturePalm(player, bow, s, t, [x, y, z]);
+        [x, y, z] = p;
         if (!bow || !drawHandOverride(r, p, bow, loose, 0.752)) moonArc(r, p, 0.752, loose, bow?.color, glow);
       }
     }
     if (!cast && !archery) {
       if (s !== (leftLeads || style === 'hook' ? -1 : 1)) {
-        if (!item) continue;
+        if (!item) {
+          if (pair)
+            cameraArm(
+              r,
+              player,
+              gesturePalm(player, item, s, t, [s * 0.243, -0.231 + 0.078 * reach, 0.582]),
+              s,
+              false,
+              0,
+            );
+          continue;
+        }
         // A shield or a light in the other hand stays visible as the
         // leading arm moves. Keep both accessories clear of the reticle.
         const lamp = isLantern(item);
@@ -157,6 +190,7 @@ export function drawGesture(g, player, motion) {
       }
     }
     if (cast) [x, y, z] = castPath(motion.school, s, t, reach);
+    if (!archery) [x, y, z] = gesturePalm(player, item, s, t, [x, y, z]);
     const p = [x, y, z];
     cameraArm(r, player, p, s, cast, reach);
     if (!cast && !archery && item && !drawHandOverride(r, p, item, reach, 0.84)) {

@@ -1,5 +1,6 @@
 // The standard spell command carries the wire number. A server effect
 // identifies the release. Never infer school from chat, names or hue.
+import { pathPoint } from './diorama-impact.js';
 export function schoolFor(id) {
   if (!Number.isInteger(id)) return;
   if (id >= 1 && id <= 64) return 'magery';
@@ -30,6 +31,85 @@ export const schoolLight = {
   spellweaving: leaf,
 };
 const tau = Math.PI * 2;
+
+// Build the flight path in the missile's own transverse plane. A stream
+// fired east and one fired north must show the same braid and cross-section.
+// The front always follows the plasma core, including its lateral curve.
+export function paintChannel(emit, a, b, at, school, signature, t, fade, ink) {
+  const progress = Math.min(1, t / 0.705);
+  const burst = Math.max(0, (t - 0.705) / 0.295);
+  const len = Math.hypot(b[0] - a[0], b[2] - a[2]);
+  const rx = len > 0.001 ? (b[2] - a[2]) / len : 1;
+  const rz = len > 0.001 ? (a[0] - b[0]) / len : 0;
+  const salt = signature?.kind;
+  const necro = school === 'necromancy' || (!school && salt === 'miasma');
+  const moon = school === 'mysticism' || (!school && salt === 'crystal');
+  const sun = school === 'chivalry' || (!school && salt === 'sun');
+  const weave = school === 'spellweaving' || (!school && salt === 'vortex');
+  const lines = weave ? 3 : 2;
+  const power = (signature?.glow ?? 1) * fade;
+  const three = weave && school;
+  const secondary = three ? rose : school && moon ? sky : school && necro ? sulphur : pearl;
+  const fly = (p, u, v, c, r, weight) => emit([p[0] + u * rx, p[1] + v, p[2] + u * rz], c, r, power * weight);
+  if (!burst) {
+    // Interleaving samples makes a clipped effect retain all its strands.
+    for (let i = 0; i < 20; i++) {
+      const q = i / 20;
+      const u = progress - q * Math.min(progress, 0.368);
+      const p = pathPoint(a, b, u);
+      const phase = t * 13.7 - q * 9.1;
+      const envelope = Math.sin(Math.PI * q);
+      const radius = (0.071 + envelope * 0.094) * Math.min(1, progress * 6);
+      for (let j = 0; j < lines; j++) {
+        const side = j ? 1 : -1;
+        const angle = phase + (j * tau) / lines;
+        let x = Math.cos(angle) * radius,
+          y = Math.sin(angle) * radius;
+        if (necro) {
+          x = side * radius * (1 + 0.36 * Math.sin(phase));
+          y = -0.335 * q * q + 0.064 * Math.sin(angle);
+        } else if (sun) {
+          x = side * (radius + q * 0.12);
+          y = 0.11 * envelope - 0.039 * (i % 3);
+        } else if (moon) {
+          const norm = Math.max(0.65, Math.abs(Math.cos(angle)), Math.abs(Math.sin(angle)));
+          x /= norm;
+          y /= norm;
+        }
+        const c = j === 1 ? secondary : j === 2 && three ? sky : ink;
+        fly(p, x, y, c, necro ? 0.126 : 0.069, (necro ? 0.29 : 0.54) * (1 - q * q));
+      }
+    }
+    return;
+  }
+  // The leading ring expands on contact. Its star, crescent or polygon
+  // is a visual response to the graphic, independent of combat damage.
+  const rise = Math.sqrt(burst);
+  for (let i = 0; i < 48; i++) {
+    const theta = (i * tau) / 48;
+    const a = theta + t * (moon ? 4.7 : 1.75);
+    const c = Math.cos(a),
+      s = Math.sin(a);
+    const form = necro
+      ? 0.73 - 0.23 * s
+      : moon
+        ? 0.67 / (Math.abs(c) + Math.abs(s))
+        : sun
+          ? 0.59 + 0.33 * Math.cos(theta * 8) ** 8
+          : weave
+            ? 0.589 + 0.129 * Math.sin(a * 3)
+            : 0.594;
+    const rad = 0.07 + rise * form;
+    fly(
+      at,
+      c * rad,
+      s * rad - (necro ? 0.27 * burst : 0),
+      i % 4 ? ink : secondary,
+      0.111 - 0.044 * burst,
+      0.85,
+    );
+  }
+}
 
 // Keep the patterns in world space so the actual depth buffer handles
 // occlusion. No extra texture, canvas or draw call per school. These are

@@ -43,6 +43,51 @@ export function paintSignature(emit, at, s, t, fade) {
     vortex = kind === 'vortex',
     fire = kind === 'embers';
   const alpha = fade * glow;
+  const pulse = Math.sin(Math.PI * t);
+  // The same little flourishes appear in the workbench rehearsal and in
+  // play. Shape follows the graphic. Hue and blend remain independent.
+  for (let i = 0; i < 36; i++) {
+    const u = i / 36,
+      theta = u * tau;
+    let a = theta + t * 1.52;
+    let r = 0.56,
+      h = 0.66,
+      w = 0.082,
+      strength = pulse * 0.76;
+    if (kind === 'crown') {
+      const tooth = Math.abs(Math.sin(theta * 3));
+      h = 0.751 + tooth * 0.236 * pulse;
+      r = 0.438 + tooth * 0.121;
+    } else if (armor) {
+      h = 0.33 * Math.sin(a);
+      r = 0.857 - 0.098 * Math.cos(a * 2);
+      a = -a;
+    } else if (soft) {
+      // Low, rolling wisps or slowly ascending mist.
+      const q = (t + (i % 6) / 6) % 1;
+      a = (Math.floor(i / 6) * tau) / 6 + q * 0.95;
+      r = 0.38 + q * 0.441;
+      h = -0.822 + q * (kind === 'mist' ? 1.304 : 0.444);
+      w = 0.13 + q * 0.14;
+      strength = 0.36 * Math.sin(q * Math.PI) * pulse;
+    } else if (star || ice) {
+      const q = (i % 3) / 2;
+      a = (Math.floor(i / 3) * tau) / 12 + t * 0.76;
+      r = 0.33 + q * 0.32;
+      h = (star ? 0.21 : 0.66) * (1 - q) + 0.163 * Math.sin(3 * a);
+    } else if (fire) {
+      const q = (i * 0.618 + t) % 1;
+      r = 0.34 + 0.29 * q;
+      h = 0.262 + q * 1.086;
+      w = 0.087 - q * 0.055;
+      strength = 0.84 * pulse * (1 - q);
+    } else if (vortex) {
+      a = -theta - 5 * t;
+      h = 0.003 + 0.26 * Math.sin(2 * a);
+      r = 0.66 + 0.22 * Math.cos(2 * a);
+    }
+    emit([x + r * Math.cos(a), y + h, z + r * Math.sin(a)], i % 6 ? ink : white, w, strength * alpha);
+  }
   for (let i = 0; i < 80; i++) {
     const a = (tau * i) / 80 + t * 1.95;
     const r = 0.596 + 0.09 * Math.sin(a * (star ? 8 : 5) - t * 5);

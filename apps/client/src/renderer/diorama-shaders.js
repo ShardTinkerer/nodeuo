@@ -1,3 +1,4 @@
+import { surfaceLight } from './diorama-surface-light.js';
 // Both cameras use the same right/up/forward basis. The shadow camera has
 // a stable world direction and travels with the loaded patch, not the mouse.
 export const head = `#version 300 es
@@ -210,6 +211,7 @@ uniform int shadows;
 in vec2 rigUV;
 in vec3 localPoint;
 flat in int detailSurface;
+flat in int dyeRegion;
 uniform vec4 dye;
 uniform sampler2D skinMap;
 uniform vec3 finishParams;
@@ -255,6 +257,7 @@ vec3 soilTint(int id){
 // Trace a few columns of the visible terrain field. This also reflects
 // silhouettes outside the camera, without a second world pass. The field
 // deliberately omits characters, mobile lights and small objects.
+${surfaceLight}
 vec3 reflectedWorld(vec3 ray,float range){
  if(cavern==1)return caveLight()*.58;
  vec3 sky=mistColour()*(.83+.18*max(0.,ray.y));
@@ -282,6 +285,7 @@ vec3 reflectedWorld(vec3 ray,float range){
 void main(){
  vec3 n=normalize(cross(dFdx(p),dFdy(p)));
  if(p.y>cutawayY && riding==0)discard;
+  if(optics.y==2.&&(p.y<optics.x+.035||kind==2||kind==23))discard;
  vec3 view=normalize(eye-p);
  if(dot(smoothDirection,smoothDirection)>.04){
    vec3 d=normalize(smoothDirection);
@@ -312,16 +316,27 @@ void main(){
  bool fitting=detailSurface==1||detailSurface==3||detailSurface==16||detailSurface==18;
  bool trim=(dye.w==26.||dye.w==27.)&&(detailSurface==0||detailSurface==17);
  if(dye.w==0.)albedo*=dye.rgb;
- else if(!trim&&(!fitting||detailSurface==int(dye.w))){
+  else if(dyeRegion==1||(dyeRegion==0&&!trim&&(!fitting||detailSurface==int(dye.w)))){
    float value=.44*max(max(albedo.r,albedo.g),albedo.b)+dot(albedo,vec3(.15,.32,.09));
    float mask=clamp((value-.035)*12.,0.,1.);
-   if(detailSurface==0)mask*=clamp((1.-value)*6.,0.,1.);
+    if(detailSurface==0&&dyeRegion!=1)mask*=clamp((1.-value)*6.,0.,1.);
    vec3 paint=dye.rgb*(.26+value*1.12)+value*value*(18./255.);
    albedo=clamp(mix(albedo,paint,mask),0.,1.);
  }
 #endif
  if(kind==19 && hedge(wp)<.455)discard;
- vec3 absn=abs(n);
+ if(optics.y==2.){
+    vec3 c=albedo*(.48+.38*abs(dot(n,sun)))*(1.-night*.78);
+    if(kind==1||kind==18)c=albedo*1.35;
+    for(int i=0;i<12;i++){
+      if(i>=lightCount)break;
+      vec3 l=lamps[i].xyz-p;
+      if(lamps[i].w>=0.)c+=albedo*vec3(.95,.55,.16)/(1.+dot(l,l));
+    }
+    colour=vec4(c,1.);
+    return;
+  }
+  vec3 absn=abs(n);
  bool floorFace=absn.y>.65;
  vec2 uv=floorFace?wp.xz:vec2(absn.x>absn.z?wp.z:wp.x,-wp.y);
  vec2 raw=uv;
@@ -361,7 +376,12 @@ void main(){
  if(kind==14||kind==23){layer=8;uv=uv*.38+vec2(wear,coast)*.036;}
  if(kind==22){layer=9;uv=uv*.35+vec2(coast,wear)*.023;}
  if(layer>0){
-   vec4 tex=texture(sheets,vec3(uv,layer));
+   if(economy==0&&fine>.1&&(kind==3||kind==4||kind==8||kind==11)){
+      vec2 relief=vec2(dot(view,tangent),dot(view,bitan));
+      float reliefHeight=texture(sheets,vec3(uv,layer)).g;
+      uv+=relief*(reliefHeight-.54)*fine*(kind==3?.003:.009);
+    }
+    vec4 tex=texture(sheets,vec3(uv,layer));
    rise=tex.g;
    if(economy==0){
      vec2 stepUv=vec2(1./256.,0.);
@@ -527,12 +547,17 @@ void main(){
    vec2 ripple=vec2(w-.71,noise2(wp.zx*vec2(6.,16.)-phase)-.5);
    vec2 longWave=cos(vec2(dot(wp.xz,vec2(1.46,.697))+time*1.54,dot(wp.xz,vec2(-.841,1.63))+time*2.16));
    ripple+=longWave*.103;
+    if(economy==0&&wet>.0){
+      vec2 drop=fract(wp.xz*2.7)-.5;
+      float radius=fract(noise2(floor(wp.xz*2.7))*37.+time*1.71);
+      ripple+=wet*drop*(1.-radius)*sin(length(drop)*44.-radius*18.)*(1.-smoothstep(.0,.11,abs(length(drop)-radius*.44)));
+    }
    n=normalize(n+vec3(ripple.x,0.,ripple.y)*(.24+.27*wet));
    float rim=pow(1.-clamp(dot(view,n),0.,1.),3.);
    if(kind==2){
      vec3 bed=vec3(.32,.44,.32)*(.64+.46*wear+.22*grit);
      albedo=mix(bed,vec3(.045,.209,.231),smoothstep(.02,.84,ground.g));
-     albedo=mix(albedo,reflectedWorld(reflect(-view,n),range)*vec3(.71,.91,1.07),.154+.662*rim);
+     albedo=mix(albedo,reflectedDetail(reflectedWorld(reflect(-view,n),range),ripple*vec2(.016,.039))*vec3(.77,.94,1.04),.27+.63*rim);
      if(ground.a>.99)albedo*=.33;
      else if(ground.a>0.){
        vec2 sprayUv=wp.xz*5.77+ripple+phase*.31;
@@ -581,6 +606,18 @@ void main(){
  }
  float spec=pow(max(0.,dot(normalize(view+sun),n)),24.);
  vec3 lamp=vec3(0.);
+  bool metal=kind==16;
+  float polishLevel=metal?.32:kind==26?.42:kind==37?.53:kind==3?.68:kind==2?.25:kind==27||kind==15?.94:.76;
+  float conductor=metal?.76:0.;
+  #ifdef RIG_PASS
+    if(detailSurface<0){polishLevel=finishParams.x;conductor=finishParams.y;}
+  #endif
+  float surfaceRough=clamp(polishLevel+fine*(grit-.5)*.167-wet*.19,.22,.98);
+  vec3 reflectance=mix(vec3(.045),albedo,conductor);
+  vec3 highlight=vec3(0.);
+  bool detailed=economy==0&&range<15.&&kind!=1&&kind!=18;
+  if(detailed)highlight=glint(n,view,sun,reflectance,surfaceRough)*vec3(.97,.84,.69)*vis*(1.-night);
+
  for(int i=0;i<12;i++){
   if(i>=lightCount)break;
   if(lamps[i].w<0.)continue;
@@ -591,7 +628,9 @@ void main(){
     float fade=max(0.,1.-d2/40.);
     float transmission=.045+.955*textureLod(occlusion,vec3(.5-delta.xz/13.,slices[i]),0.).r;
     float flicker=1.+.048*sin(8.7*time+lamps[i].x)+.027*sin(17.2*time+lamps[i].z);
-    lamp+=mix(vec3(1.,.49,.136),vec3(.15,.80,1.),lamps[i].w)*transmission*flicker*fade*fade*(.16+.84*facing)/(1.+.23*d2);
+    vec3 torch=mix(vec3(1.,.49,.136),vec3(.15,.80,1.),lamps[i].w)*transmission*flicker*fade*fade/(1.+.23*d2);
+      lamp+=torch*(.16+.84*facing);
+      if(detailed&&facing>0.)highlight+=torch*glint(n,view,normalize(delta),reflectance,surfaceRough)*(1.+night*2.);
   }
  }
  radiance+=lamp*(cavern==1?4.7:.44+night*3.21+.87*sheltered*(1.-night))/(1.+.38*lamp.r);
@@ -602,7 +641,8 @@ void main(){
    if(d2>=56.)continue;
    float a=max(0.,dot(n,delta*inversesqrt(d2+.0001)));
    float f=1.-d2/56.;
-   radiance+=burstTint[i]*abs(burst[i].w)*(.22+.78*a)*f*f/(1.+.94*d2);
+   if(detailed&&a>0.)highlight+=burstTint[i]*glint(n,view,normalize(delta),reflectance,surfaceRough)*abs(burst[i].w)*f*f;
+    radiance+=burstTint[i]*abs(burst[i].w)*(.22+.78*a)*f*f/(1.+.94*d2);
  }
  radiance+=air.w*vec3(.54,.65,.82)*(.43+.57*max(0.,n.y));
  if(flash.w!=0.) {
@@ -610,7 +650,12 @@ void main(){
   radiance+=(flash.w<0.?vec3(.29,.64,1.):vec3(1.,.51,.18))*abs(flash.w)/(1.+dot(d,d)*2.);
  }
  if(floorFace&&kind!=2&&kind!=6&&kind!=7&&kind!=10&&kind<15){
-   float contactShade=texture(contact,p.xz/42.+.5).r;
+   vec2 atFoot=p.xz/42.+.5;
+    float contactShade=texture(contact,atFoot).r;
+    if(economy==0&&range<10.){
+      vec2 spread=vec2(.0038,0.);
+      contactShade=.56*contactShade+.11*(texture(contact,atFoot+spread).r+texture(contact,atFoot-spread).r+texture(contact,atFoot+spread.yx).r+texture(contact,atFoot-spread.yx).r);
+    }
    radiance*=1.-contactShade*.78*(1.-smoothstep(.28,1.32,p.y));
  }
  float puddle=0.;
@@ -627,7 +672,7 @@ void main(){
  if(puddle>.031){
    vec3 mirror=normalize(mix(n,vec3(0.,1.,0.),.835*puddle)+vec3(grit-.5,0.,wear-.5)*.068*climate.x);
    float gleam=pow(1.-clamp(dot(mirror,view),0.,1.),2.);
-   vec3 reflection=reflectedWorld(reflect(-view,mirror),range);
+   vec3 reflection=reflectedDetail(reflectedWorld(reflect(-view,mirror),range),mirror.xz*.023);
    result=mix(result,reflection,puddle*(.192+.478*gleam));
  }
  if(kind==4||kind==8||kind==21||kind==24||kind==25){
@@ -706,7 +751,14 @@ void main(){
  result=result*(1.-metalness*.43)+sheen*fresnel*(1.-.49*rough)+albedo*max(0.,finishParams.z);
 #endif
  if(immersed==1){
-  float heightFog=climate.z*(1.-smoothstep(-2.,4.,p.y-eye.y+wear*1.4));
+  result+=highlight*(1.-smoothstep(10.,15.,range));
+    if(kind==10||kind==19||kind==15||kind==27){
+      float scatter=pow(max(0.,dot(-view,sun)),4.)*max(0.,dot(-n,sun));
+      result+=albedo*vec3(1.,.82,.47)*scatter*(1.-night)*(1.-sheltered);
+    }
+    result*=optics.z;
+    result+=vec3(1.,.77,.45)*shafts(-view,range);
+    float heightFog=climate.z*(1.-smoothstep(-2.,4.,p.y-eye.y+wear*1.4));
   float fog=.18*smoothstep(4.,22.,range)+.82*smoothstep(18.,31.,range);
   fog=max(fog,smoothstep(21.,25.4,max(abs(p.x),abs(p.z))));
   fog+=heightFog*(1.-fog)*smoothstep(1.,17.,range)*.86*(1.-.82*sheltered);

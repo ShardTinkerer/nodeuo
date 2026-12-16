@@ -71,6 +71,7 @@ export function soundField(model, p, place) {
   const span = reach.reduce((a, b) => a + b, 0) / 4;
   return {
     nearest,
+    enclosed: reach.filter((d) => d < 9).length >= 3,
     cavern,
     town: !cavern && (towns.has(place) || urban >= 2),
     delay: 0.034 + span * 0.009,
@@ -91,7 +92,11 @@ export function createSoundscape(manager, settings = profile) {
     beast = 0,
     spell = 0,
     turn = 0;
-  let disabled = false;
+  let disabled = false,
+    rustle = 0,
+    pulse = 0,
+    stepDue = 0,
+    turnBeat = 0;
   const volume = (name, fallback) => clamp(settings.get('audio.' + name) ?? fallback);
   function clean(voice) {
     if (!active.delete(voice)) return;
@@ -123,6 +128,7 @@ export function createSoundscape(manager, settings = profile) {
     bed = field = context = lastModel = player = undefined;
     next = ambience = tack = beast = spell = 0;
     casting.clear();
+    rustle = pulse = stepDue = turnBeat = 0;
     cache.clear();
   }
 
@@ -146,7 +152,7 @@ export function createSoundscape(manager, settings = profile) {
     const at = context.currentTime;
     // A single short early reflection complements the manager's later
     // convolved tail. No feedback loop and no rerouting of UI or music.
-    const gain = enabled ? (manager._wet?.gain.value > 0.06 ? 0.106 : 0.174) : 0;
+    const gain = enabled ? (manager._wet?.gain.value > 0.06 ? 0.106 : 0.174) * (field.cavern ? 1 : 0.53) : 0;
     if (gain !== echo.level) {
       echo.feed.gain.setTargetAtTime(gain, at, 0.093);
       echo.level = gain;
@@ -269,10 +275,36 @@ export function createSoundscape(manager, settings = profile) {
       lastModel = model;
       lastPlace = place;
     }
-    room(field.cavern && effects > 0);
+    room((field.cavern || field.enclosed || world.playerIndoors) && effects > 0);
     const bard = manager._bardUntil > now;
     const combat = manager._inCombat || hero.warMode;
     const quiet = bard ? 0.19 : combat ? 0.58 : 1;
+    // The existing step mixer owns player footfalls. Add only movement
+    // of equipped layers and one nearby non-player at a time.
+    const steps = effects && settings.get('audio.footstepSfx') !== false ? volume('footsteps', 0.7) : 0;
+    if (
+      steps &&
+      now >= rustle &&
+      !hero.ghost &&
+      !hero.mounted &&
+      (hero.stride || hero.running) &&
+      hero.gear
+    ) {
+      const armour = [13, 19, 7, 5, 14].map((k) => hero.gear[k]).filter(Boolean);
+      if (armour.length) {
+        const metal = armour.some(
+          (item) =>
+            /plate|chain|ringmail|metal|scale/i.test(item.name) ||
+            item.material === 16 ||
+            (item.id >= 0x13bb && item.id <= 0x13c4) ||
+            (item.id >= 0x1410 && item.id <= 0x141a),
+        );
+        play(metal ? 'links' : 'hide', manager._sfx, null, 0.16 * steps * quiet, hero.running ? 1.13 : 0.94);
+      }
+      rustle = now + (hero.running ? 247 : 434);
+    }
+    let walker,
+      best = 42;
     nearby.clear();
     let boss,
       steed,
@@ -281,6 +313,10 @@ export function createSoundscape(manager, settings = profile) {
       if (!m || m.ghost || m.hidden) return;
       const distance = (m.x - hero.x) ** 2 + (m.z - hero.z) ** 2 + (m.y - hero.y) ** 2;
       if (distance > 144) return;
+      if (steps && m !== hero && distance < best && !m.mounted && (m.stride || m.running) && m.humanoid) {
+        best = distance;
+        walker = m;
+      }
       if (m.action === 'cast') {
         nearby.add(m.serial);
         if (!casting.has(m.serial) && effects && now >= spell) {
@@ -321,6 +357,33 @@ export function createSoundscape(manager, settings = profile) {
     if (boss && effects && now >= beast && !bard && settings.get('audio.combatMusic') !== false) {
       play('roar', manager._sfx, position(boss, model), 0.446, 0.9 + ((boss.serial ?? 0) & 3) * 0.046);
       beast = now + 6900;
+    }
+    if (walker && now >= stepDue) {
+      play(
+        'scuff',
+        manager._sfx,
+        position(walker, model),
+        0.216 * steps * quiet,
+        0.93 + ((walker.serial ?? 0) % 5) * 0.043,
+      );
+      stepDue = now + (walker.running ? 206 : 383);
+    }
+    // A restrained percussion layer follows combat intensity. No new
+    // element, looping timer or music routing is needed.
+    if (
+      !bard &&
+      manager._inCombat &&
+      hero.warMode &&
+      manager._music &&
+      now >= pulse &&
+      settings.get('audio.combatMusic') !== false &&
+      volume('music', 0.4) > 0
+    ) {
+      const maximum = world.player.hpMax ?? world.player.hitsMax;
+      const urgent = boss || (maximum > 0 && (world.player.hp ?? world.player.hits) / maximum < 0.35);
+      play('pulse', manager._music, null, turnBeat % 4 === 0 ? 0.34 : 0.22, urgent ? 1.15 : 1);
+      pulse = now + (urgent ? 588 : 794);
+      turnBeat++;
     }
     if (!ambient || now < ambience || bard) return;
     const objects = field.nearest,

@@ -8,6 +8,7 @@
 
 import { Graphics, Text } from 'pixi.js';
 import { aheadChunks, checkStream, scorePending, streamSample } from './stream-health.js';
+import { prepareMultiTextures } from './chunk-texture-batch.js';
 import { CHUNK_SIZE } from '../world/map.js';
 import { TILE_W, TILE_H, TILE_HALF_W, TILE_HALF_H, worldToScreenX, worldToScreenY, screenToWorld,
          depthKey, LAYER_ITEM } from './iso.js';
@@ -29,7 +30,7 @@ import { displayItemIdForAmount } from '../shared/stack-graphics.js';
 import { clientPerformanceGovernor, clientRuntimeProfile, FrameTaskScheduler } from '../shared/runtime-governor.js';
 import { MobileAnimation, Action } from './mobile-animation.js';
 import { atmosphere } from './atmosphere-settings.js';
-import { RoofTransitions } from './roof-transitions.js';
+import { RoofTransitions, fieldOcclusion } from './roof-transitions.js';
 import { updateStaticAnimation } from './static-animation.js';
 import { pickLayerOrder } from './mobile-layer-order.js';
 import { corpseManager } from '../managers/corpse-manager.js';
@@ -393,6 +394,11 @@ export class TileRenderer {
       revision: this._chunkRevision >>> 0,
       scheduler: { ...this._streamScheduler.stats, budgetMs: this._streamScheduler.budgetMs },
       landMeshes: landMeshPool.stats(),
+      textureBatch: [...this.visuals.values()].reduce((stats, chunk) => {
+        stats.lookups += chunk.textureBatch?.lookups || 0;
+        stats.reused += chunk.textureBatch?.reused || 0;
+        return stats;
+      }, { lookups: 0, reused: 0 }),
       softLimit: clientRuntimeProfile.chunkSoftLimit,
       hardLimit: clientRuntimeProfile.chunkHardLimit,
       staleAlarms: this._staleChunkAlarms | 0,
@@ -846,6 +852,16 @@ export class TileRenderer {
         }
         const bounds = prepared.length ? { x0, y0, x1, y1 } : null;
         const tallList = [];
+        // Keep a house or ship together even when its art lives on many
+        // cold atlas pages. Never publish late results after a facet change.
+        const unique = new Set();
+        for (const { t } of prepared) unique.add(t.id);
+        const ids = [...unique].map(id => _profileStaticGraphic(id,
+          staticEntry(assets.tiledata, id)?.flags ?? 0)).filter(Boolean);
+        // The resolver publishes each texture to AssetManager's normal
+        // synchronous cache. Keep the final mount's five-argument contract.
+        await prepareMultiTextures(assets, ids, stale);
+        if (stale()) return;
         for (const { t, wx, wy, wz } of prepared) {
           const sp = await this._mountStaticAt(t.id, wx, wy, wz, it.hue);
           if (!sp) continue;
@@ -1666,13 +1682,17 @@ export class TileRenderer {
     const roofPassZ = playerZ | 0;
     const roofPassRadius = Math.ceil(tileRadius) | 0;
     const roofPassHide = roofHideOn ? 1 : 0;
+    const floorMode = profileManager?.get?.('video.enhanced2D') === true
+      ? profileManager.get('video.fieldFloors') || 'smart' : 'classic';
+    const assist = floorMode === 'classic' ? null : floorMode;
+    const assistChanged = floorMode !== this._lastFloorMode;
     const cotType = Math.max(0, Math.min(2, profileManager?.get?.('ui.circleOfTransparencyType') | 0));
     const cotRadius = Math.max(0, Math.min(30, profileManager?.get?.('ui.circleOfTransparencyRadius') | 0));
     const roofOverlayOn = profileManager?.get?.('debug.roofOverlay') === true ? 1 : 0;
     this._updateCotDebugOverlay(playerX, playerY, playerZ, cotRadius, cotType);
     const roofPassChunkRev = this._chunkRevision >>> 0;
     const roofPassDynamicRev = this._dynamicTallsRevision >>> 0;
-    if (roofPassX !== this._lastRoofPassX
+    if (assistChanged || roofPassX !== this._lastRoofPassX
         || roofPassY !== this._lastRoofPassY
         || roofPassZ !== this._lastRoofPassZ
         || roofPassRadius !== this._lastRoofPassRadius
@@ -1687,6 +1707,7 @@ export class TileRenderer {
       this._lastRoofPassZ = roofPassZ;
       this._lastRoofPassRadius = roofPassRadius;
       this._lastRoofPassHide = roofPassHide;
+      this._lastFloorMode = floorMode;
       this._lastCotType = cotType;
       this._lastCotRadius = cotRadius;
       this._lastRoofOverlayOn = roofOverlayOn;
@@ -1725,6 +1746,11 @@ export class TileRenderer {
       const maxDrawZ = this._computeMaxDrawZ(playerX, playerY, playerZ);
       const covered = maxDrawZ !== Infinity || !!roofStructureBounds;
       const indoors = roofHideOn && covered;
+      const fadeTall = (t, hide, foliage = false) => {
+        const base = _cotAlphaFor(t.x, t.y, playerX, playerY, cotRadius, cotType);
+        const alpha = fieldOcclusion(t, playerX, playerY, playerZ, assist, indoors && roofStructureBounds, base, foliage, roofHideOn);
+        this._roofTransitions.set(t, hide, alpha, now, tier.fade, roofCut, !!assist);
+      };
       world.playerIndoors = covered;
       this._updateRoofDebugOverlay(roofStructureBounds, playerX, playerY, playerZ);
       for (const vis of this.visuals.values()) {
@@ -1752,19 +1778,19 @@ export class TileRenderer {
             // multis, so a neighbouring roof component is not removed
             // unless the avatar stands inside that component bounds.
             const hide = shouldHideTallEntry(t, playerX, playerY, indoors, roofCut, maxDrawZ, roofStructureBounds);
-            this._roofTransitions.set(t, hide, _cotAlphaFor(t.x, t.y, playerX, playerY, cotRadius, cotType), now, tier.fade, roofCut);
+            fadeTall(t, hide, t.isFoliage);
           }
         } /* end !tallFar tall-static block */
         // Circle of Transparency is explicit now: by default foliage is
         // solid (as requested in the roof pass), but when the user
         // enables CoT we fade foliage/tall props inside the configured
         // radius like ClassicUO.
-        if (vis._foliageDirty || cotType) {
+        if (vis._foliageDirty || cotType || (assist && !tallFar) || assistChanged) {
           for (const f of vis._foliage) {
-            const alpha = _cotAlphaFor(f.x, f.y, playerX, playerY, cotRadius, cotType);
-            if (f.sprite.alpha !== alpha) f.sprite.alpha = alpha;
+            if (f.tall && !tallFar) continue;
+            fadeTall(f, false, true);
           }
-          vis._foliageDirty = false;
+          vis._foliageDirty = !!(cotType || assist) && !tallFar;
         }
       }
 
@@ -1790,8 +1816,8 @@ export class TileRenderer {
         for (const t of entries) {
           if (!t.sprite || t.sprite.destroyed) continue;
           const hide = shouldHideTallEntry(t, playerX, playerY, indoors, roofCut, maxDrawZ, roofStructureBounds);
-          this._roofTransitions.set(t, hide, _cotAlphaFor(t.x, t.y, playerX, playerY, cotRadius, cotType), now, tier.fade, roofCut);
-          if (hide || t.sprite.alpha !== 1) needsReset = true;
+          fadeTall(t, hide);
+          if (hide || t.sprite.alpha !== 1 || this._roofTransitions.pending.has(t.sprite)) needsReset = true;
         }
         if (needsReset) stillDirty.add(serial >>> 0);
       }

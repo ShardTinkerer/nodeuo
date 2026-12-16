@@ -20,6 +20,53 @@ export function castPath(school, side, t, reach) {
   }
 }
 
+// Use the camera gesture's displacement in local torso space. Keep the
+// rest position and arm length of the actual actor for the elbow solver.
+export function worldCastTarget(target, school, side, t) {
+  const [x, y, z] = castPath(school, side, t, 0);
+  target[0] += x - side * 0.38;
+  target[1] += y + 0.44;
+  target[2] += z - 0.24;
+}
+
+// A much smaller version of the first-person seal for visible casters.
+// One closed ribbon, at most 36 triangles. Only a release lights it.
+export function palmSeal(r, [x, y, z], school, side, t, colour) {
+  const pulse = Math.sin(Math.PI * t);
+  if (pulse < 0.1) return;
+  const count = school === 'chivalry' ? 16 : school === 'mysticism' ? 8 : 18;
+  const petal = school === 'spellweaving';
+  const claw = school === 'necromancy';
+  let prev;
+  for (let i = 0; i <= count; i++) {
+    const u = i / count;
+    const arc = u * Math.PI * 2;
+    const a = arc * (claw ? 0.76 : 1) + side * t * 4.8;
+    const rad =
+      pulse *
+      (claw
+        ? 0.102
+        : petal
+          ? 0.087 + 0.026 * Math.cos(3 * arc)
+          : school === 'chivalry'
+            ? i % 4
+              ? 0.068
+              : 0.144
+            : i % 2
+              ? 0.081
+              : 0.109);
+    const width = pulse * (claw ? 0.003 + 0.022 * Math.sin(u * Math.PI) : 0.009);
+    const at = (v) => [
+      x + Math.sin(a) * v,
+      y + 0.119 + Math.cos(a) * v,
+      z + 0.169 + (petal ? 0.035 * Math.sin(3 * arc) : 0),
+    ];
+    const next = [at(rad), at(rad - width)];
+    if (prev) r.quad(prev[0], prev[1], next[1], next[0], i % 4 ? colour : 0xffe6b5, 18);
+    prev = next;
+  }
+}
+
 export function schoolSeal(r, school, at, col, side, t, pulse) {
   const p = (a, radius, depth = 0) => at(a, radius * pulse, depth);
   const stroke = (a, b, d, w, c = col) => r.quad(p(a, d), p(a, d + w), p(b, d + w), p(b, d), c, 18);

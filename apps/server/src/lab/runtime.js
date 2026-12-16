@@ -5,6 +5,7 @@ import { randomBytes, createHash } from 'node:crypto';
 import { hashPassword } from '../net/accounts.js';
 import { createStaffAccess } from './staff-access.js';
 import { openWorkbench } from './workbench.js';
+import { entry as yardEntry } from '../systems/living-yards.js';
 import { climates } from './climates.js';
 import { isLabStaffLogin } from '../net/lab-identities.js';
 import { center, zones, zoneFor, prepareTown, supply } from './green-acres.js';
@@ -498,7 +499,16 @@ export function createLabRuntime(ctx) {
             leaveHarbor(ctx, sender);
           });
         }
-        if (tab === 'gate' || tab === 'legends') stopIsland(state);
+        if (tab === 'gate' || tab === 'legends' || tab === 'living') stopIsland(state);
+        if (tab === 'living') {
+          ctx.livingPlaces.enter(sender);
+          stopLegends(state);
+          sender.direction = 0;
+          teleport(ctx, sender, yardEntry);
+          leaveHarbor(ctx, sender);
+          state.sendSystemMessage('Ember Yard / [living opens workshops, residents, magic and restoration.');
+          return ctx.livingPlaces.open(state);
+        }
         if (tab === 'legends') {
           if (args[1]?.toLowerCase() === 'stop') return stopLegends(state);
           if ((state._legendUntil ?? 0) > Date.now()) {

@@ -23,6 +23,7 @@ const BUTTONS = [
   ['options',   'Options',   'Options (O)'],
   ['worldmap',  'Atlas',     'World map (Alt+M)'],
   ['folio',     'Folio',     'Traveler’s folio · gear, memories, reader and themes (Alt+Shift+F)'],
+  ['field',     'Field',     '2D field kit · camera, pack, outfits and effects (Alt+Shift+2)'],
   ['chat',      'Chat',      'Channel manager (Ctrl+Shift+C)'],
   ['macros',    'Macros',    'Macro manager'],
   ['resources', 'System',    'Resource diagnostics (Ctrl+Shift+D)'],

@@ -74,8 +74,11 @@ export function beltDetails(r, m, pose, hide, edge) {
     link(top, [-0.241, 0.864, 0.059], 0.057, 0.056, edge, 16, 6);
     link(tip, [tip[0], tip[1] - 0.038, tip[2] - 0.033], 0.036, 0.013, edge, 16, 5);
   }
-  const flap = [0.178 + sway * 0.043, 0.806, 0.155 + Math.abs(sway) * 0.229];
-  quad([0.128, 0.932, 0.118], [0.223, 0.906, 0.065], [0.225, 0.832, 0.145], [0.126, 0.849, 0.148], hide, 3);
-  tri([0.225, 0.832, 0.145], [0.126, 0.849, 0.148], flap, hide, 3);
+  const fitted = m.detailTier != null && !m.bindSkin;
+  const flap = [0.178 + sway * 0.043, 0.806, (fitted ? 0.168 : 0.155) + Math.abs(sway) * 0.229];
+  const a = [0.225, 0.832, fitted ? 0.161 : 0.145],
+    b = [0.126, 0.849, fitted ? 0.162 : 0.148];
+  quad([0.128, 0.932, fitted ? 0.151 : 0.118], [0.223, 0.906, fitted ? 0.142 : 0.065], a, b, hide, 3);
+  tri(a, b, flap, hide, 3);
   link(flap, [flap[0], flap[1] + 0.023, flap[2]], 0.012, 0.013, edge, 16, 4);
 }

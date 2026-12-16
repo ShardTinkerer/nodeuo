@@ -55,9 +55,9 @@ try {
     await mkdir(destination, { recursive: true });
     const stock = JSON.parse(await readFile(path.join(source, 'stock.json'), 'utf8'));
     const index = JSON.parse(await readFile(path.join(source, 'anatomy/index.json'), 'utf8'));
-    const actor = index.entries.find(row => row.aliases.includes('crimson-dragon'));
+    const actor = index.entries.find((row) => row.aliases.includes('crimson-dragon'));
     assert.ok(actor && /^[\da-f]{64}$/.test(actor.asset));
-    const skeleton = index.entries.find(row => row.aliases.includes('skeleton'));
+    const skeleton = index.entries.find((row) => row.aliases.includes('skeleton'));
     assert.ok(skeleton && /^[\da-f]{64}$/.test(skeleton.asset));
     await mkdir(path.join(destination, 'anatomy'), { recursive: true });
     for (const name of ['index.json', actor.asset + '.rig', skeleton.asset + '.rig'])
@@ -266,6 +266,23 @@ async function rigJourney(page, base, current) {
     await page.selectOption('#light', 'rain');
     await page.waitForTimeout(500);
     await screenshot('starter');
+    await page.click('#atelier-open');
+    const atelier = page.locator('dialog.atelier');
+    await atelier.locator('[data-cost]').filter({ hasText: 'tris' }).waitFor();
+    await atelier.locator('[data-mode]').selectOption('pose');
+    await atelier.locator('[data-turn="6"]').click();
+    await atelier.locator('[data-undo]:enabled').waitFor();
+    await page.waitForTimeout(280);
+    await screenshot('atelier');
+    await atelier.locator('[data-mode]').selectOption('2');
+    const box = await atelier.locator('[data-overlay]').boundingBox();
+    await page.mouse.move(box.x + box.width * 0.34, box.y + box.height * 0.48);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width * 0.65, box.y + box.height * 0.48, { steps: 12 });
+    await page.mouse.up();
+    await atelier.locator('[data-info]').filter({ hasText: 'assigned' }).waitFor({ timeout: 4000 });
+    await screenshot('mask');
+    await atelier.locator('[data-close]').click();
     await page.click('#motion-toggle');
     await page.locator('#motion-graph').scrollIntoViewIfNeeded();
     assert.equal(await page.locator('#take-options input:checked').count(), 5);
@@ -337,6 +354,17 @@ async function rigJourney(page, base, current) {
       .filter({ hasText: /Action/ })
       .waitFor();
     await screenshot('timeline');
+    await page.click('#atelier-open');
+    await atelier.locator('[data-cost]').filter({ hasText: 'tris' }).waitFor();
+    await atelier.locator('[data-mode]').selectOption('2');
+    const paint = await atelier.locator('[data-overlay]').boundingBox();
+    await page.mouse.move(paint.x + paint.width * 0.5, paint.y + paint.height * 0.2);
+    await page.mouse.down();
+    await page.mouse.move(paint.x + paint.width * 0.5, paint.y + paint.height * 0.8, { steps: 16 });
+    await page.mouse.up();
+    await atelier.locator('[data-info]').filter({ hasText: 'assigned' }).waitFor({ timeout: 4000 });
+    await atelier.locator('[data-save]').click();
+    await atelier.waitFor({ state: 'detached' });
     await page.click('#publish');
     await page.click('#accept');
     await page.locator('#state').filter({ hasText: 'Published mapping' }).waitFor();
@@ -352,6 +380,14 @@ async function rigJourney(page, base, current) {
     assert.equal(row.choreography.attack.from.run, 0.04);
     assert.equal(row.match, 'skeleton');
     assert.match(row.asset, /^[\da-f]{64}$/);
+    const saved = await page.evaluate(async (hash) => {
+      const response = await fetch('/api/studio/client-models?asset=' + hash);
+      return (await response.json()).mesh.rig.dyeMask;
+    }, row.asset);
+    assert(
+      saved.includes(2) && saved.includes(0),
+      'Preserve painted and automatic triangles after publishing.',
+    );
     await page.goto(base + '/model-studio?kind=body&id=50&variant=definition&match=skeleton');
     await stage();
     await page.setViewportSize({ width: 390, height: 844 });

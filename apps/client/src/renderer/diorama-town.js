@@ -69,7 +69,8 @@ export function budgetRigs(people, tables, now, still, limited, hideSelf = false
     const kept = prior?.record === record;
     if (d > (far + (kept ? 1 : 0)) ** 2) continue;
     const selected = actor.serial === focus;
-    const score = d - (selected ? 400 : 0) - (kept ? 2 : 0);
+    const responsive = actor.action || actor.flinch || actor.fall != null;
+    const score = d - (selected ? 400 : 0) - (kept ? 2 : 0) - (responsive ? 5 : 0);
     const cost = record.faceCount ?? record.mesh?.faces.length / 4;
     candidates.push({ actor, d, cost, score, record, selected, prior: kept ? prior.lod : null });
   }
@@ -90,7 +91,8 @@ export function budgetRigs(people, tables, now, still, limited, hideSelf = false
     next.set(actor.serial, { record, lod: actor.rigLod ?? 0 });
     delete actor.downgradeRig;
     delete actor.wildTick;
-    const interval = limited || (d > 36 && !selected) ? 66 : 33;
+    const responsive = selected || actor.action || actor.flinch || actor.fall != null;
+    const interval = limited || (d > 36 && !responsive) ? 66 : 33;
     actor.rigTime = still ? 0 : Math.floor(now / interval) * interval;
   }
   residents.set(tables, next);

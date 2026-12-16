@@ -110,6 +110,28 @@ describe('Camera sound effects', () => {
     expect(near.cutoff).toBeGreaterThan(bare.cutoff);
     expect(near.cavern).toBe(true);
   });
+  it('separates active combat percussion from moving equipment and nearby footfalls', () => {
+    const settings = { 'audio.ambient': 0 };
+    const { hero, manager, frame, sources, travellers, world } = mixer(settings);
+    hero.warMode = true;
+    manager._inCombat = true;
+    world.player.hp = 15;
+    world.player.hpMax = 100;
+    hero.stride = 0.22;
+    hero.gear = { 13: { id: 0x1415 } };
+    travellers.push({ serial: 17, x: 3, z: 2, y: 0, humanoid: true, stride: 0.13 });
+    frame(0);
+    expect(sources.map((s) => s.buffer.duration)).toEqual([
+      expect.closeTo(0.205),
+      expect.closeTo(0.186),
+      expect.closeTo(0.55),
+    ]);
+    expect(sources[2].playbackRate.value).toBeGreaterThan(1);
+    settings['audio.combatMusic'] = false;
+    settings['audio.footstepSfx'] = false;
+    frame(900);
+    expect(sources).toHaveLength(3);
+  });
   it('adds only an effects echo and disconnects just that send on exit', () => {
     const { model, listener, manager, frame, gains, delays } = mixer();
     model.underground = true;

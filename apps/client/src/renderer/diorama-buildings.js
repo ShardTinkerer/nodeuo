@@ -1,3 +1,4 @@
+import {joinery} from './diorama-joinery.js';
 // UO coordinates are ground tile centres. In a multi a north wall is
 // drawn at the *south* edge of its tile, a west wall at its east edge.
 // Keep that convention for map statics and live doors as well.
@@ -467,6 +468,7 @@ function panel(g, t, axis, part, { roofHeight, neighbours, originPhase, walls, d
     }
   }
   if (h < 2) return;
+  joinery(g,t,originPhase,block,point,h,wood,framed);
   if (wood) {
     block(0, 0, 0, 1, 0.14, 0.27, beam, WOOD);
     block(0.47, 0, 0, 0.11, h, 0.25, beam, WOOD);
@@ -685,6 +687,12 @@ export function drawBuildings(g, model, doorLeaves, windows) {
       g.box(x, y, z, 0.59, h - 0.09, 0.56, t.color ?? 0x8c5c42, 0.91, BRICK);
       g.box(x, y + h - 0.111, z, 0.741, 0.111, 0.692, 0x78685b, 1, STONE);
       g.box(x, y + h, z, 0.41, 0.009, 0.423, 0x26211f, 1, 0);
+      if(x*x+z*z<144&&g.remaining>40000){
+        for(const offset of [-.216,.216]){
+          g.box(x+offset,y+h,z,.059,.074,.48,0x765540,1,8);
+          g.box(x,y+h,z+offset,.377,.074,.053,0x815e47,1,8);
+        }
+      }
       if (x*x + z*z < 144)
         g.box(x, y + h - 0.293, z, 0.665, 0.067, 0.629, 0x705443, 1, STONE);
       if (t.serial) g.mark(start, t.serial);

@@ -105,6 +105,8 @@ export function normalizeRigMesh(mesh) {
     };
   });
   const result = { bones, joints, weights, normals, uv, clips };
+  // 0 applies the material rule, 1 takes the shard's hue, 2 preserves the source.
+  if (rig.dyeMask) result.dyeMask = stream(rig.dyeMask, triangles, 0, 2);
   if (rig.occlusion) result.occlusion = stream(rig.occlusion, count, 0, 255);
   if (rig.surfaces) {
     const ids = stream(rig.surfaces, triangles, 0, 27);
@@ -208,11 +210,13 @@ export function simplifyRigMesh(mesh) {
   const cells = new Map(),
     clusters = new Uint16Array(vertices.length / 3);
   let triangles = [],
-    surfaces;
+    surfaces,
+    dyeMask;
   for (const density of [24, 17, 12]) {
     cells.clear();
     triangles = [];
     surfaces = rig.surfaces ? [] : undefined;
+    dyeMask = rig.dyeMask ? [] : undefined;
     for (let i = 0; i < clusters.length; i++) {
       const quant = (k) => Math.round((vertices[3 * i + k] * density) / 10000);
       const key = quant(0) + 64 * quant(1) + 4096 * quant(2);
@@ -226,6 +230,7 @@ export function simplifyRigMesh(mesh) {
       if (a !== b && b !== c && a !== c) {
         triangles.push(faces[i], faces[i + 1], faces[i + 2], faces[i + 3]);
         if (surfaces) surfaces.push(rig.surfaces[i / 4]);
+        if (dyeMask) dyeMask.push(rig.dyeMask[i / 4]);
       }
     }
     if (triangles.length <= faces.length * 0.58) break;
@@ -237,7 +242,7 @@ export function simplifyRigMesh(mesh) {
   const coarse = {
     vertices: [],
     faces: triangles,
-    rig: { ...rig, surfaces, weights: [], joints: [], uv: [], normals: [] },
+    rig: { ...rig, surfaces, dyeMask, weights: [], joints: [], uv: [], normals: [] },
   };
   const used = new Map();
   if (rig.occlusion) coarse.rig.occlusion = [];

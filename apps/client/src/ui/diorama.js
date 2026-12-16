@@ -1,3 +1,6 @@
+import { createDirector } from './diorama-replay.js';
+import { frameGovernor } from './diorama-benchmark.js';
+import { livingScene } from '../world/living-scene.js';
 import { world } from '../world/world.js';
 import { assets } from '../assets/asset-manager.js';
 import { originalArtReplacement } from '../assets/gfxv2.js';
@@ -144,8 +147,7 @@ export function openDiorama(scene, eyes = false) {
   let metric = null,
     lastFrame = 0,
     drewLastFrame = false,
-    slow = 0,
-    fast = 0,
+    governor = frameGovernor(),
     limited = false,
     effectsDue = 0,
     animationDue = 0;
@@ -233,7 +235,22 @@ export function openDiorama(scene, eyes = false) {
     kit?.dismiss();
   }
   const overlay = mountDioramaOverlay({ root, scene, pause, exit: close, loot, drop: controls.drop });
+  const pack =
+    assets.graphicsVersion === 'originals' && assets._originalArt
+      ? {
+          index: assets._originalArt,
+          resolve: (file) => originalArtReplacement(assets, file),
+          used: (count) => {
+            root.dataset.originals = String(count);
+          },
+        }
+      : undefined;
+  const replay = createDirector(root, assets, pack, () => {
+    changed = true;
+    actorsDue = clock = 0;
+  });
   kit = mountAdventure({
+    replay,
     root,
     overlay,
     chat,
@@ -282,7 +299,7 @@ export function openDiorama(scene, eyes = false) {
       ' × ' +
       g.height +
       ' · ' +
-      g.visibleCells +
+      (g.visibleCells - (g.hiddenCells ?? 0)) +
       ' / ' +
       g.totalCells +
       ' sections · ' +
@@ -304,6 +321,7 @@ export function openDiorama(scene, eyes = false) {
     current = null;
     for (const off of offs) off();
     scene._cancelAutowalk?.();
+    replay.dispose();
     overlay.dispose();
     housing.dispose();
     chat.dispose();
@@ -480,10 +498,23 @@ export function openDiorama(scene, eyes = false) {
     });
   }
   function actorUpdate(now) {
-    const fullCrowd = !limited && (options.quality === 'high' || options.quality === 'ultra');
-    const people = samplePeople(scene, world, assets, model, now, still ? null : effects.pose,
-      fullCrowd ? 100 : 79, Number(root.dataset.aim) || 0);
-    director.update(people, model, now, still);
+    const fullCrowd = !limited && ['high', 'ultra', 'cinematic'].includes(options.quality);
+    const people = samplePeople(
+      scene,
+      world,
+      assets,
+      model,
+      now,
+      still ? null : effects.pose,
+      fullCrowd ? 100 : 79,
+      Number(root.dataset.aim) || 0,
+    );
+    director.update(people, model, now, still, {
+      limited: limited || options.quality === 'low',
+      focus: Number(root.dataset.aim) || 0,
+      hideSelf: first && !bodyVisible,
+      quality: options.quality,
+    });
     budgetRigs(
       people,
       model.overrides,
@@ -558,6 +589,7 @@ export function openDiorama(scene, eyes = false) {
     revision++;
     rendered = null;
     gpu.setScene(model, mesh);
+    replay.scene(model, mesh);
     deck.api.setScene(model, mesh);
     field.scene(model, mesh);
     const extras = prepareReliefs(mesh.unlisted, assets);
@@ -577,7 +609,13 @@ export function openDiorama(scene, eyes = false) {
     if (closed || failed) return;
     if (!world.player || !root.isConnected || scene.gc.scene !== scene) return close();
     try {
+      if (replay.active) {
+        frame = requestAnimationFrame(loop);
+        return;
+      }
       stream.tick(now);
+      kit.benchmark.tick(now, document.hidden);
+      if (kit.benchmark.active || (replay.recording && now >= animationDue)) changed = true;
       if (!model || needsOrigin(model, world.player, world.mapId, 10)) {
         if (journey.exiting) return close();
         if (model) {
@@ -633,6 +671,7 @@ export function openDiorama(scene, eyes = false) {
         revision++;
         if (leafMesh.boatsChanged) actorsDue = 0;
         gpu.setDoors(leafMesh);
+        replay.doors(leafMesh);
         deck.api.setDoors(leafMesh);
         changed = true;
       }
@@ -701,6 +740,7 @@ export function openDiorama(scene, eyes = false) {
             climate.snow ||
             climate.storm ||
             metric.lights ||
+            livingScene(world).sites.length ||
             lanterns.length) &&
           !still &&
           now >= animationDue) ||
@@ -717,16 +757,10 @@ export function openDiorama(scene, eyes = false) {
       acoustics.update(yaw, world, model, travellers, climate, now, playerFigure);
       if (changed || timed) {
         updateCompass();
-        if (sustained && elapsed > 65) slow++;
-        else slow = Math.max(0, slow - 1);
-        fast = limited && sustained && elapsed < 32 ? fast + 1 : 0;
-        if (!limited && slow > 12) {
-          gpu.setLimit(1190);
-          limited = true;
-        } else if (limited && fast >= 120) {
-          gpu.setLimit(1920);
-          limited = false;
-          slow = 0;
+        const pixels = governor(elapsed, sustained);
+        if (pixels) {
+          gpu.setLimit(pixels);
+          limited = pixels < 1400;
         }
         effectsDue = now + (still ? 100 : limited ? 32 : 15);
         animationDue = now + (limited ? 132 : climate.rain || climate.snow ? 33 : 84);
@@ -738,7 +772,14 @@ export function openDiorama(scene, eyes = false) {
           const tick = still || limited ? undefined : playerFigure?.wildTick;
           if (!lastHorse || moving || moveHorse || handsBusy !== busy || horseTick !== tick) {
             mount.reset();
-            drawHorseView(mount, moving ? now : 0, horseColor, playerFigure?.gear?.[25], playerFigure, busy || limited);
+            drawHorseView(
+              mount,
+              moving ? now : 0,
+              horseColor,
+              playerFigure?.gear?.[25],
+              playerFigure,
+              busy || limited,
+            );
             lastHorse = mount.finish();
             moveHorse = moving;
             horseTick = tick;
@@ -750,7 +791,10 @@ export function openDiorama(scene, eyes = false) {
           first && !bodyVisible && !eye.dead && gestureMotion
             ? drawGesture(hands, playerFigure, gestureMotion)
             : null;
-        gpu.render({
+        const liveView = {
+          living: livingScene(world),
+          hidePlayer: first && !bodyVisible,
+          gestureMotion,
           ...rendered,
           cutawayY: housing.cutawayY,
           night,
@@ -770,7 +814,9 @@ export function openDiorama(scene, eyes = false) {
           step,
           gesture: gesture ?? (first && !eye.dead && !bodyVisible ? idleHands : null),
           horse: first && eye.mounted && !bodyVisible ? lastHorse : null,
-        });
+        };
+        gpu.render(liveView);
+        if (replay.recording) replay.capture(liveView);
         // Stop drawing the map as soon as the incoming flight fully covers it.
         if (!journey.active || (!journey.exiting && flight?.opacity === 1)) scene.opaqueView = root;
         const motion = gesture ? gestureMotion.kind : '';
@@ -810,7 +856,7 @@ export function openDiorama(scene, eyes = false) {
     if (d && world.items.has(d.serial)) scene._sendWorldUse(d.serial);
   }
   function keys(e) {
-    if (e.target?.closest?.('dialog.uo-glass')) return;
+    if (replay.active || e.target?.closest?.('dialog.uo-glass')) return;
     if (chat.owns(e.target) || overlay.key(e) || routeAdventureKey(e)) return;
     e.stopImmediatePropagation();
     const down = e.type === 'keydown';
@@ -1026,15 +1072,7 @@ export function openDiorama(scene, eyes = false) {
         changed = true;
       },
       assets.texmapAtlas,
-      assets.graphicsVersion === 'originals' && assets._originalArt
-        ? {
-            index: assets._originalArt,
-            resolve: (file) => originalArtReplacement(assets, file),
-            used: (count) => {
-              root.dataset.originals = String(count);
-            },
-          }
-        : undefined,
+      pack,
     );
     gpu.setQuality(options.quality);
     stream = createSceneStream({
@@ -1047,7 +1085,7 @@ export function openDiorama(scene, eyes = false) {
       getLocalCatalogue: () => net.nodeUONegotiated,
     });
     overlay.diagnostics = () => ({
-      graphics: { ...gpu.stats },
+      graphics: { ...gpu.stats, benchmark: kit.benchmark.result },
       terrain: { ...stream.stats },
       coverage: coverage.report(),
     });

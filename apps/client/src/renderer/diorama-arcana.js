@@ -1,6 +1,6 @@
 // Particle overlays for already projected, negotiated NodeUO effects.
 // Share the existing depth-tested glow buffer and the four local lights.
-// Leave combat its full allocation, then spend at most 900 points here.
+// Spend at most 900 points on the validated scene.
 import { addBurst } from './diorama-sorcery.js';
 const TAU = Math.PI * 2;
 const glass = [
@@ -173,6 +173,7 @@ export function paintArcana(stage, phase, origin, now, reduced, buffer, start, b
       y = (row.z - origin.height) / 7 + 0.086;
     const fade = Math.min(1, (row.expires - now) / 700);
     const colour = glass[row.colour];
+    if (!colour) continue;
     if (!reduced && colour && bursts.length < 4) addBurst(bursts, [x, y + 0.39, z], colour, fade * 0.71);
     dot(x, y, z, colour, 0.78, fade * 0.62);
     for (let i = 0; i < 24; i++) {
@@ -181,6 +182,44 @@ export function paintArcana(stage, phase, origin, now, reduced, buffer, start, b
       dot(x + r * Math.cos(a), y, z + r * Math.sin(a), colour, 0.16, fade * 0.82);
     }
     if (row.kind) {
+      if (row.kind === 2) {
+        // A cut pane is a square with bright bevels and a turning inner
+        // diamond. Keep the glow inside the negotiated tile even in motion.
+        const t = reduced ? 0 : now * 0.001;
+        const corners = [
+          [-1, -1],
+          [1, -1],
+          [1, 1],
+          [-1, 1],
+        ];
+        for (let i = 0; i < 4; i++) {
+          const [sx, sz] = corners[i],
+            [ex, ez] = corners[(i + 1) % 4];
+          for (let j = 0; j < 9; j++) {
+            const u = j / 9;
+            dot(
+              x + 0.436 * (sx + (ex - sx) * u),
+              y + 0.036,
+              z + 0.436 * (sz + (ez - sz) * u),
+              j ? colour : ivory,
+              j ? 0.083 : 0.171,
+              fade * 0.81,
+            );
+            if (reduced) continue;
+            const angle = (i + u) * Math.PI * 0.5 + t * 0.82;
+            const r = 0.27 / (Math.abs(Math.cos(angle)) + Math.abs(Math.sin(angle)));
+            dot(
+              x + r * Math.cos(angle),
+              y + 0.17 + Math.sin(2 * t + i * 1.57) * 0.092,
+              z + r * Math.sin(angle),
+              j ? ivory : colour,
+              0.081,
+              fade * 0.84,
+            );
+          }
+        }
+        continue;
+      }
       circle(x, y + 0.04, z, 0.45, 28, ivory, fade, reduced ? 0 : now * 0.0007);
       // Keep every course of the glasswork within its validated tile.
       if (!reduced)

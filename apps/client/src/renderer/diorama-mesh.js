@@ -5,6 +5,7 @@ import { groupScenery } from './diorama-visibility.js';
 import { indexMesh } from './diorama-index.js';
 import { lightField } from './diorama-light-field.js';
 import { drawObjectOverrides, drawActorOverride, collectRig, hasRigDeath } from './diorama-overrides.js';
+import { drawRig } from './diorama-rig.js';
 import { drawTerrain, drawPaths, contactField, terrainField } from './diorama-ground.js';
 import { drawBuildings } from './diorama-buildings.js';
 import { drawLife, drawFigures } from './diorama-life.js';
@@ -150,7 +151,12 @@ export function actorStream() {
       const match = old && old.distant === distant && old.key === key;
       const span = g.section(
         match && old.span,
-        () => drawActorOverride(falls ? topple(g, actor) : g, actor, distant, overrides) || draw(),
+        // The palette has already been sampled for the GPU pass. Reuse
+        // it for the CPU silhouette without advancing gait state twice.
+        () =>
+          rig
+            ? drawRig(g, rig)
+            : drawActorOverride(falls ? topple(g, actor) : g, actor, distant, overrides) || draw(),
       );
       if (rig && g.count - start >= rig.mesh.faces.length / 4)
         rigs.push({ ...rig, start, end: start + rig.mesh.faces.length / 4 });

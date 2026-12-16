@@ -7,6 +7,9 @@ export function drawMenuIcon(g, kind) {
     line(g.moveTo(x - r - 1, y + r + 4).quadraticCurveTo(x, y + r, x + r + 1, y + r + 4));
   };
   switch (kind) {
+    case 'field':
+      line(g.circle(6, 6, 5));
+      g.poly([2, 10, 5, 5, 10, 2, 7, 7], true).fill(0x75dfbf); break;
     case 'folio':
       line(g.poly([2, 1, 10, 1, 11, 10, 2, 11, 1, 9], true));
       line(g.moveTo(4, 1).lineTo(4, 10));

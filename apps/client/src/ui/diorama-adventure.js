@@ -1,3 +1,4 @@
+import { attachBenchmark } from './diorama-benchmark.js';
 import { profile } from '../managers/profile-manager.js';
 import { activeIcons } from '../managers/active-icons-manager.js';
 import { party as partyManager } from '../managers/party-manager.js';
@@ -39,8 +40,8 @@ const commands = [
   ['Town', 'bank', 'vendor buy', 'vendor sell', 'train', 'guards'],
   ['Helm', 'forward', 'slow forward', 'turn left', 'turn right', 'stop', 'drop anchor', 'raise anchor'],
 ];
-const quality = ['auto', 'low', 'medium', 'high', 'ultra'];
-export function mountAdventure({ root, overlay, chat, pause, configure, world, deck, shoulder }) {
+const quality = ['auto', 'low', 'medium', 'high', 'ultra', 'cinematic'];
+export function mountAdventure({ root, overlay, chat, pause, configure, world, deck, shoulder, replay }) {
   const panel = document.createElement('aside');
   panel.className = 'd-kit';
   panel.hidden = true;
@@ -91,6 +92,9 @@ export function mountAdventure({ root, overlay, chat, pause, configure, world, d
       )
       .join('')}</div>
     <div data-page="Display"><button data-rig>T · Switch shoulder view</button>
+    <div class="d-studio-controls"><label>2D + 3D<select data-preset><option value="" disabled selected>Choose profile</option></select></label>
+    <div><button data-benchmark>Measure 4 s</button> <button data-record>Record replay</button> <button data-replay disabled>Director</button></div>
+    <small data-metrics role="status">Measure in a busy area before choosing a profile.</small><small data-duration></small></div>
     <label>Detail<select name="quality">${quality.map((name) => `<option>${name}</option>`).join('')}</select></label>
     ${ranges.map(([k, label, min, max]) => `<label>${label}<b></b><input name="${k}" type="range" min="${min}" max="${max}"></label>`).join('')}
     ${flags.map(([k, label]) => `<label>${label}<input type="checkbox" name="${k}"></label>`).join('')}
@@ -100,7 +104,7 @@ export function mountAdventure({ root, overlay, chat, pause, configure, world, d
     root.style.setProperty('--d-scale', String(settings.scale / 100));
     configure(settings);
   }
-  for (const el of panel.querySelectorAll('input,select')) {
+  for (const el of panel.querySelectorAll('input[name],select[name]')) {
     if (el.type === 'checkbox') el.checked = settings[el.name];
     else el.value = settings[el.name];
     const label = el.parentElement.querySelector('b');
@@ -112,6 +116,16 @@ export function mountAdventure({ root, overlay, chat, pause, configure, world, d
     };
     el.onchange = () => profile.set('ui.diorama', { ...settings });
   }
+  const benchmark = attachBenchmark(panel, settings, profile, apply);
+  const record = panel.querySelector('[data-record]'),
+    watch = panel.querySelector('[data-replay]');
+  function recorder() {
+    if (!replay) return;
+    record.textContent = replay.recording ? 'Stop recording' : 'Record replay';
+    watch.disabled = !replay.ready;
+    panel.querySelector('[data-duration]').textContent = replay.label;
+  }
+  recorder();
   function page(name) {
     for (const el of panel.querySelectorAll('[data-page]')) el.hidden = el.dataset.page !== name;
     for (const el of panel.querySelectorAll('[data-tab]'))
@@ -141,6 +155,18 @@ export function mountAdventure({ root, overlay, chat, pause, configure, world, d
     const button = e.target.closest('button');
     if (!button) return;
     const d = button.dataset;
+    if (d.benchmark != null) return;
+    if (d.record != null) {
+      replay?.toggle();
+      recorder();
+      return;
+    }
+    if (d.replay != null) {
+      dismiss();
+      pause();
+      replay?.open();
+      return;
+    }
     if (d.report != null) {
       const report = new Blob([JSON.stringify(overlay.diagnostics(), null, 2)], { type: 'application/json' });
       const a = document.createElement('a');
@@ -188,6 +214,7 @@ export function mountAdventure({ root, overlay, chat, pause, configure, world, d
   let next = 0;
   return {
     settings,
+    benchmark,
     dismiss,
     get active() {
       return !panel.hidden;
@@ -210,6 +237,7 @@ export function mountAdventure({ root, overlay, chat, pause, configure, world, d
     update(now, dead, stats) {
       if (next > now) return;
       next = now + 490;
+      if (!panel.hidden) recorder();
       const p = world.player,
         buffs = activeIcons.list(),
         n = partyManager.size();

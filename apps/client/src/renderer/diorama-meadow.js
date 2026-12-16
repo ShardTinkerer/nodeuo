@@ -1,0 +1,202 @@
+import { head } from './diorama-shaders.js';
+import { noise, classify } from './diorama-ground.js';
+
+// Instance rows are local positions and a motif. Per-blade motion, petal
+// colour, wind, glowing pollen and ember trajectories live entirely on GPU.
+export function meadowSeeds(model, field) {
+  const result = [];
+  if (model.underground || !model.half || !field) return result;
+  const side = model.half * 2 + 2;
+  for (let i = 0; i < model.ground.length; i++) {
+    const t = model.ground[i],
+      { x, z, y } = t;
+    if (x * x + z * z > 260 || !t.known || field[((z + 32) * 64 + x + 32) * 4 + 2] || classify(t)[1] !== 12)
+      continue;
+    if ([1, side, side + 1].some((off) => model.ground[i + off]?.y !== y)) continue;
+    const a = noise((x + model.ox) * 29, z + model.oz);
+    const b = noise((z + model.oz) * 7, x + model.ox);
+    if (a > 0.45) result.push(x + b - 0.5, y, z + a - 0.65, b > 0.81 ? 2 : 1);
+    if (a < 0.055) result.push(x, y, z, 3);
+  }
+  for (const o of model.objects ?? []) {
+    if (o.x * o.x + o.z * o.z < 225 && /oak|trunk|willow|tree/.test(o.name)) result.push(o.x, o.y, o.z, 4);
+  }
+  return result.slice(0, 3200);
+}
+export function livingSeeds(model, sites) {
+  const rows = [];
+  for (const s of sites ?? []) {
+    if (s.map !== model.map) continue;
+    const x = s.x - model.ox,
+      z = s.y - model.oz,
+      y = (s.z - model.height) / 7;
+    if (x * x + z * z > 784) continue;
+    const rad = Math.min(s.radius, 5);
+    const seed = (a, b, c, k) => rows.push(x + a, y + b, z + c, k);
+    if (s.phase === 'burning' || s.spell === 'hearth')
+      for (const p of s.parts.length ? s.parts : [s]) {
+        if (p.phase !== 'burning' && s.spell !== 'hearth') continue;
+        for (let j = 0; j < 8; j++)
+          seed(p.x - s.x + Math.sin(j) * 0.173, (p.z - s.z) / 7, p.y - s.y + Math.cos(j) * 0.173, 6);
+      }
+    if (s.spell === 'arches' || s.spell === 'sanctuary') {
+      for (const sign of [-1, 1])
+        for (let i = 0; i <= 44; i++) {
+          const a = (i / 44) * Math.PI;
+          seed(Math.cos(a) * 1.58, Math.sin(a) * 2.8, sign * rad, 5 + i / 64);
+        }
+    }
+    for (let i = 0; i < 128; i++) {
+      const a = i * 2.39996,
+        r = rad * Math.sqrt((i + 0.5) / 128);
+      if (s.spell === 'bloom' || s.spell === 'sanctuary') {
+        const x = Math.sin(a) * r;
+        if (Math.abs(x) > 0.94 || i % 4 === 0) seed(x, 0, Math.cos(a) * r, i % 4 ? 7 : 3);
+      }
+      if (s.spell === 'rain') seed(Math.sin(a) * r, 0, Math.cos(a) * r, 8);
+      if (s.phase === 'rebuilding' && i < 32) seed(Math.sin(a) * r, 0, Math.cos(a) * r, 9);
+    }
+  }
+  return rows;
+}
+const vertex =
+  head +
+  `
+layout(location=0) in vec4 seed;
+out vec3 rgb;
+out vec2 spot;
+void main(){
+  spot=vec2(0.);
+  int motif=int(seed.w),blade=gl_VertexID/6;
+  int corner=int[6](0,1,2,2,1,3)[gl_VertexID%6];
+  float b=float(blade);
+  vec3 p=seed.xyz;
+  float n=fract(dot(p.xz+anchor.xz,vec2(.7147,.379)));
+  float a=n*6.28+b*2.4;
+  float height=float(corner>>1),side=float(corner&1)-.5;
+  float rate=time*(.67+n*.28);
+  float span=distance(p,eye);
+  float fade=immersed==0?1.:1.-smoothstep(10.,17.,span);
+  if(fade==0.||p.y>cutawayY){gl_Position=vec4(0.,0.,2.,1.);return;}
+  if(motif<=2||motif==7){
+    float bent=pressure(p);
+    vec2 dir=vec2(cos(a),sin(a));
+    float size=(.19+.23*n)*fade;
+    float h=size*(1.-b*.054)*(1.-bent*.78);
+    float sway=sin(rate*2.+p.z*1.1+p.x*.72)*gust*.19;
+    p.xz+=size*(dir*(height*(.18+.31*bent+b*.065))+vec2(dir.y,-dir.x)*side*mix(.14,.014,height));
+    p.x+=sway*height*h;
+    p.y+=height*h;
+    rgb=mix(vec3(.147,.184,.073),vec3(.497,.554,.207),height)*(.8+.34*n);
+    if((motif==2||motif==7)&&blade>=3){
+      p=seed.xyz+vec3(sway*size,size,0.);
+      p.xz+=size*(dir*height*.147+vec2(dir.y,-dir.x)*side*mix(.01,.136,height));
+      p.y+=height*size*.062;
+      rgb=mix(vec3(1.,.51,.06),motif==7?mix(vec3(.96,.41,.69),vec3(.42,.78,1.),n):vec3(1.,.95,.74),height);
+    }
+    rgb*=mix(vec3(.91,.97,.88),vec3(.21,.32,.49),night);
+    if(motif==7)rgb+=blade>=3?vec3(.52,.36,.15)*(.78+.18*sin(rate*2.+n*9.)):vec3(.051,.131,.079);
+    else rgb=mix(rgb,vec3(.68,.76,.82)*(.95-night*.56),air.z);
+  }else{
+    float cycle=fract(rate+n+b*.19);
+    spot=vec2(side,height-.5)*2.;
+    float scale=.012;
+    rgb=vec3(1.,.91,.37);
+    if(motif==3){
+      p+=vec3(sin(rate+a),.58+n+.26*sin(rate*1.32+a),cos(a-rate*.72));
+      scale=.028*night*(.66+.34*cos(a+rate*5.));
+    }else if(motif==4){
+      cycle=fract(rate*.22+n+b*.497);
+      p+=vec3(sin(cycle*6.+a)+cos(a),3.12*(1.-cycle),cos(a-cycle*3.1));
+      scale=.063*sin(cycle*3.14)*gust;
+      rgb=vec3(.65,.46,.17)*(1.-night*.8);
+    }else if(motif==5){
+      float index=round(fract(seed.w)*64.);
+      float arc=index*3.141593/44.;
+      if(blade<=3){
+        float u=min(44.,index+height)*3.141593/44.;
+        vec2 axis=vec2(cos(u),sin(u));
+        p.xy+=axis*vec2(1.58,2.8)-vec2(cos(arc),sin(arc))*vec2(1.58,2.8);
+        float width=blade==0?.056:.016;
+        float band=blade==0?0.:blade==1?.107:blade==2?-.11:.076*sin(18.*u+time);
+        p.xy+=axis*(band+side*width);
+        rgb=blade==0?vec3(.09,.79,.78):blade==3?vec3(.56,1.,.95):vec3(1.,.78,.342);
+        rgb*=.86+.14*cos(u*16.-time*2.);
+        scale=0.;spot=vec2(0.);
+      }else{
+        p.xz+=vec2(sin(a+rate),cos(a-rate))*.156;
+        p.y+=.255*cycle;
+        scale=.068+.034*sin(a+rate*4.);
+        rgb=mix(vec3(.12,.77,.94),vec3(1.,.85,.54),cycle);
+      }
+    }else if(motif==6||motif==9){
+      p+=vec3(sin(a+cycle*2.)*.19,cycle*1.91,cos(a)*.24);
+      scale=.038*(1.-cycle);
+      rgb=mix(vec3(1.,.82,.31),vec3(.87,.17,.02),cycle);
+    }else{
+      p+=vec3(sin(a)*.33,(1.-fract(cycle*2.))*3.05,cos(a)*.33);
+      scale=.009;
+      rgb=vec3(.53,.73,.81);
+    }
+    p+=fade*scale*(basis[0]*side+basis[1]*(height-.5)*(motif==8?9.:1.3));
+  }
+  gl_Position=project(p);
+}`;
+const fragment = `#version 300 es
+precision highp float;
+in vec3 rgb;
+in vec2 spot;
+out vec4 colour;
+void main(){
+  float radius=dot(spot,spot);
+  if(radius>1.)discard;
+  colour=vec4(rgb*(1.-radius*.55),1.);
+}`;
+
+export function meadow(gl, { program, own, stats }) {
+  let base = [],
+    model,
+    key = null,
+    count = 0,
+    pass;
+  const vao = own(gl.createVertexArray(), gl.deleteVertexArray);
+  const buffer = own(gl.createBuffer(), gl.deleteBuffer);
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, 0);
+  gl.vertexAttribDivisor(0, 1);
+  return {
+    scene(next, mesh) {
+      model = next;
+      base = next ? meadowSeeds(next, mesh.field) : [];
+      key = null;
+      count = 0;
+    },
+    draw(view, bind, low) {
+      if (!model) return;
+      const sites = view.living?.sites;
+      const signature =
+        (low ? 'l' : 'h') +
+        (sites?.length
+          ? sites.map((s) => [s.id, s.x, s.y, s.z, s.phase, s.health, s.spell, s.radius].join('/')).join('|')
+          : '');
+      if (signature !== key) {
+        const spell = livingSeeds(model, sites);
+        const data = new Float32Array(low ? spell : base.concat(spell));
+        gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+        gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+        stats.uploadBytes += data.byteLength;
+        count = data.length / 4;
+        key = signature;
+      }
+      stats.meadowInstances = count;
+      if (!count) return;
+      bind((pass ??= program(vertex, fragment)));
+      gl.bindVertexArray(vao);
+      gl.drawArraysInstanced(gl.TRIANGLES, 0, 48, count);
+      stats.draws++;
+      stats.triangles += count * 16;
+    },
+  };
+}

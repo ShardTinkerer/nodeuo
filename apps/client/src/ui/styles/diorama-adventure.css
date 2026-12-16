@@ -37,6 +37,12 @@
   gap: 6px;
   margin: 12px 0;
 }
+.uo-diorama .d-studio-controls {
+  margin:8px 0;padding:8px;border-block:1px solid #947b494a;background:#06151a6b;
+}
+.uo-diorama .d-studio-controls>div {display:flex;gap:6px;flex-wrap:wrap}
+.uo-diorama .d-studio-controls button {padding:6px 7px;font-size:12px}
+.uo-diorama .d-studio-controls [data-duration]{color:#87cdbd}
 .uo-diorama .d-pages button {
   text-align: center;
   flex: 1;

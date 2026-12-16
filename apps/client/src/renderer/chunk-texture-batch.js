@@ -1,0 +1,67 @@
+// A multi can contain hundreds of repeated wall, roof and floor pieces.
+// Load the distinct art in a bounded window before attaching any of them.
+// The caller still mounts in authored order, including equal-depth pieces.
+export async function prepareMultiTextures(assets, ids, stale) {
+  const queue = [...new Set(ids)];
+  const ready = new Map();
+  let head = 0;
+  const load = async () => {
+    while (head < queue.length && !stale()) {
+      const id = queue[head++];
+      try {
+        const tex = assets.staticTextureSync?.(id) ?? (await assets.staticTexture(id));
+        ready.set(id, tex ?? null);
+      } catch {
+        // A missing tile must not abort an entire building. The failure is
+        // local to this population, so the next refresh will retry it.
+        ready.set(id, null);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(6, queue.length) }, load));
+  return ready;
+}
+
+// Scoped to a single 8×8 population. Share atlas lookup, decode and texture
+// construction; never share a mutable sprite, tile hue, depth, or placement.
+// Dropping the batch after mounting also drops failures, so reloads can retry.
+export class ChunkTextureBatch {
+  entries = new Map();
+  stats = { lookups: 0, reused: 0 };
+  constructor(assets) {
+    this.assets = assets;
+  }
+  // Each pair of adjacent land sprites shares two corner samples. Keep one
+  // immutable 9×9 snapshot for this population, including the southeast edge.
+  // The live editor and seasonal overlays still go through assets.landAt.
+  sampleGround(x, y, size) {
+    this.x = x;
+    this.y = y;
+    this.stride = size + 1;
+    this.ground = new Array(this.stride * this.stride);
+    for (let j = 0; j <= size; j++)
+      for (let i = 0; i <= size; i++) {
+        this.ground[j * this.stride + i] = this.assets.landAt(x + i, y + j);
+      }
+  }
+  landAt(x, y) {
+    if (!this.ground) return this.assets.landAt(x, y);
+    return this.ground[(y - this.y) * this.stride + x - this.x];
+  }
+  resolve(kind, id) {
+    const key = kind * 0x10000 + id;
+    let entry = this.entries.get(key);
+    if (entry) {
+      this.stats.reused++;
+      return entry;
+    }
+    this.stats.lookups++;
+    const a = this.assets;
+    const texture = kind === 0 ? a.landTextureSync?.(id) : kind === 1 ? a.staticTextureSync?.(id) : null;
+    entry = texture
+      ? { texture }
+      : { pending: kind === 0 ? a.landTexture(id) : kind === 1 ? a.staticTexture(id) : a.texmapTexture(id) };
+    this.entries.set(key, entry);
+    return entry;
+  }
+}

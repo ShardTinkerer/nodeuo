@@ -1,3 +1,6 @@
+import { meadow } from './diorama-meadow.js';
+import { waterMirror, adaptEyes } from './diorama-optics.js';
+import { depthCells } from './diorama-depth-cells.js';
 import { bindMaterials, upgradeMaterials } from './diorama-materials.js';
 import * as shader from './diorama-shaders.js';
 import { STRIDE } from './diorama-geometry.js';
@@ -32,6 +35,7 @@ export function cameraFrame({ first, yaw, pitch, zoom, eye, plot }, w, h) {
   };
 }
 const profiles = {
+  cinematic: { pixels: 3840, dpr: 2, lamps: 12, weather: 1.5, shadowMs: 0 },
   low: { pixels: 1024, dpr: 1, lamps: 6, weather: 0.35, shadowMs: 135 },
   medium: { pixels: 1440, dpr: 1.25, lamps: 9, weather: 0.7, shadowMs: 84 },
   high: { pixels: 1920, dpr: 1.5, lamps: 12, weather: 1, shadowMs: 50 },
@@ -41,7 +45,7 @@ const profiles = {
 export function qualityProfile(quality, limit) {
   return Object.hasOwn(profiles, quality)
     ? profiles[quality]
-    : { ...(limit < 1400 ? profiles.low : profiles.high), pixels: limit };
+    : { ...(limit < 1400 ? profiles.low : limit <= 1440 ? profiles.medium : profiles.high), pixels: limit };
 }
 
 export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
@@ -132,6 +136,10 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
       'surface',
       'texelScale',
       'finishParams',
+      'planar',
+      'optics',
+      'lowerCorner',
+      'upperCorner',
     ];
     return {
       handle,
@@ -224,6 +232,11 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
     const halos = program(shader.haloVertex, shader.haloFragment);
     const particles = program(shader.particleVertex, shader.particleFragment);
     const weather = program(shader.weatherVertex, shader.weatherFragment);
+    const herbs = meadow(gl, { own, program, stats });
+    const mirror = waterMirror(gl, own, stats);
+    const depthTest = depthCells(gl, { own, program, stats });
+    const adaptation = { value: 1, time: 0 };
+    let shelter;
     const atmosphere = createAtmosphere(gl, { own, program, stats });
     const skins = createSkinPass(gl, { own, program, stats });
     const bursts = new Float32Array(16),
@@ -238,7 +251,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
     }
     const horse = stream(true);
     const hands = stream(true);
-    let previousHands = null;
+    let previousHands = null,
+      previousMount = null;
     const doors = stream(true);
     const preview = stream(true);
     const windows = stream(true);
@@ -312,6 +326,10 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
       stampFoot = contactPainter(contactData);
     function setScene(model, mesh) {
       atmosphere.setScene(model, mesh);
+      herbs.scene(model, mesh);
+      mirror.scene(model);
+      depthTest.reset();
+      shelter = mesh.field;
       baseContact = mesh.contact;
       footprintKey = '';
       // Studio drafts reuse their typed array in place. The previous bytes
@@ -475,10 +493,17 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
         bursts.set([x, y, z, power], i * 4);
         burstTints.set([((color >> 16) & 255) / 255, ((color >> 8) & 255) / 255, (color & 255) / 255], i * 3);
       }
+      let reflected = null,
+        plane = null;
+      const exposure = adaptEyes(adaptation, view, shelter, underground);
+      stats.exposure = exposure;
       function usePass(pass) {
+        const camera = reflected ?? cam;
         gl.useProgram(pass.handle);
-        gl.uniformMatrix3fv(pass.basis, false, cam.basis);
-        gl.uniform3fv(pass.eye, cam.eye);
+        gl.uniform1i(pass.planar, reflected || plane == null ? 2 : 8);
+        gl.uniform3f(pass.optics, plane ?? 0, reflected ? 2 : plane == null ? 0 : 1, exposure);
+        gl.uniformMatrix3fv(pass.basis, false, camera.basis);
+        gl.uniform3fv(pass.eye, camera.eye);
         gl.uniform3fv(pass.anchor, anchor);
         gl.uniform4fv(pass.lens, cam.lens);
         gl.uniform4fv(pass['lamps[0]'], lampData);
@@ -519,10 +544,31 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
         stats.triangles++;
         gl.enable(gl.DEPTH_TEST);
       }
+      if (first && !low && !view.flight?.lift) {
+        plane = mirror.draw(
+          cam,
+          groups,
+          cutaway,
+          width,
+          height,
+          rain > 0.42,
+          (reflectedCam, level, surfaces) => {
+            reflected = reflectedCam;
+            plane = level;
+            usePass(solid);
+            terrain.draw(surfaces);
+            doors.draw();
+            skins.draw(usePass, actors, solid);
+            reflected = null;
+          },
+        );
+      }
       usePass(solid);
       const cellsInView = first && groups ? visibleGroups(groups, cam, selected, cutaway) : null;
       stats.visibleCells = cellsInView?.length ?? stats.totalCells;
-      terrain.draw(cellsInView);
+      terrain.draw(depthTest.filter(cellsInView, cam, cutaway));
+      depthTest.issue(cellsInView, cam);
+      gl.useProgram(solid.handle);
       doors.draw();
       skins.draw(usePass, actors, solid);
       if (view.panel) {
@@ -532,7 +578,10 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
       panelMesh = view.panel;
       if (first && view.horse) {
         gl.uniform1i(solid.riding, 1);
-        horse.upload(view.horse.data);
+        if (previousMount !== view.horse) {
+          horse.upload(view.horse.data);
+          previousMount = view.horse;
+        }
         horse.draw();
       }
       if (first && view.gesture) {
@@ -563,6 +612,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
         gl.blendFunc(gl.ONE, gl.ZERO);
         gl.depthMask(true);
       }
+      herbs.draw(view, usePass, low);
       atmosphere.draw(usePass);
       const points = view.fx?.data;
       const instances =
@@ -616,6 +666,10 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
       },
       clearScene() {
         skins.clear();
+        depthTest.reset();
+        herbs.scene(null);
+        mirror.scene({});
+        shelter = null;
         previewActive = false;
         previousTerrain = baseContact = groups = null;
         selected.length = 0;

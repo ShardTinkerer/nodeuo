@@ -191,10 +191,11 @@ export function mantle(r, m, pose, c, stone) {
   const mat = stone ? 4 : (back?.surface ?? 15);
   const stitched = back && !m.bindSkin && !m.mounted && !m.compact && m.x * m.x + m.z * m.z < 16;
   const lining = tint(c, 1.38);
-  const speed = Math.min(1, Math.abs(pose.step) * 3.215);
-  const crest = pose.step * 0.33 + pose.wave * 0.037 + pose.lift * 0.414 + pose.breath * 0.008;
-  const bands = 4,
-    pleats = 8;
+  const speed = m.drag ?? Math.min(1, Math.abs(pose.step) * 3.215);
+  const crest = m.drape ?? pose.step * 0.33 + pose.wave * 0.037 + pose.lift * 0.414 + pose.breath * 0.008;
+  const fine = m.detailTier === 3 && !m.compact;
+  const bands = fine ? 7 : 4,
+    pleats = fine ? 12 : 8;
   let previous;
   for (let j = 0; j <= bands; j++) {
     const t = j / bands;
@@ -203,7 +204,8 @@ export function mantle(r, m, pose, c, stone) {
       const u = (i / pleats) * 2 - 1;
       const edge = Math.abs(u),
         fold = i % 2 ? 0.041 : -0.014;
-      const lift = speed * t * t * 0.146 + (m.mounted ? 0.172 * t : 0);
+      const ripple = (m.drape ?? 0) * Math.sin(4.87 * t + 1.41 * u) * t * t;
+      const lift = speed * t * t * 0.146 + (m.mounted ? 0.172 * t : 0) + ripple * 0.129;
       row.push([
         u * (0.214 + t * 0.154) + crest * t * t,
         1.396 -
@@ -217,7 +219,8 @@ export function mantle(r, m, pose, c, stone) {
           fold * t -
           0.275 * t * t * speed -
           (m.mounted ? t * 0.572 : 0) +
-          t * t * 0.027 * Math.cos(pose.wave + u * 5),
+          t * t * 0.027 * Math.cos(pose.wave + u * 5) +
+          ripple * 0.33,
       ]);
       if (!previous || !i) continue;
       quad(previous[i - 1], previous[i], row[i], row[i - 1], tint(c, i % 2 ? 0.804 : 1.04), mat);
@@ -247,6 +250,55 @@ export function mantle(r, m, pose, c, stone) {
     tri([s * 0.206, 1.371, -0.16], [s * 0.084, 1.424, -0.032], p, c, mat);
     link([s * 0.218, 1.392, -0.096], p, 0.041, 0.039, c, mat, 6);
     if (!stone) link(p, shift(p, 0, 0.009, 0.031), 0.041, 0.02, brass, 16, 6);
+  }
+}
+
+// The carry strap lies over the collar, placket and pouch. The high
+// points at the chest keep it continuous as the torso twists and breathes.
+export function baldric(r, shoulder, hide, edge, refine) {
+  const { quad, tri } = r;
+  const seam = tint(hide, 1.53);
+  const over = -shoulder * 0.762;
+  const path = [
+    [over, 1.389, 0.008],
+    [over, 1.366, 0.082],
+    [-0.129, 1.337, 0.145],
+    [-0.068, 1.264, 0.184],
+    [-0.025, 1.204, 0.191],
+    [0.018, 1.143, 0.182],
+    [0.064, 1.077, 0.159],
+    [0.106, 1.016, 0.137],
+    [0.158, 0.938, 0.128],
+  ];
+  for (const s of [-1, 1]) {
+    let prev;
+    for (let i = 0; i < path.length; i++) {
+      const [x, y, z] = path[i];
+      const p = (u) => [x + u, y + u * (i < 2 ? 0 : 0.65), s * z];
+      const row = [p(-0.02), p(0.02)];
+      if (prev) {
+        quad(prev[0], prev[1], row[1], row[0], hide, LEATHER);
+        if (refine && s === 1 && i > 1) {
+          const a = along(prev[0], prev[1], 0.07, 0.0015);
+          const b = along(row[0], row[1], 0.07, 0.0015);
+          quad(a, b, shift(b, 0.002, 0, 0), shift(a, 0.002, 0, 0), seam, LEATHER);
+        }
+      }
+      prev = row;
+    }
+  }
+  const buckle = (u, v) => [0.018 + u * 0.824 + v * 0.567, 1.143 + u * 0.567 - v * 0.824, 0.189 - v * 0.212];
+  const at = (d) => [buckle(-d, -d), buckle(d, -d), buckle(d, d), buckle(-d, d)];
+  const inner = at(0.017),
+    outer = at(0.028);
+  for (let i = 0; i < 4; i++) {
+    const j = (i + 1) % 4;
+    quad(outer[i], outer[j], inner[j], inner[i], i % 2 ? edge : tint(edge, 1.23), 16);
+  }
+  tri(inner[0], inner[1], buckle(0, 0.008), edge, 16);
+  for (let i = 1; i <= 3; i++) {
+    const h = -0.041 - i * 0.024;
+    tri(buckle(-0.005, h), buckle(0, h + 0.006), buckle(0.005, h), edge, 16);
   }
 }
 
@@ -386,6 +438,8 @@ export function cuirass(r, base, metal, m) {
           }
       }
     }
+    // The outer cloth layer supplies its own placket and buttons.
+    if (m.detailTier != null && !m.bindSkin && !/stud|dragon|bone|leather/.test(name)) return;
     for (let i = 0; i < 5; i++) {
       const y = 1.316 - i * 0.048;
       link([-0.031, y, 0.147], [0.031, y - 0.031, 0.147], 0.006, 0.005, trim, 0, 3);
@@ -448,11 +502,15 @@ export function coiffure(r, hair, color, pose) {
   link(p, q, 0.049, 0.043, tint(color, 1.145), 0, 6);
   link([0, 1.659, -0.161], [0, 1.639, -0.169], 0.051, 0.051, brass, 16, 5);
   for (let i = -1; i <= 1; i++) {
-    const a = [0.027 * i + 0.047 * pose.step, 1.435, -0.211];
+    const a = [0.027 * i + 0.047 * pose.step + (pose.lockSway ?? 0) * 0.45, 1.435, -0.211];
     link(q, a, 0.026, 0.021, tint(color, 1 + i * 0.154), 0, 5);
     link(
       a,
-      [0.039 * i + pose.step * 0.211, 1.267, -0.23 - Math.abs(pose.step) * 0.31],
+      [
+        0.039 * i + pose.step * 0.211 + (pose.lockSway ?? 0),
+        1.267,
+        -0.23 - Math.abs(pose.step) * 0.31 - (pose.drag ?? 0) * 0.09,
+      ],
       0.021,
       0.001,
       color,

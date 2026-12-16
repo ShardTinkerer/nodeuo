@@ -23,6 +23,7 @@ out vec2 skin;
 out vec2 rigUV;
 out vec3 localPoint;
 flat out int detailSurface;
+flat out int dyeRegion;
 out vec3 smoothDirection;
 flat out int kind;
 void main(){
@@ -36,8 +37,10 @@ void main(){
  vec3 n=vec3(dot(r.xyz,normal),dot(s.xyz,normal),dot(t.xyz,normal));
  smoothDirection=n*inversesqrt(max(dot(n,n),.0000001));
  rigUV=uv;
- detailSurface=int(coating);
- kind=coating<0.?surface:detailSurface;
+  dyeRegion=max(0,int(coating))>>5;
+  detailSurface=int(coating)&31;
+  if(detailSurface==31)detailSurface=-1;
+  kind=detailSurface<0?surface:detailSurface;
  localPoint=rest*texelScale;
  skin=vec2(localPoint.x+localPoint.z*.67,localPoint.y);
  tint=base;

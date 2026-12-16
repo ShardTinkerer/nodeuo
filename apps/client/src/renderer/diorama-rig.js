@@ -1,5 +1,5 @@
 import { MODEL_MATERIALS } from '../shared/model-catalogue.js';
-import { runningLegs, lockFeet, proceduralResponse, travelLength } from './diorama-rig-motion.js';
+import { runningLegs, lockFeet, groundRig, proceduralResponse, travelLength } from './diorama-rig-motion.js';
 import { decodeBytes, simplifyRigMesh } from '../shared/model-rig.js';
 import { packNormal } from './diorama-normal.js';
 import { drawHandOverride } from './diorama-hand-model.js';
@@ -70,14 +70,16 @@ function stateFor(record, actor, now) {
     transitions.set(record, states);
   }
   let state = states.get(actor.serial);
+  const x = actor.trackX ?? actor.x,
+    z = actor.trackZ ?? actor.z;
   if (!state || now < state.time || now - state.time > 500) {
     if (states.size >= 96) states.delete(states.keys().next().value);
-    states.set(actor.serial, (state = { sequence: 0, walk: 0, x: actor.x, z: actor.z, travel: 0 }));
+    states.set(actor.serial, (state = { sequence: 0, walk: 0, x, z, travel: 0 }));
   }
   const moving = actor.stride || actor.lift;
   // The native walk and run cycles both span two tile steps, including diagonals.
-  const dx = actor.x - state.x,
-    dz = actor.z - state.z;
+  const dx = x - state.x,
+    dz = z - state.z;
   state.travel = record.nativeSkin ? Math.max(Math.abs(dx), Math.abs(dz)) : Math.hypot(dx, dz);
   // Origin rebases and teleports are not steps. Keep the cycle through turns.
   if (moving && state.travel <= 1.5) {
@@ -96,8 +98,8 @@ function stateFor(record, actor, now) {
     (state.next ??= {})[actor.action] = state.sequence + 1;
   }
   state.frame = actor.frame;
-  state.x = actor.x;
-  state.z = actor.z;
+  state.x = x;
+  state.z = z;
   state.time = now;
   return state;
 }
@@ -132,7 +134,28 @@ function sample(clip, u, palette) {
     k = clip.peak / 32767;
   for (let i = 0; i < palette.length; i++) palette[i] = (stream[from + i] * (1 - t) + stream[to + i] * t) * k;
 }
-function blend(state, index, now, palette, duration) {
+// A crowd of the same creature needs only eight idle phases per clock
+// tick. Share local-space samples, never blends, contact IK or transforms.
+// One bounded cache per presentation clock. No retention of old actors.
+let sharedClock;
+const idlePoses = new Map();
+function sampleIdle(clip, phase, palette, nowMs) {
+  if (nowMs !== sharedClock) {
+    idlePoses.clear();
+    sharedClock = nowMs;
+  }
+  let phases = idlePoses.get(clip);
+  if (!phases) {
+    if (idlePoses.size >= 12) return sample(clip, phase, palette);
+    idlePoses.set(clip, (phases = new Map()));
+  }
+  const cached = phases.get(phase);
+  if (cached) return palette.set(cached);
+  sample(clip, phase, palette);
+  if (phases.size < 8) phases.set(phase, palette.slice());
+}
+
+function blend(state, index, now, palette, duration, change = false) {
   if (!duration) {
     state.index = index;
     state.previous = null;
@@ -140,7 +163,7 @@ function blend(state, index, now, palette, duration) {
     else state.current.set(palette);
     return;
   }
-  if (state.current && index !== state.index) {
+  if (state.current && (index !== state.index || change)) {
     state.previous = state.current.slice();
     state.changed = now;
   }
@@ -180,6 +203,18 @@ export function prepareRig(record, actor, nowMs = actor.rigTime ?? 0) {
     !selected.missing &&
     actor.frames > 1 &&
     !['walk', 'run', 'idle'].includes(actor.action);
+  const shared =
+    actor.detailTier === 0 &&
+    !actor.self &&
+    !actor.focused &&
+    !actor.action &&
+    actor.fall == null &&
+    actor.previewClip == null &&
+    actor.previewU == null &&
+    !selected.moving &&
+    actor.rigTime > 0;
+  const offset = (actor.serial ?? 0) * 0.073;
+  const base = shared ? (Math.round(offset * 8) % 8) / 8 : offset;
   const phase =
     death != null
       ? actor.fall
@@ -188,7 +223,7 @@ export function prepareRig(record, actor, nowMs = actor.rigTime ?? 0) {
           ? strike
           : selected.moving
             ? state.walk
-            : ((nowMs * 0.001 * (record.speed ?? 1)) / clip.seconds + (actor.serial ?? 0) * 0.073) % 1));
+            : ((nowMs * 0.001 * (record.speed ?? 1)) / clip.seconds + base) % 1));
   const prior = poses.get(actor);
   if (
     prior?.record === record &&
@@ -202,12 +237,14 @@ export function prepareRig(record, actor, nowMs = actor.rigTime ?? 0) {
     prior.x === actor.x &&
     prior.y === actor.y &&
     prior.z === actor.z &&
+    prior.footing === actor.footing &&
     prior.dir === actor.dir &&
     prior.turn === actor.turn
   )
     return prior;
   const palette = new Float32Array(rig.bones.length * 12);
-  sample(clip, phase, palette);
+  if (shared) sampleIdle(clip, phase, palette, nowMs);
+  else sample(clip, phase, palette);
   const generated =
     death == null &&
     selected.missing &&
@@ -222,10 +259,14 @@ export function prepareRig(record, actor, nowMs = actor.rigTime ?? 0) {
       state.crossfade = graph?.from?.[state.node] ?? graph?.blend ?? record.blend ?? 0.13;
       state.node = selected.action;
     }
-    blend(state, index, nowMs, palette, state.crossfade);
+    blend(state, index, nowMs, palette, state.crossfade, state.shared != null && state.shared !== shared);
+    state.shared = shared;
     if (selected.moving && record.footLock !== false && gait && !actor.rigLod)
       lockFeet(rig, gait, actor, state, palette, sample, record.scale, a);
-    else state.groundClip = null;
+    else {
+      state.groundClip = null;
+      if (actor.footing) groundRig(rig, actor, record, palette, a);
+    }
   }
   const c = Math.cos(a) * record.scale,
     s = Math.sin(a) * record.scale;
@@ -258,6 +299,7 @@ export function prepareRig(record, actor, nowMs = actor.rigTime ?? 0) {
     x: actor.x,
     y: actor.y,
     z: actor.z,
+    footing: actor.footing,
     dir: actor.dir,
     turn: actor.turn,
     time: nowMs,
@@ -353,7 +395,13 @@ function cpuData(mesh, color, dye, main) {
           access,
       );
     const rgb = (ch(16, 0) << 16) | (ch(8, 1) << 8) | ch(0, 2);
-    state.colors[i / 4] = dyePaint(rgb, dye, false, mesh.rig.surfaces?.[i / 4], main);
+    const mask = mesh.rig.dyeMask?.[i / 4];
+    state.colors[i / 4] =
+      mask === 2
+        ? rgb
+        : mask === 1
+          ? dyePaint(rgb, dye)
+          : dyePaint(rgb, dye, false, mesh.rig.surfaces?.[i / 4], main);
   }
   return state;
 }

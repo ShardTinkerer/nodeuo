@@ -434,6 +434,7 @@ export function optionsCatalog() {
     { label: 'Enhanced', value: 'enhanced' }, { label: 'Cinematic', value: 'cinematic' },
   ]);
   toggle('Environmental details', 'graphics.localAtmosphere');
+  toggle('Enhanced 2D (Alt+Shift+2)', 'video.enhanced2D');
   slider('Light intensity', 'graphics.lightOverlay');
   slider('Default zoom', 'graphics.defaultZoom', 0, { min: 0.5, max: 3, step: 0.05 });
   // Audit #40 client P1 #6 — tooltip-manager reads `tooltips.delayMs`

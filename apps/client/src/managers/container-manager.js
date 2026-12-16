@@ -141,7 +141,7 @@ const TABLE = new Map([
   // (handled by 0x003C above — no override needed.)
 ]);
 
-class ContainerManager {
+export class ContainerManager {
   constructor() {
     this.defaultX = 40;
     this.defaultY = 40;
@@ -175,7 +175,7 @@ class ContainerManager {
    *  `rememberPosition(gumpId, x, y)` is called by the container gump
    *  on close, `calculateOpenPosition({ gumpId })` retrieves the
    *  cached pos before falling back to the cascade. */
-  calculateOpenPosition({ lastPosition, gumpId } = {}) {
+  calculateOpenPosition({ lastPosition, gumpId, cascadeTop = 0 } = {}) {
     if (lastPosition && Number.isFinite(lastPosition.x) && Number.isFinite(lastPosition.y)) {
       return { x: lastPosition.x, y: lastPosition.y };
     }
@@ -184,7 +184,9 @@ class ContainerManager {
       if (memo) return { x: memo.x, y: memo.y };
     }
     const x = this._cursorX;
-    const y = this._cursorY;
+    // Keep fresh bags below a docked toolbar while preserving both the
+    // diagonal cascade spacing and all explicit saved placements.
+    const y = this._cursorY + Math.max(0, Math.ceil(cascadeTop) - this.defaultY);
     this._cursorX += this._cascadeStep;
     this._cursorY += this._cascadeStep;
     if (this._cursorX > this._max) this._cursorX = this.defaultX;

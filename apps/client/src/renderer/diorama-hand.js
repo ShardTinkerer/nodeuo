@@ -18,7 +18,7 @@ export function wristAt(p, side, pose) {
 // Anchor all held objects at the centre of the grip. The four fingers
 // follow the knuckle arc around the grip and the thumb opposes them.
 // The same joints can fan out in a cast or relax alongside the thigh.
-export function hand(r, p, side, pose, skin, mat, detail, reach = 0) {
+export function hand(r, p, side, pose, skin, mat, detail, reach = 0, refine = false) {
   const fist = pose === 'fist',
     grip = pose === 'grip' || fist,
     cast = pose === 'cast';
@@ -34,7 +34,7 @@ export function hand(r, p, side, pose, skin, mat, detail, reach = 0) {
   // Nearby full figures also feed the offline rig compiler. Keep their
   // knuckle, pad and nail topology identical in every hand pose.
   const sculpt = detail === 3;
-  const n = close || sculpt ? 6 : 4;
+  const n = refine ? 8 : close || sculpt ? 6 : 4;
   if (!detail) {
     const end = grip ? local(0.002, 0, 0.044) : point(0, -0.006, 0.105);
     r.sweep(
@@ -74,7 +74,7 @@ export function hand(r, p, side, pose, skin, mat, detail, reach = 0) {
         [point(0, 0, 0.038), 0.046, 0.015],
         [point(-0.004, 0, 0.048), 0],
       ];
-  r.sweep(palm, width, skin, mat, close || sculpt ? 9 : 6);
+  r.sweep(palm, width, skin, mat, refine ? 12 : close || sculpt ? 9 : 6);
   const armour = mat === 16;
   const nail = mat === 17 ? tint(skin, 1.14) : tint(skin, 0.87);
   for (let i = 0; i < 4; i++) {
@@ -96,16 +96,34 @@ export function hand(r, p, side, pose, skin, mat, detail, reach = 0) {
       const fan = cast ? 0.29 + 0.67 * release : 0.087;
       const curl = cast ? 0.054 * (1 - release) + 0.006 * (i - 1) ** 2 + 0.009 : 0.036 + i * 0.006;
       const root = 0.041 - (i - 1) ** 2 * 0.0022;
-      const f = (t) =>
-        point(
-          u * (1 + t * fan),
-          -curl * t * t + (cast ? 0.038 * t * release + Math.sin(t * Math.PI) * 0.008 : 0),
-          root + t * (span - 0.54 * curl),
-        );
-      a = f(-0.22);
-      b = f(0.39);
-      c = f(0.74);
-      end = f(1);
+      if (refine || close) {
+        // Flex three bones in sequence, retaining the segment lengths
+        // through a held gesture. The little finger closes more tightly.
+        let h = 0,
+          z = root - 0.017;
+        const segment = (fraction, theta, spread) => {
+          h += fraction * span * Math.sin(theta);
+          z += fraction * span * Math.cos(theta);
+          return point(u * (1 + fan * spread), h, z);
+        };
+        const arch = cast ? 0.226 * release : 0.044;
+        const flexion = Math.min(1.43, curl * 17.2);
+        a = segment(0, 0, 0);
+        b = segment(0.521, arch - 0.17 * flexion, 0.42);
+        c = segment(0.316, arch - 0.729 * flexion, 0.834);
+        end = segment(0.284, arch - 1.144 * flexion, 1);
+      } else {
+        const f = (t) =>
+          point(
+            u * (1 + t * fan),
+            -curl * t * t + (cast ? 0.038 * t * release + Math.sin(t * Math.PI) * 0.008 : 0),
+            root + t * (span - 0.54 * curl),
+          );
+        a = f(-0.22);
+        b = f(0.39);
+        c = f(0.74);
+        end = f(1);
+      }
     }
     const pad = [end[0] * 0.79 + c[0] * 0.21, end[1] * 0.79 + c[1] * 0.21, end[2] * 0.79 + c[2] * 0.21];
     const rows = [
@@ -116,6 +134,10 @@ export function hand(r, p, side, pose, skin, mat, detail, reach = 0) {
     if (close || sculpt) rows.push([pad, radius * 0.72]);
     rows.push([end, 0]);
     r.sweep(rows, width, skin, mat, n);
+    if (refine && !armour) {
+      const crease = b.map((val, k) => val * 0.906 + c[k] * 0.094);
+      r.link(b, crease, radius * 1.012, radius * 0.997, tint(skin, 0.841), mat, 6);
+    }
     if (sculpt) {
       // The tapered nail sits on the distal phalanx. Derive the dorsal
       // direction from the local bend to keep it flush as the finger curls.
@@ -182,6 +204,26 @@ export function hand(r, p, side, pose, skin, mat, detail, reach = 0) {
         [point(cast ? -0.055 - reach * 0.021 : -0.056, -0.019, 0.024), 0.012],
         [point(cast ? -0.052 - reach * 0.03 : -0.056, cast ? -0.032 + reach * 0.02 : -0.019, 0.036), 0],
       ];
+  if ((close || refine) && !grip) {
+    // The thumb tip rolls over a pad instead of ending in a spike.
+    const root = thumb[3][0],
+      tip = thumb[4][0];
+    const pad = tip.map((v, i) => root[i] * 0.22 + v * 0.78);
+    thumb.splice(4, 0, [pad, 0.008]);
+    if (!armour && cast) {
+      const joint = thumb[2][0];
+      const start = root.map((v, i) => v * 0.73 + joint[i] * 0.27);
+      const at = (p, offset, radius) => shift(p, side * offset, radius, (offset + 0.002) * 0.47);
+      r.quad(
+        at(start, -0.0055, 0.013),
+        at(start, 0.0055, 0.013),
+        at(pad, 0.0035, 0.008),
+        at(pad, -0.0035, 0.008),
+        nail,
+        mat,
+      );
+    }
+  }
   r.sweep(thumb, grip ? Y : cast ? Y : X, skin, mat, n);
   if (armour && grip) {
     for (let i = 1; i <= 2; i++) {

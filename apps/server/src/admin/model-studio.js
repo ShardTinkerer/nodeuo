@@ -21,6 +21,7 @@ import {
 } from '../../../client/src/shared/model-catalogue.js';
 import { importGlb, MAX_GLB_BYTES } from './model-glb.js';
 import { createPreview, fittingLayer } from './model-preview.js';
+import {openAtelier} from './model-atelier.js';
 import { VISUAL_KEY, normalizeRigMesh, matchesRigReference } from '../../../client/src/shared/model-rig.js';
 import { family } from '../../../client/src/renderer/diorama-species.js';
 import { indexModels, resolveVariant } from '../../../client/src/renderer/diorama-overrides.js';
@@ -189,7 +190,9 @@ async function loadCheckpoint() {
     if (ticket === uploadTicket) feedback(e.message, true);
   }
 }
+let feedbackVersion = 0;
 function feedback(text, error = false) {
+  feedbackVersion++;
   $('feedback').textContent = text;
   $('feedback').dataset.error = String(error);
 }
@@ -402,7 +405,11 @@ function edit(changes) {
   if (needsMesh() && !changes.mesh) return feedback('Import a GLB to edit this equipped model.');
   if (awaitingRig() && !changes.mesh && !changes.shape) return feedback('Wait for the local rig to load.');
   model = { ...model, ...changes };
-  if (changes.mesh && changes.mesh !== baseline.mesh) delete model.nativeSkin;
+  if (changes.mesh && changes.mesh !== baseline.mesh) {
+    delete model.nativeSkin;
+    delete model.asset;
+    delete model.faceCount;
+  }
   dirty = Object.keys({ ...baseline, ...model }).some((name) =>
     name in ANCHOR_RANGE ? (model[name] ?? 0) !== (baseline[name] ?? 0) : model[name] !== baseline[name],
   );
@@ -485,12 +492,17 @@ function open(kind, id, shape, force = false, selector = {}) {
   if (awaitingRig()) {
     const loading = model;
     feedback('Loading the local animation pack…');
+    const loadingVersion = feedbackVersion;
     hydrate(loading)
       .then((value) => {
         if (ticket !== uploadTicket || loading !== model) return;
         model = baseline = value;
-        stock = false;
+        // A completed publication can restore the stock view while this
+        // inherited rig is still loading. Preserve the newer decision.
+        const waiting = feedbackVersion === loadingVersion;
+        if (active || waiting) stock = false;
         sync();
+        if (!waiting) return;
         feedback(
           active
             ? 'Showing the published model. Choose Default to inspect the procedural fallback.'
@@ -715,6 +727,11 @@ async function importFile(file) {
   }
 }
 function bind() {
+  $('atelier-open').onclick=()=>{
+    if(!isSkinned())return;
+    timeline.stop();
+    openAtelier(model,edit);
+  };
   creature = attachBrowser({
     request,
     getData: () => data,

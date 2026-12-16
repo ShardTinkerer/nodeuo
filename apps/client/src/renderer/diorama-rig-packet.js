@@ -22,10 +22,12 @@ export function skinBuffers(mesh) {
     index = 0;
   for (let i = 0; i < faces.length; i += 4) {
     const rgb = faces[i + 3],
-      surface = rig.surfaces?.[i / 4] ?? -1;
+      material = rig.surfaces?.[i / 4] ?? -1,
+      mask = rig.dyeMask?.[i / 4] ?? 0,
+      surface = mask ? (material < 0 ? 31 : material) + mask * 32 : material;
     for (let k = 0; k < 3; k++) {
       const j = faces[i + k],
-        key = (j * 32 + surface + 1) * 16777216 + rgb;
+        key = (j * 128 + surface + 1) * 16777216 + rgb;
       if (!keys.has(key)) {
         keys.set(key, end / SKIN_STRIDE);
         for (let n = 0; n < 3; n++) data[end++] = vertices[j * 3 + n] / 10000;
@@ -60,6 +62,7 @@ function pack(mesh, clips, texture) {
       normals: Int16Array.from(rig.normals),
       occlusion: rig.occlusion && Uint8Array.from(rig.occlusion),
       surfaces: rig.surfaces && Uint8Array.from(rig.surfaces),
+      dyeMask: rig.dyeMask && Uint8Array.from(rig.dyeMask),
       uv: Int32Array.from(rig.uv),
       clips,
       texture,
@@ -117,6 +120,7 @@ export async function makeRigPacket(bytes, hash) {
       gpu,
     } = entry;
     if (rig.surfaces) transfer.push(rig.surfaces.buffer);
+    if (rig.dyeMask) transfer.push(rig.dyeMask.buffer);
     if (rig.occlusion) transfer.push(rig.occlusion.buffer);
     for (const a of [vertices, faces, rig.joints, rig.weights, rig.normals, rig.uv, gpu.data, gpu.indices])
       transfer.push(a.buffer);

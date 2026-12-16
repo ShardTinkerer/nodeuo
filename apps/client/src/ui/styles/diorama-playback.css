@@ -1,0 +1,75 @@
+.nodeuo-reel {
+  width: min(94vw, 1510px);
+  max-width: 96vw;
+  background: linear-gradient(145deg, #172e31, #0a161c);
+  color: #e7e0ca;
+  font: 14px/1.35 system-ui;
+  padding: 16px;
+  border: 1px solid #ba9658;
+  outline: 1px solid #8a734e;
+  outline-offset: -6px;
+  border-radius: 12px;
+  box-shadow: 0 12px 50px #000b;
+}
+.nodeuo-reel::backdrop {
+  background: #030908eb;
+}
+.nodeuo-reel :is(header, div) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 8px 0;
+}
+.nodeuo-reel strong {
+  font:
+    600 25px Georgia,
+    serif;
+  color: #f4d293;
+}
+.nodeuo-reel header span {
+  letter-spacing: 1.6px;
+  color: #7ad4c4;
+  font-size: 11px;
+  margin-right: auto;
+}
+.nodeuo-reel canvas {
+  display: block;
+  width: 100%;
+  height: min(67vh, 49vw);
+  border: 1px solid #6f614a;
+  outline: none;
+  cursor: grab;
+  touch-action: none;
+}
+.nodeuo-reel canvas:active {
+  cursor: grabbing;
+}
+.nodeuo-reel button,
+.nodeuo-reel select {
+  border: 1px solid #79694b;
+  border-radius: 4px;
+  padding: 8px 13px;
+  background: #102527;
+  color: #f2d89e;
+  font: inherit;
+  cursor: pointer;
+}
+.nodeuo-reel button:hover,
+.nodeuo-reel [data-play] {
+  background: #245249;
+  border-color: #76b9ad;
+}
+.nodeuo-reel button:disabled {
+  opacity: 0.55;
+}
+.nodeuo-reel input {
+  flex: 1;
+  accent-color: #69c6af;
+}
+.nodeuo-reel small {
+  color: #b4caca;
+}
+.nodeuo-reel output {
+  font-variant-numeric: tabular-nums;
+}

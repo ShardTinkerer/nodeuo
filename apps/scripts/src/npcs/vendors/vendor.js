@@ -1302,11 +1302,22 @@ export default function (api) {
             if (state.activity) ctx.broadcastSpeech(mob, plan.reason, 0x03B2);
             state.activity = plan.activity;
           }
-          if (Math.max(Math.abs(mob.x - target.x), Math.abs(mob.y - target.y)) <= 1) return;
-          const route = api.ai.findPath?.(mob, target.x, target.y, { maxNodes: 48, goalRadius: 1 });
+          const goalRadius = plan.goalRadius ?? 1;
+          if (Math.max(Math.abs(mob.x - target.x), Math.abs(mob.y - target.y)) <= goalRadius) {
+            if (plan.gesture && !mob.combatant && ctx.now >= (state.nextGestureAt ?? 0)) {
+              if (mob.direction !== plan.facing) {
+                mob.direction = plan.facing;
+                ctx.broadcastMove(mob);
+              }
+              api.combat?.animate?.(ctx.world, mob, plan.gesture, { frameCount: 6 });
+              state.nextGestureAt = ctx.now + 4700 + (mob.serial % 5) * 470;
+            }
+            return;
+          }
+          const route = api.ai.findPath?.(mob, target.x, target.y, { maxNodes: 48, goalRadius });
           if (route?.length && api.ai.stepMobile(mob, route[0])) {
             ctx.broadcastMove(mob);
-            state.nextStepAt = ctx.now + 1500;
+            state.nextStepAt = ctx.now + (plan.stepDelay ?? 1500);
           }
           return;
         }

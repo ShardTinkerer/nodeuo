@@ -13,6 +13,7 @@ import {
 } from '@uo/nodeuo-protocol';
 import { bus } from '../core/event-bus.js';
 import { world } from '../world/world.js';
+import { acceptLivingScene } from '../world/living-scene.js';
 import { playerGhostState } from './packet-state.js';
 import { isDeadBody } from '../shared/bodies.js';
 import { readClock, weatherFromTimeline } from '../world/sky.js';
@@ -541,6 +542,12 @@ function applyNodeUOWorldDelta(net, message) {
 /** Dispatch a native NodeUO v2 JSON envelope to feature consumers. */
 export function handleNodeUOJsonMessage(net, message) {
   const payload = message.payload ?? {};
+  if (message.feature === 'world.living') {
+    if (message.kind !== NodeUOJsonKind.Snapshot || !net.supportsNodeUO?.('world.living')
+        || !acceptLivingScene(world, payload)) return false;
+    bus.emit('world:living', world.nodeUOLiving);
+    return true;
+  }
   if (message.feature === 'mods.channels') {
     const namespace = String(payload.namespace ?? '').slice(0, 64);
     if (!namespace) return false;
@@ -808,6 +815,7 @@ export function handleNodeUOJsonMessage(net, message) {
   if (message.feature === 'protocol.feature-health') {
     world.nodeUOFeatureHealth = payload;
     for (const feature of payload.disabled ?? []) net._nodeUODisabledFeatures?.add?.(String(feature));
+    if (!net.supportsNodeUO?.('world.living')) delete world.nodeUOLiving;
     bus.emit('nodeuo:feature-health', payload);
     return true;
   }
@@ -978,6 +986,7 @@ export function installNodeUOJsonProtocol(net) {
   net._nodeUOJsonCapabilitiesUnsub = bus.on('nodeuo:capabilities', (capabilities) => {
     if (!net.nodeUOJsonTransport) return;
     world.nodeUO = capabilities;
+    if (!net.supportsNodeUO?.('world.living')) delete world.nodeUOLiving;
     attemptNodeUOSessionResume(net);
   });
 }
@@ -985,7 +994,7 @@ export function installNodeUOJsonProtocol(net) {
 export function resetNodeUOModernState() {
   for (const timers of cinematicTimers.values()) for (const timer of timers) clearTimeout(timer);
   cinematicTimers.clear();
-  for (const key of ['nodeUOModern', 'timeline', 'vendorSearch', 'questJournal',
+  for (const key of ['nodeUOModern', 'nodeUOLiving', 'timeline', 'vendorSearch', 'questJournal',
     'assetManifest', 'partyState', 'partyMarkers', 'partyPings', 'nodeUOWorldEvents',
     'nodeUOEditorTransaction', 'nodeUOEditorCollaboration', 'houseCollaboration', 'spectatorReplay',
     'instanceHandoff', 'voiceAuthorization', 'structuredUi', 'nodeUOLocalization',

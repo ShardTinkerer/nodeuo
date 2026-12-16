@@ -6,6 +6,7 @@ import { inRange, inWorldLayer, nearbyMobiles } from '../world/visibility.js';
 import { childrenOf, destroyItem } from '../world/items.js';
 import { resolveBackpack, notifyInventory } from './economy/market-delivery.js';
 import { createCitizens } from './living-citizens.js';
+import { residentPlan } from './living-routines.js';
 import { travelRoad, roadReport } from './living-courier.js';
 
 const WINDOW = 90_000;
@@ -236,7 +237,7 @@ export function createMarkets({ world, dayNight }) {
     },
   };
 
-  function inspect(serial, now = Date.now(), simulatedHour, simulatedStock) {
+  function inspect(serial, now = Date.now(), simulatedHour, simulatedStock, brief = false) {
     const npc = world.mobiles.get(Number(serial));
     if (!eligible(npc)) return null;
     const town = townOf(npc);
@@ -246,7 +247,7 @@ export function createMarkets({ world, dayNight }) {
     const row = stockView(world, town, TRADES.get(npc.vendorKind), simulatedStock);
     const plan = citizens.adapt(reasons(npc, row, hour, now, dayNight), npc, town, now, hour, row);
     return { serial: npc.serial, name: npc.name, kind: npc.vendorKind, hour, ...row,
-      ...plan, resident: citizens.portrait(npc, town, now) };
+      ...residentPlan(world, npc, plan, hour, now), ...(brief ? {} : { resident: citizens.portrait(npc, town, now) }) };
   }
 
   function tick(now = Date.now()) {

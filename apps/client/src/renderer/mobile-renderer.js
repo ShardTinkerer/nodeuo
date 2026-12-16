@@ -735,6 +735,7 @@ class MobileSprite {
     };
     place(this._combatHalo);
     place(this._aura);
+    place(c._fieldContact);
     place(this._shadow);
     place(this._mountSprite);   // mount sits BELOW the rider human
     place(this._sprite);
@@ -994,6 +995,7 @@ class MobileSprite {
       this._mountSprite = null;
     }
     this._disposeShadow();
+    this.container._fieldContact?.removeFromParent();
     this.container.destroy({ children: true });
   }
 }

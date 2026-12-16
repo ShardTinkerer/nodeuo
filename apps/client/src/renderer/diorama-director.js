@@ -1,6 +1,8 @@
 import { townActivity } from './diorama-town.js';
 import { mountingPose } from './diorama-saddle.js';
 import { landingSlope } from './diorama-fall.js';
+import { footprint } from './diorama-footing.js';
+import { impact, planActors, secondaryMotion, speechBeat } from './diorama-performance.js';
 // Temporal state belongs to this viewport. Only packets for actors present
 // in the previous visibility sample can start a reaction or a death pose.
 // Do not look up hidden mobiles, move world entities or retain chat text.
@@ -37,8 +39,23 @@ export function actorDirector(world, bus) {
     active = false;
   const fallen = new Map();
   const off = [
-    bus.on('message:overhead', ({ serial }) => {
-      if (states.has(serial)) speaker = { serial, until: performance.now() + 1650 };
+    bus.on('player:teleported', clear),
+    bus.on('player:map', clear),
+    bus.on('net:session-reset', clear),
+    bus.on('message:overhead', ({ serial, text }) => {
+      const state = states.get(serial);
+      if (!state || state.last.ghost) return;
+      state.speech = speechBeat(text, performance.now());
+      speaker = { serial, until: state.speech.until };
+    }),
+    bus.on('damage:apply', ({ serial, amount }) => {
+      const state = states.get(serial);
+      if (!state || state.last.ghost || !Number.isFinite(amount) || amount <= 0) return;
+      state.impact = {
+        start: performance.now(),
+        side: (serial ^ Math.floor(amount)) & 1 ? 1 : -1,
+        amount: Math.min(1, 0.42 + Math.sqrt(amount) * 0.081),
+      };
     }),
     bus.on('anim:custom', ({ serial, action }) => {
       const state = states.get(serial),
@@ -54,6 +71,12 @@ export function actorDirector(world, bus) {
         mounted: false,
         seating: undefined,
         sitting: false,
+        footing: undefined,
+        flinch: undefined,
+        talking: undefined,
+        lips: undefined,
+        drape: undefined,
+        drag: undefined,
         activity: undefined,
         rigTime: undefined,
         serial: corpseSerial || 0,
@@ -83,7 +106,7 @@ export function actorDirector(world, bus) {
     const t = (now - state.cue.start) / 445;
     return t >= 0 && t < 1 ? { kind: state.cue.kind, t } : null;
   }
-  function update(people, model, now, still) {
+  function update(people, model, now, still, options) {
     if (model.map !== map || !people.length) clear();
     if (still) {
       states.clear();
@@ -93,6 +116,7 @@ export function actorDirector(world, bus) {
     map = model.map;
     active = false;
     if (!people.length) return;
+    planActors(people, states, options);
     if (objects !== model.objects) {
       objects = model.objects;
       seats.clear();
@@ -108,10 +132,16 @@ export function actorDirector(world, bus) {
       next = new Map();
     if (!still) for (const m of people) visible.set(m.serial, m);
     const me = people[0];
-    let portraits = 0, wildlife = 0;
+    let wildlife = 0;
     for (const m of people) {
       const moving = !!(m.stride || m.lift),
         person = isPerson(m);
+      // Only position deltas use shard coordinates. A camera rebase must
+      // never count as a footstep or tear a planted toe off its contact.
+      if (Number.isFinite(model.ox) && Number.isFinite(model.oz)) {
+        m.trackX = m.x + model.ox;
+        m.trackZ = m.z + model.oz;
+      }
       if (!moving && person && !m.mounted && !m.ghost && !m.warMode) {
         const heights = seats.get(m.x * 1024 + m.z);
         if (m.seat || m.activity === 'sitting' || heights?.some((h) => Math.abs(h - m.y) < 0.2))
@@ -123,17 +153,35 @@ export function actorDirector(world, bus) {
         m.habitat =
           states.get(m.serial)?.last?.body === m.body ? states.get(m.serial).last.habitat : habitat(model, m);
       }
-      if (still) continue;
+      const grounded =
+        person ||
+        m.mounted ||
+        /^(horse|unicorn|nightmare|goat|deer|cat|bear|wolf|bull|dog|sheep|boar|llama|ratman|orc|skeleton|troll|goblin|ogre|ettin|minotaur)$/.test(
+          m.species,
+        );
+      if (still) {
+        if (m.detailTier && grounded) m.footing = footprint(model, m);
+        continue;
+      }
       if (person && !m.activity) m.activity = townActivity(world, model, m, now);
       const prev = states.get(m.serial);
-      const old = prev?.last.body === m.body && now - prev.time < 750 ? prev : null;
+      const old = prev?.last.body === m.body && now >= prev.time && now - prev.time < 750 ? prev : null;
       const state = old ?? { look: 0 };
       const dt = old ? Math.max(0, now - old.time) : 0;
       const nearby = (m.x - me.x) ** 2 + (m.z - me.z) ** 2 <= 49;
+      if (nearby && m.detailTier && state.impact) impact(m, state, now);
       // Reuse existing scene samples. Keep most of the crowd in the static
       // vertex cache and don't wake an idle renderer to animate background fauna.
-      if (nearby && !moving && (!person || m.mounted) && !m.action && !m.ghost &&
-          people.length <= 22 && wildlife < 5) {
+      if (
+        nearby &&
+        !moving &&
+        (!person || m.mounted) &&
+        !m.action &&
+        !m.ghost &&
+        m.detailTier &&
+        people.length <= 22 &&
+        wildlife < (options?.limited ? 2 : 5)
+      ) {
         m.wildTick = Math.floor(now / 83);
         wildlife++;
       }
@@ -161,8 +209,7 @@ export function actorDirector(world, bus) {
           m.frames = 16;
           active = true;
         }
-        if (portraits < 6 && people.length <= 22) {
-          portraits++;
+        if (m.detailTier >= 2) {
           const seed = Math.imul(m.serial, 2654435761) >>> 0;
           const time = now + (seed % 5767);
           const phase = time * 0.00165;
@@ -180,10 +227,11 @@ export function actorDirector(world, bus) {
           }
           state.look += (angle - state.look) * (1 - Math.exp(-dt / 145));
           if (Math.abs(state.look) > 0.02) m.look = Math.round(state.look * 28) / 28;
-          if (speaker?.serial === m.serial && speaker.until > now) m.talking = true;
+          if (secondaryMotion(m, state, now, dt)) active = true;
           if (m.activity || m.talking) m.idle = Math.round(Math.sin(phase * 3.1) * 6) / 6;
         }
       }
+      if (m.detailTier && grounded) m.footing = footprint(model, m);
       state.time = now;
       state.last = m;
       state.ox = model.ox;

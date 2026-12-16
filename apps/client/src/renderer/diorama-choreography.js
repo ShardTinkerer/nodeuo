@@ -29,7 +29,7 @@ export function choreography(world) {
     const me = serial === world.player?.serial;
     const m = me ? world.player : world.mobiles?.get(serial);
     if (!m || m.dead || (m.hidden && !me) || (m.map ?? world.mapId) !== world.mapId) return;
-    if (previous?.end > now) {
+    if (previous?.owner === m && previous.end > now) {
       // A combatant can be hit and attack in the same server tick.
       if (kind === 'hit' && previous.kind !== 'hit') return;
       if (kind === previous.kind && now - previous.start < 100 && !options.release) return;
@@ -46,7 +46,9 @@ export function choreography(world) {
           ? 630
           : kind === 'archery'
             ? 720
-            : 345;
+            : kind === 'block' || kind === 'dodge'
+              ? 445
+              : 345;
     if (actors.size >= 96 && !actors.has(serial)) {
       for (const id of actors.keys())
         if (id !== world.player?.serial) {
@@ -56,11 +58,12 @@ export function choreography(world) {
     }
     actors.set(serial, {
       kind,
+      owner: m,
       start: now,
       end: now + duration,
       map: world.mapId,
-      tint: ink?.tint ?? inks[options.style],
-      school: ink?.school,
+      tint: schoolTint[options.school] ?? options.tint ?? ink?.tint ?? inks[options.style],
+      school: options.school ?? ink?.school,
       hold: !!ink && !options.release,
       release: !!options.release,
     });
@@ -69,7 +72,16 @@ export function choreography(world) {
   function pose(serial, now) {
     const p = actors.get(serial);
     if (!p) return null;
-    if (now >= p.end || p.map !== world.mapId) {
+    const me = serial === world.player?.serial;
+    const owner = me ? world.player : world.mobiles?.get(serial);
+    if (
+      owner !== p.owner ||
+      owner.dead ||
+      (!me && owner.hidden) ||
+      now >= p.end ||
+      p.map !== world.mapId ||
+      (owner.map ?? p.map) !== p.map
+    ) {
       actors.delete(serial);
       return null;
     }
@@ -78,6 +90,10 @@ export function choreography(world) {
     if (p.hold) {
       const wind = Math.min(1, elapsed / 455);
       t = 0.335 * wind * (2 - wind) + 0.011 * Math.sin(elapsed / 120);
+      if (!p.awaitReply) {
+        const k = Math.min(1, (p.end - now) / 135);
+        t *= k * k * (3 - 2 * k);
+      }
     }
     if (p.release) t = 0.37 + 0.63 * t;
     return { kind: p.kind, t, tint: p.tint, hold: p.hold, release: p.release, school: p.school };
@@ -100,7 +116,10 @@ export function choreography(world) {
   function cancel(pick) {
     const now = performance.now(),
       p = actors.get(world.player?.serial);
-    if (p?.hold) p.end = Math.min(p.end, now + 135);
+    if (p?.hold) {
+      p.end = Math.min(p.end, now + 135);
+      p.awaitReply = pick !== null;
+    }
     // A real cancellation is explicit null. Legacy callers can omit the
     // pick and still match a subsequent missile from the local character.
     if (pick === null) intent = null;
@@ -118,10 +137,22 @@ export function choreography(world) {
       revision++;
     }
   }
-  function release(e, style) {
+  function release(e, style, tint) {
     const now = performance.now(),
       me = world.player?.serial;
     if (!me) return;
+    const explicit = schoolFor(e.spellId);
+    // For a missile the source is unambiguous. Never consume a local
+    // held cursor just because another caster used the same target.
+    if (e.type === 0 && e.sourceSerial !== me) {
+      if (explicit && e.sourceSerial) {
+        const owner = world.mobiles?.get(e.sourceSerial);
+        if (owner && canRenderWearables(owner.body)) {
+          set(e.sourceSerial, 'cast', now, { release: true, school: explicit, style, tint });
+        }
+      }
+      return explicit;
+    }
     // For classic stationary effects the "source" can be the affected
     // mobile or tile. Restrict correlation to a short, matching reply.
     const pick = intent?.pick;
@@ -138,8 +169,8 @@ export function choreography(world) {
     if (!prepared && !bolt) return;
     const p = actors.get(me);
     if (p?.release && p.end > now && !prepared) return;
-    const school = prepared ? intent.school : undefined;
-    set(me, 'cast', now, { release: true, style });
+    const school = explicit ?? (prepared ? intent.school : undefined);
+    set(me, 'cast', now, { release: true, style, school, tint });
     intent = null;
     return school;
   }

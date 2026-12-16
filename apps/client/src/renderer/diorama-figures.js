@@ -14,11 +14,13 @@ import { bendNeck, equinePose, riding, reins, reinEnd, saddleTrim, stirrup } fro
 import { face, locks, facialHair } from './diorama-portrait.js';
 import { drawHandOverride } from './diorama-hand-model.js';
 import { armTarget, beltDetails, swingStyle } from './diorama-action.js';
+import { worldCastTarget, palmSeal } from './diorama-signs.js';
 import { topple } from './diorama-fall.js';
 import { visualLabel } from './diorama-species.js';
 import { visualTrait } from './diorama-insignia.js';
 import { bodyMark } from './diorama-breeds.js';
 import { legWear, shoes } from './diorama-footwear.js';
+import { footHeight, shoePlane, soleGeometry } from './diorama-footing.js';
 import { costumeFor, dressed, accents, pumpkin, fan } from './diorama-costumes.js';
 import { hand, sleeve, wristAt } from './diorama-hand.js';
 import { armMetal, LEATHER, wearSurface } from './diorama-outfit.js';
@@ -26,6 +28,7 @@ import { wield } from './diorama-grip.js';
 import { isFolio, openFolio } from './diorama-folio.js';
 import {
   armament,
+  baldric,
   coiffure,
   cuirass,
   mantle,
@@ -57,6 +60,8 @@ const colours = [0x475358, 0x726049, 0x793f38, 0x374039, 0x54454c, 0x614332];
 
 // UO animation groups are body-specific. Only use these for humanoids.
 export function gestureKind(action) {
+  if (['parry', 'block', 'flyBlock', 76].includes(action)) return 'block';
+  if (action === 'dodge') return 'dodge';
   if ([16, 17, 77, 'cast', 'castArea', 'flyFire'].includes(action)) return 'cast';
   if ([18, 19, 27, 28, 'rideAttackBow', 'attackBow', 'attackXbow', 'archery'].includes(action))
     return 'archery';
@@ -102,11 +107,7 @@ const spellAnimation = new Set([
 function animationKind(species, humanoid, a) {
   if (a === 'flyGetHit' || a === 71 || a === 'getHit' || a === 'hit' || (humanoid ? a === 20 : a === 13))
     return 'hit';
-  if (humanoid) {
-    if (['parry', 'block', 'flyBlock', 76].includes(a)) return 'block';
-    if (a === 'dodge') return 'dodge';
-    return gestureKind(a);
-  }
+  if (humanoid) return gestureKind(a);
   if (a === 'attack' || a === 'flyAttack' || a === 4 || a === 5 || a === 6) return 'attack';
   if ((a === 12 || a === 'cast') && spellAnimation.has(species)) return 'cast';
   return null;
@@ -196,6 +197,8 @@ export function sampleFigure(m, world, assets, origin, anim, now, active) {
     frame: cue ? Math.round(24 * Math.min(1, Math.max(0, active.t))) : posed ? anim?.frame | 0 : 0,
     frames: cue ? 24 : posed ? anim?._frameCount | 0 : 0,
     actionTint: cue === 'cast' ? active.tint : undefined,
+    school: cue === 'cast' ? active.school : undefined,
+    release: cue === 'cast' ? active.release : undefined,
     warMode: humanoid && !ghost && !!m.warMode,
     ...walkingPose(p, dir, m.moveRunning),
   };
@@ -217,6 +220,8 @@ export function carriedLights(people) {
 
 function humanoid(g, m, stone = false) {
   const pose = motion(m);
+  pose.lockSway = m.lockSway;
+  pose.drag = m.drag;
   const yaw = Math.PI - ((m.dir ?? 0) * Math.PI) / 4 + (m.turn ?? 0);
   const sit = m.sitting && !m.mounted && !m.centaur && !stone;
   const takingStep = !sit && !m.centaur && !m.mounted && !m.ghost && (pose.step || pose.lift);
@@ -227,7 +232,9 @@ function humanoid(g, m, stone = false) {
     (takingStep ? -pose.lift * (pose.heavy ? 0.34 : 0.19) : 0) +
     pose.evade * (m.mounted ? 0.09 : 0.247) -
     pose.guard * 0.043 +
-    saddle.side;
+    saddle.side +
+    (m.saddleRoll ?? 0) +
+    (m.flinch ?? 0) * (m.impactSide ?? 1) * 0.063;
   const crouch =
     (pose.heavy ? 0.038 : 0.015) * pose.windup +
     pose.evade * 0.153 +
@@ -236,13 +243,14 @@ function humanoid(g, m, stone = false) {
   const gait = takingStep
     ? Math.abs(pose.lift) * (m.running ? 0.32 : 0.17) - Math.abs(pose.step) * (pose.heavy ? 0.147 : 0.09)
     : 0;
-  const height = (sit ? -0.358 : gait) - crouch + pose.breath * 0.008;
+  let height = (sit ? -0.358 : gait) - crouch + pose.breath * 0.008;
   const turn =
     (takingStep ? pose.step * (pose.heavy ? 0.29 : 0.42) : 0) +
     (m.action === 'attack' ? 0.183 * pose.windup - (m.style === 'jab' ? 0.14 : 0.406) * pose.attack : 0) -
     pose.guard * 0.324 +
     pose.evade * 0.522 +
-    pose.recoil * 0.254;
+    pose.recoil * 0.254 +
+    (m.flinch ?? 0) * (m.impactSide ?? 1) * 0.176;
   const shift =
     pose.attack * (m.mounted ? 0.104 : 0.071) -
     pose.recoil * 0.102 -
@@ -250,11 +258,29 @@ function humanoid(g, m, stone = false) {
     pose.evade * 0.093 +
     (m.mounted ? -0.035 + (m.running ? Math.abs(pose.step) * 0.18 : 0) : 0);
   const size = stone ? 1.09 : (m.size ?? 1);
+  const planted = m.footing && !sit && !m.mounted && !m.ghost && !m.centaur && m.seating == null;
+  const upright =
+    m.detailTier != null && !m.bindSkin && !sit && !m.mounted && !m.ghost && !m.centaur && m.seating == null;
+  const stride = pose.step + (pose.guard - pose.recoil) * 0.124;
+  const footX = 0.119 + pose.guard * 0.071;
+  const left = planted
+    ? footHeight(m, -footX * size, -stride * size, yaw, -(m.grade ?? 0) * pose.step) / size
+    : 0;
+  const right = planted
+    ? footHeight(m, footX * size, stride * size, yaw, (m.grade ?? 0) * pose.step) / size
+    : 0;
+  if (planted || upright) {
+    // Let the pelvis follow the lower contact before the two-link knee
+    // solver runs, instead of stretching a shin down to the downhill foot.
+    const reach = Math.sqrt(Math.max(0.39, (upright ? 0.782 : 0.821) ** 2 - Math.min(0.26, stride * stride)));
+    const limit = Math.min(left + Math.max(0, -pose.lift), right + Math.max(0, pose.lift)) + reach - 0.775;
+    height = Math.max(height - 0.142, Math.min(height + (left + right) * 0.28, limit));
+  }
   const x = m.x + sway * Math.cos(yaw) + shift * Math.sin(yaw);
   const h =
     m.y +
     saddle.rise +
-    (m.mounted ? Math.abs(pose.lift) * 0.64 + pose.breath * 0.009 - crouch * 0.31 : height);
+    (m.mounted ? (m.seatBob ?? Math.abs(pose.lift) * 0.64) + pose.breath * 0.009 - crouch * 0.31 : height);
   const z = m.z - sway * Math.sin(yaw) + shift * Math.cos(yaw);
   const r = anatomy(g, x, h, z, yaw + turn, size);
   const { taper, link, oval, block, quad, tri } = r;
@@ -296,15 +322,27 @@ function humanoid(g, m, stone = false) {
   const feminine =
     [184, 186, 401, 606, 667].includes(m.body) ||
     ['dancer', 'dryad', 'lady', 'queen', 'thorn', 'blight'].includes(m.variant);
-  const shoulder = m.body === 184 ? 0.19 : feminine ? 0.178 : metal ? 0.229 : 0.208;
-  const waist = feminine ? 0.142 : 0.162;
+  const constitution =
+    m.detailTier != null && !m.ghost && !stone ? Math.imul(n ^ (m.body << 12), 0x6d2b79f5) >>> 0 : null;
+  const breadth = constitution == null ? 0 : ((constitution & 31) - 15.5) / 1600;
+  const shoulder = (m.body === 184 ? 0.19 : feminine ? 0.178 : metal ? 0.229 : 0.208) + breadth;
+  const waist =
+    (feminine ? 0.142 : 0.162) +
+    breadth * 0.42 +
+    (constitution == null ? 0 : (((constitution >>> 8) & 15) - 7.5) / 980);
   // Small portrait and catalogue buffers also use this rig. Keep the
   // articulated joints, costume and held items, simplifying only the
   // surfaces when there is too little space for facial detail.
-  const near = m.x * m.x + m.z * m.z < 81 && (m.mounted || (g.remaining ?? Infinity) >= 2100);
-  const premium = !m.compact && (g.remaining ?? Infinity) >= 5200 && m.x * m.x + m.z * m.z < 25;
+  const near =
+    (m.detailTier == null ? m.x * m.x + m.z * m.z < 81 : m.detailTier > 0) &&
+    (m.mounted || (g.remaining ?? Infinity) >= 2100);
+  const premium =
+    !m.compact &&
+    (g.remaining ?? Infinity) >= 5200 &&
+    (m.detailTier == null ? m.x * m.x + m.z * m.z < 25 : m.detailTier === 3);
   const detailed = near && !stone && (!m.mounted || premium) && !m.centaur;
-  const close = detailed && m.x * m.x + m.z * m.z < 16;
+  const close = detailed && (m.detailTier == null ? m.x * m.x + m.z * m.z < 16 : m.detailTier >= 2);
+  const refine = premium && close && !m.ghost && m.refine && (g.remaining ?? Infinity) >= 7800;
   if (gargoyle) gargoyleFeatures(r, pose, skin, hair?.color ?? 0xb7a58c, near);
 
   if (!m.ghost && !m.centaur) {
@@ -319,7 +357,8 @@ function humanoid(g, m, stone = false) {
         sit ? 0.507 : ride ? 0.63 : 0.51 + lift * 0.54,
         sit ? 0.376 : ride ? 0.215 : 0.035 + step * 0.5 * side + lift * 0.95 + pose.recoil * 0.134,
       ];
-      const floor = (m.grade ?? 0) * step * side;
+      const floor = planted ? (side === -1 ? left : right) : (m.grade ?? 0) * step * side;
+      if (planted) knee[1] += floor * 0.49;
       const ankle = [
         side * (ride ? 0.412 : 0.119 + pose.guard * 0.071) + side * saddle.sweep * 0.126,
         (ride ? 0.241 : 0.115 + lift + floor) + (side > 0 ? 0.48 : 0.046) * saddle.sweep,
@@ -327,8 +366,12 @@ function humanoid(g, m, stone = false) {
           (side > 0 ? 0.294 : 0.053) * saddle.sweep,
       ];
       if (!skirt || ride || sit) {
-        if (close) {
-          const { joint } = hinge(hip, ankle, 0.409, 0.414, [(ride ? 0.58 : 0.094) * side, 0, 1]);
+        if (close || (planted && detailed)) {
+          const { joint } = hinge(hip, ankle, upright ? 0.39 : 0.409, upright ? 0.394 : 0.414, [
+            (ride ? 0.58 : 0.094) * side,
+            0,
+            1,
+          ]);
           legWear(legs, hip, joint, ankle, eq, skin, pants, boots, hide, m.variant === 'satyr');
         } else {
           legs.link(hip, knee, 0.105, 0.081, pants, (eq[24] ?? eq[4])?.surface ?? cloth, 7);
@@ -338,7 +381,22 @@ function humanoid(g, m, stone = false) {
       }
       if (riddenHorse && !m.compact && (m.seating == null || m.seating > 0.89)) stirrup(legs, side, ankle);
       if (detailed) {
-        shoes(legs, ankle, eq, boots, skin, m.variant === 'satyr');
+        const plane =
+          planted &&
+          close &&
+          shoePlane(m, ankle[0] * size, ankle[2] * size, yaw, floor * size, Math.max(0, 1 - lift * 8));
+        if (plane) {
+          const anchor = legs.point(ankle[0], ankle[1] - 0.115, ankle[2]);
+          const shoe = anatomy(
+            soleGeometry(g, anchor[0], anchor[1], anchor[2], yaw, plane),
+            m.x,
+            m.y,
+            m.z,
+            yaw,
+            size,
+          );
+          shoes(shoe, ankle, eq, boots, skin, m.variant === 'satyr');
+        } else shoes(legs, ankle, eq, boots, skin, m.variant === 'satyr');
       } else {
         legs.taper(
           ankle[0],
@@ -366,7 +424,7 @@ function humanoid(g, m, stone = false) {
       link([0, 0.827, 0], [0, 0.831, 0.347], 0.196, 0.192, c, skirtMat, 9);
     } else if (detailed) {
       const swing = Math.abs(step);
-      const flutter = step * 0.103 + pose.lift * 0.291 + turn * 0.076;
+      const flutter = step * 0.103 + pose.lift * 0.291 + turn * 0.076 + (m.drape ?? 0) * 0.38;
       const hem = 0.139 + swing * 0.12 + crouch;
       const depth = 0.272 + swing * 0.363;
       r.profile(
@@ -432,7 +490,7 @@ function humanoid(g, m, stone = false) {
       ],
       base,
       cloth,
-      11,
+      refine ? 16 : 11,
       1,
     );
   } else {
@@ -453,15 +511,43 @@ function humanoid(g, m, stone = false) {
   if (eq[20] || stone) mantle(r, m, pose, eq[20]?.color ?? tint(base, 0.82), stone);
   if (m.pack && !stone && !m.ghost && near && !gargoyle) satchel(r, m, pose);
   if (!stone && !m.ghost && near && !robe && !apron) cuirass(r, base, metal, m);
-  taper(0, 0.884, 0, 0.203, 0.158, 0.191, 0.157, 0.069, hide, cloth, 8);
-  block(0, 0.895, 0.151, 0.071, 0.047, 0.029, edge, stone ? 4 : 16);
+  const cinch = close && m.detailTier != null && !m.bindSkin && !eq[12];
+  if (cinch) {
+    r.profile(
+      0,
+      0,
+      0,
+      [
+        [0.884, 0.221, 0.179],
+        [0.946, 0.196, 0.161],
+      ],
+      hide,
+      LEATHER,
+      14,
+    );
+    r.profile(
+      0,
+      0,
+      0,
+      [
+        [0.935, 0.203, 0.168],
+        [0.941, 0.201, 0.166],
+      ],
+      tint(hide, 1.39),
+      LEATHER,
+      14,
+    );
+  } else taper(0, 0.884, 0, 0.203, 0.158, 0.191, 0.157, 0.069, hide, cloth, 8);
+  block(0, 0.895, cinch ? 0.172 : 0.151, 0.071, 0.047, 0.029, edge, stone ? 4 : 16);
   if (!stone && !m.ghost && !m.mounted && !sit) {
     block(0.171, 0.781, 0.08, 0.093, 0.15, 0.12, hide, 3);
     if (close && (g.remaining ?? Infinity) > 1890) beltDetails(r, m, pose, hide, edge);
   }
   // A diagonal strap follows the upper body, with a folded collar and
   // weathered seams. Keep the arms and bracers on the same joint chain.
-  if (!m.ghost && !stone && !metal) {
+  if (!m.ghost && !stone && !metal && m.detailTier != null && close) {
+    if (!apron && !/sash|harness|amazon/.test(eq[17]?.name)) baldric(r, shoulder, hide, edge, refine);
+  } else if (!m.ghost && !stone && !metal) {
     for (const s of [-1, 1]) {
       const l = [-0.122, 1.301, s * 0.148],
         r = [-0.078, 1.334, s * 0.153];
@@ -477,6 +563,7 @@ function humanoid(g, m, stone = false) {
   neckWear(r, m, base, edge, cloth, detailed);
   const archer = armament(eq) === 'archery' || m.action === 'archery';
   const spell = m.action === 'cast';
+  const castT = spell ? Math.min(1, (m.frame ?? 0) / (m.frames || 8)) : 0;
   const attack = m.action === 'attack' || m.action === 'archery';
   const reach = attack ? 0.19 * pose.wave : -0.076 * pose.recoil;
   const drawHand = archer && attack ? [0.063, 1.35 + 0.061 * pose.attack, 0.404 - 0.192 * pose.attack] : null;
@@ -520,6 +607,7 @@ function humanoid(g, m, stone = false) {
         ]
       : [arm * 1.26, 0.716 + step * step * 0.81, 0.077 - side * step * 0.924];
     if (!stone && !m.ghost) target = armTarget(target, m, pose, side, held);
+    if (spell && !m.bindSkin && !held && m.school) worldCastTarget(target, m.school, side, castT);
     const reading = spell || m.activity === 'reading';
     const book = !m.bindSkin && reading && isFolio(held);
     if (book) target = [side * 0.183, 1.128 + 0.098 * pose.attack, 0.324];
@@ -571,10 +659,13 @@ function humanoid(g, m, stone = false) {
       stone ? 4 : wearSurface(eq[7], eq[7] ? LEATHER : 17),
       close ? (premium ? 3 : 1) : 0,
       pose.attack,
+      refine,
     );
     wristWear(r, m, side, wrist, palm, elbow, detailed, mode);
     if (spell && !stone && !book && !m.bindSkin) {
       const radius = 0.015 + pose.attack * 0.044;
+      if (close && !held && m.release && (g.remaining ?? Infinity) > 1600)
+        palmSeal(r, palm, m.school, side, castT, m.actionTint ?? 0x75d4e4);
       oval(
         palm[0],
         palm[1] + 0.129,
@@ -619,7 +710,7 @@ function humanoid(g, m, stone = false) {
     );
   } else taper(0, 1.35, 0, 0.074, 0.071, 0.062, 0.063, 0.17, skin, flesh, 7, 0, 0.012, 0);
   const nod = m.activity === 'reading' ? 0.063 : m.talking ? 0.018 * (m.idle ?? 0) : 0;
-  const gaze = m.look ?? 0;
+  const gaze = (m.look ?? 0) + (m.follow ?? 0);
   const head =
     gaze || nod || turn || pose.recoil
       ? anatomy(
@@ -645,6 +736,7 @@ function humanoid(g, m, stone = false) {
     feminine,
     detailed,
     premium,
+    refine,
   );
   if (m.variant) accents(head, m.variant, detailed);
   if ([184, 185, 186].includes(m.body) && !hat && !hair) {
@@ -681,7 +773,7 @@ function humanoid(g, m, stone = false) {
     hair &&
     !coiffure(head, hair, hairColor, pose)
   ) {
-    locks(head, hair, hairColor, pose, detailed, premium);
+    locks(head, hair, hairColor, pose, detailed, premium, refine);
   }
 }
 
@@ -846,7 +938,7 @@ function horseHead({ link, oval, quad, tri, taper }, coat, ride, close, low, pos
   }
 }
 
-function equine(r, m, coat, ride) {
+function equine(r, m, coat, ride, build) {
   const { link, oval, taper, quad } = r;
   const hoof = 0x342c28,
     stocking = tint(coat, 0.65);
@@ -854,6 +946,7 @@ function equine(r, m, coat, ride) {
   const lift = m.lift ?? step * 0.377;
   const bob = Math.abs(lift) * 0.43;
   const pose = equinePose(m);
+  const yaw = Math.PI - ((m.dir ?? 0) * Math.PI) / 4 + (m.turn ?? 0);
   // The barrel narrows behind the forelegs; the croup slopes over
   // the hocks. Two diagonal pairs share each phase of the trot.
   oval(0, 0.944 + bob, 0, 0.341, 0.387, 0.784, coat, 27, ride || m.low ? 8 : 11);
@@ -862,17 +955,32 @@ function equine(r, m, coat, ride) {
     for (const end of [-1, 1]) {
       const rear = end < 0;
       // Four beats at a walk. At speed the diagonal pair rises together.
-      const offset = s * end * (rear && !m.running ? -lift * 4.86 : step);
+      const stroke = s * end * (rear && !m.running ? -lift * 4.86 : step);
+      const offset = m.detailTier != null ? Math.min(0.369, Math.max(-0.369, stroke)) : stroke;
       const raise = Math.max(0, s * end * (rear && !m.running ? step * 0.221 : lift));
-      const slope = (m.grade ?? 0) * (0.48 * end + offset);
+      const grade = (m.grade ?? 0) * (0.48 * end + offset);
+      const slope = m.footing
+        ? footHeight(
+            m,
+            s * 0.196 * (build?.[0] ?? 1),
+            (0.503 * end + offset) * (build?.[2] ?? 1),
+            yaw,
+            grade,
+          ) / (build?.[1] ?? 1)
+        : grade;
       const hip = [s * 0.152, 1.017 + bob, 0.49 * end];
-      const thigh = [
+      let thigh = [
         s * 0.181,
         0.699 + raise * 0.44 + slope * 0.34,
         0.36 * end + offset * 0.36 + (rear ? 0 : 0.062),
       ];
       const joint = [s * 0.188, 0.416 + raise * 0.95 + slope * 0.57, 0.506 * end + offset * 0.59];
       const heel = [s * 0.196, 0.118 + raise + slope, 0.503 * end + offset];
+      if (m.footing && !m.low && !m.compact) {
+        // Fore knees flex back, rear stifles forward. Keep the fetlock
+        // and hoof on the same sampled point while the barrel moves.
+        thigh = hinge(hip, joint, 0.359, 0.341, [s * 0.155, 0, -end]).joint;
+      }
       if (!m.low && !m.compact && r.sweep) {
         const muscle = [s * 0.202, 0.878 + bob, 0.472 * end + offset * 0.178];
         const fetlock = [s * 0.192, 0.211 + raise + slope, heel[2] - 0.039];
@@ -963,6 +1071,7 @@ function equine(r, m, coat, ride) {
 
 function steed(g, m, ride = false, body = m.body) {
   const id = ride ? mountBody(m.gear?.[25]) : body;
+  const build = m.low ? undefined : mountBuild(id, ride);
   const r = (m.low ? rig : anatomy)(
     g,
     m.x,
@@ -970,10 +1079,10 @@ function steed(g, m, ride = false, body = m.body) {
     m.z,
     Math.PI - ((m.dir ?? 0) * Math.PI) / 4 + (m.turn ?? 0),
     1,
-    m.low ? true : mountBuild(id, ride),
+    m.low ? true : build,
   );
   const coat = (ride ? m.gear?.[25]?.color : m.color) ?? mountColour(id);
-  if (!drawSteed(r, m, id, coat, ride)) equine(r, m, coat, ride);
+  if (!drawSteed(r, m, id, coat, ride)) equine(r, m, coat, ride, build);
   if (!ride && (body === 291 || body === 292)) {
     r.link([-0.294, 1.281, -0.094], [0.294, 1.281, -0.094], 0.143, 0.143, 0x765034, 3, 7);
     for (const s of [-1, 1]) {
@@ -1105,13 +1214,22 @@ function drawFigure(g, m, distant) {
 }
 export function drawFigures(g, people, ends, section) {
   const crowded = people.length > 22;
-  const order = crowded
-    ? [...people].sort((a, b) => Number(!!b.self) - Number(!!a.self) || range2(a) - range2(b))
-    : people;
+  const order =
+    crowded || (people.length > 10 && people.some((m) => m.focused))
+      ? [...people].sort(
+          (a, b) =>
+            Number(!!b.self) - Number(!!a.self) ||
+            Number(!!b.focused) - Number(!!a.focused) ||
+            range2(a) - range2(b),
+        )
+      : people;
   // Reserve one simplified silhouette per actor before spending the rest
   // of the 60k stream on nearby faces, wings, mount tack and clothing.
   // Fixed estimates avoid changing a cached actor's LOD on a pose change.
   let spare = (people.length > 80 ? 76000 : 60000) - people.length * 660;
+  // A small preview or a filtered render can submit only some spans.
+  // Reserve the whole queue before assigning close detail in either case.
+  if (order.length > 1) spare = Math.min(spare, (g.remaining ?? Infinity) - order.length * 660);
   for (let i = 0; i < order.length; i++) {
     const m = order[i];
     if (g.full) break;
@@ -1121,14 +1239,21 @@ export function drawFigures(g, people, ends, section) {
     const custom =
       Number(!!m.gear?.[1]?.custom) + Number(!!m.gear?.[2]?.custom) + Number(!!m.gear?.[6]?.custom);
     const layered = detailedHuman && m.gear && Object.keys(m.gear).length > 7;
+    const portrait = m.detailTier == null ? range2(m) < 25 : m.detailTier === 3;
+    const detailedCost = portrait && !crowded ? 4670 : m.detailTier === 0 ? 1210 : 2840;
     const detail =
-      (m.mounted ? 2650 : detailedHuman ? (range2(m) < 16 ? 2890 : 2280) : 810) +
+      (m.mounted ? (portrait && !crowded ? 3110 : 2090) : detailedHuman ? detailedCost : 810) +
       450 * custom +
       (layered ? 960 : 0);
-    const distant = detail > spare && !m.self;
+    // Reserve room for every subsequent pick target. The portrait,
+    // equipment and moving fingers can be much larger than the blank
+    // standing pose, particularly in a doorway full of long-haired NPCs.
+    const remaining = (g.remaining ?? Infinity) - (order.length - i - 1) * 660;
+    const reserve = detail + 660 + (m.mounted && portrait && !crowded ? 2910 : 0);
+    const distant = (detail > spare || (order.length > 1 && reserve > remaining)) && !m.self;
     if (!distant) spare -= detail;
     const compact = m.mounted && (crowded || spare < 2800 || (g.remaining ?? Infinity) < 5200);
-    if (!distant && m.mounted && !compact && range2(m) < 25) spare -= 2600;
+    if (!distant && m.mounted && !compact && portrait) spare -= 2910;
     // Include saddle detail in the pose key when the crowd changes.
     const actor = compact ? { ...m, compact: true } : m;
     if (section) section(actor, distant, () => drawFigure(g, actor, distant));

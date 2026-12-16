@@ -382,6 +382,9 @@ class TooltipManager {
     return other && other !== (serial >>> 0) ? other : 0;
   }
 
+  /** Existing server-supplied OPL, shared by the Field kit and hover view. */
+  linesFor(serial) { return this._cache.get(serial >>> 0); }
+
   /** Ask the server for properties on `serial`. Calls are batched into
    *  a single 0xD6 BatchQueryProperties packet every 50 ms. */
   request(serial, entity = null, opts = {}) {

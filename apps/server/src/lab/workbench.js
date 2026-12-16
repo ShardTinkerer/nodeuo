@@ -462,6 +462,7 @@ export function openWorkbench(ctx, state, options = {}) {
     put(178, 403, 410, 'For the full effect, turn off custom light levels.', 70);
   } else if (tab === 'trials') {
     heading('Explore and rehearse');
+    if (state.supportsNodeUO?.('world.living')) pair(10, 'Ember Yard', () => run('gmland', 'living'));
     ['arena', 'run', 'crypt', 'thieves', 'harbor', 'vault'].forEach((id, i) =>
       pair(i, zones.find((z) => z.id === id).name, () => move(id)),
     );
