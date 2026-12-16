@@ -26,6 +26,7 @@ import { Control } from '../control.js';
 import { TextInput } from '../controls/text-input.js';
 import { macroManager } from '../../managers/macro-manager.js';
 import { formatHotkeyCombo } from '../../shared/hotkey-combo.js';
+import { beginActionShortcutDrag } from './spell-shortcut-drag.js';
 
 /** Audit rev.4 P2 — coarse categorization of the ~143 macro actions.
  *  Mirrors CUO's MacroType groups (Speech / Combat / Spells / Skills /
@@ -89,7 +90,7 @@ class ListItem extends Control {
     this._draw();
   }
   setActive(v) { this._active = v; this._draw(); }
-  onMouseDown(btn) {
+  onClick(btn) {
     if (btn === 2) this._onContext?.();
     else this._onClick?.();
   }
@@ -288,6 +289,11 @@ export class MacroGump extends WindowGump {
         },
       });
       it.setPosition(12, y);
+      it.onDragStart = btn => {
+        if (btn !== 0) return;
+        const key = formatHotkeyCombo(m);
+        beginActionShortcutDrag({ type: 'macro', id: key, name: m.name || key });
+      };
       this.add(it);
       this._listItems.push(it);
       // Up / down reorder buttons — pragmatic substitute for drag.
@@ -499,8 +505,14 @@ export class MacroGump extends WindowGump {
   }
 
   _stopRecording() {
+    if (this._captureHandler) document.removeEventListener('keydown', this._captureHandler, true);
     this._captureHandler = null;
     this._recordBtn?.setLabel('Record key');
+  }
+
+  dispose() {
+    if (this._captureHandler) this._stopRecording();
+    super.dispose();
   }
 
   _save() {

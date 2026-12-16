@@ -243,11 +243,9 @@ export default function (api) {
           ctx.broadcastMove(mob);
         }
         api.combat?.animate?.(ctx.world, mob, 0x04);
-        if (api.combat?.hitChance && Math.random() >= api.combat.hitChance(mob, target)) {
-          // miss
-          api.combat.animate(ctx.world, target, 0x14, { frameCount: 3 });
-          return;
-        }
+        if (api.combat?.rollHit
+          ? !api.combat.rollHit(ctx.world, mob, target)
+          : api.combat?.hitChance && Math.random() >= api.combat.hitChance(mob, target)) return;
         if (api.combat?.rollDamage) {
           let dmg = api.combat.rollDamage(mob, target) + (mob._petBonusDamage | 0);
           if (mob._petFireBreath && Math.random() < 0.12) dmg += Math.max(5, Math.floor((mob.str | 0) / 20));

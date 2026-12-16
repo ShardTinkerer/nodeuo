@@ -6,6 +6,7 @@ import { applyHueTo } from '../../renderer/hue-filter.js';
 import { Control } from '../control.js';
 import { Button, ButtonAction } from './button.js';
 import { Label } from './label.js';
+import { spellInk,paintSignature } from '../../renderer/diorama-sorcery.js';
 
 const effects = { Flare:0x376a, Spark:0x36bd, Mist:0x3728, Vortex:0x373a, Embers:0x3709 };
 const colors = { Natural:0, Amber:53, Jade:89, Frost:1154, Ember:37, Moon:1153 };
@@ -16,7 +17,12 @@ export class ArcaneRehearsal extends Control {
   constructor(design, config, onClose) {
     super();
     this.setSize(542,438);
-    this.patterns = design.forms;
+    this.patterns = Object.fromEntries(['aura','cross','diamond','halo'].map(name=>{
+      const points=design?.forms?.[name];
+      const valid=Array.isArray(points)&&points.length>0&&points.length<=8&&points.every(p=>
+        Array.isArray(p)&&p.length===2&&p.every(n=>Number.isSafeInteger(n)&&Math.abs(n)<=3));
+      return [name,valid?points:[[0,0]]];
+    }));
     this.value = { form:'aura', duration:15, blend:'natural', ...config };
     this.reduced = !!globalThis.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
     const field = new Graphics();
@@ -54,6 +60,11 @@ export class ArcaneRehearsal extends Control {
       b.setPosition(x,y);b.onClick=fn;this.add(b);return b;
     };
     label('Local rehearsal',14,12);
+    this.preview=new Graphics();
+    this.node.addChild(this.preview);
+    this.flat=button('2D',415,10,49,()=>{this.spatial=false; this.refresh();});
+    this.depth=button('3D',470,10,49,()=>{this.spatial=true; this.refresh();});
+    this.spatial=!!globalThis.document?.querySelector?.('.uo-diorama');
     this.status=label('',14,181,0xacebdd);
     this.pickers=[];
     const group=(key,title,values,y)=>{
@@ -82,6 +93,10 @@ export class ArcaneRehearsal extends Control {
   refresh() {
     this.beginAsyncGeneration();
     const { graphic, form, hue, duration, blend } = this.value;
+    this.depth.selected=this.spatial;
+    this.flat.selected=!this.spatial;
+    this.preview.clear();
+    this.signature=spellInk(this.value,graphic===0x3709||graphic===0x36bd?[1,.34,.055]:[.48,1,.62]);
     for (const {key,value,b} of this.pickers) b.selected=this.value[key]===value;
     const offsets=this.patterns?.[form] ?? [[0,0]];
     this.markers.clear();
@@ -113,9 +128,24 @@ export class ArcaneRehearsal extends Control {
     this.nextFrame=now+40;
     const {duration,graphic,form}=this.value;
     const elapsed=this.reduced?0:(now-this.start)%(duration*50+350);
+    if(this.spatial)this.preview.clear();
     if (elapsed>=duration*50) {
       for (const sprite of this.points) sprite.visible=false;
       this.lastGraphic=null;
+      return;
+    }
+    if(this.spatial&&this.signature){
+      if(this.reduced)this.nextFrame=Infinity;
+      const t=this.reduced?.42:elapsed/(duration*50);
+      const offsets=this.patterns?.[form]??[[0,0]];
+      const scale=offsets.length>1?24:48;
+      const emit=([x,y,z],ink,width,alpha)=>{
+        const u=271+(x-z)*scale,v=112+(x+z)*scale*.46-y*scale;
+        if(v<24||v>175)return;
+        const color=(Math.round(ink[0]*255)<<16)|(Math.round(ink[1]*255)<<8)|Math.round(ink[2]*255);
+        this.preview.circle(u,v,Math.max(.83,width*scale*.41)).fill({color,alpha:Math.min(1,alpha)});
+      };
+      for(const [x,z] of offsets)paintSignature(emit,[x,0,z],this.signature,t,Math.min(1,(1-t)*4));
       return;
     }
     const frame=assets.currentAnimatedGraphic?.(graphic,elapsed)??graphic;

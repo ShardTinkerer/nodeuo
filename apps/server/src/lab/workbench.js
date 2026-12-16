@@ -243,6 +243,10 @@ export function openWorkbench(ctx, state, options = {}) {
     heading(`${station.name}   ·   ${n + 1} / ${zones.length}`);
     put(178, 136, 405, intro, 70);
     steps.forEach((s, i) => put(178, 180 + i * 36, 405, `${i + 1}   ${s}`));
+    if (ctx.laboratory.lantern && ['lamps', 'crypt'].includes(station.id))
+      row(4, 'The Unlit Lantern', () => run('gmland', 'lantern'), 66);
+    if (station.id === 'gate' && ctx.laboratory.layout === 'town')
+      row(4, 'The Unlit Lantern  /  Britain', () => run('gmland', 'britain'), 67);
     pair(10, 'Visit district', () => move(station.id));
     const tool = pages.find(([id, , exclusive]) => id === action && (!exclusive || canEdit));
     pair(11, tool?.[1] ?? 'All districts', () => open(tool?.[0] ?? 'travel'));

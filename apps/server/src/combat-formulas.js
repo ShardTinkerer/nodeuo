@@ -144,13 +144,28 @@ function hasEffect(mob, name) {
  * @returns {number} probability in [0.02, 1.0]
  */
 export function hitChance(attacker, defender) {
-  if (hasEffect(defender, 'evasion')) return 0.02;
+  return swingChance(attacker, defender, false, false, Date.now());
+}
+
+// Attribute a defensive animation only when that defense actually changed
+// the result. Reuse the original roll and all other modifiers. In particular
+// a regular miss, a disarmed attacker or a shield alone proves nothing.
+export function swingOutcome(attacker, defender, roll = Math.random()) {
+  const now = Date.now();
+  if (roll < swingChance(attacker, defender, false, false, now)) return 'hit';
+  const evading = (defender?._evasionUntil ?? 0) > now || hasEffect(defender, 'evasion');
+  if (evading && roll < swingChance(attacker, defender, true, false, now)) return 'dodge';
+  if (defender?._hasShield && roll < swingChance(attacker, defender, true, true, now)) return 'block';
+  return 'miss';
+}
+
+function swingChance(attacker, defender, skipEvasion, skipParry, nowMs) {
+  if (!skipEvasion && hasEffect(defender, 'evasion')) return 0.02;
   // Bushido Evasion special-move + spell — both stamp `_evasionUntil`.
   // Reduces attacker hit chance to 2% for the buff window. Bug-hunt #6 P2 #4.
   // NB: Date.now() is > 2³¹, so `| 0` would truncate to a negative int —
   // use a plain numeric compare. (Tripped by the post-#15 test pass.)
-  const nowMs = Date.now();
-  if ((defender?._evasionUntil ?? 0) > nowMs) return 0.02;
+  if (!skipEvasion && (defender?._evasionUntil ?? 0) > nowMs) return 0.02;
   // Peacemaking — bards calm a target into a no-swing window. ServUO
   // `Peacemaking.OnTarget` sets `_peacefulUntil`; gated attackers
   // mis-fire. Bug-hunt #6 P1 #1.
@@ -171,7 +186,7 @@ export function hitChance(attacker, defender) {
   // We surface the gate via `defender._hasShield` flag — the equip
   // path (handlers.handleWearItem) sets it when an item with
   // `shield: true` template lands on layer 2.
-  const dParry  = defender?._hasShield
+  const dParry  = !skipParry && defender?._hasShield
     ? effectiveSkill(defender, SKILL_PARRYING)
     : 0;
   // Discord eats 15% of the defender's defensive skill budget for the buff
@@ -193,7 +208,7 @@ export function hitChance(attacker, defender) {
   // Zero-out was way too punitive — a single proc reduced a HCI-45
   // attacker to 0% (a fixed 25-pt malus leaves them at 20%, the
   // canonical "you took a wallop" feel). Stamped by onHitProcs().
-  const now = Date.now();
+  const now = nowMs;
   if ((attacker?._lostHciUntil ?? 0) > now) hci = Math.max(-100, hci - 25);
   if ((defender?._lostDciUntil ?? 0) > now) dci = Math.max(-100, dci - 25);
   // Audit #36 P2 #13 — Surprise Attack DCI malus on the defender.
@@ -205,7 +220,7 @@ export function hitChance(attacker, defender) {
   }
   // Feint special move — defender's `_feintUntil` adds +30 % DCI for
   // the duration of the buff (ServUO Bushido `Feint` proc).
-  if ((defender?._feintUntil ?? 0) > Date.now()) dci += 30;
+  if ((defender?._feintUntil ?? 0) > now) dci += 30;
   // ServUO skill mastery bridge. Focused Eye makes the next short window
   // far more accurate; Heightened Senses is the defensive counterpart.
   if ((attacker?._focusedEyeUntil ?? 0) > now) hci += 50;

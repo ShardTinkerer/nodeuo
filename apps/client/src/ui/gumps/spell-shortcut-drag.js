@@ -8,6 +8,7 @@ import { bus } from '../../core/event-bus.js';
 import { world } from '../../world/world.js';
 import { uiManagerInstance } from '../ui-manager-singleton.js';
 import { UseSpellButtonGump } from './use-spell-button-gump.js';
+import { formatHotkeyCombo } from '../../shared/hotkey-combo.js';
 
 export const ACTION_BAR_SLOT_COUNT = 10;
 export const ACTION_BAR_PAGE_COUNT = 5;
@@ -45,10 +46,23 @@ function normalizeAction(value) {
     return { type: 'spell', id: Number(value) | 0 };
   }
   if (!value || typeof value !== 'object') return null;
+  const name = String(value.name ?? '').slice(0, 80);
+  if (value.type === 'macro') {
+    // Store only a local key reference. An imported action bar can never
+    // supply a command sequence or overwrite an existing macro.
+    const id = typeof value.id === 'string' && value.id.length <= 64 && formatHotkeyCombo(value.id);
+    return id ? { type: 'macro', id, name } : null;
+  }
+  if (value.type === 'item') {
+    const { id, art } = value;
+    if (!Number.isInteger(id) || id <= 0 || id > 0xffffffff ||
+        !Number.isInteger(art) || art < 0 || art > 0xffff) return null;
+    return { type: 'item', id, art, name };
+  }
   const type = value.type === 'skill' ? 'skill' : value.type === 'spell' ? 'spell' : null;
   const id = Number(value.id) | 0;
   if (!type || id <= 0) return null;
-  return { type, id, name: String(value.name ?? '').slice(0, 80) };
+  return { type, id, name };
 }
 
 export function readActionBarActions(page = readActionBarPage()) {
@@ -166,15 +180,41 @@ export function beginSkillShortcutDrag(skill, sourceIndex = null) {
   return true;
 }
 
+export function beginActionShortcutDrag(record, sourceIndex = null) {
+  const action = normalizeAction(record);
+  if (!action || (action.type !== 'item' && action.type !== 'macro')) return false;
+  removePreview();
+  activeDrag = { action, sourceIndex, sourcePage: readActionBarPage() };
+  makePreview(action);
+  return true;
+}
+
+export function cancelShortcutDrag() {
+  if (!activeDrag) return;
+  activeDrag = null;
+  removePreview();
+}
+
 export function hasSpellShortcutDrag() { return activeDrag != null; }
 
 export function dropSpellShortcutOnActionBar(index) {
   const target = index | 0;
   if (!activeDrag || target < 0 || target >= ACTION_BAR_SLOT_COUNT) return false;
-  const { action, sourceIndex, sourcePage } = activeDrag;
+  const drag = activeDrag;
   activeDrag = null;
   removePreview();
+  return placeShortcut(target, drag);
+}
 
+// Standard skills keep their own drag to support dropping onto folders.
+// Share the assignment logic without starting a second drag on release.
+export function placeSkillShortcut(target, skill) {
+  const action = normalizeAction({ type: 'skill', id: skill.id, name: skill.name });
+  if (!action || !Number.isInteger(target) || target < 0 || target >= ACTION_BAR_SLOT_COUNT) return false;
+  return placeShortcut(target, { action });
+}
+
+function placeShortcut(target, { action, sourceIndex, sourcePage }) {
   const targetPage = readActionBarPage();
   const slots = readActionBarActions(targetPage);
   const source = Number.isInteger(sourceIndex) ? sourceIndex : -1;
@@ -222,6 +262,7 @@ function finishSpellShortcutDrag({ claimed, x, y }) {
   // world also creates an independent, freely movable ClassicUO-style tile.
   if (Number.isInteger(sourceIndex)) clearActionBarSlot(sourceIndex, sourcePage);
   if (claimed) return;
+  if (action.type === 'item' || action.type === 'macro') return;
 
   if (!ui) return;
   const logical = ui._logicalPoint?.(x, y) ?? {

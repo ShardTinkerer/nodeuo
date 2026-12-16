@@ -94,7 +94,10 @@ export class Gump extends Control {
 
   /** Storage key for position memo. Override for per-instance memo
    *  (containers use the serial; paperdoll uses just the type). */
-  get positionKey() { return this.type; }
+  get positionKey() {
+    if (this.isServerLayout) return this.canMove ? `server:${this.gumpSerial >>> 0}` : null;
+    return this.type;
+  }
 
   /** Restore last-known position for this gump's storage key. Subclasses
    *  call this from their constructor AFTER the default `setPosition`
@@ -102,6 +105,7 @@ export class Gump extends Control {
    *  layout. Position is saved by `UIManager` on drag-end, not on every
    *  setPosition call (constructors otherwise overwrite the memo). */
   restorePosition() {
+    if (!this.positionKey) return;
     const saved = profile.loadGumpState?.(this.positionKey);
     const v = saved && Number.isFinite(saved.x) && Number.isFinite(saved.y)
       ? saved : readGumpPosition(this.positionKey);

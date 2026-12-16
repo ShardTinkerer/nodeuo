@@ -15,6 +15,9 @@ import { Graphics } from 'pixi.js';
 import { WindowGump } from './window-gump.js';
 import { resolveContainerInterior } from './container-interior.js';
 import { assignContainerSlots, preferredSlot } from './container-grid.js';
+import { beginActionShortcutDrag } from './spell-shortcut-drag.js';
+import { ContainerList } from './container-list.js';
+import { FolioButton } from './folio-controls.js';
 import { Label } from '../controls/label.js';
 import { ItemPic } from '../controls/item-pic.js';
 import { Button, ButtonAction } from '../controls/button.js';
@@ -298,6 +301,10 @@ export class ContainerGump extends WindowGump {
         this.add(this._layoutButton);
       }
       this.add(this._weightLbl);
+      this._listButton = this.add(new FolioButton('List', 44, () => this._toggleList(containerName), {
+        height: 20, size: 12,
+      }));
+      this._listButton.setPosition(Math.max(0, w - 51), 5);
       this._refreshWeight();
     }
 
@@ -317,6 +324,35 @@ export class ContainerGump extends WindowGump {
     for (const entry of this._byItem.values()) yield entry.item;
   }
   get positionKey() { return `container:${this.containerSerial}`; }
+
+  _toggleList(name) {
+    if (this._tradeMode || this._boardCoordinates) return;
+    if (this._listPanel) {
+      const ui = this._uiManager;
+      if (ui?._gumpOf(ui.focused) === this) ui._setFocused(null, false);
+      this._listPanel.dispose();
+      this._listPanel = null;
+      this.contentScale = this._nativeScale;
+      this.node.scale.set(this.contentScale);
+      this._listButton.node.visible = true;
+      if (this._layoutButton) this._layoutButton.node.visible = true;
+      this.setSize(this._w, this._h);
+      this._positionWeightLabel();
+    } else {
+      const list = this._listPanel = this.add(new ContainerList(this, name, () => this._toggleList(name)));
+      this.setSize(list.width, list.height);
+      list.refresh();
+      if (this._uiManager?.focused === this._listButton) this._uiManager._setFocused(null, false);
+      const scale = this._uiManager?.scale || 1;
+      this._listButton.node.visible = false;
+      if (this._layoutButton) this._layoutButton.node.visible = false;
+      this._nativeScale = this.contentScale;
+      this.contentScale = Math.min(this.contentScale, innerWidth / scale / this.width, innerHeight / scale / this.height);
+      this.node.scale.set(this.contentScale);
+      this.setPosition(Math.max(0, Math.min(this.x, innerWidth / scale - this.width * this.contentScale)),
+        Math.max(0, Math.min(this.y, innerHeight / scale - this.height * this.contentScale)));
+    }
+  }
 
   _toggleLayout(width, height, gridLayout) {
     this._gridMode = !this._gridMode;
@@ -431,6 +467,13 @@ export class ContainerGump extends WindowGump {
       // on accept; cancel keeps the whole stack untouched.
       const ui = uiManagerInstance.get();
       const pressed = ui?._pressed;
+      // Copy a reference to the quickbar without sending a physical lift.
+      if (pressed?.alt) {
+        const it = entry.item;
+        beginActionShortcutDrag({ type: 'item', id: it.serial, art: it.itemId,
+          name: it.name || assets.tiledata?.statics?.[it.itemId]?.name || 'Item' });
+        return;
+      }
       const isStackable = (entry.item.amount | 0) > 1;
       if (isStackable && pressed?.shift) {
         const it = entry.item;
@@ -664,6 +707,24 @@ export class ContainerGump extends WindowGump {
       total += w * (it.amount || 1);
     }
     this._weightLbl.setText(`weight: ${total}`);
+    this._totalWeight = total;
+    if (this._listPanel) {
+      // Content packets can append new icons while the list is visible.
+      // Keep the list in front without changing the saved bag coordinates.
+      const list = this._listPanel;
+      if (this.children.at(-1) !== list) {
+        this.remove(list);
+        this.add(list);
+      }
+      if (!list.pending) {
+        list.pending = true;
+        queueMicrotask(() => {
+          list.pending = false;
+          if (this._listPanel === list && !list.node.destroyed) list.refresh();
+        });
+      }
+      return;
+    }
     this._positionWeightLabel();
   }
 
@@ -726,6 +787,8 @@ export class ContainerGump extends WindowGump {
   _onTradeEvent(ev) {
     if (!ev) return;
     if (ev.action === 0x00 && ev.containerSerial === this.containerSerial) {
+      if (this._listPanel) this._toggleList();
+      if (this._listButton) this._listButton.node.visible = false;
       this._tradeMode = true;
       this._partnerName = ev.partnerName ?? '';
       this._renderTradeButtons();

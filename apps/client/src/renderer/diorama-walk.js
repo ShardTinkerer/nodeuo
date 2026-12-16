@@ -1,5 +1,6 @@
 import { bus } from '../core/event-bus.js';
 import { walker } from '../managers/walker.js';
+import { boatOffset } from '../managers/boat-motion.js';
 
 const OCTANT = Math.PI / 4;
 const CONTROLS = new Set(['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft', 'ShiftRight']);
@@ -18,6 +19,12 @@ export function playerYaw(mobile) {
  */
 export function mobilePosition(m, now = performance.now()) {
   let { x, y, z = 0 } = m;
+  const drift = boatOffset(m, now);
+  if (drift) {
+    x += drift.x;
+    y += drift.y;
+    z += drift.z;
+  }
   const queued = m.queuedStepCount ?? 0;
   for (let i = 0; i < queued; i++) {
     const step = m.steps[m._stepsHead + i];
@@ -142,7 +149,7 @@ export function createEyeWalk(scene, world) {
       scene._sendMove(direction, liveHeading == null ? quick.run : running(), now);
     }
     const pos = mobilePosition(player, now);
-    const dead = !!(player.isDead || player.dead || player.ghost);
+    const dead = !!(world.playerGhost || player.isDead || player.dead || player.ghost);
     const mounted = !dead && !!(player.isMounted || player.equipment?.has?.(25));
     return {
       x: pos.x - origin.ox,

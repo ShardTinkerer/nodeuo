@@ -1,4 +1,5 @@
 import { tint } from './diorama-craft.js';
+import { insignia } from './diorama-insignia.js';
 import { bone, at, rootJoint } from './diorama-skeleton.js';
 const sides = [-1, 1],
   iv = 0xcab993;
@@ -37,6 +38,7 @@ export function revenant(r, m, pose, low, kind, skull) {
   const belly = bone(root, 0.26, 1.394 + 0.232 * recoil + 0.117 * step);
   const chest = bone(belly, 0.351, robe ? 0.04 : -0.247 - 0.271 * attack, 0.167 * step);
   const head = bone(chest, 0.214, -0.465 + 0.239 * wave, (mummy ? 0.098 : 0.293) * wave);
+  if (!low && robe) insignia(r, m, kind, head.p, chest.p, belly.p, 0.22, pose);
   const n = low ? 5 : 7;
   link(root.p, belly.p, 0.183, 0.143, c, robe ? 15 : 17, n);
   link(belly.p, chest.p, 0.161, 0.233, c, robe ? 15 : 17, n);
@@ -227,7 +229,8 @@ export function anomaly(r, m, pose, low, kind) {
       oval(...pos(core.p, 0.039, 0.096, 0.596), 0.034, 0.036, 0.023, 0xffdc83, 1, 4);
     }
   }
-  const count = low ? 6 : 9;
+  const larva = gazer && m.body === 778;
+  const count = larva ? 4 : m.body === 149 ? 8 : low ? 6 : 9;
   for (let i = 0; i < count; i++) {
     const a = (i * 6.283) / count;
     const rear = Math.cos(a);
@@ -244,7 +247,7 @@ export function anomaly(r, m, pose, low, kind) {
       a,
     );
     const seg = low ? 4 : 7;
-    const len = tree ? 1.468 : gazer ? 0.756 : root ? 1.641 : 1.962;
+    const len = tree ? 1.468 : larva ? 0.47 : gazer ? 0.756 : root ? 1.641 : 1.962;
     for (let j = 0; j < seg; j++) {
       const t = j / seg;
       const q = bone(

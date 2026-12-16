@@ -1,0 +1,177 @@
+// Short one-shots, generated once per type on first use. These are sound
+// effects only. The existing regional score owns rhythm and melody.
+const rate = 22050;
+const tau = Math.PI * 2;
+const clips = {
+  bell: [
+    1.71,
+    (tone) => {
+      // A bronze bell has inharmonic partials and a slow beat between
+      // nearly paired modes. Leave its decay short enough to follow a turn.
+      for (const [hz, gain, duration] of [
+        [189, 0.249, 1.66],
+        [379, 0.164, 1.38],
+        [381, 0.107, 1.44],
+        [456, 0.093, 0.82],
+        [765, 0.085, 0.73],
+        [1034, 0.058, 0.259],
+      ])
+        tone(0, duration, hz, hz, gain, 0.008);
+    },
+  ],
+  tink: [
+    0.673,
+    (tone, noise) => {
+      for (const at of [0, 0.231]) {
+        noise(at, 0.077, 0.44, 0.67);
+        tone(at, 0.422, 729, 718, 0.224);
+        tone(at, 0.36, 1651, 1648, 0.107);
+        tone(at, 0.23, 2269, 2255, 0.089);
+      }
+    },
+  ],
+  bird: [
+    0.712,
+    (tone) => {
+      tone(0.0, 0.163, 1510, 2180, 0.283, 0.046);
+      tone(0.051, 0.116, 3271, 3928, 0.043, 0.027);
+      tone(0.219, 0.135, 1902, 1731, 0.209, 0.029);
+      tone(0.317, 0.248, 1722, 2480, 0.228, 0.057);
+      tone(0.49, 0.217, 2198, 1827, 0.227, 0.049);
+    },
+  ],
+  owl: [
+    1.51,
+    (tone, noise) => {
+      for (const [at, len, hz] of [
+        [0.0, 0.528, 425],
+        [0.674, 0.194, 464],
+        [0.916, 0.568, 439],
+      ]) {
+        tone(at, len, hz, hz * 0.806, 0.287, 0.127);
+        tone(at, len, hz * 2.03, hz * 1.72, 0.064, 0.121);
+        noise(at, len, 0.092, 0.127, 0.068);
+      }
+    },
+  ],
+  bough: [
+    1.789,
+    (_, noise) => {
+      noise(0, 1.72, 0.418, 0.144, 0.51);
+      noise(0.294, 1.46, 0.291, 0.063, 0.331);
+      for (let i = 0; i < 9; i++) noise(0.16 + i * 0.166, 0.213, 0.048, 0.581, 0.094);
+    },
+  ],
+  brook: [
+    1.502,
+    (tone, noise) => {
+      noise(0, 1.49, 0.491, 0.261, 0.47);
+      for (let i = 0; i < 12; i++) {
+        const hz = 477 + 356 * Math.cos(i * 1.672);
+        tone(0.126 + 0.102 * i, 0.071, hz, hz * 1.751, 0.048, 0.013);
+      }
+    },
+  ],
+  drip: [
+    0.761,
+    (tone, noise) => {
+      noise(0, 0.084, 0.104, 0.451);
+      tone(0, 0.169, 854, 1567, 0.271);
+      tone(0.017, 0.132, 1669, 2977, 0.061);
+      tone(0.181, 0.209, 1377, 1818, 0.091);
+      tone(0.436, 0.321, 877, 1462, 0.042);
+    },
+  ],
+  flutter: [
+    0.833,
+    (_, noise) => {
+      for (let i = 0; i < 5; i++) noise(0.142 * i, 0.16, 0.472, 0.205, 0.046);
+    },
+  ],
+  tack: [
+    0.364,
+    (tone, noise) => {
+      noise(0, 0.139, 0.42, 0.225);
+      for (const at of [0, 0.097]) {
+        tone(at, 0.144, 1648, 1691, 0.131);
+        tone(at, 0.225, 2133, 2094, 0.067);
+        tone(at, 0.159, 742, 513, 0.105);
+      }
+    },
+  ],
+  breath: [
+    0.811,
+    (tone, noise) => {
+      noise(0.023, 0.757, 0.713, 0.079, 0.13);
+      for (let i = 0; i < 8; i++) {
+        const t = 0.066 * i;
+        noise(t, 0.093, 0.433, 0.16, 0.022);
+        tone(t, 0.101, 146 - i * 8, 95 - i * 4, 0.179, 0.023);
+      }
+    },
+  ],
+  roar: [
+    1.498,
+    (tone, noise) => {
+      noise(0, 1.495, 0.844, 0.053, 0.202);
+      for (const hz of [63, 71, 109, 143, 153, 214]) tone(0.048, 1.392, hz, hz * 0.49, 0.117, 0.274);
+      noise(0.166, 0.74, 0.424, 0.19, 0.162);
+    },
+  ],
+  resonance: [
+    0.956,
+    (tone, noise) => {
+      noise(0.024, 0.831, 0.226, 0.237, 0.28);
+      tone(0, 0.83, 222, 442, 0.189, 0.224);
+      tone(0.124, 0.815, 659, 670, 0.13, 0.078);
+      tone(0.108, 0.842, 884, 880, 0.084, 0.115);
+      tone(0.218, 0.417, 1327, 1357, 0.078, 0.109);
+    },
+  ],
+  embers: [
+    0.934,
+    (tone, noise) => {
+      noise(0, 0.912, 0.543, 0.124, 0.282);
+      for (let i = 0; i < 6; i++) noise(0.034 + Math.abs(Math.sin(i * 3.79)) * 0.73, 0.064, 0.318, 0.57);
+      tone(0.144, 0.173, 124, 69, 0.19);
+    },
+  ],
+};
+
+export const accents = Object.keys(clips);
+
+export function buildAccent(ctx, name) {
+  const [seconds, compose] = clips[name];
+  const clip = ctx.createBuffer(1, Math.ceil(rate * seconds), rate);
+  const samples = clip.getChannelData(0);
+  let seed = 976413;
+  // A short attack and a squared release avoid discontinuities at both
+  // ends. The grain generator is deterministic and needs no audio worker.
+  function layer(start, span, level, attack, sound) {
+    const from = Math.round(start * rate);
+    const count = Math.min(samples.length - from, Math.ceil(rate * span));
+    const ramp = Math.max(2, Math.min(count * 0.73, attack * rate));
+    for (let i = 0; i < count; i++) {
+      const t = i / (count - 1);
+      const envelope = Math.min(1, i / ramp) * (1 - t) * (1 - t);
+      samples[from + i] += sound(t) * level * envelope;
+    }
+  }
+  function tone(start, span, from, to, level, attack = 0.005) {
+    let phase = 0;
+    layer(start, span, level, attack, (t) => {
+      phase += (tau / rate) * (from + t * (to - from));
+      return Math.sin(phase);
+    });
+  }
+  function noise(start, span, level, colour, attack = 0.004) {
+    let low = 0;
+    layer(start, span, level, attack, () => {
+      seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0;
+      low += colour * (seed / 2147483648 - 1 - low);
+      return low;
+    });
+  }
+  compose(tone, noise);
+  return clip;
+}

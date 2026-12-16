@@ -434,10 +434,9 @@ export default function register(api) {
       // Use the shared swing formulas so monsters and players play by the
       // same rules. A monster's `weaponSkill` is a hint that effectiveSkill
       // falls back to when the mobile has no skills dict.
-      if (api.combat.hitChance && Math.random() >= api.combat.hitChance(mob, target)) {
-        api.combat.animate(ctx.world, target, 0x14, { frameCount: 3 });
-        return;
-      }
+      if (api.combat.rollHit
+        ? !api.combat.rollHit(ctx.world, mob, target)
+        : api.combat.hitChance && Math.random() >= api.combat.hitChance(mob, target)) return;
       const dmg = api.combat.rollDamage
         ? api.combat.rollDamage(mob, target)
         : Math.max(1, Math.floor((cfg.str ?? 30) / 10));

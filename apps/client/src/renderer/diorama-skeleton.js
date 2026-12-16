@@ -17,6 +17,28 @@ export function at(j, x = 0, y = 0, z = 0) {
 export function rootJoint(x, y, z) {
   return { p: [x, y, z], u: X, v: Y, w: Z };
 }
+// A two-link elbow or knee. Keep bone lengths fixed during the arm sweep
+// and weight transfer. A pole vector picks the bend direction independently
+// of the target so both sides fold outwards, including in the saddle.
+export function hinge(root, target, upper, lower, pole) {
+  const delta = target.map((value, i) => value - root[i]);
+  const distance = Math.hypot(...delta);
+  const axis = distance > 1e-6 ? delta.map((v) => v / distance) : Z;
+  const reach = Math.min(upper + lower - 0.002, Math.max(Math.abs(upper - lower) + 0.002, distance));
+  const along = (upper * upper - lower * lower + reach * reach) / (2 * reach);
+  const height = Math.sqrt(Math.max(0, upper * upper - along * along));
+  function project(p) {
+    const dot = p[0] * axis[0] + p[1] * axis[1] + p[2] * axis[2];
+    return p.map((v, i) => v - dot * axis[i]);
+  }
+  let across = project(pole);
+  if (Math.hypot(...across) < 1e-5) across = project(Math.abs(axis[1]) < 0.92 ? Y : X);
+  const scale = height / Math.hypot(...across);
+  return {
+    joint: root.map((v, i) => v + axis[i] * along + across[i] * scale),
+    end: root.map((v, i) => v + axis[i] * reach),
+  };
+}
 export function bone(parent, length, pitch = 0, yaw = 0) {
   const cy = Math.cos(yaw),
     sy = Math.sin(yaw),
@@ -28,16 +50,48 @@ export function bone(parent, length, pitch = 0, yaw = 0) {
     v = blend(parent.v, forward, cp, -sp);
   return { p: blend(parent.p, w, 1, length), u, v, w };
 }
+// The projection advances in the mobile's forward direction, including
+// north and west. A planted foot travels backwards at walking speed, then
+// rolls through the toe as the opposite leg takes the character's weight.
+export function walkingPose(p, dir, running) {
+  if (!p.moving) return { stride: 0, lift: 0 };
+  const along = [-p.y, (p.x - p.y) / 2, p.x, (p.x + p.y) / 2, p.y, (p.y - p.x) / 2, -p.x, -(p.x + p.y) / 2][
+    dir
+  ];
+  const angle = along * Math.PI;
+  const swing = Math.sin(angle),
+    support = Math.cos(angle);
+  const stride = Math.asin(swing * (running ? 0.958 : 0.858)) / Math.PI;
+  const lift = support * (running ? 0.162 : 0.098) * (1 - 0.54 * support * support);
+  return { stride, lift };
+}
+
 // Animation is driven by the same sampled frame/step as the sprite.
 // No private timers: two views of a pose have identical meshes and hit tests.
 export function motion(m) {
   const phase = ((m.frame ?? 0) * 6.28318530718) / Math.max(3, m.frames || 8);
+  const cycle = (1 - Math.cos(phase)) * 0.5;
+  const heavy = m.style === 'overhead' || /plate|chain|ringmail/.test(m.gear?.[13]?.name);
+  const t = Math.max(0, Math.min(1, phase / (Math.PI * 2)));
+  const peak = heavy ? 0.588 : 0.473;
+  const windup = m.action === 'attack' ? Math.max(0, Math.sin((t * Math.PI) / peak)) : 0;
   const strike = m.action === 'attack' || m.action === 'archery' || m.action === 'cast';
   return {
     step: m.stride ?? 0,
+    lift: m.lift ?? (m.stride ?? 0) * 0.39,
     wave: Math.sin(phase),
     turn: Math.cos(phase),
-    attack: strike ? 0.5 - 0.5 * Math.cos(phase) : 0,
-    recoil: m.action === 'hit' ? 0.5 - 0.5 * Math.cos(phase) : 0,
+    attack:
+      m.action === 'attack'
+        ? Math.sin(0.5 * Math.PI * (t > peak ? (1 - t) / (1 - peak) : t / peak)) ** (heavy ? 4 : 2)
+        : strike
+          ? cycle
+          : 0,
+    recoil: m.action === 'hit' ? Math.sin(Math.PI * Math.sqrt(t)) ** 2 : 0,
+    guard: m.action === 'block' ? cycle : 0,
+    evade: m.action === 'dodge' ? cycle : 0,
+    breath: m.breath ?? 0,
+    windup,
+    heavy,
   };
 }

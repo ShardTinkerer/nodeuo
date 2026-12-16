@@ -7,11 +7,11 @@ const bridle = 0x493024,
   ivory = 0xd6c696;
 const kinds = new Map();
 for (const [kind, bodies] of Object.entries({
-  horse: [200, 204, 226, 228, 291],
-  nightmare: [116, 117, 120, 121, 284, 793],
+  horse: [118, 119, 144, 200, 204, 226, 228, 291, 1408, 1410],
+  nightmare: [116, 117, 120, 121, 190, 284, 793],
   unicorn: [122, 132, 257],
   llama: [220, 292],
-  ostard: [210, 218, 219],
+  ostard: [210, 218, 219, 1440],
   scaled: [187, 188, 243, 276, 794, 799],
   beetle: [169, 791],
   hound: [277],
@@ -20,10 +20,53 @@ for (const [kind, bodies] of Object.entries({
 export function mountKind(body) {
   return kinds.get(body);
 }
+// Keep the saddle at rider height. Sturdier pack and draft breeds have
+// a deeper barrel. Ground clearance and body offsets remain with the rig.
+const breeds = {
+  118: [1.18, 1.05, 1.1],
+  119: [1.09, 1.09, 1.03],
+  144: [0.94, 1.06, 1.24],
+  190: [1.16, 1.12, 1.08],
+  1408: [0.96, 1.04, 1.02],
+  1410: [0.88, 1.13, 1.12],
+  1440: [1.19, 1.17, 0.93],
+  116: [1.13, 1.07, 1.04],
+  117: [1.04, 1.08, 1.06],
+  120: [0.9, 1, 1.09],
+  121: [1.12, 0.93, 0.94],
+  132: [0.87, 0.96, 1.09],
+  169: [1.12, 1.1, 1.14],
+  188: [1.16, 0.96, 1.06],
+  204: [0.94, 1.05, 1.08],
+  218: [0.89, 1.12, 1.09],
+  219: [1.11, 0.93, 0.97],
+  226: [1.17, 1.06, 1.12],
+  228: [1.09, 0.97, 1.02],
+  243: [0.96, 1.06, 1.18],
+  257: [1.15, 1.13, 1.08],
+  276: [0.91, 1.16, 0.96],
+  284: [1.22, 0.96, 1.12],
+  291: [1.14, 0.92, 1.04],
+  292: [1.09, 0.94, 1.02],
+  793: [0.94, 1.08, 1.12],
+  794: [1.19, 1.06, 1.15],
+  799: [1.25, 0.88, 1.02],
+};
+export function mountBuild(id, ride) {
+  const b = breeds[id];
+  return ride && b ? [b[0], 1, b[2]] : b;
+}
 export function mountBody(item) {
   return item?.body || mountInfoForItem(item?.id)?.body || 200;
 }
 const tintByBody = {
+  118: 0x735446,
+  119: 0x413739,
+  144: 0x517f87,
+  190: 0x933f21,
+  1408: 0xc79559,
+  1410: 0xc8d7dc,
+  1440: 0x644843,
   116: 0x282728,
   117: 0x282728,
   120: 0x352826,
@@ -246,14 +289,25 @@ export function drawSteed(r, m, body, c, ride, view = false) {
   }
   return true;
 }
-export function cameraSteed(g, item, tick, c) {
+export function cameraSteed(g, item, tick, c, actor) {
   const body = mountBody(item),
     kind = mountKind(body);
   if (!kind || ['horse', 'nightmare', 'unicorn'].includes(kind)) return false;
-  const phase = tick * 0.011;
+  const phase = tick * (actor?.running ? 0.015 : 0.011);
+  const p = motion(actor ?? {});
   const y =
     (kind === 'beetle' ? -2.199 : kind === 'scaled' || kind === 'hound' ? -2.373 : -2.625) +
-    Math.sin(phase) * 0.018;
-  const r = rig(g, Math.sin(phase * 0.5) * 0.021, y, -0.294, Math.PI, 1.067, true);
+    Math.sin(phase) * 0.018 +
+    Math.abs(p.lift) * 0.25 -
+    p.recoil * 0.043;
+  const r = rig(
+    g,
+    Math.sin(phase * 0.5) * 0.021 + p.step * 0.034 - p.attack * 0.053,
+    y,
+    -0.294,
+    Math.PI,
+    1.067,
+    true,
+  );
   return drawSteed(r, { stride: 0.16 * Math.sin(phase), frame: 0 }, body, c, true, true);
 }

@@ -1,18 +1,27 @@
-// Exercise a real panel, WebGL preview, two catalogue transactions and reset.
+// Exercise a real panel, WebGL preview, catalogue transactions and reset.
 // Only its temporary client directory can be published to.
+import { glb, circlet } from './diorama-glb-fixtures.mjs';
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdtemp, mkdir, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, writeFile, copyFile } from 'node:fs/promises';
+import { loadBestiary } from './diorama-registry.mjs';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import os from 'node:os';
 import { chromium } from '../../apps/client/node_modules/playwright/index.mjs';
 import { startAdminServer } from '../../apps/server/src/admin/admin-server.js';
+import { closeAssetWorkers } from '../../apps/server/src/admin/asset-routes.js';
 
 const temp = await mkdtemp(path.join(os.tmpdir(), 'nodeuo-model-studio-'));
 const repo = path.resolve(import.meta.dirname, '../..');
 const out = path.join(repo, 'artifacts', 'diorama');
+const prefix = process.argv.includes('--library') ? 'admin-library-standalone' : 'model-studio';
 const password = randomUUID();
+const rigs = process.argv.includes('--rig');
+const definitions = rigs ? loadBestiary() : [];
+const templates = (role) => ({
+  templates: new Map(definitions.filter((row) => row.role === role).map((row) => [row.definitionId, row])),
+});
 function crystal() {
   const points = [
     [-0.36, 0, -0.36],
@@ -21,27 +30,7 @@ function crystal() {
     [-0.36, 0, 0.36],
     [0, 1, 0],
   ];
-  const bytes = Buffer.from(
-    new Float32Array([0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4].flatMap((id) => points[id])).buffer,
-  );
-  const definition = JSON.stringify({
-    asset: { version: '2.0' },
-    scene: 0,
-    scenes: [{ nodes: [0] }],
-    nodes: [{ mesh: 0 }],
-    buffers: [{ byteLength: bytes.length }],
-    bufferViews: [{ buffer: 0, byteLength: bytes.length }],
-    accessors: [{ bufferView: 0, componentType: 5126, type: 'VEC3', count: 12 }],
-    meshes: [{ primitives: [{ attributes: { POSITION: 0 } }] }],
-  });
-  const json = Buffer.from(definition.padEnd(Math.ceil(definition.length / 4) * 4));
-  const binary = (nums) => Buffer.from(new Uint32Array(nums).buffer);
-  return Buffer.concat([
-    binary([0x46546c67, 2, json.length + bytes.length + 28, json.length, 0x4e4f534a]),
-    json,
-    binary([bytes.length, 0x004e4942]),
-    bytes,
-  ]);
+  return glb([[0, 1, 4, 1, 2, 4, 2, 3, 4, 3, 0, 4].map((id) => points[id])]);
 }
 const server = startAdminServer({
   port: 0,
@@ -50,12 +39,26 @@ const server = startAdminServer({
   scriptsDir: path.join(repo, 'apps/scripts/src'),
   clientAppDir: path.join(temp, 'client'),
   saveDir: temp,
-  sharedCtx: { world: { items: new Map(), mobiles: new Map() } },
+  sharedCtx: {
+    world: { items: new Map(), mobiles: new Map() },
+    monsters: templates('monster'),
+    npcs: templates('npc'),
+  },
 });
 let browser;
 try {
   await once(server, 'listening');
   await mkdir(out, { recursive: true });
+  if (rigs) {
+    const source = path.join(repo, 'apps/client/public/client-rigs');
+    const destination = path.join(temp, 'client/public/client-rigs');
+    await mkdir(destination, { recursive: true });
+    const stock = JSON.parse(await readFile(path.join(source, 'stock.json'), 'utf8'));
+    for (const name of ['stock.json', ...stock.entries.map((row) => row.asset + '.json')]) {
+      if (name === 'stock.json' || /^[\da-f]{64}\.json$/.test(name))
+        await copyFile(path.join(source, name), path.join(destination, name));
+    }
+  }
   browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge' });
   const page = await browser.newPage({ viewport: { width: 1440, height: 940 } });
   page.setDefaultTimeout(20000);
@@ -65,7 +68,7 @@ try {
     if (resp.status() >= 400) console.warn(resp.status(), resp.url());
   });
   page.on('console', (msg) => {
-    if (msg.type() === 'error') console.warn(msg.text());
+    if (msg.type() === 'error' || msg.text().includes('[3D]')) console.warn(msg.text());
   });
   const base = 'http://127.0.0.1:' + server.address().port;
   const login = await page.request.post(base + '/api/auth/login', {
@@ -89,71 +92,459 @@ try {
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   };
   await ready();
-  await page.click('#stock');
-  await ready();
-  await page.click('#custom');
-  await page.selectOption('#shape', 'shrine');
-  await page.click('[data-material="iron"]');
-  await page.locator('#palette button').nth(3).click();
-  await page.locator('#yaw-value').fill('26');
-  await page.locator('#yaw-value').press('Tab');
-  await ready();
-  await page.click('#publish');
-  await page.click('#accept');
-  await page.waitForFunction(() => document.querySelector('#state').textContent === 'Published mapping');
-  assert.equal((await current()).entries[0].yaw, 26);
-  await page.reload();
-  await ready();
-  assert.equal(await page.inputValue('#shape'), 'shrine');
-  await page.screenshot({ path: path.join(out, 'model-studio.png') });
-  await page.click('#restore');
-  await page.click('#accept');
-  await page.waitForFunction(() =>
-    document.querySelector('#feedback').textContent.includes('Default restored'),
-  );
-  await ready();
-  assert.deepEqual((await current()).entries, []);
-  for (const name of ['Dragon', 'Small house', 'Moongate']) {
-    await page.locator('#examples button').filter({ hasText: name }).click();
+  if (rigs) await rigJourney(page, base, current);
+  if (!rigs || process.argv.includes('--library')) {
     await page.click('#stock');
     await ready();
     await page.click('#custom');
+    await page.selectOption('#shape', 'shrine');
+    await page.click('[data-material="iron"]');
+    await page.locator('#palette button').nth(3).click();
+    await page.locator('#yaw-value').fill('26');
+    await page.locator('#yaw-value').press('Tab');
     await ready();
-    if (name === 'Dragon') {
-      await page.selectOption('#pose', 'attack');
-      await page.selectOption('#light', '0');
-      await page.focus('canvas');
-      for (let i = 0; i < 5; i++) await page.keyboard.press('+');
-      await page.locator('canvas').evaluate((canvas) => canvas.blur());
+    await page.click('#publish');
+    await page.click('#accept');
+    await page.waitForFunction(() => document.querySelector('#state').textContent === 'Published mapping');
+    assert.equal((await current()).entries[0].yaw, 26);
+    await page.reload();
+    await ready();
+    assert.equal(await page.inputValue('#shape'), 'shrine');
+    await page.screenshot({ path: path.join(out, prefix + '.png') });
+    assert.equal(await page.isVisible('#match-label'), false);
+    const publish = async () => {
+      await page.click('#publish');
+      await page.click('#accept');
+      await page.waitForFunction(() => document.querySelector('#state').textContent === 'Published mapping');
       await ready();
-      await page.screenshot({ path: path.join(out, 'model-studio-dragon.png') });
+    };
+    await page.click('#guides');
+    await page.click('#pivot summary');
+    await page.locator('#anchorX-value').fill('0.25');
+    await page.locator('#anchorX-value').press('Tab');
+    await ready();
+    await page.screenshot({ path: path.join(out, prefix + '-anchors.png') });
+    await publish();
+    assert.equal((await current()).schema, 2);
+    assert.equal((await current()).entries[0].anchorX, 0.25);
+    await page.click('#load-checkpoint');
+    await page.waitForFunction(() =>
+      document.querySelector('#feedback').textContent.includes('Checkpoint loaded'),
+    );
+    assert.equal(await page.inputValue('#anchorX-value'), '0');
+    assert.equal((await current()).entries[0].anchorX, 0.25);
+    await publish();
+    assert.equal((await current()).entries[0].anchorX, undefined);
+    await page.click('#guides');
+    await page.click('#pivot summary');
+    await page.selectOption('#variant', 'hue');
+    await page.locator('#match').fill('0x15');
+    await page.click('#lookup button');
+    assert.equal(await page.inputValue('#shape'), 'shrine');
+    await page.selectOption('#shape', 'arch');
+    await page.click('#revert');
+    assert.equal(await page.inputValue('#shape'), 'shrine');
+    await publish();
+    const variants = (await current()).entries;
+    assert.equal(variants.length, 2);
+    assert.equal(variants.find((e) => e.variant === 'hue').match, 21);
+    await page.click('#restore');
+    await page.click('#accept');
+    await page.waitForFunction(() =>
+      document.querySelector('#feedback').textContent.includes('Variant removed.'),
+    );
+    assert.equal((await current()).entries.length, 1);
+    assert.equal((await current()).entries[0].yaw, 26);
+    await page.click('#restore');
+    await page.click('#accept');
+    await page.waitForFunction(() =>
+      document.querySelector('#feedback').textContent.includes('Default restored'),
+    );
+    await ready();
+    assert.deepEqual((await current()).entries, []);
+    for (const name of ['Dragon', 'Small house', 'Moongate']) {
+      await page.locator('#examples button').filter({ hasText: name }).click();
+      await page.click('#stock');
+      await ready();
+      await page.click('#custom');
+      await ready();
+      if (name === 'Dragon') {
+        await page.selectOption('#pose', 'attack');
+        await page.selectOption('#light', '0');
+        await page.focus('canvas');
+        for (let i = 0; i < 5; i++) await page.keyboard.press('+');
+        await page.locator('canvas').evaluate((canvas) => canvas.blur());
+        await ready();
+        await page.screenshot({ path: path.join(out, prefix + '-dragon.png') });
+      }
     }
+    await page.setInputFiles('#upload', {
+      name: 'pyramid.glb',
+      mimeType: 'model/gltf-binary',
+      buffer: crystal(),
+    });
+    await page.waitForFunction(() => document.querySelector('#triangles').textContent === '4 triangles');
+    await page.locator('#credit').fill('Studio test pyramid · CC0');
+    await publish();
+    assert.equal((await current()).entries[0].mesh.faces.length, 16);
+    assert.equal((await current()).entries[0].credit, 'Studio test pyramid · CC0');
+    await page.click('#restore');
+    await page.click('#accept');
+    await page.waitForFunction(() =>
+      document.querySelector('#feedback').textContent.includes('Default restored'),
+    );
+    await ready();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await ready();
+    assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);
+    if (process.argv.includes('--library')) await libraryJourney(page, base, current);
   }
-  await page.setInputFiles('#upload', {
-    name: 'pyramid.glb',
-    mimeType: 'model/gltf-binary',
-    buffer: crystal(),
-  });
-  await page.waitForFunction(() => document.querySelector('#triangles').textContent === '4 triangles');
-  await page.click('#publish');
-  await page.click('#accept');
-  await page.waitForFunction(() => document.querySelector('#state').textContent === 'Published mapping');
-  assert.equal((await current()).entries[0].mesh.faces.length, 16);
-  await page.click('#restore');
-  await page.click('#accept');
-  await page.waitForFunction(() =>
-    document.querySelector('#feedback').textContent.includes('Default restored'),
-  );
-  await ready();
-  await page.setViewportSize({ width: 390, height: 844 });
-  await ready();
-  assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);
   assert.deepEqual(errors, []);
-  console.log(
-    '3D Studio pass · WebGL, examples, GLB import, temporary publish, reload, restore, mobile width',
-  );
+  if (!rigs || process.argv.includes('--library'))
+    console.log(
+      '3D Studio pass · WebGL, GLB and credit, anchors, variants, draft discard, checkpoint, publish, reload, restore, mobile width',
+    );
 } finally {
   await browser?.close();
-  server.close();
+  await new Promise((resolve) => server.close(resolve));
+  await closeAssetWorkers();
   await rm(temp, { recursive: true, force: true });
+}
+async function rigJourney(page, base, current) {
+  const screenshot = (name) => page.screenshot({ path: path.join(out, 'admin-rig-' + name + '.png') });
+  const stage = () => page.locator('#gpu').filter({ hasText: 'GPU skinning' }).waitFor();
+  const report = async () =>
+    console.log(
+      await page.evaluate(() =>
+        ['feedback', 'preview-error', 'gpu', 'summary', 'coverage', 'state'].map(
+          (id) => document.getElementById(id)?.textContent,
+        ),
+      ),
+    );
+  try {
+    for (const [id, name] of [
+      [1423, 'fox'],
+      [1400, 'tyrannosaurus'],
+    ]) {
+      await page.locator(`#starter [data-body="${id}"]`).click();
+      await page.locator('#timeline').waitFor();
+      await stage();
+      await page.waitForTimeout(300);
+      await screenshot(name);
+    }
+    await page.locator('#starter [data-body="50"]').click();
+    await stage();
+    await page.click('#compare-toggle');
+    await page
+      .locator('#sprite-label')
+      .filter({ hasText: /Action/ })
+      .waitFor();
+    await page.selectOption('#light', 'rain');
+    await page.waitForTimeout(500);
+    await screenshot('starter');
+    await page.click('#browse');
+    await page.fill('#find-body', 'skeleton');
+    await page.locator('button[title="Preview skeleton"]').waitFor();
+    await screenshot('bestiary');
+    await page.click('button[title="Preview skeleton"]');
+    await stage();
+    assert.equal(await page.inputValue('#variant'), 'definition');
+    const file = process.env.NODEUO_RIG_GLB ?? path.join(repo, 'artifacts/rigs/Skeleton_Minion.glb');
+    await page.setInputFiles('#upload', file);
+    await page.locator('#feedback').filter({ hasText: 'Imported' }).waitFor();
+    assert.equal(await page.isDisabled('#publish'), true);
+    await page.click('#source-picker summary');
+    await page
+      .locator('#source-clips label')
+      .filter({ hasNotText: /walk|idle|attack/i })
+      .locator('input:checked')
+      .last()
+      .uncheck();
+    await page.click('#apply-clips');
+    await page.locator('#summary').filter({ hasText: '11 clips' }).waitFor();
+    await page.click('#source-picker summary');
+    await page.selectOption('#license', 'CC0-1.0');
+    await page.fill('#credit', 'Kay Lousberg · KayKit Skeletons 1.0');
+    await page.selectOption('#light', 'combat');
+    await page.locator('#seek').fill('0.473');
+    await page.locator('#attachment summary').click();
+    await page.selectOption('#joint', '1');
+    await page.locator('#offset-x').fill('0.06');
+    await page.locator('#metallic').fill('0.31');
+    await page.waitForTimeout(160);
+    await screenshot('joints');
+    await page.locator('#attachment summary').click();
+    await page.locator('#clip-map').locator('..').locator('summary').click();
+    const walk = await page
+      .locator('#map-walk option')
+      .evaluateAll((options) => options.find((row) => row.value && /^walk/i.test(row.textContent)).value);
+    await page.selectOption('#map-walk', walk);
+    await page.selectOption('#light', '0');
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page
+      .locator('#sprite-label')
+      .filter({ hasText: /Action/ })
+      .waitFor();
+    await screenshot('timeline');
+    await page.click('#publish');
+    await page.click('#accept');
+    await page.locator('#state').filter({ hasText: 'Published mapping' }).waitFor();
+    const manifest = await current();
+    assert.equal(manifest.entries.length, 1);
+    const row = manifest.entries[0];
+    assert.equal(row.mesh, undefined);
+    assert.equal(row.sockets.head.x, 0.06);
+    assert.equal(row.metallic, 0.31);
+    assert.equal(row.motion.walk, Number(walk));
+    assert.equal(row.match, 'skeleton');
+    assert.match(row.asset, /^[\da-f]{64}$/);
+    await page.goto(base + '/model-studio?kind=body&id=50&variant=definition&match=skeleton');
+    await stage();
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);
+    await screenshot('mobile');
+    await page.setViewportSize({ width: 1440, height: 940 });
+    await page.click('#manage');
+    page.once('dialog', (d) => d.accept());
+    await page.click('#pack-list button');
+    await page.locator('#feedback').filter({ hasText: 'Pack selection' }).waitFor();
+    assert.deepEqual((await current()).disabledPacks, ['starter']);
+    await page.click('#restore');
+    await page.click('#accept');
+    await page.locator('#feedback').filter({ hasText: 'Variant removed' }).waitFor();
+    assert.equal((await current()).entries.length, 0);
+    await page.goto(base + '/model-studio?kind=art&id=0x1f03&variant=outfit');
+    await page.locator('#title').filter({ hasText: 'Clothing finish' }).waitFor();
+    await page.click('[data-material="iron"]');
+    await page.locator('#palette button').nth(4).click();
+    await page.selectOption('#wearer', '401');
+    await page.selectOption('#pose', 'walk');
+    await page.locator('#triangles').filter({ hasText: 'triangles' }).waitFor();
+    assert.equal(await page.locator('#import').isVisible(), false);
+    await screenshot('cloth');
+    await page.click('#publish');
+    await page.click('#accept');
+    await page.locator('#state').filter({ hasText: 'Published mapping' }).waitFor();
+    assert.equal((await current()).entries[0].variant, 'outfit');
+    await page.click('#restore');
+    await page.click('#accept');
+    await page.locator('#feedback').filter({ hasText: 'Variant removed' }).waitFor();
+    await page.click('#manage');
+    page.once('dialog', (d) => d.accept());
+    await page.locator('#pack-list button').filter({ hasText: 'Enable' }).click();
+    await page.locator('#feedback').filter({ hasText: 'Pack selection' }).waitFor();
+    assert.deepEqual(await current(), { schema: 1, entries: [] });
+    await page.goto(base + '/model-studio');
+    console.log(
+      'Animated rigs passed · starter pack, registry, GLB, timeline, GPU, license, socket, publication, mobile and rollback',
+    );
+  } catch (err) {
+    await report();
+    await screenshot('issue');
+    throw err;
+  }
+}
+async function libraryJourney(page, base, current) {
+  const screenshot = (name) => page.screenshot({ path: path.join(out, 'admin-library-' + name + '.png') });
+  const view = page.frameLocator('.model-overlay iframe');
+  const waitForModel = async () => {
+    await view.locator('#triangles').filter({ hasText: 'triangles' }).waitFor();
+    await view
+      .locator('canvas')
+      .evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  };
+  const open = async () => {
+    await page.click('[data-dimension="3d"]');
+    await waitForModel();
+  };
+  const close = async () => {
+    await page.click('.model-overlay [data-dimension="2d"]');
+    await page.locator('.model-overlay').waitFor({ state: 'detached' });
+  };
+  const publish = async (restore = false) => {
+    await view.locator(restore ? '#restore' : '#publish').click();
+    await view.locator('#accept').click();
+    await view
+      .locator('#feedback')
+      .filter({ hasText: restore ? /restored|removed/ : /published/ })
+      .waitFor();
+    await waitForModel();
+  };
+  const fits = async () => {
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    assert.equal(
+      await view.locator('body').evaluate(() => document.documentElement.scrollWidth <= innerWidth),
+      true,
+    );
+  };
+  const direct = (kind, id) => page.goto(base + '/assets-workbench?kind=' + kind + '&id=' + id);
+  await page.setViewportSize({ width: 1440, height: 940 });
+  await direct('static', '0x0B20');
+  await page.locator('#query').fill('0x0B20');
+  await page.click('#open-id');
+  await open();
+  assert.equal(await view.locator('#id').inputValue(), '0x0B20');
+  assert.equal(await view.locator('#stock').getAttribute('aria-pressed'), 'true');
+  await fits();
+  await screenshot('default');
+  await view.locator('#shape').selectOption('shrine');
+  await waitForModel();
+  await publish();
+  await close();
+  await page.locator('.model-status.assigned').waitFor();
+  await page.locator('[data-id="2848"] .model-badge').waitFor();
+  await screenshot('2d');
+  await open();
+  assert.equal(await view.locator('#shape').inputValue(), 'shrine');
+  await view.locator('#variant').selectOption('equipped');
+  await view.locator('#lookup button').click();
+  await waitForModel();
+  assert.equal(await view.locator('#publish').isDisabled(), true);
+  const upload = (buffer) =>
+    view.locator('#upload').setInputFiles({ name: 'gear.glb', mimeType: 'model/gltf-binary', buffer });
+  await upload(Buffer.from('invalid'));
+  await view.locator('#feedback[data-error=true]').waitFor();
+  await upload(crystal());
+  await view.locator('#triangles').filter({ hasText: '4 triangles' }).waitFor();
+  assert.equal(await view.locator('#scale-value').getAttribute('max'), '2');
+  await publish();
+  assert.equal((await current()).entries.length, 2);
+  await screenshot('equipped');
+  const meshSize = await view.locator('#extent').textContent();
+  for (const layer of ['1', '2', '6']) {
+    await view.locator('#layer').selectOption(layer);
+    await view.locator('#wearer').selectOption(layer === '2' ? '401' : '400');
+    await view.locator('#pose').selectOption(layer === '2' ? 'walk' : 'idle');
+    await waitForModel();
+    assert.equal(await view.locator('#extent').textContent(), meshSize);
+    assert.equal(await view.locator('#triangles').textContent(), '4 triangles');
+    assert.equal(await view.locator('#publish').isDisabled(), true);
+    await screenshot('fit-' + layer);
+  }
+  await publish(true);
+  assert.equal((await current()).entries[0].shape, 'shrine');
+  await upload(crystal());
+  await view.locator('#triangles').filter({ hasText: '4 triangles' }).waitFor();
+  await publish();
+  assert.equal((await current()).entries[0].shape, 'glb');
+  await publish(true);
+  assert.deepEqual((await current()).entries, []);
+  await close();
+  await page.locator('.model-status:not(.assigned)').waitFor();
+  await page.setViewportSize({ width: 1440, height: 1080 });
+  await direct('static', 0x1415);
+  await open();
+  await view.locator('#try-on').selectOption('1');
+  await view.locator('#wearer').selectOption('401');
+  await view.locator('#pose').selectOption('walk');
+  await waitForModel();
+  assert.equal(await view.locator('#title').textContent(), 'Equipped · Layer 13');
+  assert.equal(await view.locator('#stock').getAttribute('aria-pressed'), 'true');
+  assert.equal(await view.locator('#publish').isDisabled(), true);
+  await view.locator('#light').selectOption('0');
+  await screenshot('armour');
+  await view.locator('#try-on').selectOption('0');
+  await waitForModel();
+  await close();
+  await direct('static', 11119);
+  await open();
+  await view.locator('#variant').selectOption('equipped');
+  await view.locator('#lookup button').click();
+  const example = path.join(out, 'admin-library-circlet.glb');
+  await writeFile(example, circlet());
+  await view.locator('#upload').setInputFiles(example);
+  await view.locator('#triangles').filter({ hasText: '368 triangles' }).waitFor();
+  await view.locator('#layer').selectOption('6');
+  await view.locator('#wearer').selectOption('401');
+  await view.locator('#light').selectOption('0');
+  await waitForModel();
+  await screenshot('circlet');
+  await view.locator('canvas').focus();
+  for (let i = 0; i < 6; i++) await page.keyboard.press('+');
+  await view.locator('canvas').evaluate((canvas) => canvas.blur());
+  await waitForModel();
+  await screenshot('circlet-close');
+  await view.locator('#revert').click();
+  await close();
+  await page.setViewportSize({ width: 1440, height: 940 });
+  assert.deepEqual((await current()).entries, []);
+  await direct('animation', 12);
+  await open();
+  assert.equal(await view.locator('#kind').inputValue(), 'body');
+  await view.locator('#light').selectOption('0');
+  await view.locator('#pose').selectOption('attack');
+  await waitForModel();
+  await screenshot('body');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await fits();
+  await screenshot('mobile');
+  await view.locator('#shape').selectOption('orc');
+  page.once('dialog', (d) => d.dismiss());
+  await page.click('.model-back');
+  assert.equal(await page.locator('.model-overlay').isVisible(), true);
+  page.once('dialog', (d) => d.accept());
+  await close();
+  await screenshot('mobile-2d');
+  await page.setViewportSize({ width: 1440, height: 940 });
+  await direct('multi', 100);
+  await open();
+  assert.equal(await view.locator('#kind').inputValue(), 'multi');
+  await waitForModel();
+  await screenshot('house');
+  await view.locator('canvas').focus();
+  await page.keyboard.press('Escape');
+  await page.locator('.model-overlay').waitFor({ state: 'detached' });
+  await direct('gump', 0x64);
+  await page.locator('.detail-head').waitFor();
+  assert.equal(await page.locator('.model-toolbar').count(), 0);
+  await page.goto(base + '/model-studio?kind=art&id=65536');
+  await page.locator('#preview-error').filter({ hasText: 'Invalid' }).waitFor();
+  assert.equal(await page.isDisabled('#publish'), true);
+  await page.goto(base + '/studio?domain=items');
+  const field = page
+    .locator('.visual-field')
+    .filter({ has: page.locator('[data-visual-picker="item"]') })
+    .first();
+  const original = await field.locator('input').inputValue();
+  await field.locator('.model-quick').click();
+  await view
+    .locator('#reference')
+    .filter({ hasText: ' / ' + original })
+    .waitFor();
+  assert.equal(Number(await view.locator('#id').inputValue()), Number(original));
+  await close();
+  await page.locator('[data-visual-picker="item"]').first().click();
+  await page.locator('[data-dimension="3d"]').click();
+  await page.locator('[data-picker-search]').fill('lamp post');
+  await page.locator('[data-asset-id="2848"]').click();
+  await waitForModel();
+  await close();
+  assert.equal(await page.inputValue('[data-picker-search]'), 'lamp post');
+  assert.equal(await field.locator('input').inputValue(), original);
+  await screenshot('picker');
+  await page.locator('[data-dimension="3d"]').press('ArrowLeft');
+  await page.keyboard.press('Enter');
+  await page.locator('[data-asset-id="2848"]').click();
+  assert.equal(await field.locator('input').inputValue(), '2848');
+  // Leave the local Content Studio draft unrelated to this test unpublished.
+  await page.locator('#undo').click();
+  assert.equal(await field.locator('input').inputValue(), original);
+  await page.goto(base + '/#assets');
+  const shell = page.frameLocator('iframe[title="Assets"]');
+  await shell.locator('[data-kind="animation"]').click();
+  await shell.locator('#query').fill('0x0C');
+  await shell.locator('#open-id').click();
+  await shell
+    .locator('.model-toolbar')
+    .filter({ hasText: '0x000C' })
+    .locator('[data-dimension="3d"]')
+    .click();
+  const nested = shell.frameLocator('.model-overlay iframe');
+  await nested.locator('#triangles').filter({ hasText: 'triangles' }).waitFor();
+  await screenshot('panel');
+  await shell.locator('.model-back').click();
+  assert.equal(await shell.locator('#query').inputValue(), '0x0C');
+  assert.deepEqual((await current()).entries, []);
+  console.log('Library passed · item, body, multi, GLB, equipment, 2D restore, Content Studio and mobile');
 }

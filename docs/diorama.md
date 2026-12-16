@@ -1,4 +1,6 @@
-# First person and diorama views
+# Playing in 3D
+
+**Quick tour.** Enter `[gmland legends` on the GM Land map and press **F8**. The private cast appears to the west for 26 seconds. Read the [field guide](3d-legends.md) to reproduce the scenes, try the visual spell editor and inspect the performance counters.
 
 ## Your first walk
 
@@ -14,7 +16,7 @@ The commands `[fps`, `[3d eyes` and `[3d fps` open the first-person view. Use `[
 
 **Mouse wheel.** Enable wheel zoom, point at the map, hold **Ctrl** and scroll up one step past maximum zoom. Reverse by holding **Ctrl** in first person and scrolling down past minimum zoom. The gesture ignores game windows. Reduced motion in the client or operating system replaces camera travel with a short crossfade.
 
-**Chat in either camera.** Press **Enter** or click **Chat**. Typing releases mouse look and stops movement. The same chat bar handles channel selection, line history and the shard's command catalogue in both 2D and 3D. Type `/where` to see your coordinates. Try **[** followed by `gml` and **Tab** on GM Land. Use **Esc** to discard the line. Commands that open a full game window, such as `[gmland`, return to 2D so you can use the window.
+**Chat in either camera.** Press **Enter** or click **Chat**. Typing releases mouse look and stops movement. The same chat bar handles channel selection, line history and the shard's command catalogue in both 2D and 3D. Type `/where` to see your coordinates. Try **[** followed by `gml` and **Tab** on GM Land. Use **Esc** to discard the line. Commands such as `[gmland` open their windows above the current scene. Staff tools with a separate full-screen canvas can still switch views.
 
 **Weather and light.** Both cameras follow the shard's clock, lighting and weather. Staff can set conditions through GM Land's **Weather** tab. Rain and snow appear outdoors in first person.
 
@@ -34,12 +36,18 @@ The commands `[fps`, `[3d eyes` and `[3d fps` open the first-person view. Use `[
 | **X**, **V** | **X** enters war mode and attacks a living target. **V** switches between war and peace. |
 | **1**, **2**, **3**, **4** | Select Heal, Magic Arrow, Fireball or Lightning. The spell menu lists all 64 Magery spells across eight circles. |
 | **C** | Attempt to cast the selected spell. Wait for the server to request a target. |
-| **Q** or a quick click | Target the character, item with a serial number or visible spot under the reticle if the spell allows it. |
+| **Q** or click | Q uses the reticle. A click uses the mouse position. Tools can also target a static graphic without a serial number. |
 | **G**, **R** | **G** targets the ground for an area spell. **R** targets yourself. |
 | Drag or arrow keys | Look around or rotate the diorama. |
 | Mouse wheel or **+** and **−** | Zoom in or out. |
-| **M** or double-click | Capture or release the mouse in first person if the browser allows it. |
-| **F** | Switch between first person and orbit view. |
+| **M** or **Alt** | Toggle mouse look with M. Alt frees the pointer. Double-click an object to use it. |
+| **F**, **T** | F switches between orbit and first person. T switches to and from shoulder view. The camera retracts when obstructed. |
+| **Tab** | Open Adventure. Select Character, Speech or Display. Tab inside an editor or chat retains its normal function. |
+| **B**, **P**, **I**, **K**, **N** | Backpack, equipment, attributes, skills and spellbook. |
+| **O** or **Items** | Show or hide names and stack counts above nearby objects. Aim at the object under its marker. |
+| **Z**, **J**, **L** | Shared action bar, journal and last mobile target when prompted. |
+| Right-click | Request a context menu. With a target cursor active, cancel the request. |
+| Shift-click | Walk to visible ground or lift a nearby item. Click a container, a character or a surface to drop. Esc sends a held item back to the backpack. |
 | **Reset** | Restore the camera position, angle and zoom. |
 | **Refresh** | Reload nearby scenery. |
 | **H** | Hide or show the interface. Double-clicking also restores hidden controls. |
@@ -48,13 +56,59 @@ The commands `[fps`, `[3d eyes` and `[3d fps` open the first-person view. Use `[
 ## Things to try in GM Land
 
 1. **Riding.** As an Admin, stand in an open area and enter `[mounts horse`, followed by `[fps`. Look east and slightly down at the horse beside you. When its name appears below the compass, press **U**. Ride a few tiles, look away from other targets and press **U** again. In regular play you need a mount the shard allows you to ride.
-2. **Combat.** Return to 2D and enter `[gmland arena`. Open `[gmland`, choose **Creatures** and place an orc in the arena. Enter `[fps`, look at the orc, select **3** and press **C**. Press **Q** when prompted for a target. Try **X** at close range and then **V** to leave war mode. Leaving 3D alone does not end combat.
+2. **Combat.** Enter `[gmland arena`. Open `[gmland`, choose **Creatures** and place an orc in the arena. Enter `[fps`, look at the orc, select **3** and press **C**. Press **Q** when prompted for a target. Try **X** at close range and then **V** to leave war mode. Leaving 3D alone does not end combat.
 3. **Healing.** Choose **1**, press **C** and then press **R** when prompted for a target. The mana cost in the menu is an estimate. The server sets the requirements, range, damage and cost. Use a character with Player privileges to check mana and reagent consumption.
-4. **Night market.** In the Town layout, enter `[gmland thieves` and walk four tiles west. An Admin can also use `[go 5706 1194 0` on Trammel. Enter `[fps` and look west (270°) and about 30° down at the wooden chest. Press **U** within two tiles of the chest. The lid opens when the server responds. **Take** moves the selected stack to your backpack. **Open in 2D** opens the full container window. **Esc** closes the chest. A fresh chest includes 37 gold coins. All players share its contents.
+4. **Night market.** In the Town layout, enter `[gmland thieves` and walk four tiles west. An Admin can also use `[go 5706 1194 0` on Trammel. Enter `[fps` and look west (270°) and about 30° down at the wooden chest. Press **U** within two tiles of the chest. The lid opens when the server responds. **Take** moves the selected stack to your backpack. **Full bag** opens the shared container above the scene. **Open in 2D** also changes camera. **Esc** closes the chest. A fresh chest includes 37 gold coins. All players share its contents.
 
 After updating, restart GM Land with the Town layout. When an older save first loads town revision 5, the market appears only if its spot is clear. The market chest is separate from the three locked practice chests. Opening it again does not replenish the contents.
 
 See the [screenshot gallery](../README.md#screenshots). In first person, open **Camera** for **Reset** and **Refresh**.
+
+## A close look in 3D
+
+Use an isolated GM Land session for these examples. The travel and item commands require staff permissions.
+
+- **Walk across the moat.** Enter `[go 1406 1626 28`, press **F8** from 2D and face west (270°). Walk with **W**, run with **Shift + W** and switch shoulders with **T**. The camera tracks distance travelled, changes rhythm on a mount, and settles when you stop. Set **Tab → Display → Footstep motion** between 0 and 150. The default is 100. A previous explicit choice to disable bob starts at 0. Enable motion and check the system's reduced motion setting if the view remains still.
+- **Watch a cast.** In the arena, face a creature, close the shared action bar if open, press **3**, then **C**. Wait for the target request and use **Q**. Switch to shoulder view with **T**, choose **4**, press **C** and use **L** at the next prompt. The casting pose can hold while the cursor is up. Cancelling creates no projectile. A swing, hit reaction and loss of health are separate events.
+- **Find a specific item.** On empty paving, enter `[add 0xEED` twice, then `[add 0xF0C` and `[add 0xF26`. Back up two tiles and look down. Toggle **O**, Shift-click one of the coins, then press **Esc** with the pointer unlocked. Check the stack in **B**. The renderer spreads small overlapping drops within their original tile. Pickup and targeting still use the server ID and position. The client shows up to ten labels within six tiles and skips occluded or crowded labels. Gear in hand follows your equipped layers.
+
+## Characters and equipment
+
+Open the expanded paperdoll with **P** and choose **3D**. Drag the portrait to see the back of a cloak or pack. In the world, use **F8** to enter first person and **T** to look over the shoulder. Equip a book, staff, ring or lantern. Look for changes to wrist details, the grip, the outer layer of a sleeve and the free hand during an attack. The camera clears both hands for casting. The server still owns the item and determines which layers can be occupied together.
+
+The character renderer uses articulated limbs, shaped sleeves, fingers, faces, hair, headwear, outer garments and accessories. The portrait uses the same outfit without its mount. A partial set of clothes can cover inner layers. The first-person camera draws what falls within the hand view. Ghosts and transformations keep their own silhouettes.
+
+In the admin asset library, choose **3D model** beside **2D artwork**. A base item mapping places a model in the world. The **Equipped (hand or head)** variant can replace a held prop or headpiece independently. See the [fitting instructions and example GLBs](3d-studio.md). Use **Refresh** in the 3D view after changing the catalogue and reopen the portrait if it was already open.
+
+The following measurements come from the local catalogues and extracted TileData. They describe coverage of the sampled inputs. Several entries can use the same rig or inventory style.
+
+| Survey | Result | Interpretation |
+| --- | --- | --- |
+| Creature definitions | 1,639 entries, 378 body IDs, 614 distinct front and side mask pairs | The [bestiary audit](3d-bestiary.md) includes script aliases. 43 definitions need a name or a negotiated key to distinguish their family on a shared body. |
+| Equipment | 1,220 wearable graphics in 138 styles | Tested on a human one at a time. Each changed the geometry or material of the sampled outfit. The audit excludes 26 unnamed face slots. |
+| World items | 514 definitions, 468 art IDs | On the local catalogue, every ID produced selectable geometry at zero and twenty tiles. Some items use simplified packages or decorative shapes. |
+
+Shards can supply custom art, different labels or no name. The renderer falls back to the body family and local TileData. A small set of unlabeled add-ons uses local definitions only after NodeUO negotiation and a metadata match. Characters sharing the same appearance can look alike. A full replacement for a creature takes precedence over its generated outfit. Custom equipment meshes are used for your character and for nearby figures within eight tiles in groups of up to twelve. In larger crowds, other characters keep their built-in representations.
+
+### Reproduce the wardrobe survey
+
+From the repository root, with local TileData available, run the two catalogue checks. The first saves `artifacts/sculpt/coverage.json` and the second writes `artifacts/diorama/item-coverage.json`.
+
+```sh
+node tools/audit/diorama-silhouettes.mjs
+node tools/audit/diorama-items.mjs
+```
+
+The silhouette check rasterizes the front and side projections into 96 × 96 masks after normalizing for overall size. Colour alone cannot create a distinct outline. It also checks attack, hit and cast meshes for finite coordinates and verifies hand geometry for held items. These checks do not test every layer combination, visual fit or animation frame.
+
+The following commands render posed WebGL studies and open the results to inspection without a private graphics pack or a running server. Open `artifacts/NodeUO-Wardrobe/index.html` afterwards. To compare two revisions, save the first set of PNGs in `artifacts/diorama/wardrobe-before/` before capturing the second. The gallery compares matching poses only.
+
+```sh
+node apps/client/scripts/diorama-creatures-gallery.mjs --wardrobe
+node tools/audit/diorama-gallery.mjs --wardrobe
+```
+
+Run `node tools/audit/diorama-browser.mjs --fitting` to test both a headpiece and a hand model on the temporary market map. The test serves a catalogue only to its own browser, checks the worn serials, inspects the portrait and compares the gemstone on screen before and after restoring defaults. Add `--originals` for the optional pack. Rebuild the gallery to include the new captures.
 
 ## How the client builds the scene
 
@@ -65,12 +119,23 @@ See the [screenshot gallery](../README.md#screenshots). In first person, open **
 - `diorama-walk` uses the client's regular movement system, including prediction, server acknowledgements and corrections. The camera follows changes in elevation, interpolated steps, mounts and ghost state. The UO protocol and exported artwork stay unchanged.
 - `diorama-local-art` builds materials for wood, masonry, brick, roofing, paving, grass, rock, soil and sand in memory. When you select Originals, it reads the corresponding files from the private library. It fills any gaps from one page of the local Classic atlas and uses procedural patterns if that data is unavailable. It never modifies the source images.
 - `diorama-visibility` groups scenery triangles into cells six tiles across. The first-person camera skips cells outside the frame and draws nearby cells first. The depth buffer discards hidden fragments. The GPU renders instances of precipitation and dust. Lower quality settings reduce their number and shading cost.
-- `diorama-light-field` computes lamp shadows from wall orientation and door state. Light range is approximate. Orbit view hides vaulted ceilings. Dungeons use the client's reverb when ambient audio is enabled.
+- `diorama-light-field` computes lamp shadows from wall orientation and door state. Up to three nearby people carrying lit lanterns share the existing lighting budget. The shadow masks follow the bearers in eighth-tile increments and refresh with the streamed walls and doors. Light range and hand position are approximate. Orbit view hides vaulted ceilings. Dungeons use the client's reverb when ambient audio is enabled.
 - `diorama-actions` compares where a ray from the reticle hits characters and scenery. A wall in front of a character blocks selection. `diorama-effects` responds to incoming animations, effects and damage. The system's reduced motion setting disables hand gestures, brief flashes and elaborate particle effects.
+
+## Town, travel and building
+
+Try [The Unlit Lantern](game-systems/bridge-watch.md) in a Town lab using `[gmland britain`. Press **F8**. Face northwest towards Elian and use **U** or double-click him. Choose **Accept quest**. Right-click Ida to buy supplies. For the shorter story, use `[gmland lantern` in Lantern Row. Both use server gumps and one reward per character per route.
+
+- **Inventory**. Use **List** on a bag to search and sort, then return to the bag or grid layout. On the expanded paperdoll, choose **3D** and drag the portrait sideways. The preview affects no equipment slots.
+- **Abilities**. Open **Z**. Drag skills, spell icons and macro rows to the action bar. Alt-drag a bag item to bind it without lifting it. The shared bar takes over keys 1 through 0 while shown. Close it to restore the quick Magery selector.
+- **Services**. Right-click a person, use the normal trade or conversation menu, or choose a phrase from **Adventure → Speech**. Review the chat line and press Enter to speak. Shards set their own vocabulary, prices, target range and services.
+- **Travel**. Use **Adventure → Character** for radar, world map, party, buffs, quests and macros. If the client witnessed the death, the spirit notice shows your last position and the remaining number of tiles. After resurrection the marker stays until you reach the site or dismiss it. Switching cameras preserves the marker. Logging out clears it. A healer and the shard determine resurrection and loot rights.
+- **Housing**. Request a house deed placement, aim down and confirm the footprint with G or a click. For an existing editable house, enter customization at its sign. Use F for an overhead view, drag to orbit, select a floor and a piece, then click the grid. Red marks an out-of-bounds brush or eraser. Use the existing editor to change floors, erase, revert, sync or submit for a quote. A preview is an estimate. Only the server can authorize placement or commitment.
+- **Display**. Adjust field of view, HUD scale, sensitivity, motion, weather flashes, optional turn to speaker and quality. Auto adapts resolution to sustained frame times. System reduced motion takes precedence. **Save local model report** downloads a JSON summary of rendering counters, unknown body IDs and simplified artwork, without chat, names or account information.
 
 ## Scope and limits
 
-In first person you can fight, select targets, operate doors and quickly take items from nearby world containers. Full backpack management, building, trade, conversations and other gumps require the isometric interface. Static map objects have no serial number, so giving one a model cannot make it interactive. The server decides collisions and access rights. Using a container and lifting and dropping items use standard UO packets.
+The native interface draws server windows above the world using the same response handlers as 2D. Full-screen tools such as the world inspector may leave the camera. Static map objects have no serial number. You can target a static tile with a tool but cannot open it as a live container. The server decides collisions and access rights. Using a container and lifting and dropping items use standard UO packets.
 
 The client interprets 2D data procedurally. Related creatures share skeletons, and distant figures have fewer details in a crowd. Rare creatures and equipment may have approximate shapes. The client may omit some decorations. Distant scenery on the horizon is decorative. In [3D Studio](3d-studio.md), admins can assign a model to an item, creature or building ID and restore its default appearance later.
 
@@ -82,13 +147,24 @@ Each area allows up to 210,000 triangles for scenery, 60,000 for characters and 
 
 Run `pnpm audit:diorama` from the repository root. The test starts a temporary GM Land instance and opens Edge. It checks both cameras, lighting changes, input isolation, crossing the sampled area's boundary with server position confirmation, teleporting to a house and reopening the view in other districts. It saves screenshots to `artifacts/diorama`. Local world and building data are required.
 
-Run `node tools/audit/diorama-browser.mjs --play` to check mounting, dismounting, targeting an orc, hitting it with Fireball and toggling war mode. By default, both tests block access to the private art pack. Add `--originals` to test with the installed pack. Set `BROWSER_CHANNEL` to use another installed Chromium channel.
+Run `node tools/audit/diorama-browser.mjs --play` to check riding, Fireball, close combat and Lightning. By default, browser tests block access to the private art pack. Add `--originals` to test with the installed pack. Set `BROWSER_CHANNEL` to use another installed Chromium channel.
 
-The `--profile` option measures client performance in the isometric view, in each 3D view and after returning to 2D. See the [performance report](audits/client-performance-2026-12-15.md) for results and reproduction steps.
+- `node tools/audit/diorama-browser.mjs --field` spawns eight objects, checks their labels and selects a specific coin. It verifies the increase in backpack gold even when the shard merges stacks, then checks that travel clears the old labels. At midnight it equips an unlit lantern and a lit one on the same bridge and compares the light on the planks.
+- `node tools/audit/diorama-browser.mjs --stride --originals` measures the eye position sent to WebGL and saves the canvas as `artifacts/diorama/originals-walk.webm`. Omit the pack option for Classic. The gallery can include MP4 conversions named `bridge-walk.mp4` for Originals and `classic-walk.mp4` for Classic.
+- `node tools/audit/diorama-browser.mjs --play --film` records the arena encounter as `classic-arena.webm` or `originals-arena.webm` with `--originals`. The recording contains only the game canvas. For the gallery, convert the file to MP4 with the same base name.
+- `node tools/audit/diorama-items.mjs --gallery` checks the server catalogue at two distances and saves posed object studies and `item-coverage.json`. A shared mesh or a simplified relief can represent several graphics. The catalogue covers a subset of all possible shard art.
+- `node tools/audit/diorama-browser.mjs --endurance --short` measures a short mounted crossing and saves `patrol-short.json` separately from a full patrol.
+
+Use `--adventure` to check the Lantern Row quest, `--watch` for an on-foot Britain run, `--windows` for the shop and paperdoll, and `--endurance` for a five-minute mounted bridge patrol. Add `--short` to shorten the patrol to 15 seconds. The browser scripts run only on a temporary Town save. The patrol stores frame intervals and renderer counters under `artifacts/diorama/patrol.json`.
+
+Use `--watch --witness` to connect two separate browser sessions. A Player buys supplies and retrieves the lens on foot. Another Player remains in 2D by the bridge and checks that the same lamp changes state. Use `--house` to place and erase a wall and switch floors on a new foundation. Use `--adventure --firefox` with Playwright Firefox and port 5173 free to check the second browser engine. The Firefox run binds the local Vite server to the sign-in origin so that module workers load from the same origin.
+
+The `--profile` option measures client performance in the isometric view, in each 3D view and after returning to 2D. Add `--cycles` to check repeated transitions and forced context loss. See the [performance report](audits/client-performance-2026-12-15.md) and [adventure checks](audits/3d-adventure-2026-12-15.md) for results and reproduction steps.
 
 ### Models and camera
 
 - `node tools/audit/diorama-browser.mjs --controls` checks the view shortcut, server lighting and weather, speech, command input, travel in both cameras and 2D chat history.
+- `node tools/audit/diorama-browser.mjs --recovery` exercises the lab's death and resurrection commands. The test walks a ghost away from the body and checks the marker after switching views.
 - `node tools/audit/diorama-browser.mjs --passage` checks transitions in both directions with the mouse wheel, position preservation, **Esc** and reduced motion.
 - `node tools/audit/diorama-browser.mjs --props` opens a chest, checks the change in backpack gold, closes the chest and verifies the handoff to 2D. It then captures six locations on Trammel by day and night. Repeat with `--originals` if you have the pack.
 - `node tools/audit/diorama-coverage.mjs` checks geometry generation for each static art ID on Trammel. The report at `artifacts/diorama/coverage.json` includes occurrence counts and sample coordinates. Geometry checks cannot assess visual quality.
@@ -135,3 +211,5 @@ node tools/audit/diorama-gallery.mjs
 The test starts a temporary GM Land process and visits locations outside the test area on the regular Trammel map. It passes through both gates and summons a crimson dragon in the temporary world. The main world save stays untouched. NPCs and decorations may differ on a persistent shard. Combine `--trammel` with `--bridge`, `--water` or `--dragon` to repeat a specific part of the test.
 
 Find the results in `artifacts/diorama/trammel` and `artifacts/diorama/trammel-originals`. The suffixes `classic`, `day`, `night` and `orbit` identify the isometric view, daytime and nighttime first-person views, and the diorama. Open `artifacts/NodeUO-3D/index.html` to browse the offline gallery. If available, it also includes earlier shots from `trammel-before` and demonstrations of characters, combat and the editor. Keep generated gallery files and private textures out of Git.
+
+Run the gallery command again after a field test or an encounter. Open `artifacts/NodeUO-3D/rendering.html` for the latest captures. **Classic / Originals** compares material sets. **Before / After** compares revisions with the same set. Posed studies are labelled separately from gameplay.

@@ -13,6 +13,9 @@ const GRAPHIC_KINDS = new Set(['land', 'static', 'gump', 'texmap']);
 const assetWorkers = new WorkerTaskPool(WORKER_FILE, {
   name: 'assets', size: 2, maxQueue: 64, defaultTimeoutMs: 30_000,
 });
+// A standalone admin audit owns the process. Its workers outlive the
+// temporary HTTP listener, so release them explicitly after the last read.
+export const closeAssetWorkers = () => assetWorkers.close();
 
 const ASSET_KINDS = Object.freeze({
   land:       { label: 'Land Art', file: 'tiledata.json', path: ['land'], editable: true, preview: 'land', atlas: 'land-atlas.json' },

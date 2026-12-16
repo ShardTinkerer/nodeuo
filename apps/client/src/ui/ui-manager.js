@@ -260,7 +260,7 @@ export class UIManager {
     // containers with sortableChildren the add order doesn't always
     // win z-fighting. The bringToFront call also sets `gump.node.zIndex`.
     this.bringToFront(gump);
-    if (gump.isModal) this.setModal(gump);
+    if (gump.isModal || gump.type === 'text-entry-dialog') this.setModal(gump);
     try { bus.emit('gump:opened', { gump }); } catch { /* ignore */ }
     return gump;
   }
@@ -273,10 +273,12 @@ export class UIManager {
     const tickIdx = this.tickGumps.indexOf(gump);
     if (tickIdx >= 0) this.tickGumps.splice(tickIdx, 1);
     gump._uiManager = null;
+    if (this._pressed && this._isAncestor(gump, this._pressed.ctrl)) this._pressed = null;
+    if (this._dragging?.gump === gump) this._dragging = null;
     if (this._modalGump === gump) this._modalGump = null;
     if (this.focused && this._isAncestor(gump, this.focused)) this._setFocused(null);
     if (this.hovered && this._isAncestor(gump, this.hovered)) this.hovered = null;
-    if (!this._destroying && !gump?._skipCloseHistory) {
+    if (!this._destroying && !gump.isServerLayout && !gump._skipCloseHistory) {
       const factory = typeof gump?._reopenFactory === 'function'
         ? gump._reopenFactory
         : (gump?.serverSerial ? null : (gump?.constructor?.length === 0 ? () => new gump.constructor() : null));
@@ -310,6 +312,20 @@ export class UIManager {
     return this.gumps.find(pred);
   }
 
+  // Only an explicit user cancellation should reply to the shard. Incoming
+  // close packets, page replacement and scene teardown use removeGump()
+  // directly, so they cannot trigger a duplicate response.
+  dismissGump(gump, viaEscape = false) {
+    if (!gump || gump._uiManager !== this || gump.canClose === false) return false;
+    if ((viaEscape ? gump.canCloseWithEsc : gump.canCloseWithRMB) === false) return false;
+    if (gump.type === 'text-entry-dialog') gump._reply(false);
+    else if (gump.isServerLayout) {
+      gump.respond({ buttonId: 0 });
+      if (gump._uiManager === this) this.removeGump(gump);
+    } else gump.close();
+    return true;
+  }
+
   /** Search all open windows without walking the Pixi tree. Used by the
    * command palette and accessibility shortcuts. */
   searchOpenGumps(query = '') {
@@ -326,8 +342,8 @@ export class UIManager {
   closeUnpinnedGumps() {
     let closed = 0;
     for (const gump of [...this.gumps].reverse()) {
-      if (gump?.pinned || gump?.canClose === false || gump?.canCloseWithRMB === false) continue;
-      this.removeGump(gump); closed++;
+      if (gump?.pinned || (this._windowFilter && !this._windowFilter(gump))) continue;
+      if (this.dismissGump(gump)) closed++;
     }
     return closed;
   }
@@ -336,10 +352,12 @@ export class UIManager {
     const width = Number(viewport.width) || (globalThis.innerWidth || 1024) / (this.scale || 1);
     const height = Number(viewport.height) || (globalThis.innerHeight || 768) / (this.scale || 1);
     for (const gump of this.gumps) {
+      if (gump.isServerLayout && !gump.canMove) continue;
       const factor = gump.contentScale || 1;
       const x = Math.max(0, Math.min(width - (gump.width || 1) * factor, Number(gump.x) || 0));
       const y = Math.max(0, Math.min(height - (gump.height || 1) * factor, Number(gump.y) || 0));
-      gump.setPosition(x, y); gump.persistPosition?.();
+      gump.setPosition(x, y);
+      if (!gump.isServerLayout) gump.persistPosition?.();
     }
     this._invalidatePickCache();
     return this.gumps.length;
@@ -389,7 +407,7 @@ export class UIManager {
     if (Math.abs((x + gw) - width) <= threshold) x = width - gw;
     if (Math.abs((y + gh) - height) <= threshold) y = height - gh;
     for (const other of this.gumps) {
-      if (other === gump) continue;
+      if (other === gump || (this._windowFilter && !this._windowFilter(other))) continue;
       const ox = Number(other.x) || 0; const oy = Number(other.y) || 0;
       const ow = (other.width || 1) * (other.contentScale || 1);
       const oh = (other.height || 1) * (other.contentScale || 1);
@@ -447,20 +465,42 @@ export class UIManager {
 
   isModalOpen() { return !!this._modalGump; }
 
+  // Keep the existing stack, controls and saved positions while a second
+  // camera shows a subset of the windows. Hit testing and focus must agree
+  // with the render pass, including after a server replaces an open page.
+  setWindowFilter(filter) {
+    this._windowFilter = filter;
+    this._invalidatePickCache();
+    this._pressed = this._dragging = this._lastClick = null;
+    this._setFocused(null, false);
+    this.clearHover();
+  }
+
+  clearHover() {
+    const x = this.lastMouseX, y = this.lastMouseY;
+    if (!this.hovered?.node?.destroyed) {
+      this.hovered?.onMouseLeave?.({ global: { x, y }, clientX: x, clientY: y });
+    }
+    this.hovered = null;
+    this._lastCursorHint = null;
+  }
+
   /** Returns true when `gump` is allowed to receive events. False
    *  background gumps while a modal is active. */
   canReceiveInput(gump) {
-    return !this._modalGump || this._modalGump === gump;
+    return (!this._windowFilter || this._windowFilter(gump))
+      && (!this._modalGump || this._modalGump === gump);
   }
 
   /** Audit #33 P2.5 — ESC walks the gump stack top-down for the first
    *  one that opts in via `canCloseWithRMB !== false`. CUO ESC chain
    *  closes the highest closable gump after a target cancel. */
-  topClosableGump() {
+  topClosableGump(viaEscape = false) {
     for (let i = this.gumps.length - 1; i >= 0; i--) {
       const g = this.gumps[i];
       if (!g) continue;
-      if (g.canCloseWithRMB === false) continue;
+      if (!this.canReceiveInput(g)) continue;
+      if (g.canCloseWithRMB === false && !(viaEscape && g.isServerLayout)) continue;
       return g;
     }
     return null;
@@ -516,7 +556,7 @@ export class UIManager {
     }
     for (let i = this.gumps.length - 1; i >= 0; i--) {
       const g = this.gumps[i];
-      if (!g.node.visible) continue;
+      if (!g.node.visible || (this._windowFilter && !this._windowFilter(g))) continue;
       // Quick AABB reject — every Gump declares (x, y, width, height)
       // so we can skip the deep hitTest walk for ~95 % of mousemove
       // events that don't hit a gump at all. Cuts the worst-case
@@ -673,7 +713,7 @@ export class UIManager {
         && hit.control?.contextMenuOnRightClick !== true) {
       e.preventDefault();
       e.stopPropagation();
-      try { hit.gump.close?.(); } catch (err) { console.error('[ui] gump.close threw', err); }
+      try { this.dismissGump(hit.gump); } catch (err) { console.error('[ui] gump.close threw', err); }
       this._pressed = null;
       return;
     }
@@ -843,7 +883,14 @@ export class UIManager {
     if (e.key === 'Escape' && this._modalGump) {
       e.preventDefault();
       e.__uoUiHandled = true;
-      if (this._modalGump.canCloseWithEsc !== false) this._modalGump.close?.();
+      if (!e.repeat) this.dismissGump(this._modalGump, true);
+      return;
+    }
+    if (e.key === 'Enter' && this._modalGump?.type === 'text-entry-dialog' &&
+        this.focused === this._modalGump._input && !e.isComposing) {
+      e.preventDefault();
+      e.__uoUiHandled = true;
+      if (!e.repeat) this._modalGump._reply(true);
       return;
     }
     if (!this.focused || this.focused.enabled === false) return;
@@ -856,7 +903,7 @@ export class UIManager {
     }
   };
 
-  _focusableControls(root = this._modalGump ?? this.gumps[this.gumps.length - 1]) {
+  _focusableControls(root = this._modalGump ?? this.gumps.findLast(g => this.canReceiveInput(g))) {
     if (!root) return [];
     const out = [];
     const visit = (control) => {
@@ -944,7 +991,7 @@ export class UIManager {
     for (let i = 0; i < pad.buttons.length; i++) if (pad.buttons[i]?.pressed) pressed.add(i);
     const edge = (id) => pressed.has(id) && !this._gamepad.buttons.has(id);
     if (edge(0) && this.focused?.enabled !== false) this.focused?.onClick?.(0, 0, 0);
-    if (edge(1)) this.topClosableGump()?.close?.();
+    if (edge(1)) this.dismissGump(this.topClosableGump());
     if (edge(12) || edge(14)) this._cycleFocus(-1);
     if (edge(13) || edge(15)) this._cycleFocus(1);
     const axis = Math.abs(pad.axes?.[1] ?? 0) > 0.65 ? Math.sign(pad.axes[1]) : 0;

@@ -102,6 +102,19 @@ export class WindowGump extends Gump {
 
   setTitle(t) { this._titleText = t; this._title.setText(t); }
 
+  // Ghost notices sit over bright stone art in the Classic set. Keep the
+  // native drag surface and the theme's own title above this inset.
+  addSpiritInset() {
+    const glow = new Graphics();
+    glow.eventMode = 'none';
+    glow.roundRect(6, 4, this._w - 12, this._h - 10, 7)
+      .fill({ color: 0x0b161e, alpha: 0.94 })
+      .stroke({ color: 0x718480, width: 1 })
+      .moveTo(13, 24).lineTo(this._w - 13, 24)
+      .stroke({ color: 0xc3a369, width: 1, alpha: 0.6 });
+    this.node.addChildAt(glow, this.node.getChildIndex(this._bg.node) + 1);
+  }
+
   /** Expand local, code-authored windows when a child was placed outside
    * their declared bounds. This is deliberately opt-in at WindowGump level;
    * server gumps may use negative/overflowing art as part of their layout. */

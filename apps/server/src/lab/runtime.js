@@ -13,6 +13,9 @@ import { boardHarbor, leaveHarbor } from './harbor.js';
 import { isTownPaving } from './moonwell-town.js';
 import { createRehearsal } from './rehearsal.js';
 import { createVault } from './vault.js';
+import { installLantern } from './unlit-lantern.js';
+import { bridgeStart, installBritain } from './britain-lantern.js';
+import { legendsSeat, playLegends, stopLegends } from './legends.js';
 import { runScriptTrial } from './script-run.js';
 import { inspectNpc } from './npc-trace.js';
 import { getTemplate, templateNames, spawn } from '../world/templates.js';
@@ -179,6 +182,7 @@ export function createLabRuntime(ctx) {
   let running = false;
   function prepareLogin(mob) {
     if (isLabStaffLogin(mob.name) && mob.name === mob.accountName) mob.name = 'Adventurer';
+    if (ctx.laboratory?.britain?.inside(mob)) return;
     if (mob.map !== 1 || Math.abs(mob.x - center.x) > 96 || Math.abs(mob.y - center.y) > 96) {
       ctx.game.mobile.move(mob, center);
       leaveHarbor(ctx, mob);
@@ -482,11 +486,31 @@ export function createLabRuntime(ctx) {
     name: 'gmland',
     aliases: ['lab'],
     access: 'Player',
-    help: '[gmland opens test tools. Use [gmland guide for the nearest station.',
+    help: '[gmland opens test tools. Try [gmland guide for tips, [gmland legends for a private show or [gmland britain for a quest.',
     run({ state, sender }, args) {
       try {
         const tab = args[0]?.toLowerCase();
-        if (!tab || tab === 'tour' || ['travel','creatures','houses','items','character','magic','weather','trials','systems','commands'].includes(tab))
+        if (tab === 'legends') {
+          if (args[1]?.toLowerCase() === 'stop') return stopLegends(state);
+          if ((state._legendUntil ?? 0) > Date.now()) {
+            throw Error('Wait a few seconds before replaying the rehearsal.');
+          }
+          stopLegends(state);
+          sender.direction = 6;
+          teleport(ctx, sender, legendsSeat);
+          leaveHarbor(ctx, sender);
+          state._legendUntil = Date.now() + 4000;
+          playLegends(world, state);
+        } else if (tab === 'britain') {
+          if (!installBritain(ctx)) throw Error('Britain requires a complete GM Land town.');
+          sender.direction = 6;
+          teleport(ctx, sender, bridgeStart);
+          leaveHarbor(ctx, sender);
+          state.sendSystemMessage('The Unlit Lantern / Double-click Elian by the lamp. Ida sells supplies. Hale is the healer.');
+        } else if (tab === 'lantern') {
+          if (!ctx.laboratory.lantern) throw Error('The Unlit Lantern requires a town with Finn and the crypt.');
+          ctx.laboratory.lantern.command(state, zone => go(ctx, sender, zone));
+        } else if (!tab || tab === 'tour' || ['travel','creatures','houses','items','character','magic','weather','trials','systems','commands'].includes(tab))
           openWorkbench(ctx, state, { tab: tab === 'tour' ? 'systems' : tab });
         else if (['studio','climates','gallery','materials','arena-test','showcase','compatibility'].includes(tab))
           openWorkbench(ctx, state, {tab:'travel',studio:tab});
@@ -512,11 +536,15 @@ export function createLabRuntime(ctx) {
         ? 'GM Land / [gmland opens the workbench. Double-click Mira or type [gmland guide for tips.'
         : 'GM Land / [gmland opens the workbench. Use [gmland guide for station tips.');
       greet(ctx, state, 'gate');
+      if (ctx.laboratory.britain?.inside(state.mobile)) ctx.laboratory.britain.reminder(state);
+      else ctx.laboratory.lantern?.reminder(state);
       if (isLabStaffLogin(state.mobile.name) || isLabStaffLogin(state.accountName) && state.mobile.name === 'Adventurer')
         openWorkbench(ctx, state, { tab: 'character', notice: 'Choose a character name.' });
     }
   });
   function useStation(state, serial) {
+    if (ctx.laboratory.britain?.use(state, serial)) return true;
+    if (ctx.laboratory.lantern?.use(state, serial)) return true;
     const guide = stationForUse(world, state.mobile, serial, zones);
     if (!guide) return false;
     openWorkbench(ctx, state, { tab: 'travel', guide });
@@ -542,8 +570,12 @@ export async function attachLaboratory(ctx, servers) {
   ctx.laboratory.guide = (plan ?? previous)?.guide;
   ctx.laboratory.townBuildings = (plan ?? previous)?.buildings;
   ctx.laboratory.lamplighter = (plan ?? previous)?.lamplighter;
-  if (plan) {
+  ctx.laboratory.lantern = installLantern(ctx);
+  installBritain(ctx, true);
+  if (plan || ctx.laboratory.lantern?.changed) {
     ctx.scriptRuntime.api.persistence.saveWorldSync(ctx.world, ctx.saveDir);
+  }
+  if (plan) {
     fs.writeFileSync(marker + '.tmp', JSON.stringify(plan));
     fs.renameSync(marker + '.tmp', marker);
   }

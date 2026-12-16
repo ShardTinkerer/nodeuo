@@ -1,7 +1,11 @@
 import { rig, tint } from './diorama-craft.js';
+import { anatomy } from './diorama-anatomy.js';
 import { at, bone, motion, rootJoint } from './diorama-skeleton.js';
 
+import { exotics } from './diorama-exotics.js';
 import { family } from './diorama-species.js';
+import { bodyBuild, bodyTint } from './diorama-breeds.js';
+import { insignia, regalia } from './diorama-insignia.js';
 import { amphibian, fowl, mammals, quadruped, scales } from './diorama-wildlife.js';
 import { arthropod, shellScale } from './diorama-arthropods.js';
 import { anomaly, revenant } from './diorama-haunts.js';
@@ -79,11 +83,38 @@ export function gargoyleFeatures(r, pose, skin, hornColor, near) {
     r.link([s * 0.041, 1.515, 0.113], [s * 0.043, 1.555, 0.131], 0.009, 0, iv, 0, 4);
   }
 }
+function neck(m, { wave, attack, step, recoil }) {
+  const ancient = m.body === 46 || m.body === 826;
+  const fey = m.body === 718;
+  const root = rootJoint(0, 1.045 + wave * 0.026 + Math.abs(step) * 0.17, 0);
+  const chest = bone(root, 0.642, 0.327 + recoil * 0.35);
+  const throat = bone(chest, ancient ? 0.78 : fey ? 0.52 : 0.658, 0.71 - attack * 0.491);
+  const brow = bone(throat, 0.584, -0.858 - attack * 0.094, 0.119 * wave);
+  const skull = bone(brow, 0.175, -0.36 + recoil * 0.536);
+  return { root, chest, throat, brow, skull };
+}
+
+export function dragonMouth(m) {
+  const pose = motion(m);
+  const { skull } = neck(m, pose);
+  const yaw = Math.PI - ((m.dir ?? 0) * Math.PI) / 4 + (m.turn ?? 0);
+  const scale = individual[m.body] ?? sizes.dragon;
+  const { point } = rig(null, m.x, m.y, m.z, yaw, scale, false, bodyBuild('dragon', m.body, m.mark));
+  const mouth = point(...at(skull, 0, -0.153 - 0.061 * pose.attack, 0.593));
+  const lead = point(...at(skull, 0, -0.166 - 0.061 * pose.attack, 1.49));
+  return { mouth, lead };
+}
+
 function dragon(r, m, pose, low) {
   const { link, oval, tri, quad } = r,
-    { attack, step, wave, recoil } = pose;
+    { attack, step, wave } = pose;
+  const ice = m.trait === 'ice' || m.body === 180;
+  const fey = m.body === 718;
+  const ancient = m.body === 46 || m.body === 826;
+  const skeletal = m.body === 104;
   const scales =
     m.color ??
+    (ice ? 0x86aebb : undefined) ??
     {
       12: 0x897865,
       59: 0x71503d,
@@ -93,17 +124,39 @@ function dragon(r, m, pose, low) {
       106: 0x403844,
       180: 0xa8adac,
       197: 0x8c362c,
+      718: 0x397e73,
+      826: 0x362b3b,
+      1417: 0x969da4,
+      1419: 0x913931,
+      1422: 0x403844,
     }[m.body] ??
     0x405342;
   const ridge = tint(scales, 0.51),
     belly = 0x948267;
-  const root = rootJoint(0, 1.045 + wave * 0.026 + Math.abs(step) * 0.17, 0);
-  const chest = bone(root, 0.642, 0.327 + recoil * 0.35);
-  const throat = bone(chest, 0.658, 0.71 - attack * 0.491);
-  const brow = bone(throat, 0.584, -0.858 - attack * 0.094, 0.119 * wave);
-  const skull = bone(brow, 0.175, -0.36 + recoil * 0.536);
+  const { root, chest, throat, brow, skull } = neck(m, pose);
   const muzzle = at(skull, 0, -0.017, 0.568);
   const chin = bone(skull, 0.547, -0.149 - attack * 0.418);
+  if (m.enrage && !low) {
+    const glow = ice ? 0x87ddff : 0xf37929;
+    for (const side of sides)
+      for (let i = 0; i < 2 + m.enrage; i++) {
+        const base = at(chest, 0.276 * side, 0.36, -i * 0.18);
+        link(base, offset(base, 0.088 * side, 0.22 + 0.078 * m.enrage, -0.143), 0.056, 0.012, glow, 18, 5);
+      }
+    link(at(skull, 0, -0.074, 0.12), at(skull, 0, -0.106, 0.544), 0.115, 0.067, glow, 18, 7);
+  }
+  if (!low && skeletal) {
+    for (let j = 0; j < 6; j++)
+      for (const s of sides) {
+        const arc = 0.41 + 0.13 * Math.sin(j * 0.59),
+          z = -0.42 + j * 0.182;
+        const back = at(root, 0, 0.402, z);
+        const side = at(root, s * arc, 0.105, z - 0.048);
+        const tip = at(root, s * (arc - 0.19), -0.373, z + 0.078);
+        link(back, side, 0.056, 0.039, iv, 0, 4);
+        link(side, tip, 0.039, 0.018, iv, 0, 4);
+      }
+  }
   link(root.p, chest.p, 0.468, 0.482, scales, 26, 8);
   oval(...root.p, 0.484, 0.443, 0.744, scales, 26, 7);
   link(chest.p, throat.p, 0.44, 0.279, scales, 26, 7);
@@ -114,33 +167,34 @@ function dragon(r, m, pose, low) {
   if (!low) {
     // Each run of overlapping belly plates follows the lower normal
     // of its parent bone, including the throat when the neck arches.
-    for (const [a, b, size, endSize] of [
-      [root, chest, 0.476, 0.489],
-      [chest, throat, 0.455, 0.289],
-      [throat, brow, 0.3, 0.196],
-    ]) {
-      const length = Math.hypot(...b.p.map((q, i) => q - a.p[i]));
-      for (let i = 0; i < 5; i++) {
-        const point = (u, side) => {
-          const radius = size + (endSize - size) * u;
-          return at(b, side * radius * 0.701, -radius * (side ? 0.796 : 1.074), (u - 1) * length);
-        };
-        const t = i * 0.2;
-        const cape = tint(belly, 0.81 + 0.12 * (i % 2));
-        for (const s of sides) {
-          const a0 = point(t, 0),
-            b0 = point(t, s);
-          const a1 = point(t + 0.198, 0),
-            b1 = point(t + 0.198, s);
-          quad(a0, b0, b1, a1, cape, 26);
-          tri(a0, b0, offset(a0, 0, -0.013, 0.028), tint(cape, 0.64), 26);
+    if (!skeletal)
+      for (const [a, b, size, endSize] of [
+        [root, chest, 0.476, 0.489],
+        [chest, throat, 0.455, 0.289],
+        [throat, brow, 0.3, 0.196],
+      ]) {
+        const length = Math.hypot(...b.p.map((q, i) => q - a.p[i]));
+        for (let i = 0; i < 5; i++) {
+          const point = (u, side) => {
+            const radius = size + (endSize - size) * u;
+            return at(b, side * radius * 0.701, -radius * (side ? 0.796 : 1.074), (u - 1) * length);
+          };
+          const t = i * 0.2;
+          const cape = tint(belly, 0.81 + 0.12 * (i % 2));
+          for (const s of sides) {
+            const a0 = point(t, 0),
+              b0 = point(t, s);
+            const a1 = point(t + 0.198, 0),
+              b1 = point(t + 0.198, s);
+            quad(a0, b0, b1, a1, cape, 26);
+            tri(a0, b0, offset(a0, 0, -0.013, 0.028), tint(cape, 0.64), 26);
+          }
+          const radius = size + (endSize - size) * t;
+          const crest = at(b, 0, radius * 0.79, (t - 1) * length);
+          const spike = at(b, 0, radius * 1.41 + 0.082, (t - 1) * length - 0.096);
+          link(crest, spike, 0.066, 0, i % 2 ? tint(iv, 0.759) : iv, 0, 5);
         }
-        const radius = size + (endSize - size) * t;
-        const crest = at(b, 0, radius * 0.79, (t - 1) * length);
-        const spike = at(b, 0, radius * 1.41 + 0.082, (t - 1) * length - 0.096);
-        link(crest, spike, 0.066, 0, i % 2 ? tint(iv, 0.759) : iv, 0, 5);
       }
-    }
     // A solid palate prevents holes when looking straight into a roar.
     link(at(skull, 0, -0.092, 0.176), at(chin, 0, -0.069, -0.041), 0.108, 0.049, 0x632923, 17, 6);
     link(at(skull, 0, 0.151, 0.231), at(skull, 0, 0.153, 0.501), 0.078, 0.041, tint(scales, 1.142), 26, 6);
@@ -153,11 +207,21 @@ function dragon(r, m, pose, low) {
       r,
       at(skull, s * 0.179, 0.112, -0.067),
       at(skull, s * 0.284, 0.297, -0.288),
-      at(skull, s * 0.313, 0.517, -0.591),
+      at(skull, s * (ancient ? 0.544 : 0.313), ice ? 0.752 : 0.517, fey ? -0.29 : -0.591),
       0.086,
       iv,
     );
     const eye = at(skull, s * 0.244, 0.051, 0.165);
+    if (!low && (ice || ancient || fey)) {
+      for (let i = 0; i < 4; i++) {
+        const t = i / 3;
+        const a = at(skull, s * 0.227, 0.124 - t * 0.22, -0.013);
+        const b = at(skull, s * (0.39 + t * 0.292), 0.524 - t * 0.807, -0.35);
+        const c = at(skull, s * (0.328 + t * 0.252), 0.38 - t * 0.77, -0.303);
+        tri(a, b, c, ice ? 0x9eccde : fey ? 0x4ab79d : ridge, ice || fey ? 18 : 26);
+        link(a, b, 0.042, 0, ice ? 0xe8f5ff : iv, ice ? 18 : 0, 4);
+      }
+    }
     if (!low) {
       // A sweep of small horns and a cheek frill to frame the eyes.
       for (let i = 0; i < 3; i++) {
@@ -189,7 +253,7 @@ function dragon(r, m, pose, low) {
       0x241d17,
     );
     if (!low)
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < (ice || ancient || fey ? 2 : 5); i++) {
         const p = at(skull, s * (0.168 - i * 0.011), -0.076, 0.205 + i * 0.076);
         link(p, offset(p, -0.016 * s, -(i === 3 ? 0.101 : 0.065), 0.016), 0.021, 0, iv, 0, 4);
       }
@@ -198,7 +262,7 @@ function dragon(r, m, pose, low) {
         front = d > 0;
       const hip = [0.274 * s, root.p[1], front ? 0.489 : -0.343];
       const knee = [s * 0.447, 0.691, d * 0.364 + 0.21 * (front ? -1 : 1) + f * 0.38];
-      const foot = [s * 0.43, 0.115 + Math.max(0, f * 0.618), d * 0.587 + f];
+      const foot = [s * 0.43, 0.115 + Math.max(0, s * d * pose.lift * 1.36), d * 0.587 + f];
       if (!low) {
         oval(...hip, front ? 0.219 : 0.274, front ? 0.247 : 0.305, front ? 0.193 : 0.239, scales, 26, 5);
         oval(...knee, 0.154, 0.151, 0.148, tint(scales, 0.84), 26, 5);
@@ -217,7 +281,7 @@ function dragon(r, m, pose, low) {
   for (let i = 0; i < 9; i++) {
     const next = bone(last, 0.383, i < 4 ? -0.163 : 0.154, 0.113 + 0.125 * Math.sin(i * 0.72 + wave));
     const width = 0.353 - i * 0.037;
-    link(last.p, next.p, width, Math.max(0.011, width - 0.037), scales, 26, low ? 4 : 6);
+    link(last.p, next.p, width, Math.max(0.011, width - 0.037), scales, 26, low || i > 5 ? 4 : 6);
     if (!low)
       link(
         at(next, 0, width * 0.709, 0),
@@ -230,7 +294,15 @@ function dragon(r, m, pose, low) {
       );
     last = next;
   }
-  wings(r, chest.p, scales, pose, 1.139, low);
+  wings(r, chest.p, scales, pose, fey ? 1.52 : ancient ? 1.29 : 1.139, low);
+  if (fey && !low)
+    for (const s of sides) {
+      // Two iridescent hindwings sharing the shoulder motion.
+      const tip = offset(root.p, s * 1.52, 0.411 + pose.wave * 0.38, -1.748);
+      tri(root.p, offset(root.p, s * 1.418, 0.536, -0.743), tip, 0x547aa6, 18);
+      tri(root.p, tip, offset(root.p, s * 0.671, 0.175, -1.495), 0x255d77, 16);
+      link(root.p, tip, 0.056, 0, iv, 0, 4);
+    }
 }
 function skull(r, p, skin, low) {
   const { link, taper, tri } = r;
@@ -280,8 +352,12 @@ function brute(r, m, pose, low, kind) {
   const bones = kind === 'skeleton',
     demon = kind === 'demon',
     troll = kind === 'troll' || ape || giant || minotaur;
+  const sculpt = !low && !golem && !bones;
+  const rank = !low && regalia(m, kind);
   const skin =
     m.color ??
+    { 705: 0x89877e, 731: 0x90918a, 746: 0x604238, 763: 0x82683c, 1405: 0x58765c, 1406: 0x3f4544 }[m.body] ??
+    (kind === 'ape' && m.body === 243 ? 0xcbbca3 : kind === 'orc' && m.body >= 770 ? 0x76688d : undefined) ??
     {
       goblin: 0x758245,
       minotaur: 0x744a37,
@@ -330,9 +406,36 @@ function brute(r, m, pose, low, kind) {
     }
     skull(r, head.p, skin, low);
   } else {
-    link(base.p, waist.p, 0.188, 0.18, neckShade, 0, 7);
-    link(waist.p, spine.p, 0.18, width * 0.892, skin, 0, 7);
+    if (!sculpt) {
+      link(base.p, waist.p, 0.188, 0.18, neckShade, 0, 7);
+      link(waist.p, spine.p, 0.18, width * 0.892, skin, 0, 7);
+    }
     oval(...offset(spine.p, 0, -0.055, -0.065), width + 0.034, 0.203, 0.208, neckShade, 0, low ? 5 : 7);
+    if (sculpt) {
+      // Fill the gap between the waist and shoulder girdle. These contours
+      // follow the bent spine during a forward strike or a flinch.
+      const mid = edge(waist.p, spine.p, 0.42);
+      r.profile(
+        0,
+        0,
+        0,
+        [
+          [base.p[1] + 0.014, 0.207, 0.166, base.p[2]],
+          [waist.p[1], width * 0.82, 0.193, waist.p[2]],
+          [mid[1], width, 0.197, mid[2]],
+          [spine.p[1], width * 1.08, 0.187, spine.p[2]],
+          [spine.p[1] + 0.121, width * 0.62, 0.141, spine.p[2] - 0.016],
+        ],
+        skin,
+        ape ? 27 : 0,
+        11,
+        1,
+      );
+      for (const s of sides) {
+        const collar = offset(spine.p, s * width * 0.433, -0.039, 0.109);
+        oval(...collar, width * 0.59, 0.107, 0.079, skin, ape ? 27 : 0, 7);
+      }
+    }
     if (gargoyle || harpy) {
       wings(
         r,
@@ -380,9 +483,31 @@ function brute(r, m, pose, low, kind) {
         for (let i = 0; i < 4; i++)
           r.block(0, base.p[1] + 0.212 + i * 0.07, 0.251, 0.277, 0.022, 0.021, 0xd78d3e, 1);
     } else {
-      oval(...head.p, troll ? 0.178 : 0.15, 0.17, 0.146, skin, 0, 7);
+      oval(...head.p, troll ? 0.178 : 0.15, 0.17, 0.146, skin, 0, low ? 7 : 10);
       const jaw = at(front, 0, -0.094, 0.126);
-      oval(...jaw, troll ? 0.173 : 0.127, 0.118, 0.123, neckShade, 0, 6);
+      oval(...jaw, troll ? 0.173 : 0.127, 0.118, 0.123, neckShade, 0, low ? 6 : 9);
+      if (sculpt && !(rat || lizard || harpy || minotaur)) {
+        const lip = at(front, 0, -0.077, 0.234);
+        const ridge = at(front, 0, -0.038, 0.145);
+        oval(...ridge, 0.098, 0.054, 0.056, skin, 17, 7);
+        for (const s of sides) {
+          link(lip, at(front, s * 0.094, -0.081, 0.206), 0.011, 0.006, 0x211c18, 0, 4);
+          const nostril = at(front, 0.029 * s, -0.056, troll ? 0.312 : 0.232);
+          oval(...nostril, 0.012, 0.009, 0.012, 0x231e14, 0, 4);
+          link(
+            at(front, s * 0.123, -0.01, 0.084),
+            at(front, s * 0.086, -0.063, 0.147),
+            0.038,
+            0.029,
+            tint(skin, 1.14),
+            17,
+            5,
+          );
+          const start = at(front, 0.105 * s, -0.021, 0.009);
+          const ear = at(front, s * 0.267, 0.046, -0.104);
+          tri(start, ear, at(front, s * 0.136, 0.023, 0.042), shadow, 17);
+        }
+      }
       link(at(front, 0, 0.013, 0.114), at(front, 0, -0.063, troll ? 0.301 : 0.212), 0.042, 0.059, skin, 0, 5);
       if (rat || lizard || minotaur || harpy) {
         const nose = at(front, 0, -0.078, harpy ? 0.356 : lizard ? 0.427 : 0.369);
@@ -408,21 +533,23 @@ function brute(r, m, pose, low, kind) {
           }
         }
       }
-      if (demon) wings(r, offset(spine.p, 0, 0.041, -0.173), 0x652921, pose, 0.716, low);
+      if (demon && m.body !== 746)
+        wings(r, offset(spine.p, 0, 0.041, -0.173), 0x652921, pose, 0.716, low || rank);
       for (const s of sides) {
         const a = at(front, 0.027 * s, 0.036, 0.142),
           b = at(front, 0.143 * s, 0.077, 0.081);
-        tri(a, b, at(front, 0.083 * s, -0.013, 0.143), 0x201e18);
+        if (m.body !== 75) tri(a, b, at(front, 0.083 * s, -0.013, 0.143), 0x201e18);
         link(a, b, 0.034, 0.023, neckShade, 0, 5);
-        link(
-          at(front, s * 0.057, 0.002, 0.147),
-          at(front, s * 0.098, 0.022, 0.13),
-          0.011,
-          0.019,
-          demon ? 0xf66b26 : 0xddbd56,
-          1,
-          4,
-        );
+        if (m.body !== 75)
+          link(
+            at(front, s * 0.057, 0.002, 0.147),
+            at(front, s * 0.098, 0.022, 0.13),
+            0.011,
+            0.019,
+            demon ? 0xf66b26 : 0xddbd56,
+            1,
+            4,
+          );
         if (minotaur) {
           horn(
             r,
@@ -473,8 +600,11 @@ function brute(r, m, pose, low, kind) {
             0,
             5,
           );
-          const tooth = offset(jaw, 0.086 * s, -0.026, 0.082);
-          link(tooth, offset(tooth, 0.023 * s, troll ? 0.096 : 0.135, 0.037), 0.031, 0, iv, 0, 5);
+          const tooth = at(front, 0.086 * s, -0.121, 0.191);
+          if (sculpt) {
+            const bend = at(front, 0.109 * s, -0.073, 0.228);
+            horn(r, tooth, bend, at(front, 0.117 * s, troll ? -0.013 : 0.011, 0.216), 0.024, iv);
+          } else link(tooth, offset(tooth, 0.023 * s, troll ? 0.096 : 0.135, 0.037), 0.031, 0, iv, 0, 5);
         }
       }
       if (!low && !ape && !giant) {
@@ -500,12 +630,20 @@ function brute(r, m, pose, low, kind) {
         15,
       );
     }
-    if (!low) oval(0, base.p[1] + 0.027, 0.179, 0.061, 0.061, 0.03, brass, 16, 5);
+    if (!low) {
+      taper(0, base.p[1] - 0.136, 0, 0.276, 0.214, 0.216, 0.151, 0.169, 0x442f26, 3, 10, 0, 0, 2);
+      if (!rank) oval(0, base.p[1] + 0.027, 0.179, 0.061, 0.061, 0.03, brass, 16, 5);
+    }
   }
   for (const s of sides) {
     const hip = offset(base.p, 0.124 * s, 0, 0);
-    const knee = [s * (troll ? 0.222 : 0.147), kneeHeight, 0.071 + s * step * 0.57];
-    const ankle = [s * (troll ? 0.243 : 0.154), 0.105 + Math.max(0, step * s * 0.25), s * step];
+    const lift = Math.max(0, pose.lift * s);
+    const knee = [
+      s * (troll ? 0.222 : 0.147),
+      kneeHeight + lift * 0.51,
+      0.071 + s * step * 0.57 + lift * 0.68,
+    ];
+    const ankle = [s * (troll ? 0.243 : 0.154), 0.098 + lift + (m.grade ?? 0) * step * s, s * step];
     link(hip, knee, bones ? 0.032 : 0.129, bones ? 0.029 : 0.086, skin, 0, 5);
     link(knee, ankle, bones ? 0.028 : 0.099, bones ? 0.023 : 0.069, bones ? skin : neckShade, 0, 5);
     if (bones && !low)
@@ -524,6 +662,11 @@ function brute(r, m, pose, low, kind) {
     const forward = attack * (s === 1 ? 1.26 : 0.618) - step * s;
     const elbow = bone(shoulder, troll ? 0.481 : 0.365, -1.17 + forward, 0.711 * s);
     const fist = bone(elbow, troll ? 0.461 : 0.326, 0.417 + attack * 0.634, -0.756 * s);
+    if (sculpt) {
+      oval(...elbow.p, 0.103, 0.101, 0.103, neckShade, 0, 5);
+      const shoulderCurve = edge(shoulder.p, elbow.p, 0.29);
+      oval(...shoulderCurve, 0.138, 0.139, 0.132, skin, 0, 6);
+    }
     link(shoulder.p, elbow.p, bones ? 0.03 : 0.117, bones ? 0.022 : 0.093, skin, 0, low ? 4 : 6);
     link(
       elbow.p,
@@ -542,7 +685,7 @@ function brute(r, m, pose, low, kind) {
       link(offset(elbow.p, s * 0.04, 0, 0), offset(fist.p, s * 0.026, 0, 0), 0.018, 0.011, iv, 0, 4);
       link(spine.p, shoulder.p, 0.031, 0.042, iv, 0, 5);
     }
-    const plated = (kind === 'orc' || m.body === 57 || demon || minotaur) && (!low || s > 0);
+    const plated = !rank && (kind === 'orc' || m.body === 57 || demon || minotaur) && (!low || s > 0);
     if (plated) {
       const p = shoulder.p;
       oval(...p, 0.163, 0.119, 0.162, steel, 16, low ? 5 : 6);
@@ -562,7 +705,8 @@ function brute(r, m, pose, low, kind) {
           6,
         );
       }
-    } else if (!bones) oval(...shoulder.p, 0.153, 0.143, 0.151, skin, 0, low ? 4 : 6);
+    } else if (!bones && rank !== 'brute')
+      oval(...shoulder.p, 0.153, 0.143, 0.151, skin, 0, low || rank ? 4 : 6);
     oval(...fist.p, bones ? 0.041 : 0.083, 0.077, 0.081, skin, 0, low ? 4 : 5);
     if (!low)
       for (let i = -1; i <= 1; i++)
@@ -576,10 +720,67 @@ function brute(r, m, pose, low, kind) {
           4,
         );
   }
-  if (!low && kind === 'orc') {
-    const a = offset(spine.p, -0.166, 0.164, 0.067);
-    const b = offset(base.p, 0.149, 0.061, 0.157);
-    quad(a, offset(a, -0.087, -0.037, 0), offset(b, -0.064, -0.037, 0.031), b, hide, 3);
+  if (!low) {
+    insignia(r, m, kind, head.p, spine.p, waist.p, width, pose);
+    if (m.body === 75) {
+      oval(...at(front, 0, 0.01, 0.132), 0.086, 0.058, 0.034, 0xe6c79a, 17, 9);
+      oval(...at(front, 0, 0.01, 0.162), 0.032, 0.037, 0.009, 0x362211, 0, 7);
+    }
+    if (m.body === 728)
+      for (let j = 0; j < 7; j++) {
+        const a = j * 2.39996;
+        const root = offset(head.p, 0.111 * Math.cos(a), 0.104, 0.12 * Math.sin(a));
+        const kink = offset(
+          root,
+          0.065 * Math.cos(a),
+          0.119 + 0.048 * Math.sin(j * 1.35 + wave),
+          0.079 * Math.sin(a),
+        );
+        const tip = offset(kink, 0.079 * Math.cos(a), 0.068 * Math.sin(j * 3.1 + pose.turn), 0.047);
+        link(root, kink, 0.036, 0.025, skin, 26, 4);
+        link(kink, tip, 0.025, 0.019, neckShade, 26, 4);
+        link(tip, offset(tip, 0, -0.01, 0.071), 0.032, 0.008, skin, 26, 5);
+      }
+  }
+  if (!low && !rank && (kind === 'orc' || kind === 'goblin')) {
+    // The baldric rises over the chest and connects to the far shoulder.
+    // Its curve follows the articulated torso, including the recoil pose.
+    const strap = [
+      offset(base.p, 0.136, 0.051, 0.157),
+      offset(waist.p, 0.046, 0, 0.206),
+      offset(spine.p, -0.046, -0.091, 0.223),
+      offset(spine.p, -0.127, 0.059, 0.209),
+      offset(spine.p, -0.186, 0.151, 0.014),
+      offset(spine.p, -0.167, 0.117, -0.201),
+      offset(spine.p, -0.071, -0.049, -0.292),
+      offset(waist.p, 0.063, 0, -0.213),
+      offset(base.p, 0.128, 0.057, -0.162),
+    ];
+    for (let i = 1; i < strap.length; i++) {
+      const a = strap[i - 1],
+        b = strap[i];
+      quad(
+        offset(a, -0.048, 0, 0),
+        offset(a, 0.048, 0, 0),
+        offset(b, 0.048, 0, 0),
+        offset(b, -0.048, 0, 0),
+        hide,
+        3,
+      );
+      for (const s of sides) {
+        const start = offset(a, 0.045 * s, 0, 0),
+          end = offset(b, 0.045 * s, 0, 0);
+        link(start, end, 0.006, 0.006, tint(hide, 1.35), 0, 3);
+      }
+    }
+    oval(...offset(strap[2], 0, 0, 0.009), 0.045, 0.045, 0.02, brass, 16, 6);
+    for (const s of sides) {
+      const cheek = at(front, 0.131 * s, -0.059, 0.057);
+      link(cheek, at(front, s * 0.141, -0.137, 0.029), 0.014, 0.011, brass, 16, 5);
+      const calf = [s * 0.15, 0.374, 0.046 + s * step * 0.67];
+      link(calf, offset(calf, 0, -0.166, s * step * 0.21), 0.106, 0.084, hide, 3, 7);
+      link(calf, offset(calf, 0, -0.028, s * step * 0.03), 0.108, 0.109, brass, 16, 7);
+    }
   }
 }
 function elemental(r, m, pose, low) {
@@ -594,6 +795,13 @@ function elemental(r, m, pose, low) {
       14: 0x766046,
       15: 0xef7924,
       16: 0x387997,
+      107: 0xa57e86,
+      108: 0x94613b,
+      109: 0xad6442,
+      110: 0x765741,
+      111: 0x41404b,
+      112: 0x7897ad,
+      113: 0x64865d,
       131: 0xe98e3e,
       158: 0x668442,
       159: 0x8e3023,
@@ -606,10 +814,28 @@ function elemental(r, m, pose, low) {
       720: 0xc34a27,
     }[kind] ??
     0x726856;
-  const mat = fire ? 18 : fluid ? 16 : 4;
+  const metal = (kind >= 107 && kind <= 113) || kind === 166;
+  const mat = fire ? 18 : fluid || metal ? 16 : 4;
   const core = rootJoint(0, 1.143 + 0.075 * pose.wave, 0);
   const chest = bone(core, 0.445, 1.48 - pose.attack * 0.354);
   const head = bone(chest, 0.372, -0.245);
+  if (!low && m.trait === 'ember')
+    for (let i = -3; i <= 3; i++) {
+      const p = offset(head.p, 0.047 * i, 0.161, 0.023);
+      const t = offset(p, 0.043 * i, 0.433 - 0.068 * Math.abs(i), -0.14 + 0.077 * pose.wave);
+      link(p, t, 0.071, 0, 0xff842b, 30, 6);
+    }
+  if (!low && (kind === 300 || m.trait === 'crystal' || m.trait === 'ice' || metal)) {
+    const stone = metal ? tint(c, 1.31) : 0x8cd6de;
+    for (const s of sides)
+      for (let j = 0; j < 4; j++) {
+        const p = offset(chest.p, s * (0.246 + j * 0.086), 0.102, 0.109 - j * 0.075);
+        const len = (metal ? 0.34 : 0.54) - j * 0.063;
+        const q = offset(p, s * len * 0.476, len, -0.083);
+        link(p, q, 0.085, 0.061, stone, 16, 6);
+        link(q, offset(q, s * 0.04, 0.09, -0.02), 0.061, 0, stone, metal ? 16 : 18, 6);
+      }
+  }
   link(core.p, chest.p, 0.263, 0.421, tint(c, 0.775), mat, 7);
   oval(...head.p, 0.227, 0.232, 0.223, c, mat, 6);
   const ring = low ? 8 : 16;
@@ -667,14 +893,31 @@ function serpent(r, m, pose, low) {
   const skin = m.color ?? (m.body === 92 ? 0x8d9394 : 0x5c6645);
   let base = rootJoint(0.37, 0.061, -1.563);
   const segments = low ? 9 : 16;
+  const worm = [89, 287, 732, 1293].includes(m.body);
   for (let i = 0; i < segments; i++) {
     const t = i / segments,
       angle = 6.28 * t + pose.wave * 0.31 + pose.step;
     const next = bone(base, 2.1 / segments, t > 0.641 ? 0.132 : 0, 0.281 * Math.sin(angle));
     link(base.p, next.p, 0.025 + 0.124 * t, 0.033 + 0.124 * t, tint(skin, 0.87 + (i % 2) * 0.13), 0, 6);
+    if (!low && worm) {
+      const radius = 0.052 + 0.124 * t;
+      link(base.p, edge(base.p, next.p, 0.42), radius, radius, tint(skin, 0.67), 26, 8);
+    }
+    if (!low && m.body === 53 && t > 0.72) {
+      const half = 0.174 + 0.202 * Math.sin((t - 0.72) * 10);
+      oval(...next.p, half, 0.059, 0.124, tint(skin, 1.15), 26, 8);
+    }
     base = next;
   }
   oval(...base.p, 0.142, 0.119, 0.204, skin, 0, 7);
+  if (!low && (m.body === 150 || m.body === 90))
+    for (const s of sides)
+      for (let i = 0; i < 4; i++) {
+        const a = at(base, s * 0.076, 0.076, 0.077 - i * 0.063);
+        const b = at(base, s * (0.17 + 0.045 * i), 0.183 - i * 0.015, -0.032 - i * 0.097);
+        r.tri(a, b, at(base, s * 0.132, 0, -0.083 - i * 0.081), skin, 26);
+        link(a, b, 0.026, 0, iv, 0, 5);
+      }
   for (const s of sides) oval(...offset(base.p, s * 0.09, 0.061, 0.11), 0.021, 0.021, 0.022, ember, 1, 4);
 }
 
@@ -715,6 +958,14 @@ const individual = {
   718: 0.479,
   732: 0.581,
   778: 0.58,
+  1285: 1.04,
+  1286: 0.72,
+  1287: 0.96,
+  1288: 1.93,
+  1294: 0.843,
+  1292: 0.73,
+  1400: 1.881,
+  788: 1.214,
   1290: 1.584,
   1291: 1.229,
   1415: 1.335,
@@ -722,6 +973,7 @@ const individual = {
   1419: 0.935,
   1422: 0.935,
 };
+const habitats = { snow: 0xa8adad, sand: 0xb8874f, marsh: 0x5c6546 };
 const shells = new Set(['spider', 'terathan', 'crab', 'scorpion', 'ant', 'beetle']);
 const birds = new Set(['bird', 'bat', 'chicken']);
 const reptiles = new Set(['reptile', 'hydra', 'toad', 'walrus', 'dolphin']);
@@ -736,9 +988,18 @@ export function drawBestiary(g, m, low = false, kind = m.species ?? family(m.bod
         : individual[m.body]) ??
     sizes[kind] ??
     1;
-  const r = rig(g, m.x, m.y, m.z, Math.PI - ((m.dir ?? 0) * Math.PI) / 4, scale, true);
+  const build = bodyBuild(kind, m.body, m.mark);
+  // A hue is authoritative, even on a shard with unusual creature colours.
+  if (m.mark && !m.hue && m.color == null && bodyTint(m.mark) != null) m = { ...m, color: bodyTint(m.mark) };
+  if (m.habitat && !m.hue && m.color == null && !m.mark && Object.hasOwn(habitats, m.habitat))
+    m = { ...m, color: habitats[m.habitat] };
+  const yaw = Math.PI - ((m.dir ?? 0) * Math.PI) / 4 + (m.turn ?? 0);
+  const r = low
+    ? rig(g, m.x, m.y, m.z, yaw, scale, true, build)
+    : anatomy(g, m.x, m.y, m.z, yaw, scale, build, true);
   const pose = motion(m);
-  if (mammals[kind]) quadruped(r, m, pose, low, kind);
+  if (Object.hasOwn(exotics, kind)) exotics[kind](r, m, pose, low);
+  else if (mammals[kind]) quadruped(r, m, pose, low, kind);
   else if (birds.has(kind)) fowl(r, m, pose, low, kind);
   else if (reptiles.has(kind)) amphibian(r, m, pose, low, kind);
   else if (shells.has(kind)) arthropod(r, m, pose, low, kind);
@@ -750,7 +1011,29 @@ export function drawBestiary(g, m, low = false, kind = m.species ?? family(m.bod
   else if (kind === 'wisp' || !kind) {
     const c = m.color ?? (m.body === 165 ? 0x965ea9 : 0x89e2f1);
     const h = 1.169 + pose.wave * 0.137;
-    r.oval(0, h, 0, 0.187, 0.246, 0.191, c, 18);
+    if (!kind) {
+      // The shard can introduce bodies after the client ships. A faceted
+      // amber silhouette distinguishes an unknown body from a real wisp.
+      const shade = m.color ?? 0xbc8351;
+      r.taper(0, 0.06, 0, 0.26, 0.21, 0.14, 0.11, 0.83, 0x524338, 15, 7);
+      r.oval(0, h - 0.085, 0, 0.19, 0.228, 0.163, shade, 16, 6);
+      for (const s of [-1, 1]) {
+        r.link([s * 0.19, 0.84, 0], [s * 0.25, 0.39, pose.step * s], 0.078, 0.052, shade, 16, 5);
+        r.oval(s * 0.068, h - 0.046, 0.134, 0.03, 0.017, 0.023, 0xffdb9a, 18, 4);
+      }
+      return true;
+    }
+    if (m.mark === 'prismatic') {
+      r.taper(0, h - 0.379, 0, 0, 0, 0.224, 0.19, 0.433, c, 18, 6);
+      r.taper(0, h + 0.054, 0, 0.224, 0.19, 0, 0, 0.314, c, 18, 6);
+    } else r.oval(0, h, 0, 0.187, 0.246, 0.191, c, 18);
+    if (m.mark && !low)
+      for (let j = 0; j < 3; j++) {
+        const a = j * 2.094 + pose.turn;
+        const at = (d, k) => [Math.cos(a + k) * d, h + k, Math.sin(a + k) * d];
+        r.tri(at(0.153, -0.141), at(0.118, 0.089), at(0.347, -0.389 + pose.wave * 0.107), c, 18);
+        r.tri(at(0.138, 0.072), at(0.158, -0.054), at(0.242, 0.296 + pose.wave * 0.062), c, 18);
+      }
     for (let i = 0; i < 6; i++)
       r.oval(
         0.294 * Math.cos(i + pose.turn),

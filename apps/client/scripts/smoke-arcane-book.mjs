@@ -256,6 +256,16 @@ try{
     magic.app.render();
   });
   await page.screenshot({path:resolve(dir,'rehearsal.png')});
+  assert.equal(await page.evaluate(()=>{
+    const r=magic.g._rehearsal;
+    r.children.find(b=>b._captionText==='3D').onClick();
+    r.start=performance.now()-460;
+    r.nextFrame=0;
+    r.tick();
+    magic.app.render();
+    return r.spatial&&r.preview.width>50&&!r.points.some(p=>p.visible);
+  }),true);
+  await page.screenshot({path:resolve(dir,'rehearsal-3d.png')});
   assert.deepEqual(await page.evaluate(()=>{
     const g=magic.g;
     g._rehearsal.children.find(b=>b._captionText==='Use this effect').onClick();

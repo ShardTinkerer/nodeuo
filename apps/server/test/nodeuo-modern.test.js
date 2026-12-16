@@ -7,7 +7,9 @@ import {
   sendNodeUOFeature,
   sendNodeUOChannel,
   trySendNodeUOEntityDelta,
+  queueAppearance,
 } from '../src/net/handlers/nodeuo-modern.js';
+import { mobileIncoming } from '@uo/protocol';
 import {
   advertisedFeatureList,
   NodeUOChannel,
@@ -62,6 +64,59 @@ function fixture() {
 afterEach(() => { vi.unstubAllGlobals(); resetNodeUOModernState(); clientWorld.reset(); });
 
 describe('NodeUO modern negotiated channels', () => {
+  it('batches public body keys for incoming NPCs only after feature negotiation', async()=>{
+    const {state,sent,mobile}=fixture();
+    const make=(serial,overrides={})=>{
+      const m={x:mobile.x,y:mobile.y,z:0,map:mobile.map,serial,body:1294,definitionId:'pterosaur',...overrides};
+      state.ctx.world.mobiles.set(serial,m);
+      return mobileIncoming(m);
+    };
+    const packet=make(42);
+    state.supportsNodeUO=()=>false;
+    queueAppearance(state,packet);
+    await Promise.resolve();
+    expect(sent).toHaveLength(0);
+    state.supportsNodeUO=id=>id==='animation.semantic';
+    for(const pkt of [packet,packet,make(43,{hidden:true}),make(44,{nodeUOWorldLayer:'other'}),
+        make(45,{x:300}),make(46,{client:{}}),make(47,{definitionId:'../asset'}),make(48)])queueAppearance(state,pkt);
+    state.ctx.world.mobiles.delete(48);
+    await Promise.resolve();
+    expect(sent).toHaveLength(1);
+    expect(sent[0].payload).toEqual({appearances:[[42,1294,'pterosaur']]});
+    const actor=clientWorld.ensureMobile(42);
+    actor.body=1294;
+    handleNodeUOJsonMessage({},sent[0]);
+    expect(actor.visualKey).toBe('pterosaur');
+    expect(clientWorld.mobiles.has(48)).toBe(false);
+    queueAppearance(state,packet);
+    state.mobile={...mobile};
+    await Promise.resolve();
+    expect(sent).toHaveLength(1);
+  });
+  it('splits a crowd into bounded messages and drops stale keys before delivery', async () => {
+    const { state, sent, mobile } = fixture();
+    state.supportsNodeUO = (id) => id === 'animation.semantic';
+    const actors = state.ctx.world.mobiles;
+    for (let serial = 100; serial < 296; serial++) {
+      const mob = { x: mobile.x, y: mobile.y, z: 0, map: mobile.map, serial, body: 1294, kind: 'pterosaur' };
+      actors.set(serial, mob);
+      queueAppearance(state, mobileIncoming(mob));
+    }
+    actors.get(100).kind = 'other';
+    actors.get(101).client = {};
+    actors.get(102).hidden = true;
+    queueAppearance(state, mobileIncoming(actors.get(295)));
+    await Promise.resolve();
+    expect(sent.map((packet) => packet.payload.appearances.length)).toEqual([96, 96, 1]);
+    const rows = sent.flatMap((packet) => packet.payload.appearances);
+    expect(rows.map(([id]) => id)).toEqual(Array.from({ length: 193 }, (_, i) => 103 + i));
+    const last = clientWorld.ensureMobile(295);
+    last.body = 1294;
+    for (const packet of sent) handleNodeUOJsonMessage({}, packet);
+    expect(last.visualKey).toBe('pterosaur');
+    expect(clientWorld.mobiles.has(104)).toBe(false);
+  });
+
   it('uses semantic JSON components rather than bit masks on v2', () => {
     const { state, mobile } = fixture();
     const messages = [];

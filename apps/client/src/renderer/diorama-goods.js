@@ -1,4 +1,6 @@
 import { rig, tint } from './diorama-craft.js';
+import { turned, gemstone } from './diorama-glass.js';
+import { drawReagent } from './diorama-reagents.js';
 
 const brass = 0xd6ac61,
   metal = 0x5c605f,
@@ -15,25 +17,60 @@ const stones = {
 };
 const supplies =
   /^(bag|pouch|backpack|sack|goblet|mug|pitcher|apple|pear|lemon|peach|orange|bread loa|scroll|campfire|embers|corpse|black pearl|blood moss|garlic|ginseng|mandrake root|nightshade|spider'?s silk|sulfurous ash|hay$|sheaf of hay)/;
-function bag(r, o) {
-  const { taper, block, link } = r,
+function bag(g, r, o, angle, scale) {
+  const { taper, block, link, oval } = r,
     hide = o.color ?? 0x895032;
   if (o.name === 'backpack') {
-    block(0, 0, 0, 0.49, 0.48, 0.28, hide, 15);
-    block(0, 0.29, 0.118, 0.512, 0.225, 0.124, tint(hide, 1.26), 15);
-    block(0, 0.03, 0.172, 0.39, 0.188, 0.09, tint(hide, 0.78), 15);
+    turned(
+      g,
+      o.x,
+      o.y + 0.006,
+      o.z,
+      [
+        [0, 0.215, tint(hide, 0.67)],
+        [0.061, 0.262, hide],
+        [0.35, 0.249, tint(hide, 1.12)],
+        [0.425, 0.237, tint(hide, 1.18)],
+        [0.475, 0.187, tint(hide, 1.25)],
+        [0.49, 0.075, tint(hide, 1.31)],
+      ],
+      15,
+      12,
+      0.65,
+      angle,
+    );
+    oval(0, 0.369, 0.114, 0.248, 0.123, 0.093, tint(hide, 1.26), 15, 10);
+    oval(0, 0.125, 0.141, 0.204, 0.112, 0.086, tint(hide, 0.78), 15, 10);
     link([-0.102, 0.473, 0], [0, 0.57, 0], 0.021, 0.021, dark);
     link([0.102, 0.473, 0], [0, 0.57, 0], 0.021, 0.021, dark);
     for (const s of [-1, 1]) {
-      block(s * 0.125, 0.158, 0.22, 0.059, 0.207, 0.023, dark, 15);
-      block(s * 0.125, 0.232, 0.235, 0.073, 0.056, 0.02, brass, 16);
+      block(s * 0.125, 0.136, 0.182, 0.052, 0.269, 0.029, dark, 15);
+      block(s * 0.125, 0.232, 0.196, 0.073, 0.056, 0.02, brass, 16);
+      block(s * 0.125, 0.243, 0.207, 0.045, 0.033, 0.008, dark, 15);
+      link([s * 0.125, 0.232, 0.211], [s * 0.125, 0.266, 0.211], 0.007, 0.007, brass, 16, 5);
       link([s * 0.129, 0.07, -0.139], [s * 0.158, 0.374, -0.239], 0.031, 0.037, dark);
     }
     return;
   }
-  taper(0, 0, 0, 0.19, 0.175, 0.237, 0.217, 0.132, hide, 15, 8);
-  taper(0, 0.131, 0, 0.237, 0.217, 0.08, 0.07, 0.159, hide, 15, 8);
-  taper(0, 0.29, 0, 0.072, 0.062, 0.141, 0.129, 0.093, tint(hide, 1.15), 15, 7);
+  turned(
+    g,
+    o.x,
+    o.y + 0.012,
+    o.z,
+    [
+      [0, 0.149, tint(hide, 0.63)],
+      [0.051, 0.216, tint(hide, 0.85)],
+      [0.126, 0.24, hide],
+      [0.218, 0.196, tint(hide, 1.11)],
+      [0.292, 0.082, tint(hide, 0.77)],
+    ].map(([h, r, c]) => [h * scale, r * scale, c]),
+    15,
+    12,
+    0.92,
+    angle,
+  );
+  taper(0, 0.29, 0, 0.072, 0.062, 0.141, 0.129, 0.093, tint(hide, 1.15), 15, 10);
+  taper(0, 0.383, 0, 0.113, 0.104, 0.107, 0.098, 0.002, tint(hide, 0.36), 15, 10);
   taper(0, 0.275, 0, 0.104, 0.091, 0.092, 0.08, 0.038, brass, 15, 8);
   for (const s of [-1, 1]) link([0, 0.31, 0.072], [s * 0.087, 0.179, 0.182], 0.017, 0.009, brass, 15);
 }
@@ -93,29 +130,42 @@ export function smallGoods(g, o, near) {
   const { x, y, z, id, name = '', color } = o;
   const gem = id >= 0xf0f && id <= 0xf30,
     scroll = (id >= 0x1f2d && id <= 0x1f72) || name.startsWith('scroll');
-  if (!gem && !scroll && !supplies.test(name)) return false;
-  if (!near && !o.serial && !/campfire|embers|hay|corpse/.test(name)) return true;
-  const r = rig(
-    g,
-    x,
-    y + 0.012,
-    z,
-    id % 2 ? 0.42 : -0.74,
-    name === 'pouch' ? 0.67 : name === 'pitcher' ? 1.65 : 1,
-  );
-  const { oval, taper, link, block } = r;
+  if (!gem && !scroll && !(id >= 0xf7a && id <= 0xf8d) && !supplies.test(name)) return false;
   if (gem) {
-    const c = color ?? stones[Object.keys(stones).find((k) => name.includes(k))] ?? 0x92d6d6;
-    taper(0, 0, 0, 0.028, 0.028, 0.135, 0.119, 0.099, c, 31, 7);
-    taper(0, 0.099, 0, 0.135, 0.119, 0.071, 0.072, 0.065, tint(c, 1.23), 31, 7);
-  } else if (scroll) {
+    if (near || o.serial)
+      gemstone(g, o, color ?? stones[Object.keys(stones).find((k) => name.includes(k))] ?? 0x92d6d6, near);
+    return true;
+  }
+  if (drawReagent(g, o, near)) return true;
+  if (!scroll && !supplies.test(name)) return false;
+  if (!near && !o.serial && !/campfire|embers|hay|corpse/.test(name)) return true;
+  const angle = id % 2 ? 0.42 : -0.74;
+  const scale = name === 'pouch' ? 0.67 : name === 'pitcher' ? 1.65 : 1;
+  const r = rig(g, x, y + 0.012, z, angle, scale);
+  const { oval, taper, link, block } = r;
+  if (scroll) {
     block(0, 0.025, 0, 0.415, 0.018, 0.222, 0xe5cf93, 15);
     for (const s of [-1, 1])
       link([-0.236, 0.065, s * 0.132], [0.236, 0.065, s * 0.132], 0.061, 0.061, 0xf5dfaa, 15, 8);
     block(0, 0.042, 0, 0.043, 0.01, 0.231, color ?? 0x9b2f27);
     taper(0, 0.053, 0, 0.048, 0.048, 0.046, 0.046, 0.013, brass, 16);
-  } else if (/^(?:bag|pouch|sack|backpack)$/.test(name)) bag(r, o);
-  else if (/mug|pitcher|goblet/.test(name)) cup(r, name, color ?? (name === 'goblet' ? brass : 0xaba39a));
+  } else if (/^(?:bag|pouch|sack|backpack)$/.test(name)) {
+    if (near) bag(g, r, o, angle, scale);
+    else
+      taper(
+        0,
+        0,
+        0,
+        0.206,
+        0.159,
+        0.134,
+        0.132,
+        name === 'backpack' ? 0.452 : 0.299,
+        color ?? 0x895032,
+        15,
+        7,
+      );
+  } else if (/mug|pitcher|goblet/.test(name)) cup(r, name, color ?? (name === 'goblet' ? brass : 0xaba39a));
   else if (name === 'corpse') fallen(r, o);
   else if (name === 'campfire' || name === 'embers') campfire(r, name === 'campfire', near);
   else if (/hay/.test(name)) {
@@ -138,32 +188,6 @@ export function smallGoods(g, o, near) {
     );
     link([0, 0.179, 0], [0.043, 0.252, 0], 0.013, 0.009, dark);
     oval(-0.043, 0.217, 0, 0.071, 0.015, 0.04, 0x527436, 15, 5);
-  } else {
-    const c =
-      color ??
-      (/pearl/.test(name)
-        ? 0x26263b
-        : /moss/.test(name)
-          ? 0xa43225
-          : /garlic|silk/.test(name)
-            ? 0xe3dbc6
-            : /nightshade/.test(name)
-              ? 0x67377e
-              : /ash/.test(name)
-                ? 0xedbf33
-                : 0xb48353);
-    for (let i = 0; i < 4; i++)
-      oval(
-        0.094 * Math.sin(i * 2),
-        i === 3 ? 0.123 : 0.061,
-        0.083 * Math.cos(i * 2),
-        0.069,
-        0.062,
-        0.061,
-        c,
-        /pearl/.test(name) ? 31 : 15,
-        5,
-      );
-  }
+  } else return false;
   return true;
 }

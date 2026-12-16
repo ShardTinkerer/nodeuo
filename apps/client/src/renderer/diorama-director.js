@@ -1,0 +1,212 @@
+import { townActivity } from './diorama-town.js';
+// Temporal state belongs to this viewport. Only packets for actors present
+// in the previous visibility sample can start a reaction or a death pose.
+// Do not look up hidden mobiles, move world entities or retain chat text.
+const clamp = (x, lo, hi) => Math.max(lo, Math.min(x, hi));
+const smooth = (t) => t * t * (3 - 2 * t);
+const reaction = (action) =>
+  ['parry', 'block', 'flyBlock', 76].includes(action) ? 'block' : action === 'dodge' ? 'dodge' : null;
+const heading = (m) => Math.PI - (m.dir * Math.PI) / 4;
+const shortest = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+function equipmentChanged(before, after) {
+  if (before.pack?.id !== after.pack?.id) return true;
+  for (let layer = 1; layer <= 25; layer++) {
+    if (before.gear?.[layer]?.id !== after.gear?.[layer]?.id) return true;
+  }
+  return false;
+}
+const isPerson = (m) => m.humanoid || m.species === 'humanoid';
+const wild = new Set(['bear', 'wolf', 'deer', 'cat', 'goat', 'rabbit', 'boar', 'reptile', 'dinosaur']);
+function habitat(model, m) {
+  const half = model.half;
+  const tile = model.ground?.[(Math.round(m.x) + half) * (2 * half + 2) + Math.round(m.z) + half];
+  if (!tile?.known || Math.abs(m.y - tile.y) > 0.42) return;
+  if (/snow|ice/.test(tile.name)) return 'snow';
+  if (/sand|desert/.test(tile.name)) return 'sand';
+  if (/swamp|marsh/.test(tile.name)) return 'marsh';
+}
+const seat = /\b(chair|bench|throne|stool)\b/i;
+export function actorDirector(world, bus) {
+  let states = new Map(),
+    seats = new Map(),
+    objects,
+    map,
+    speaker,
+    active = false;
+  const fallen = new Map();
+  const off = [
+    bus.on('message:overhead', ({ serial }) => {
+      if (states.has(serial)) speaker = { serial, until: performance.now() + 1650 };
+    }),
+    bus.on('anim:custom', ({ serial, action }) => {
+      const state = states.get(serial),
+        kind = reaction(action);
+      if (state && kind) state.cue = { kind, start: performance.now() };
+    }),
+    bus.on('mobile:death', ({ serial, corpseSerial, running }) => {
+      const state = states.get(serial);
+      if (!state || state.last.ghost || fallen.has(serial) || fallen.size >= 8) return;
+      const actor = {
+        ...state.last,
+        self: false,
+        mounted: false,
+        sitting: false,
+        activity: undefined,
+        rigTime: undefined,
+        serial: corpseSerial || 0,
+        action: null,
+        stride: 0,
+        lift: 0,
+      };
+      fallen.set(serial, {
+        actor,
+        start: performance.now(),
+        duration: running ? 560 : isPerson(actor) ? 810 : 690,
+        ox: state.ox,
+        oz: state.oz,
+        height: state.height,
+      });
+    }),
+  ];
+  function clear() {
+    states.clear();
+    fallen.clear();
+    speaker = objects = undefined;
+    seats.clear();
+    active = false;
+  }
+  function cue(state, now) {
+    if (!state?.cue) return null;
+    const t = (now - state.cue.start) / 445;
+    return t >= 0 && t < 1 ? { kind: state.cue.kind, t } : null;
+  }
+  function update(people, model, now, still) {
+    if (model.map !== map || !people.length) clear();
+    if (still) {
+      states.clear();
+      fallen.clear();
+      speaker = undefined;
+    }
+    map = model.map;
+    active = false;
+    if (!people.length) return;
+    if (objects !== model.objects) {
+      objects = model.objects;
+      seats.clear();
+      for (const o of objects ?? []) {
+        if (seat.test(o.name) && !/(broken|workbench)/i.test(o.name)) {
+          const key = o.x * 1024 + o.z;
+          if (!seats.has(key)) seats.set(key, []);
+          seats.get(key).push(o.y);
+        }
+      }
+    }
+    const visible = new Map(),
+      next = new Map();
+    if (!still) for (const m of people) visible.set(m.serial, m);
+    const me = people[0];
+    let portraits = 0;
+    for (const m of people) {
+      const moving = !!(m.stride || m.lift),
+        person = isPerson(m);
+      if (!moving && person && !m.mounted && !m.ghost && !m.warMode) {
+        const heights = seats.get(m.x * 1024 + m.z);
+        if (m.seat || m.activity === 'sitting' || heights?.some((h) => Math.abs(h - m.y) < 0.2))
+          m.sitting = true;
+      }
+      if (!m.hue && m.color == null && wild.has(m.species)) {
+        // Keep the first known habitat until the animal leaves sight. A
+        // change of footing should not recolour fur in the middle of a step.
+        m.habitat =
+          states.get(m.serial)?.last?.body === m.body ? states.get(m.serial).last.habitat : habitat(model, m);
+      }
+      if (still) continue;
+      if (person && !m.activity) m.activity = townActivity(world, model, m, now);
+      const prev = states.get(m.serial);
+      const old = prev?.last.body === m.body && now - prev.time < 750 ? prev : null;
+      const state = old ?? { look: 0 };
+      const dt = old ? Math.max(0, now - old.time) : 0;
+      const nearby = (m.x - me.x) ** 2 + (m.z - me.z) ** 2 <= 49;
+      if (old && old.last.dir !== m.dir && nearby) {
+        state.turn = shortest(heading(old.last) + (old.last.turn ?? 0) - heading(m));
+        state.turnAt = now;
+      }
+      if (state.turn && now - state.turnAt < 175) {
+        m.turn = state.turn * (1 - smooth((now - state.turnAt) / 175));
+        active = true;
+      }
+      if (person && !m.ghost && nearby) {
+        if (old && equipmentChanged(old.last, m)) state.dress = now;
+        if (now - state.dress < 410) {
+          m.equip = Math.round(((now - state.dress) * 16) / 410) / 16;
+          active = true;
+        }
+        if (reaction(m.activity) && m.activity !== old?.last.activity)
+          state.cue = { kind: reaction(m.activity), start: now };
+        const react = cue(state, now);
+        if (react && !m.action) {
+          m.action = react.kind;
+          m.frame = Math.round(react.t * 16);
+          m.frames = 16;
+          active = true;
+        }
+        if (portraits < 6 && people.length <= 22) {
+          portraits++;
+          const seed = Math.imul(m.serial, 2654435761) >>> 0;
+          const time = now + (seed % 5767);
+          const phase = time * 0.00165;
+          const blink = time % (3150 + (seed % 2100));
+          m.breath = Math.round(Math.sin(phase) * 5) / 5;
+          if (blink < 160 || m.activity === 'sleeping') m.blink = true;
+          const listener = m.gazeSerial ?? (speaker?.until > now ? speaker.serial : null);
+          const target = listener && visible.get(listener);
+          let angle = 0;
+          if (target && target !== m && !moving && !m.action) {
+            const dx = target.x - m.x,
+              dz = target.z - m.z;
+            if (dx * dx + dz * dz <= 25)
+              angle = clamp(shortest(Math.atan2(dx, dz) - heading(m)), -0.75, 0.75);
+          }
+          state.look += (angle - state.look) * (1 - Math.exp(-dt / 145));
+          if (Math.abs(state.look) > 0.02) m.look = Math.round(state.look * 28) / 28;
+          if (speaker?.serial === m.serial && speaker.until > now) m.talking = true;
+          if (m.activity || m.talking) m.idle = Math.round(Math.sin(phase * 3.1) * 6) / 6;
+        }
+      }
+      state.time = now;
+      state.last = m;
+      state.ox = model.ox;
+      state.oz = model.oz;
+      state.height = model.height;
+      next.set(m.serial, state);
+    }
+    states = next;
+    for (const [serial, fall] of fallen) {
+      const t = (now - fall.start) / fall.duration;
+      const current = visible.get(serial);
+      if (t >= 1 || (current && !current.ghost && !world.mobiles?.get(serial)?.dead)) {
+        fallen.delete(serial);
+        continue;
+      }
+      if (current && !current.self && !current.ghost) people.splice(people.indexOf(current), 1);
+      if (people.length >= 80 || t < 0) continue;
+      const a = fall.actor;
+      const x = a.x + fall.ox - model.ox,
+        z = a.z + fall.oz - model.oz;
+      if (Math.abs(x) > model.half || Math.abs(z) > model.half) continue;
+      people.push({ ...a, x, z, y: a.y + (fall.height - model.height) / 7, fall: t });
+      active = true;
+    }
+  }
+  return {
+    update,
+    get active() {
+      return active;
+    },
+    gesture: (now) => cue(states.get(world.player?.serial), now),
+    dispose() {
+      for (const unsubscribe of off) unsubscribe?.();
+      clear();
+    },
+  };
+}

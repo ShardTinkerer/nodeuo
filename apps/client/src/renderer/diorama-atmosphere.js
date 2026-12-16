@@ -1,0 +1,111 @@
+// The scene owns these resources through mountMesh. No framebuffers, scene
+// copies or readbacks are needed for weather, footprints or reflections.
+import { airField, moodNames } from './diorama-air-field.js';
+import { createTrails } from './diorama-trails.js';
+import { airVertex, airFragment } from './diorama-shaders.js';
+const strength = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0);
+export function createAtmosphere(gl, { own, program, stats }) {
+  const trails = createTrails();
+  const pass = program(airVertex, airFragment);
+  const air = new Float32Array(4);
+  const vao = own(gl.createVertexArray(), gl.deleteVertexArray);
+  const stream = own(gl.createBuffer(), gl.deleteBuffer);
+  gl.bindVertexArray(vao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, stream);
+  gl.enableVertexAttribArray(0);
+  gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, 0);
+  gl.vertexAttribDivisor(0, 1);
+  gl.bindVertexArray(null);
+
+  function channel(slot, size, format, filter) {
+    gl.activeTexture(slot);
+    const target = own(gl.createTexture(), gl.deleteTexture);
+    gl.bindTexture(gl.TEXTURE_2D, target);
+    gl.texStorage2D(gl.TEXTURE_2D, 1, format, size, size);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+    gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  }
+  channel(gl.TEXTURE5, 64, gl.RGBA8, gl.NEAREST);
+  channel(gl.TEXTURE6, trails.size, gl.RG8, gl.LINEAR);
+  gl.activeTexture(gl.TEXTURE0);
+  let region,
+    total = 0,
+    count = 0,
+    always = false,
+    trackable = false,
+    lastTime = 0;
+  function setScene(model, mesh) {
+    const patch = mesh.air ?? airField(model, mesh);
+    if (region !== model.map || patch.mood !== air[0]) air.fill(0);
+    region = model.map;
+    always = patch.always;
+    trackable = patch.trackable;
+    air[0] = patch.mood;
+    stats.airGroup = moodNames[air[0]];
+    trails.rebase(model);
+    total = patch.instances.length / 4;
+    gl.activeTexture(gl.TEXTURE5);
+    gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, patch.field);
+    gl.activeTexture(gl.TEXTURE0);
+    if (total) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, stream);
+      gl.bufferData(gl.ARRAY_BUFFER, patch.instances, gl.STATIC_DRAW);
+    }
+    stats.uploadBytes += patch.field.byteLength + patch.instances.byteLength;
+  }
+  function frame(view, quality) {
+    const now = view.time ?? 0;
+    const dt = Math.max(0, now - lastTime) / 1000;
+    lastTime = now;
+    const rain = air[0] ? 0 : strength(view.climate?.rain);
+    const snow = air[0] ? 0 : strength(view.climate?.snow);
+    air[1] = view.still ? rain : Math.max(rain, air[1] - dt / 24);
+    air[2] = view.still ? snow : Math.max(snow, air[2] - (dt * (1 + rain * 2)) / 39);
+    air[3] = view.flashes && !view.still ? strength(view.fxFlash) : 0;
+    count = view.still ? 0 : Math.min(total, Math.ceil(total * quality.weather));
+    if (trails.frame(view, trackable || air[2] > 0)) {
+      gl.activeTexture(gl.TEXTURE6);
+      gl.texSubImage2D(
+        gl.TEXTURE_2D,
+        0,
+        0,
+        0,
+        trails.size,
+        trails.size,
+        gl.RG,
+        gl.UNSIGNED_BYTE,
+        trails.data,
+      );
+      gl.activeTexture(gl.TEXTURE0);
+      stats.uploadBytes += trails.data.byteLength;
+    }
+    stats.atmosphereActive =
+      !view.still && !!(always || trails.active || air[1] || air[2] || (count && view.night > 0.3));
+    stats.airInstances = count;
+    stats.imprints = trails.count;
+  }
+  function bind(p) {
+    if (p.terrainDetail != null) gl.uniform1i(p.terrainDetail, 5);
+    if (p.footprints != null) gl.uniform1i(p.footprints, 6);
+    if (p.trailCentre != null) gl.uniform4fv(p.trailCentre, trails.uniform);
+    if (p.air != null) gl.uniform4fv(p.air, air);
+  }
+  function draw(usePass) {
+    if (!count) return;
+    usePass(pass);
+    gl.bindVertexArray(vao);
+    gl.enable(gl.BLEND);
+    gl.depthMask(false);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+    gl.depthMask(true);
+    gl.disable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ZERO);
+    gl.bindVertexArray(null);
+    stats.draws++;
+    stats.triangles += count * 2;
+  }
+  return { setScene, frame, bind, draw };
+}

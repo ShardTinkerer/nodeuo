@@ -3,6 +3,9 @@ import { Gump } from '../gump.js';
 import { BRASS, IVORY, JADE, INK, addHudFrame, fitHud, fitHudLabel, hudViewport, watchHudLayout } from './hud-frame.js';
 import { Control } from '../control.js';
 import { GumpPic } from '../controls/gump-pic.js';
+import { ItemPic } from '../controls/item-pic.js';
+import { world } from '../../world/world.js';
+import { formatHotkeyCombo } from '../../shared/hotkey-combo.js';
 import { Label } from '../controls/label.js';
 import { Button } from '../controls/button.js';
 import { net } from '../../net/net-client.js';
@@ -15,7 +18,7 @@ import { camera } from '../../renderer/camera.js';
 import { spellById, spellIconId } from './spell-data.js';
 import {
   ACTION_BAR_SLOT_COUNT, ACTION_BAR_PAGE_COUNT, beginSpellShortcutDrag, clearActionBarSlot,
-  beginSkillShortcutDrag, dropSpellShortcutOnActionBar, readActionBarActions,
+  beginSkillShortcutDrag, beginActionShortcutDrag, dropSpellShortcutOnActionBar, readActionBarActions,
   readActionBarPage, setActionBarPage,
 } from './spell-shortcut-drag.js';
 
@@ -24,6 +27,28 @@ const SLOT_GAP = 4;
 const COUNT = ACTION_BAR_SLOT_COUNT;
 const WIDTH = 16 + COUNT * (SLOT + SLOT_GAP) - SLOT_GAP;
 const HEIGHT = 82;
+
+// Do not use a stale serial after a transfer, shard switch or a stack running
+// out. This also keeps an imported bar scoped to the current inventory.
+export function carriedActionItem(action, state = world) {
+  const item = state.items.get(action.id);
+  const player = state.player;
+  if (!player || !item || item.itemId !== action.art) return null;
+  let parent = item.parent;
+  const pack = player.equipment?.get(21)?.serial;
+  for (let depth = 0; parent && depth < 32; depth++) {
+    if (parent === player.serial || parent === pack) return item;
+    parent = state.items.get(parent)?.parent;
+  }
+  return null;
+}
+
+async function playMacro(action) {
+  const { macroManager } = await import('../../managers/macro-manager.js');
+  const macro = macroManager.macros.find(m => formatHotkeyCombo(m) === action.id);
+  if (!macro) return bus.emit('chat:system', { text: 'This macro has been removed or reassigned.' });
+  await macroManager.runAsync(macro.actions, { stepDelayMs: macro.stepDelayMs || 0 });
+}
 
 class ActionSlot extends Control {
   constructor(index, action) {
@@ -39,8 +64,12 @@ class ActionSlot extends Control {
       this._pic.setPosition(8, 2);
       this._pic.acceptMouseInput = false;
       this.add(this._pic);
-    } else if (action?.type === 'skill') {
-      const initial = (action.name || 'Skill').trim().slice(0, 1).toUpperCase();
+    } else if (action?.type === 'item') {
+      this._pic = this.add(new ItemPic(action.art, { maxWidth: 29, maxHeight: 29 }));
+      this._pic.setPosition(10, 4);
+      this._pic.acceptMouseInput = false;
+    } else if (action?.type === 'skill' || action?.type === 'macro') {
+      const initial = action.type === 'macro' ? 'M' : (action.name || 'Skill').trim().slice(0, 1).toUpperCase();
       const monogram = this.add(new Label(initial, { font: 'Georgia', fontSize: 17, hue: 0xbaf1db }));
       fitHudLabel(monogram, 12, 6, 24, 21);
     }
@@ -73,7 +102,7 @@ class ActionSlot extends Control {
       .stroke({ width: hover ? 1.5 : 1, color: hover ? JADE : this.action ? BRASS : 0x504936 });
     if (this.action) {
       g.rect(1, 34, SLOT - 2, 13).fill(hover ? 0x1b4039 : 0x152729);
-      if (this.action.type === 'skill') {
+      if (this.action.type === 'skill' || this.action.type === 'macro') {
         g.poly([24, 3, 38, 17, 24, 31, 10, 17]).fill(0x193631)
           .stroke({ width: 1, color: 0x417c68 });
       }
@@ -96,9 +125,9 @@ class ActionSlot extends Control {
     tooltips.showText(e.global.x, e.global.y, this.spell
       ? `${this.spell.name}\nMana ${this.spell.mana ?? 0}\nKey ${this.index === 9 ? 0 : this.index + 1}` +
         '\nDrag to move/remove · RMB to clear'
-      : this.action?.type === 'skill'
-        ? `${this.action.name || 'Skill'}\nKey ${this.index === 9 ? 0 : this.index + 1}\nDrag to move/remove · RMB to clear`
-        : 'Empty slot — drag a spell or active skill here.');
+      : this.action
+        ? `${this.action.name || this.action.type}\nKey ${this.index === 9 ? 0 : this.index + 1}\nDrag to move/remove · RMB to clear`
+        : 'Drag a spell, active skill or saved macro here. Alt-drag an item from your bag.');
   }
   onMouseLeave() { this._draw(false); tooltips.hide(); }
   onClick(btn = 0) {
@@ -106,7 +135,13 @@ class ActionSlot extends Control {
     if (btn !== 0) return;
     if (!this.action || this._cooldown > 0) return;
     try {
-      if (this.action.type === 'skill') net.send(buildUseSkill(this.action.id));
+      if (this.action.type === 'item') {
+        const item = carriedActionItem(this.action);
+        if (item) bus.emit('item:use', { serial: item.serial });
+        else bus.emit('chat:system', { text: 'This item is no longer in your inventory.' });
+      } else if (this.action.type === 'macro') {
+        playMacro(this.action).catch(() => bus.emit('chat:system', { text: 'Could not play the saved macro.' }));
+      } else if (this.action.type === 'skill') net.send(buildUseSkill(this.action.id));
       else net.send(buildTextCommand(0x56, String(this.action.id)));
     } catch { /* connection closed */ }
   }
@@ -115,6 +150,7 @@ class ActionSlot extends Control {
     if (this.action.type === 'skill') {
       beginSkillShortcutDrag(this.action, this.index);
     } else if (this.spell) beginSpellShortcutDrag(this.spell, this.index);
+    else beginActionShortcutDrag(this.action, this.index);
   }
   onDrop() { return dropSpellShortcutOnActionBar(this.index); }
 }

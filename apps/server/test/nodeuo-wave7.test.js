@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { NodeUOErrorCode } from '@uo/nodeuo-protocol';
 import { handleNodeUOWave7Feature } from '../src/net/handlers/nodeuo-wave7.js';
 import { PlatformOperations } from '../src/systems/platform-operations.js';
+import { registerPlatformRoutes } from '../src/admin/platform-routes.js';
 
 const temporaryDirectories = [];
 afterEach(() => {
@@ -41,6 +42,59 @@ function fixture() {
 }
 
 describe('NodeUO schema v7 services', () => {
+  it('projects only active public acts to players from both directors and on list requests', () => {
+    const { state: admin } = fixture();
+    const feature = 'world.live-event-director';
+    const connect = (accessLevel, enabled = true) => {
+      const received = [];
+      return {
+        ...admin, account: { accessLevel }, mobile: {}, received,
+        nodeUOJsonTransport: enabled, supportsNodeUO: id => enabled && id === feature,
+        sendNodeUOMessage(message) { received.push(message.payload); return true; },
+      };
+    };
+    const player = connect('Player'), staff = connect('GM'), classic = connect('Player', false);
+    admin.ctx.connections = new Set([player, staff, classic]);
+    const routes = [];
+    registerPlatformRoutes(routes, { sharedCtx: admin.ctx });
+    const post = (op, body) => routes.find(route => route.path.endsWith('/live-events/' + op))
+      .run({ body, session: { account: 'private-author' } });
+    const list = state => handleNodeUOWave7Feature(state, request(feature, { includeCompleted: true })).events;
+    const phases = [
+      { id: 'bell', label: 'Ring the bell', objectives: ['Find the bell'], environment: { secret: 'private-room' } },
+      { id: 'procession', label: 'private-future-text' },
+    ];
+    post('upsert', { id: 'fog', phases });
+    post('upsert', { id: 'tomorrow', status: 'active', startsAt: Date.now() + 86400000, phases });
+    post('upsert', { id: 'past', status: 'active', startsAt: 1, endsAt: 2, phases });
+    expect(player.received).toHaveLength(0);
+    expect(list(player)).toEqual([]);
+    expect(list(staff).some(row => row.status === 'draft')).toBe(true);
+    post('transition', { eventId: 'fog', status: 'active' });
+    const rows = list(player);
+    expect(rows).toHaveLength(1);
+    expect(rows[0].phases).toEqual([{ id: 'bell', label: 'Ring the bell', objectives: ['Find the bell'] }]);
+    expect(player.received).toEqual([{ ok: true, event: rows[0] }]);
+    expect(JSON.stringify(player.received)).not.toContain('private-');
+    expect(staff.received.at(-1).event.updatedBy).toBe('private-author');
+    expect(staff.received.at(-1).event.phases[0].environment.secret).toBe('private-room');
+    post('transition', { eventId: 'fog', status: 'paused' });
+    expect(player.received.at(-1).event).toEqual({ id: 'fog', revision: 3, status: 'withdrawn' });
+    expect(list(player)).toEqual([]);
+    const change = status => handleNodeUOWave7Feature(admin,
+      request(feature, { operation: 'transition', eventId: 'fog', status }));
+    change('active');
+    expect(player.received.at(-1).event.status).toBe('active');
+    const late = connect('Player');
+    admin.ctx.connections.add(late);
+    change('completed');
+    expect(player.received.at(-1).event).toEqual({ id: 'fog', revision: 5, status: 'completed' });
+    expect(late.received).toHaveLength(0);
+    expect(classic.received).toHaveLength(0);
+    expect(list(player)).toEqual([]);
+    expect(list(staff).some(row => row.status === 'completed')).toBe(true);
+  });
+
   it('provides policy, expiring subscription leases, costs and conformance fixtures', () => {
     const { state } = fixture();
     expect(handleNodeUOWave7Feature(state, request('protocol.policy', { feature: 'world.layers' })))

@@ -98,7 +98,8 @@ describe('First person movement through GameScene', () => {
       expect(yaw).toBeCloseTo((i * Math.PI) / 4);
       walk.tick(1000 + i * 400, yaw - Math.PI * 2, origin);
       expect(send.mock.calls[i][0].slice(0, 2)).toEqual(new Uint8Array([0x02, i]));
-      scene._onMovementAck({ sequence: i + 1 });
+      expect(send.mock.calls[i][0][2]).toBe(i);
+      scene._onMovementAck({ sequence: i });
     }
     expect(player).toMatchObject({ x: 50, y: 70 });
   });
@@ -151,7 +152,8 @@ describe('First person movement through GameScene', () => {
     expect(player.y).toBe(70);
     walk.tick(1600, 0, origin);
     expect(send).toHaveBeenCalledTimes(1);
-    scene._onMovementRej({ sequence: 1, x: 50, y: 70, z: 7, direction: 0 });
+    expect(send.mock.calls[0][0][2]).toBe(0);
+    scene._onMovementRej({ sequence: 0, x: 50, y: 70, z: 7, direction: 0 });
     const eye = walk.tick(2200, 0, origin);
     expect(eye).toMatchObject({ x: 0, y: 1.6, z: 0, moving: false });
     expect(walker.resyncRequested).toBe(true);

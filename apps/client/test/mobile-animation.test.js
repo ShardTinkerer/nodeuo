@@ -2,12 +2,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { Container, Texture } from 'pixi.js';
 import { assets } from '../src/assets/asset-manager.js';
-import { MobileAnimation, resolveRenderableGroup } from '../src/renderer/mobile-animation.js';
+import { MobileAnimation, resolveGroup, resolveRenderableGroup } from '../src/renderer/mobile-animation.js';
 import { MobileRenderer } from '../src/renderer/mobile-renderer.js';
 import { originalsGargoyleFlightAction } from '../src/assets/originals-fit-supplemental-actions.js';
 import { world } from '../src/world/world.js';
 
 describe('native frame cache under fitted art', () => {
+  it('keeps shield defenses out of the archery groups on foot and in the saddle', () => {
+    expect(resolveGroup(400, 'block')).toBe(8);
+    expect(resolveGroup(400, 'dodge')).toBe(20);
+    expect(resolveGroup(400, 'block', { isMounted: true })).toBe(25);
+  });
   it('uses the death shroud for missing ghost banks without replacing real ghost art', () => {
     const manager = new assets.constructor();
     const shroud = { actions: { 4: { dirs: { 0: [{ w: 42, h: 69 }] } } } };

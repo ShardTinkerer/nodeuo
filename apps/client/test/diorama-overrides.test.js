@@ -8,6 +8,7 @@ import {
   drawObjectOverrides,
   drawActorOverride,
   loadDioramaOverrides,
+  resolveVariant,
 } from '../src/renderer/diorama-overrides.js';
 import {
   normalizeCatalogue,
@@ -15,6 +16,7 @@ import {
   MAX_FACES,
   MAX_MODEL_BYTES,
   MODEL_CREATURES,
+  catalogueCost,
 } from '../src/shared/model-catalogue.js';
 
 const lamp = {
@@ -37,6 +39,65 @@ const multi = { ...lamp, id: 100, kind: 'multi', shape: 'tower' };
 const body = { ...face, kind: 'body', id: 12 };
 
 describe('3D model catalogue', () => {
+  it('keeps plain mappings compatible and resolves conditional variants independent of entry order', () => {
+    const stack = { ...lamp, variant: 'stack', shape: 'shrine' };
+    const hue = { ...lamp, variant: 'hue', match: 32, shape: 'arch' };
+    const facet = { ...lamp, variant: 'facet', match: 2, shape: 'tower' };
+    expect(normalizeCatalogue(entry(lamp)).schema).toBe(1);
+    for (const rows of [
+      [lamp, stack, hue, facet],
+      [hue, facet, stack, lamp],
+    ]) {
+      const source = normalizeCatalogue(entry(...rows));
+      expect(source.schema).toBe(2);
+      const slot = indexModels(source).art.get(lamp.id);
+      expect(resolveVariant(slot, { amount: 2, hue: 32 }, 2)).toEqual(hue);
+      expect(resolveVariant(slot, { amount: 2 }, 2)).toEqual(stack);
+      expect(resolveVariant(slot, {}, 2)).toEqual(facet);
+      expect(resolveVariant(slot, {}, 3)).toEqual(lamp);
+    }
+    const tables = indexModels(entry({ ...body, variant: 'attack' }, { ...body, variant: 'walk' }));
+    expect(resolveVariant(tables.body.get(12), { action: 'attack', stride: 0.1 }).variant).toBe('attack');
+    expect(resolveVariant(tables.body.get(12), { stride: -0.1 }).variant).toBe('walk');
+    expect(resolveVariant(tables.body.get(12), {})).toBeUndefined();
+  });
+  it('lets component artwork survive a nonmatching multi variant in the worker', () => {
+    const overrides = indexModels(entry(face, { ...multi, variant: 'facet', match: 3 }));
+    const model = { houses: [house], objects: [], map: 1, overrides };
+    const sent = structuredClone(workerModels(model));
+    expect(sent.overrides.art.has(face.id)).toBe(true);
+    expect(sent.overrides.multi.size).toBe(0);
+    expect(drawObjectOverrides(createGeometry(), sent).houses[0].tiles).toHaveLength(0);
+  });
+  it('anchors an imported vertex at the target after a nontrivial scale, yaw and lift', () => {
+    const g = createGeometry();
+    const record = { ...face, scale: 2, yaw: 90, anchorX: 1, lift: 0.75 };
+    drawModel(g, record, point);
+    const v = g.finish().data;
+    expect(v[9]).toBeCloseTo(point.x);
+    expect(v[10]).toBeCloseTo(point.y + 0.75);
+    expect(v[11]).toBeCloseTo(point.z);
+    expect(v[2]).toBeCloseTo(point.z + 2);
+  });
+  it('validates variant selectors, anchors and credit, including UTF-8 catalogue cost', () => {
+    for (const patch of [
+      { variant: 'walk' },
+      { variant: 'hue', match: 65536 },
+      { variant: 'facet', match: -1 },
+      { variant: 'facet' },
+      { anchorZ: 9 },
+      { anchorY: NaN },
+      { credit: 'a'.repeat(181) },
+      { credit: 'a\nb' },
+    ])
+      expect(() => normalizeCatalogue(entry({ ...face, ...patch }))).toThrow();
+    const data = normalizeCatalogue(entry({ ...face, credit: 'A. Renée · CC0' }));
+    expect(catalogueCost(data)).toEqual({
+      faces: 1,
+      assignments: 1,
+      bytes: Buffer.byteLength(JSON.stringify(data) + '\n'),
+    });
+  });
   it('accepts standard ID namespaces independently, rejects duplicates, invalid indices and oversized geometry', () => {
     expect(indexModels(entry())).toBeNull();
     expect(normalizeCatalogue(entry(lamp, { ...lamp, kind: 'body' })).entries).toHaveLength(2);

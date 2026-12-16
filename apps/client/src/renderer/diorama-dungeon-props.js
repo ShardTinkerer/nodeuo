@@ -1,5 +1,6 @@
 import { FLAG_LIGHT_SRC } from '../shared/tiledata-flags.js';
 import { rig, tint } from './diorama-craft.js';
+import { turned } from './diorama-glass.js';
 
 function sconce(g, t) {
   const west = (t.id >= 0xa05 && t.id <= 0xa09) || (t.id >= 0x9fb && t.id <= 0x9ff);
@@ -46,19 +47,79 @@ function web(g, t, n) {
       hanging ? -0.15 - 0.14 * s : k * Math.cos(a),
     ];
   };
-  const c = 0x777774;
+  const c = 0xafa994;
   for (let i = 0; i < 8; i++) {
-    link(f(i, 0), f(i, 0.96), 0.006, 0.007, c, 15, 3);
+    link(f(i, 0), f(i, 0.96), 0.005, 0.006, c, 36, 3);
     if (hanging) {
       const a = (i * Math.PI) / 4;
       const edge = [
         1.12 * Math.sin(a),
-        i === 0 || i === 1 || i === 7 ? 4.7 : -0.55,
+        i === 0 || i === 1 || i === 7 ? 3.34 : 0.0,
         -0.56 - 0.42 * Math.sin(a),
       ];
-      link(f(i, 0.96), edge, 0.007, 0.003, c, 15, 3);
+      link(f(i, 0.96), edge, 0.006, 0.003, c, 36, 3);
     }
-    for (let j = 1; j <= 3; j++) link(f(i, j * 0.28), f(i + 1, j * 0.28), 0.005, 0.005, c, 15, 3);
+    for (let j = 1; j <= 3; j++) {
+      if (j === 3 && i === 3) continue;
+      const start = f(i, j * 0.28),
+        end = f(i + 1, j * 0.28);
+      link(start, end, 0.004, 0.004, c, 36, 3);
+      if (hanging && j === 2 && i % 3 === 1)
+        link(start, [start[0], start[1] - 0.041, start[2]], 0.005, 0.014, 0xaccad9, 31, 5);
+    }
+  }
+}
+
+export function mushroom(g, o, n) {
+  const { x, y, z } = o;
+  const near = x * x + z * z < 88;
+  const h = o.height >= 8 ? o.height / 7 : 0.382 + n * 0.12;
+  const c = o.color ?? [0xad503d, 0xbc8854, 0xa56f44, 0xb84329][o.id & 3];
+  if (!near) {
+    g.cone(x, y, z, h * 0.163, h * 0.091, h * 0.656, 0xd8bd97, 5, 1, 0);
+    g.cone(x, y + h * 0.602, z, h * 0.429, h * 0.147, h * 0.323, c, 6, 1, 0);
+    return;
+  }
+  const stem = 0xd4bea0;
+  turned(
+    g,
+    x,
+    y,
+    z,
+    [
+      [0, h * 0.163, stem],
+      [0.23 * h, 0.125 * h, stem],
+      [0.57 * h, 0.084 * h, 0xb39b7c],
+      [0.633 * h, 0.405 * h, 0xb59f77],
+      [0.694 * h, 0.434 * h, tint(c, 0.83)],
+      [0.842 * h, 0.338 * h, c],
+      [0.954 * h, 0.184 * h, tint(c, 1.11)],
+      [h, 0.037 * h, tint(c, 1.17)],
+    ],
+    15,
+    10,
+    0.913,
+    n * 6.28,
+  );
+  if (!o.serial && h < 0.63) {
+    const u = 0.236 * Math.cos(6.28 * n),
+      v = 0.236 * Math.sin(6.28 * n);
+    for (const s of [-1, 1]) {
+      const a = h * (0.5 + s * 0.093);
+      g.cone(x + s * u, y, z + s * v, a * 0.152, a * 0.113, a * 0.681, stem, 5, 1, 0);
+      g.cone(
+        x + s * u,
+        y + 0.65 * a,
+        z + s * v,
+        a * 0.408,
+        a * 0.163,
+        a * 0.306,
+        tint(c, 0.9 + s * 0.148),
+        7,
+        1,
+        0,
+      );
+    }
   }
 }
 

@@ -117,6 +117,9 @@ export class GameController {
       // The full browser surface is UI chrome; the actual ocean/world
       // backdrop is painted only inside Camera's masked viewport.
       backgroundColor: 0x070b10,
+      // The WebGL context needs an alpha channel at creation for the UI-only
+      // pass over the first-person view. Normal scene clears remain opaque.
+      backgroundAlpha: 0,
       // WebGL2 preferred — Pixi v8's WebGPU backend uses a single
       // global UniformBufferBatch capped at ~256KB which overflows on
       // dense scenes ("UniformBufferBatch: ubo batch got too big"
@@ -141,6 +144,7 @@ export class GameController {
       rendererPreference = 'webgl'; this.app = new Application();
       await this.app.init({ ...rendererOptions, preference: 'webgl' });
     }
+    this.app.renderer.background.alpha = 1;
     this.mountPoint.appendChild(this.app.canvas);
     // Renderer diagnostic — surfaces whether Pixi fell back from
     // WebGPU to WebGL2. `preference: 'webgpu'` is a hint; some
@@ -460,13 +464,17 @@ export class GameController {
   _render() {
     // A fullscreen WebGL view uses the same scene ticker for movement,
     // visibility, assets and network state. Only skip the covered Pixi pass.
-    if (this.scene?.opaqueView?.isConnected) {
+    const covered = this.scene?.opaqueView?.isConnected;
+    const overlay = this.scene?.viewOverlay;
+    if (!covered) overlay?.suspend();
+    if (covered && !overlay?.active) {
       clientPerfStats.renderMs = 0;
       clientPerfStats.cpuFrameMs = clientPerfStats.tickMs;
       return;
     }
     const started = performance.now();
-    this.app.render();
+    if (covered) overlay.render(this.app.renderer);
+    else this.app.render();
     const ms = performance.now() - started;
     clientPerfStats.renderMs = ms;
     clientPerfStats.cpuFrameMs = clientPerfStats.tickMs + ms;

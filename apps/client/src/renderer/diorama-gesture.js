@@ -1,26 +1,104 @@
-import { rig, tint } from './diorama-craft.js';
-import { armament, moonArc } from './diorama-wardrobe.js';
+import { swingStyle } from './diorama-action.js';
+import { wield } from './diorama-grip.js';
+import { drawHandOverride } from './diorama-hand-model.js';
+import { anatomy } from './diorama-anatomy.js';
+import { hand, sleeve, wristAt } from './diorama-hand.js';
+import { armMetal } from './diorama-outfit.js';
+import { armament, archeryItem, fabric, moonArc, lantern, isLantern, wristWear } from './diorama-wardrobe.js';
+
+function cameraArm(r, actor, p, side, cast, reach) {
+  const gear = actor.gear ?? {};
+  const mode = cast ? 'cast' : gear[side > 0 ? 1 : 2] ? 'grip' : 'fist';
+  const wrist = wristAt(p, side, mode);
+  const glove = gear[7];
+  const skin = fabric(glove, glove ? 0x594431 : (actor.color ?? 0xba815d));
+  const outer = gear[22] ?? gear[19] ?? gear[13] ?? gear[5];
+  const cloth = fabric(outer, 0x534135);
+  const elbow = [side * (0.418 + reach * 0.024), -0.417 + reach * 0.043, 0.177];
+  const plated = armMetal(gear[19]);
+  // Visible robes cover sleeves. Their dyed fabric reaches the cuffs.
+  const cuff = gear[22] ? cloth : fabric(gear[19], 0x56372b);
+  sleeve(
+    r,
+    elbow,
+    wrist,
+    cloth,
+    cuff,
+    outer?.surface ?? (plated && !gear[22] ? 16 : 15),
+    2,
+    plated && !gear[22],
+    cast,
+  );
+  hand(r, p, side, mode, skin, glove?.surface ?? (armMetal(glove) ? 16 : glove ? 3 : 17), 2, reach);
+  wristWear(r, actor, side, wrist, p, elbow, true, mode);
+}
+
+// The idle mesh stays cached until a new item, hue or hand animation replaces it.
+export function drawHeld(g, actor) {
+  if (!actor?.humanoid || actor.ghost) return null;
+  const gear = actor.gear ?? {};
+  const kind = armament(gear);
+  if (kind === 'unarmed' && !actor.warMode) return null;
+  const r = anatomy(g, 0, 0, 0, 0);
+  for (const side of [-1, 1]) {
+    const item = gear[side === 1 ? 1 : 2];
+    if (!item && kind !== 'unarmed') continue;
+    const lanternHeld = isLantern(item);
+    const t = 1 - (actor.equip ?? 1);
+    const p = [
+      side * ((item ? 0.391 : 0.303) + 0.091 * t),
+      (lanternHeld ? -0.012 : item ? -0.213 : -0.301) - 0.414 * t,
+      0.689 - 0.254 * t,
+    ];
+    cameraArm(r, actor, p, side, false, 0);
+    if (!item || drawHandOverride(r, p, item, 0, 0.86)) continue;
+    if (lanternHeld) lantern(r, p, item);
+    else if (archeryItem(item)) moonArc(r, p, 0.72, 0, item.color);
+    else wield(r, p, item, side, 0, 0.86);
+  }
+  return g.finish();
+}
 
 // Camera space, +Z towards the aim point. Keep the centre clear when
 // extending the arm so that small creatures remain visible.
 export function drawGesture(g, player, motion) {
   if (!player?.humanoid || player.ghost || !motion) return;
   const gear = player.gear ?? {};
-  const glove = gear[7];
-  const skin = glove?.color ?? (glove ? 0x594431 : (player.color ?? 0xba815d));
-  const sleeve = (gear[22] ?? gear[19] ?? gear[13] ?? gear[5])?.color ?? 0x3e4b45;
   const archery = motion.kind === 'archery' || (motion.kind === 'attack' && armament(gear) === 'archery');
   const cast = motion.kind === 'cast',
-    t = motion.t;
+    t = Math.max(0, Math.min(1, motion.t ?? 0));
   const reach = Math.sin(Math.PI * Math.pow(t, cast ? 0.78 : 0.67));
-  const r = rig(g, 0, 0, 0),
-    { oval, link, tri } = r;
+  const r = anatomy(g, 0, 0, 0, 0),
+    { oval, tri } = r;
+  const react = ['block', 'dodge', 'hit'].includes(motion.kind);
+  const style = player.style ?? (player.mounted ? 'mounted' : swingStyle(null, gear));
   const loose = t < 0.63 ? 1 - (1 - t / 0.63) ** 2 : Math.exp(-34 * (t - 0.63));
   const other = [0.246 - 0.154 * reach, -0.283 + 0.164 * reach, 0.52 - 0.147 * loose];
-  for (const s of cast || archery ? [-1, 1] : [1]) {
+  const offhand = gear[2];
+  const leftLeads = !gear[1] && offhand && !isLantern(offhand) && !/shield|buckler/.test(offhand.name);
+  for (const s of cast || archery || offhand || react || style === 'hook' ? [-1, 1] : [1]) {
+    const item = gear[s > 0 ? 1 : 2];
     let x = s * (0.38 - reach * (cast ? 0.115 : 0.26)),
       y = -0.44 + reach * (cast ? 0.28 : 0.34),
       z = 0.24 + reach * (cast ? 0.27 : 0.45);
+    if (react) {
+      const cover = motion.kind === 'block' ? reach * (s < 0 || !gear[2] ? 1 : 0.424) : 0;
+      const stagger = motion.kind === 'hit' ? reach : 0;
+      const sidestep = motion.kind === 'dodge' ? reach : 0;
+      const lamp = isLantern(item);
+      const hand = [
+        s * (0.375 - 0.184 * cover + 0.125 * stagger) - sidestep * 0.171,
+        (lamp ? -0.012 : -0.224) + 0.196 * cover - 0.119 * stagger - 0.063 * sidestep,
+        0.666 + 0.026 * cover - 0.238 * stagger - 0.152 * sidestep,
+      ];
+      cameraArm(r, player, hand, s, false, cover);
+      if (item && !drawHandOverride(r, hand, item, cover * 0.284, 0.86)) {
+        if (lamp) lantern(r, hand, item);
+        else if (archeryItem(item)) moonArc(r, hand, 0.72, 0, item.color);
+        else wield(r, hand, item, s, cover * 0.284, 0.86);
+      }
+      continue;
+    }
     if (archery) {
       if (s > 0) [x, y, z] = other;
       else {
@@ -28,51 +106,51 @@ export function drawGesture(g, player, motion) {
         y = -0.334 + 0.254 * reach;
         z = 0.526 + 0.311 * reach;
         const glow = loose > 0.196 ? [other[0] - 0.031, other[1] + 0.029, other[2] + 0.086] : null;
-        moonArc(r, [x, y, z + 0.046], 0.752, loose, (gear[2] ?? gear[1])?.color, glow);
+        const bow = gear[2] ?? gear[1];
+        const p = [x, y, z];
+        if (!bow || !drawHandOverride(r, p, bow, loose, 0.752)) moonArc(r, p, 0.752, loose, bow?.color, glow);
       }
     }
-    const wrist = [x, y, z];
-    const elbow = [s * 0.39, -0.43, 0.08];
-    const along = (k) => elbow.map((v, i) => v + (wrist[i] - v) * k);
-    link(elbow, along(0.69), 0.096, 0.069, sleeve, 15, 9);
-    link(along(0.66), wrist, 0.075, 0.05, 0x56372b, 15, 9);
-    for (const k of [0.66, 0.89])
-      link(along(k), along(k + 0.032), k < 0.7 ? 0.078 : 0.061, k < 0.7 ? 0.078 : 0.061, 0xb38a51, 16, 9);
-    oval(x, y + 0.012, z + 0.04, 0.063, 0.048, 0.077, skin, 17);
-    if (!cast && glove) {
-      const p = [x, y + 0.061, z + 0.022];
-      for (let j = -1; j < 2; j++)
-        link(
-          [x + j * 0.022, y + 0.032, z],
-          [p[0] + j * 0.014, p[1], p[2] + 0.021],
-          0.006,
-          0.014,
-          0x956c38,
-          16,
-          5,
-        );
+    if (!cast && !archery) {
+      if (s !== (leftLeads || style === 'hook' ? -1 : 1)) {
+        if (!item) continue;
+        // A shield or a light in the other hand stays visible as the
+        // leading arm moves. Keep both accessories clear of the reticle.
+        const lamp = isLantern(item);
+        const p = [s * (0.391 + 0.033 * reach), (lamp ? -0.012 : -0.213) + reach * 0.017, 0.689];
+        cameraArm(r, player, p, s, false, 0);
+        if (!drawHandOverride(r, p, item, 0, 0.86)) {
+          if (lamp) lantern(r, p, item);
+          else wield(r, p, item, s, 0, 0.86);
+        }
+        continue;
+      }
+      // The leading hand crosses the lower part of the view before returning.
+      const sweep = Math.sin(Math.PI * t);
+      x = s * (0.37 - (0.18 + 0.21 * t) * sweep);
+      y = -0.31 + 0.193 * reach;
+      z = 0.533 + 0.265 * reach;
+      if (style === 'jab' || style === 'punch') {
+        x = s * (0.322 - 0.227 * reach);
+        y = -0.268 + 0.135 * reach;
+        z = 0.421 + 0.447 * reach;
+      } else if (style === 'overhead') {
+        const windup = Math.max(0, Math.sin(t * 5.7));
+        const smash = Math.sin(Math.PI * t * t);
+        x = s * (0.332 - 0.183 * smash);
+        y = -0.218 + 0.302 * windup - 0.047 * smash;
+        z = 0.514 - 0.054 * windup + 0.293 * smash;
+      } else if (style === 'mounted') {
+        x += s * 0.174 * reach;
+        y -= 0.098 * reach;
+      }
     }
-    for (let i = 0; i < 4; i++) {
-      const d = (i - 1.5) * s;
-      const base = [x + d * 0.026, y + 0.018, z + 0.086];
-      const tip = [
-        x + d * (cast ? 0.051 : 0.026),
-        y + (cast ? 0.078 - 0.009 * i : -0.022),
-        z + (cast ? 0.162 : 0.112),
-      ];
-      const mid = [(base[0] + tip[0]) / 2, y + (cast ? 0.066 : 0.029), (base[2] + tip[2]) / 2];
-      link(base, mid, 0.015, 0.013, skin, 15, 6);
-      link(mid, tip, 0.013, 0.01, tint(skin, 0.93), 15, 6);
-      oval(...mid, 0.014, 0.014, 0.015, skin, 15, 5);
+    const p = [x, y, z];
+    cameraArm(r, player, p, s, cast, reach);
+    if (!cast && !archery && item && !drawHandOverride(r, p, item, reach, 0.84)) {
+      if (isLantern(item)) lantern(r, p, item);
+      else wield(r, p, item, s, reach, 0.84);
     }
-    link(
-      [x - s * 0.041, y, z + 0.03],
-      [x - s * (cast ? 0.095 : 0.044), y - 0.015, z + 0.098],
-      0.024,
-      0.016,
-      skin,
-      15,
-    );
     if (cast) {
       const pulse = reach * reach;
       const col = motion.tint ?? 0x79c6ce;
@@ -108,8 +186,6 @@ export function drawGesture(g, player, motion) {
         }
         oval(x, y + 0.097, z + 0.217, 0.017 * pulse, 0.02 * pulse, 0.014 * pulse, 0xffebc3, 1, 6);
       }
-      oval(x, y + 0.058, z + 0.033, 0.026, 0.008, 0.031, 0xc59852, 16);
-      oval(x, y + 0.064, z + 0.033, 0.014, 0.008, 0.017, 0x78dedc, 1);
     }
   }
   return g.finish();

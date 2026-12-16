@@ -94,7 +94,16 @@ export async function surveyProps({ page, openCamera, face, close, setClimate, o
   await shot('closed');
   await page.keyboard.press('KeyU');
   await drawer.waitFor({ timeout: 4000 });
-  await drawer.locator('.d-loot-foot button').click();
+  await drawer.locator('[data-native]').click();
+  const native = page.locator('.d-window-hit[data-window="container"]:visible').first();
+  await native.waitFor({ timeout: 4500 });
+  assert.ok(await view.isVisible());
+  await shot('full-bag');
+  await page.keyboard.press('Escape');
+  await native.waitFor({ state: 'hidden' });
+  await page.keyboard.press('KeyU');
+  await drawer.waitFor({ timeout: 4000 });
+  await drawer.locator('.d-loot-foot [data-iso]').click();
   await view.waitFor({ state: 'detached' });
   assert.ok(
     await page.evaluate((id) => !!window.__uo.gc.scene._ui.findGump((g) => g.containerSerial === id), target),

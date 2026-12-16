@@ -2,10 +2,9 @@
 // ClassicUO `Game/Managers/WalkerManager.cs`.
 //
 // What it does (and why we need it):
-//   1. Generates a monotonic 1..255 sequence number for every 0x02
-//      MovementReq packet. Server uses the sequence to ack (0x22) or
-//      reject (0x21). Without rotation, ServUO discards packets it
-//      considers replays.
+//   1. Starts 0x02 MovementReq at zero after login or resync, then
+//      cycles through 1..255. The server echoes the request sequence
+//      in movement acknowledgements (0x22) and rejections (0x21).
 //   2. Maintains a 6-slot FastWalkStack of pseudo-random tokens. Each
 //      0x02 consumes the top token; server-side it's compared against
 //      the same stack (server seeds it via 0xBF subop 0x01/0x02). Out
@@ -78,7 +77,7 @@ export function recordMovementTrace(kind, data = null, now = performance.now()) 
 
 export class Walker {
   constructor() {
-    this._seq = 0;
+    this._nextSequence = 0;
     this._inFlight = 0;
     /** Sequence -> reservation timestamp. ACKs release the matching request,
      * so a newer ACK cannot hide an older missing one. */
@@ -177,11 +176,9 @@ export class Walker {
    *  applies the same multiplier (CUO MovementSpeed.cs). */
   reserve(run = false, directionOnly = false, now = performance.now(), mounted = false, terrain = null) {
     if (!this.canStep(now)) return null;
-    // Sequence: rotate 1..255, skip 0 once we've sent the boot packet.
-    let seq = (this._seq + 1) & 0xff;
-    if (this._seq === 0) seq = 1;       // boot packet was 0; next = 1
-    if (seq === 0) seq = 1;             // wrap from 255 → 1 (skip 0)
-    this._seq = seq;
+    // ServUO requires the initial zero even for a turn-only request.
+    const seq = this._nextSequence;
+    this._nextSequence = seq === 255 ? 1 : seq + 1;
     // CUO `WalkerManager.GetValue` semantics: scan the stack and return
     // the first non-zero token, zeroing it on the way out. This is NOT
     // a round-robin — the prior `_fwTop`-cycling implementation drifted
@@ -218,21 +215,19 @@ export class Walker {
   /** Roll back a reservation made by `reserve()` when the caller
    *  decided NOT to send the 0x02 (e.g. client-side walkability
    *  caught a wall locally and we want to spare the server-trip).
-   *  Decrements `_inFlight` and rewinds `_seq` so the next genuine
+   *  Decrements `_inFlight` and rewinds `_nextSequence` so the next genuine
    *  step uses the same sequence — the server hasn't seen this
    *  reservation, so reusing the number is safe. */
   releaseToTurn(reservation) {
     if (!reservation) return;
-    this._pending.delete(reservation.sequence & 0xff);
+    const seq = reservation.sequence & 0xff;
+    if (!this._pending.delete(seq)) return;
     this._syncInFlight();
     movementStats.released++;
     // Rewind seq so the next reservation reuses this number — server
     // never saw it. Skip the rewind if a fresher reservation already
     // overtook this one (defensive: don't yank the future).
-    if (this._seq === (reservation.sequence & 0xff)) {
-      this._seq = (this._seq - 1) & 0xff;
-      if (this._seq === 0) this._seq = 0;     // 0 sentinel stays 0
-    }
+    if (this._nextSequence === (seq === 255 ? 1 : seq + 1)) this._nextSequence = seq;
     // Put the fast-walk key back at the head of the stack so it's
     // reused on the next real send — otherwise we'd burn tokens
     // every time the player taps W against a wall.
@@ -279,6 +274,7 @@ export class Walker {
   /** After the caller has applied a server resync, clear the flag so
    *  movement can resume. */
   clearResync() {
+    this._nextSequence = 0;
     this._pending.clear();
     this._syncInFlight();
     this.resyncRequested = false;
@@ -286,7 +282,7 @@ export class Walker {
   }
 
   reset() {
-    this._seq = 0;
+    this._nextSequence = 0;
     this._pending.clear();
     this._syncInFlight();
     this._fastWalk.fill(0);

@@ -25,6 +25,8 @@ export function signs(g, objects) {
     at.set(k, slot);
   }
   for (const { post, board } of at.values()) {
+    const start = g.count;
+    const serial = board?.serial || post?.serial;
     const { x, y, z, id, name = '' } = post ?? board;
     const metal = /metal/.test(name);
     const colour = metal ? iron : oak,
@@ -46,7 +48,10 @@ export function signs(g, objects) {
     }
     block(u, 1.469, 0, 0.834, 0.671, 0.093, c, 15);
     for (const h of [1.435, 2.102]) block(u, h, 0, 0.923, 0.057, 0.118, brass, 16);
-    if (x * x + z * z > 361) continue;
+    if (x * x + z * z > 361) {
+      if (serial) g.mark(start, serial);
+      continue;
+    }
     const service = board?.name ?? '';
     for (const s of [-1, 1]) {
       const p = (a, b) => [u + a, 1.786 + b, 0.052 * s];
@@ -79,6 +84,7 @@ export function signs(g, objects) {
         }
       }
     }
+    if (serial) g.mark(start, serial);
   }
 }
 
@@ -213,8 +219,22 @@ export function detail(g, t, n) {
     return true;
   }
   if (/book/.test(name)) {
-    block(0, 0.014, 0, 0.333, 0.082, 0.402, palette[id % 5], 15);
-    block(0, 0.021, 0.014, 0.316, 0.062, 0.398, 0xdbbc8f);
+    const cover = t.color ?? palette[id % 5];
+    if (!close) {
+      block(0, 0.008, 0, 0.341, 0.118, 0.426, cover, 15);
+      return true;
+    }
+    block(0, 0.008, 0, 0.341, 0.018, 0.426, cover, 15);
+    block(0, 0.026, 0, 0.318, 0.082, 0.408, 0xe3c99e, 15);
+    block(0, 0.108, 0, 0.341, 0.018, 0.426, cover, 15);
+    link([-0.157, 0.067, -0.212], [-0.157, 0.067, 0.212], 0.06, 0.06, cover, 15, 9);
+    for (const sign of [-1, 1]) {
+      link([-0.157, 0.067, 0.125 * sign], [-0.157, 0.067, 0.146 * sign], 0.063, 0.063, brass, 16, 9);
+      block(0.133, 0.126, 0.175 * sign, 0.07, 0.006, 0.072, brass, 16);
+    }
+    taper(0.023, 0.126, 0, 0.081, 0.092, 0.081, 0.092, 0.006, brass, 16, 7);
+    taper(0.023, 0.132, 0, 0.068, 0.08, 0.068, 0.08, 0.007, cover, 15, 7);
+    block(0.076, 0.06, 0.24, 0.052, 0.023, 0.082, 0xb63d34, 15);
     return true;
   }
   if (/decorative shield/.test(name)) {

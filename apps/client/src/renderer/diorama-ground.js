@@ -1,5 +1,6 @@
 import { caveMouth, vault } from './diorama-caverns.js';
 import { drawRapids } from './diorama-rapids.js';
+import { packNormal } from './diorama-normal.js';
 
 // World-space samples keep grass, stone tones and shore edges stable when
 // the streaming origin moves. A tile is one horizontal world unit.
@@ -20,7 +21,7 @@ export function classify(t) {
   if (/snow|ice/i.test(t.name)) return [0xe3f0f3, 13];
   if (/sand|beach/i.test(t.name)) return [0xd6ac6b, 22];
   if (/stone|road|paver|path|tile/i.test(t.name)) return [0x998e7c, 11];
-  if (/dirt|soil|earth|furrow/i.test(t.name)) return [0x987351, 14];
+  if (/dirt|soil|earth|furrow|mud/i.test(t.name)) return [0x987351, 14];
   if (/forest|jungle/.test(t.name)) return [0x5e7134, 12];
   return [0x809144, 12];
 }
@@ -51,12 +52,19 @@ function surface(o) {
 }
 // One static field for the dark soil at the foot of obstacles, even on
 // overcast nights. Stored in a single 64 KiB channel in the terrain worker.
-export function contactField(model) {
+export function contactField(model, itemPoses) {
   const mask = new Uint8Array(256 * 256);
   const shade = contactPainter(mask);
   for (const h of model.houses)
     if (!h.boat) shade(h.x, h.z, 1.4, 166, Math.max(0, h.w * 0.5 - 0.3), Math.max(0, h.d * 0.5 - 0.3));
   for (const o of model.objects) {
+    // Drop layout keeps forward interaction and serial ownership unaltered.
+    // Follow the visible base for small items resting beside one another.
+    const pose = o.serial && itemPoses?.get(o.serial);
+    if (pose) {
+      if (pose.y > -1.3 && pose.y < 1.3) shade(pose.x, pose.z, .244, 216);
+      continue;
+    }
     if (o.height < 2 || o.y > 1.3 || surface(o)) continue;
     const tree = /tree|oak|pine|willow|trunk/.test(o.name);
     if (tree) shade(o.x, o.z, 2.1, 100);
@@ -87,9 +95,10 @@ export function contactPainter(mask) {
   }
   return shade;
 }
-// One texel per UO cell. R = terrain kind, G = depth, B = roof, A = deck.
+// One texel per UO cell. R = terrain kind, G = depth, B = roof,
+// A = waterfall turbulence (0..220), or a solid deck overhead (255).
 // Shared by shoreline shading, under-pier shadows and rain.
-export function terrainField(model) {
+export function terrainField(model, exposure = false) {
   const field = new Uint8Array(64 * 64 * 4);
   const offset = (x, z) => ((z + 32) * 64 + x + 32) * 4;
   for (const t of model.ground) {
@@ -106,7 +115,27 @@ export function terrainField(model) {
       field[k] = 2;
       field[k + 1] = Math.min(255, Math.max(field[k + 1], Math.max(0, y - (t?.y ?? y)) * 143));
     }
-    if (/roof|shingles|thatch/.test(o.name) || o.flags & 0x10000000) field[k + 2] = 255;
+    if (o.name === 'waterfall' && Math.abs(x) < 30 && Math.abs(z) < 30) {
+      // Repeated spray statics must not accumulate into a brighter pool.
+      // Maximum is order independent, and the deck marker always wins.
+      for (let u = -2; u <= 2; u++)
+        for (let v = -2; v <= 2; v++) {
+          const i = offset(x + u, z + v) + 3;
+          field[i] = Math.max(field[i], 220 - 44 * (u * u + v * v));
+        }
+    }
+    const roof = /roof|shingles|thatch/.test(o.name) || o.flags & 0x10000000;
+    if (exposure) {
+      // One signed UO height per column. Rain is allowed ABOVE a roof,
+      // bridge or upper storey and blocked below. Zero means open sky.
+      const floor = /floor|plank|boards|flagstone|paver|platform/.test(o.name) ||
+        (o.flags & 0x200 && !o.layer && (o.height ?? 0) <= 1);
+      if (roof || floor) {
+        const height = o.flags & 0x400 ? o.height >> 1 : (o.height || 0);
+        const level = Math.round(y * 7) + (roof ? 0 : height) + 128;
+        field[k + 2] = Math.max(field[k + 2], Math.min(255, Math.max(1, level)));
+      }
+    } else if (roof) field[k + 2] = 255;
     if (/wooden (boards|plank)|wooden floor/.test(o.name)) field[k + 3] = 255;
   }
   for (const o of model.objects) add(o);
@@ -142,6 +171,15 @@ export function drawTerrain(g, model) {
   const at = (x, z) =>
     x < -half || z < -half || x > half + 1 || z > half + 1 ? null : ground[(x + half) * side + (z + half)];
   const below = Math.min(...ground.map((t) => t.y)) - 1.55;
+  // The collision surface below remains exactly at the shard's samples.
+  // Only natural terrain gets shared shading normals, never water, cave
+  // openings, constructed floors or the vertical skirt of a cutaway.
+  const directions = ground.map((t) => {
+    const height = (x, z) => at(x, z)?.y ?? t.y;
+    const dx = height(t.x - 1, t.z) - height(t.x + 1, t.z);
+    const dz = height(t.x, t.z - 1) - height(t.x, t.z + 1);
+    return packNormal(dx, 2, dz);
+  });
   const occupied = new Set();
   for (const o of model.objects) occupied.add(o.x * 128 + o.z);
   for (const h of model.houses) {
@@ -178,11 +216,32 @@ export function drawTerrain(g, model) {
       const n = noise(x + ox, z + oz),
         [col, m] = classify(t);
       if (t.id === 0x1db && caveMouth(g, t, [p, q, r, u], at, noise, outcrop, ox, oz)) continue;
-      const shade = m === 2 ? 1 : 0.97 + 0.055 * n;
+      const shade = m === 2 ? 1 : 0.989 + 0.025 * n;
+      const soften = m === 12 || m === 13 || m === 14 || m === 21 || m === 22;
+      if (soften) {
+        const k = (x + half) * side + z + half;
+        p[5] = directions[k];
+        q[5] = directions[k + side];
+        r[5] = directions[k + side + 1];
+        u[5] = directions[k + 1];
+      }
       if (m === 2) for (const v of [p, q, r, u]) v[1] = t.y + 0.012;
-      if (Math.abs(p[1] - r[1]) <= Math.abs(q[1] - u[1])) g.quad(p, q, r, u, col, shade, m);
+      // The shard measures diagonals in integer Z. Floating point ties
+      // after rebasing can pick the opposite crease on a saddle-shaped tile.
+      const pr = Math.round(Math.abs(p[1] - r[1]) * 7) <= Math.round(Math.abs(q[1] - u[1]) * 7);
+      const sum = Math.round((pr ? p[1] + r[1] : q[1] + u[1]) * 7);
+      if (m !== 2 && (sum & 1)) {
+        const centre = [x, Math.floor(sum / 2) / 7, z];
+        if (soften) centre[5] = packNormal(t.y + u[1] - q[1] - r[1], 2, t.y + q[1] - u[1] - r[1]);
+        g.face(p, q, centre, col, shade, m);
+        g.face(q, r, centre, col, shade, m);
+        g.face(r, u, centre, col, shade, m);
+        g.face(u, p, centre, col, shade, m);
+      } else if (pr) g.quad(p, q, r, u, col, shade, m);
       else g.quad(q, r, u, p, col, shade, m);
       function edge(a, b) {
+        a = a.slice(0, 3);
+        b = b.slice(0, 3);
         const down = (v, h) => [v[0], h, v[2]];
         g.quad(a, b, down(b, below + 0.48), down(a, below + 0.48), m === 2 ? 0x19485d : 0x705646, shade, 14);
         g.quad(down(a, below + 0.48), down(b, below + 0.48), down(b, below), down(a, below), 0x433949);
@@ -226,12 +285,14 @@ export function drawTerrain(g, model) {
           const wx = dx + s * 0.055,
             wz = dz + c * 0.055;
           g.face(
-            [wx - 0.025 * c, t.y, wz + 0.025 * s],
-            [wx + 0.025 * c, t.y, wz - 0.025 * s],
-            [wx + 0.11 * s, t.y + h * (1 - i * 0.1), wz + 0.11 * c],
+            // Material 35 reuses the normal slot for tip height. The
+            // roots stay still while a passing figure presses the blade.
+            [wx - 0.025 * c, t.y, wz + 0.025 * s, 0, 0, 0],
+            [wx + 0.025 * c, t.y, wz - 0.025 * s, 0, 0, 0],
+            [wx + 0.11 * s, t.y + h * (1 - i * 0.1), wz + 0.11 * c, 0, 0, h * (1 - i * 0.1)],
             [0x8e903d, 0xb7a765, 0x827c38, 0x757a32][i],
             0.94,
-            10,
+            35,
           );
         }
         if (n > 0.93 && k === 1)
@@ -240,7 +301,7 @@ export function drawTerrain(g, model) {
     }
   return missing;
 }
-export function drawPaths(g, model, handled) {
+export function drawPaths(g, model, handled, onPath) {
   drawRapids(g, model, handled);
   const painted = new Set();
   for (const o of model.objects) {
@@ -253,9 +314,10 @@ export function drawPaths(g, model, handled) {
     if (painted.has(k)) continue;
     painted.add(k);
     const [col, m] = tile;
-    const tone = 0.95 + 0.085 * noise(x + model.ox, z + model.oz);
+    const tone = 0.974 + 0.04 * noise(x + model.ox, z + model.oz);
     if (m === 2 || m === 23) {
       const h = y + (m === 23 ? 0.033 : 0.012);
+      onPath?.(o, h);
       if (m === 23 && noise(x + model.ox, z + model.oz) > 0.6) {
         for (let i = 0; i < 7; i++) {
           const u = x + noise(model.ox + x + i, z + model.oz) * 0.64 - 0.32;
@@ -284,6 +346,7 @@ export function drawPaths(g, model, handled) {
     const lift =
       m === 13 ? 0.075 : m === 32 || m === 33 ? 0.074 : o.name === 'platform' ? (o.height || 1) / 7 : 0.118;
     const size = m === 11 ? 0.998 : 1;
+    onPath?.(o, y + lift);
     g.box(x, y - 0.04, z, size, lift + 0.04, size, col, tone, m);
   }
 }

@@ -205,7 +205,8 @@ describe('house ward books', () => {
     });
 
     it('refreshes a standard live window only on change and closes it when the camera loses consent',()=>{
-      const {world,house,bind,change,wards,client,lamp}=room({type:'entry'});
+      const {world,house,bind,change,wards,client,lamp}=room({type:'entry'},true);
+      client.state.nodeUOFeatures.set('effects.structured',1);
       const camera=world.createItem({x:100,y:102,z:0,map:1,itemId:0xc37,name:'Private'});
       house.tiles=[{x:100,y:102,z:0,g:1234,kind:'floor'},{x:99,y:102,z:0,g:1235,kind:'wall'},
         {x:100,y:103,z:0,g:1236,kind:'door'},{x:100,y:102,z:20,g:1237,kind:'floor'}];
@@ -214,6 +215,12 @@ describe('house ward books', () => {
       wards.tick();
       client.reset();
       wards.usePainting(client.state,lamp.serial,liveGumps);
+      const shown=()=>client.messages.filter(m=>m.payload?.sceneCue).map(m=>m.payload.sceneCue);
+      expect(shown().at(-1)?.kind).toBe('vista');
+      expect(shown().at(-1)?.projection).toContainEqual([0,0,0xc37,0,2]);
+      expect(shown().at(-1)?.projection.flat()).not.toContain(camera.serial);
+      expect(shown().at(-1)?.projection.flat()).not.toContain(1236);
+      expect(shown().at(-1)?.projection.flat()).not.toContain(1237);
       const session=wards.windows.get(client.state);
       expect(session.layout).toContain('1234 0');
       expect(session.layout).toContain('1235 0');
@@ -230,6 +237,7 @@ describe('house ward books', () => {
       wards.tick();
       expect(client.state.activeGumps.size).toBe(0);
       expect(wards.windows.has(client.state)).toBe(false);
+      expect(shown().at(-1)).toMatchObject({kind:'dismiss',serial:lamp.serial});
     });
 
     it('changes seasonal garden art and lets an eligible ghost steward notify the owner once',()=>{
@@ -462,6 +470,36 @@ describe('house wards across visibility and replication', () => {
     expect(trySendNodeUOEntityDelta(client.state, lamp.serial, NodeUOWorldField.Appearance)).toBe(true);
     expect(client.entities()[0].components.appearance).toMatchObject({ artId: 0x0b20, hue: 77 });
     expect(wards.views.has(client.state)).toBe(false);
+  });
+
+  it('sends an awakening cue only for the visible actor, never the source or a private ward', () => {
+    const { ctx, visitor, owner, lamp, rule, bind, wards } = fixture();
+    const visitorView = connect(ctx, visitor, true);
+    const ownerView = connect(ctx, owner, true);
+    const effects = view => view.messages.filter(row => row.feature === 'effects.structured');
+    for (const view of [visitorView, ownerView]) {
+      view.state.nodeUOFeatures.set('effects.structured', 1);
+      refreshSurroundings(view.state);
+      view.reset();
+    }
+    bind({ ...rule, effect: 'awaken', form: 'stag', targets: [lamp.serial], radius: 2 });
+    wards.tick(1000);
+    const serial = visitorView.byOpcode(0x78)[0].readUInt32BE(3);
+    expect(effects(visitorView)).toHaveLength(1);
+    expect(effects(visitorView)[0].payload.sceneCue).toEqual({ kind: 'awaken', serial, map: visitor.map });
+    expect(JSON.stringify(effects(visitorView))).not.toContain(String(lamp.serial));
+    expect(JSON.stringify(effects(visitorView))).not.toContain(rule.name);
+    expect(effects(ownerView)).toHaveLength(0);
+    wards.tick(8000);
+    expect(effects(visitorView)).toHaveLength(1);
+    visitor.x = 104;
+    wards.tick(9000);
+    expect(visitorView.removed()).toContain(serial);
+    visitorView.state.nodeUOFeatures.delete('effects.structured');
+    visitor.x = 102;
+    wards.tick(10000);
+    expect(visitorView.byOpcode(0x78)).toHaveLength(2);
+    expect(effects(visitorView)).toHaveLength(1);
   });
 
   it('removes a guardian when leaving its radius, keeps serials virtual and restores the original decoration', () => {
@@ -775,21 +813,47 @@ describe('house guardian trials', () => {
       return {...f,confirm,anchor,guide,client};
     }
 
+    it('sends the visible moon gate only, with no route, seal, visitor or destination', () => {
+      const { visitor, house, anchor, bind, wards, lamp, guide, client } = gallery(true);
+      const sunrise = (Math.ceil(Date.now() / 7200000) * 8 + 5) * 900000;
+      vi.spyOn(Date, 'now').mockReturnValue(sunrise - 100);
+      client.state.nodeUOFeatures.set('effects.structured', 1);
+      client.reset();
+      bind({ ...guide, form: 'moongate', effect: 'change', after: 0, when: 'full', passage: anchor.serial });
+      wards.tick();
+      const cues = () => client.messages.filter(row => row.feature === 'effects.structured');
+      expect(cues()).toHaveLength(1);
+      expect(cues()[0].payload.sceneCue).toEqual({ kind: 'portal', serial: lamp.serial, map: visitor.map });
+      expect(JSON.stringify(cues())).not.toContain(String(anchor.serial));
+      house.friends.delete(visitor.serial);
+      wards.tick();
+      expect(client.removed()).toContain(lamp.serial);
+      expect(wards.project(lamp, visitor)).toBe(lamp);
+      expect(cues()).toHaveLength(1);
+    });
+
     it.each([true,false])('allows a gate only during full moon and verifies the phase again on travel (%s)',stillFull=>{
-      const {visitor,anchor,bind,wards,lamp,guide,client}=gallery();
+      const {visitor,anchor,bind,wards,lamp,guide,client}=gallery(stillFull);
+      if(stillFull)client.state.nodeUOFeatures.set('effects.structured',1);
       const sunrise=(Math.ceil(Date.now()/7200000)*8+5)*900000;
       const clock=vi.spyOn(Date,'now').mockReturnValue(sunrise-100);
       const rule={...guide,form:'moongate',effect:'change',after:0,when:'full',passage:anchor.serial};
       expect(()=>bind({...rule,when:'day'})).toThrow(/full moon/);
       bind(rule);
       wards.tick();
-      const send=vi.fn();
+      const send=vi.fn(()=>42);
       expect(wards.project(lamp,visitor).itemId).toBe(0xf6c);
       expect(wards.usePainting(client.state,lamp.serial,{send})).toBe(true);
+      if(stillFull){
+        const cues=client.messages.filter(m=>m.payload?.sceneCue?.projection);
+        expect(cues).toHaveLength(1);
+        expect(cues[0].payload.sceneCue.projection.flat()).not.toContain(anchor.serial);
+      }
       expect(send).toHaveBeenCalledOnce();
       if (!stillFull) clock.mockReturnValue(sunrise+100);
       send.mock.calls[0][2]({buttonId:1});
       expect(visitor.y).toBe(stillFull?103:100);
+      if(stillFull)expect(client.messages.some(m=>m.payload?.sceneCue?.kind==='end-preview')).toBe(true);
     });
 
     it.each([false,true])('moves the friend only after confirmation and preserves the same lane (modern %s)',modern=>{

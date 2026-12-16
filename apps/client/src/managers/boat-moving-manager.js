@@ -16,6 +16,7 @@ import { world } from '../world/world.js';
 import { net } from '../net/net-client.js';
 import { assets } from '../assets/asset-manager.js';
 import { PacketWriter } from '@uo/protocol';
+import { beginBoatMotion, endBoatMotion } from './boat-motion.js';
 
 const STEP_MS = [0, 400, 300, 200];
 
@@ -144,6 +145,11 @@ class BoatMovingManager {
     this._installed = true;
     bus.on('boat:moving', (info) => this._onMoving(info));
     bus.on('frame:tick',  (now) => this._tick(now));
+    bus.on('net:session-reset', () => {
+      for (const step of this._lerps.values()) endBoatMotion(step);
+      this._lerps.clear();
+      this.clearDrivenBoat();
+    });
   }
 
   /** Emit a steering command. Called from GameScene RMB-hold-on-tiller. */
@@ -163,12 +169,14 @@ class BoatMovingManager {
     if (!it) return;
     const fromX = Number.isFinite(info.fromX) ? info.fromX : it.x;
     const fromY = Number.isFinite(info.fromY) ? info.fromY : it.y;
+    const fromZ = Number.isFinite(info.fromZ) ? info.fromZ : (it.z ?? 0);
     const dur = STEP_MS[speed & 3] | 0;
     if (dur <= 0 || (fromX === x && fromY === y)) {
       it.x = x; it.y = y; it.z = z; it.facing = facing;
       // Audit #37 client P1 #1 — swap multi graphic for the new facing.
       const newMulti = multiForFacing(it.multiId, facing);
       if (newMulti !== it.multiId) it.multiId = newMulti;
+      endBoatMotion(this._lerps.get(serial));
       this._lerps.delete(serial);
       return;
     }
@@ -233,14 +241,17 @@ class BoatMovingManager {
         for (const w of items) visitItem(w);
       }
     }
-    this._lerps.set(serial, {
+    const step = {
+      hull: it,
       startedAt: performance.now(),
       durationMs: dur,
-      fromX, fromY,
-      toX: x, toY: y,
+      fromX, fromY, fromZ,
+      toX: x, toY: y, toZ: z ?? fromZ,
       facing,
       riders,
-    });
+    };
+    beginBoatMotion(step, this._lerps.get(serial));
+    this._lerps.set(serial, step);
     seenRiders.clear();
   }
 
@@ -248,7 +259,11 @@ class BoatMovingManager {
     if (this._lerps.size === 0) return;
     for (const [serial, l] of this._lerps) {
       const it = world.items.get(serial);
-      if (!it) { this._lerps.delete(serial); continue; }
+      if (it !== l.hull) {
+        endBoatMotion(l);
+        this._lerps.delete(serial);
+        continue;
+      }
       const t = Math.min(1, (now - l.startedAt) / l.durationMs);
       // Visual offset only — keep the logical x/y as the destination so
       // the iso-sort stays correct. We piggyback on Item.offsetX/Y; if
@@ -347,6 +362,7 @@ class BoatMovingManager {
             seen.clear();
           }
         }
+        endBoatMotion(l);
         this._lerps.delete(serial);
       }
     }

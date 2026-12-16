@@ -808,7 +808,9 @@ function normalizePlayerBody(row, transformed) {
     if (row._origHue != null) row.hue = row._origHue;
     for (const key of ['_origBody', '_origHue', '_vampFireDelta', '_vampImmunePoison',
       '_reaperForm', '_reaperSSI', '_reaperSDI', '_reaperWalkOnly', '_stoneForm',
-      '_stoneFormWalkOnly', '_stoneFormDmgBonus', 'lichFormUntil', 'wraithFormUntil']) delete row[key];
+      '_stoneFormWalkOnly', '_stoneFormDmgBonus', 'lichFormUntil', 'wraithFormUntil',
+      '_mysticTransformation', '_mysticTransformUntil', '_mysticTransformDmgBonus',
+      '_mysticTransformManaRegen']) delete row[key];
   }
   // Older saves could contain the living bodyId alongside the ghost flag.
   if (row.ghost && row.body !== 0x192 && row.body !== 0x193) {

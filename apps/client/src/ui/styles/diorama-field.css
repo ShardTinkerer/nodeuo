@@ -1,0 +1,100 @@
+/* The target mode and cancel hint already live beside the reticle. */
+body:has(.uo-diorama.first) #uo-target-cursor > div:first-child {
+  visibility: hidden;
+}
+.uo-diorama .d-grips,
+.uo-diorama .d-scatter {
+  position: absolute;
+  pointer-events: none;
+  color: #ffe3a3;
+  text-shadow: 0 1px 3px #000;
+  font:
+    13px Georgia,
+    serif;
+}
+.uo-diorama .d-scatter {
+  inset: 0;
+  overflow: hidden;
+}
+.uo-diorama .d-scatter span {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+.uo-diorama .d-scatter b {
+  display: block;
+  transform: translateX(-50%);
+  position: relative;
+  max-width: min(124px, 28vw);
+  padding: 4px 9px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid #bca56e;
+  background: linear-gradient(180deg, #302d24ef, #100d0cee);
+  box-shadow:
+    inset 0 0 0 2px #100f0ebf,
+    0 2px 6px #0009;
+  border-radius: 4px;
+}
+.uo-diorama .d-scatter span::before,
+.uo-diorama .d-scatter span::after {
+  position: absolute;
+  content: '';
+  top: 23px;
+  height: calc(var(--leader) - 23px);
+  width: 1px;
+  background: #eac67e;
+  box-shadow: 0 1px 4px #251807;
+}
+.uo-diorama .d-scatter span::after {
+  top: var(--leader);
+  height: 5px;
+  width: 5px;
+  transform: translate(-2px, -2px) rotate(45deg);
+  border: 1px solid #fff4bc;
+}
+.uo-diorama .d-grips {
+  right: 24px;
+  bottom: 48px;
+  max-width: 21vw;
+}
+.uo-diorama .d-grips > div {
+  padding: 3px 12px 3px 5px;
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: linear-gradient(90deg, #151615ec, #141911d4);
+  border: 1px solid #90744e;
+  box-shadow: inset 0 0 0 2px #0f0f0f;
+  border-radius: 4px;
+}
+.uo-diorama .d-grips b {
+  text-overflow: ellipsis;
+  overflow: hidden;
+  white-space: nowrap;
+}
+.uo-diorama .d-grips canvas {
+  position: static;
+  height: 32px;
+  width: 32px;
+  pointer-events: none;
+}
+.uo-diorama.clean :is(.d-grips, .d-scatter),
+.uo-diorama.d-compact .d-grips,
+.uo-diorama .d-grips[hidden],
+.uo-diorama .d-scatter[hidden] {
+  display: none;
+}
+@media (max-width: 980px) {
+  .uo-diorama .d-grips {
+    bottom: 132px;
+  }
+  .uo-diorama .d-grips b {
+    display: none;
+  }
+  .uo-diorama .d-grips > div {
+    padding: 2px;
+  }
+}

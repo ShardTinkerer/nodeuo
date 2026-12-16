@@ -1,6 +1,7 @@
 import { MODEL_CREATURES, MODEL_MATERIALS } from '../shared/model-catalogue.js';
 import { drawBestiary } from './diorama-bestiary.js';
 import { rig, tint } from './diorama-craft.js';
+import { prepareRig, drawRig } from './diorama-rig.js';
 
 const bronze = 0xb4894c,
   iron = 0x343e45,
@@ -135,13 +136,19 @@ function sculpture(r, body, o, color, material) {
   drawBestiary(emitter, { ...o, body, x: 0, y: 0, z: 0, dir: 4, color });
 }
 export function drawModel(g, record, o) {
+  if (record.shape === 'glb' && record.mesh?.rig) return drawRig(g, prepareRig(record, o));
   const facing = record.kind === 'body' ? Math.PI - ((o.dir ?? 0) * Math.PI) / 4 : 0;
+  const angle = facing + (record.yaw * Math.PI) / 180;
+  const s = Math.sin(angle),
+    c0 = Math.cos(angle);
+  const x = (record.anchorX ?? 0) * record.scale;
+  const z = (record.anchorZ ?? 0) * record.scale;
   const r = rig(
     g,
-    o.x,
-    o.y + record.lift,
-    o.z,
-    facing + (record.yaw * Math.PI) / 180,
+    o.x - x * c0 - z * s,
+    o.y + record.lift - (record.anchorY ?? 0) * record.scale,
+    o.z - z * c0 + x * s,
+    angle,
     record.scale,
     !!MODEL_CREATURES[record.shape],
   );

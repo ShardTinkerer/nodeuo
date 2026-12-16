@@ -3,7 +3,9 @@ const PAGE_SIZE = 7;
 
 function publicEvents(api) {
   const rows = api.ctx?.platformOperations?.listLiveEvents?.()?.events ?? [];
-  return rows.filter((row) => row.status === 'active' || row.status === 'paused')
+  const now = Date.now();
+  return rows.filter(row => row.status === 'active' && (!row.startsAt || row.startsAt <= now)
+      && (!row.endsAt || row.endsAt >= now))
     .sort((a, b) => (a.startsAt || 0) - (b.startsAt || 0));
 }
 
@@ -69,14 +71,18 @@ function show(api, state, page = 0) {
     if (button === 10) return show(api, state, selected - 1);
     if (button === 11) return show(api, state, selected + 1);
     const event = rows[button - 100];
-    if (event) detail(api, state, event, selected);
+    if (event) {
+      const current = publicEvents(api).find(row => row.id === event.id);
+      if (current) detail(api, state, current, selected);
+      else state.sendSystemMessage('This event is no longer active.');
+    }
   });
 }
 
 export default function register(api) {
   if (!api.ctx?.platformOperations?.listLiveEvents) return () => {};
   api.commands.register({ name: 'calendar', access: 'Player',
-    help: '[calendar [event-id] — upcoming shard events.',
+    help: '[calendar [event-id] — active shard events.',
     run(ctx, args = []) {
       const id = String(args[0] ?? '');
       if (!id) return show(api, ctx.state);

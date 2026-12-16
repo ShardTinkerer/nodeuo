@@ -45,8 +45,15 @@ p{margin:0;max-width:78ch;color:#becbc7}
 </main>
 <script>
 const {sections,data}=/*GALLERY*/{};
+if(data.every(p=>p.section===6)){
+ const root=document.querySelector('footer');
+ if(root){const credit=document.createElement('a');credit.href='credits.md';credit.textContent='Starter models · Credits and licences';root.append(credit)}
+}
 const el=id=>document.getElementById(id);
-let section=0,index=0,mode='',single=0;
+const adventure=location.hash==='#adventure'||location.pathname.endsWith('/adventure.html');
+const rendering=location.hash==='#rendering'||location.pathname.endsWith('/rendering.html');
+const wardrobe=location.hash==='#wardrobe'||location.pathname.endsWith('/wardrobe.html');
+let section=wardrobe&&data.some(p=>p.section===5)?5:rendering&&data.some(p=>p.section===4)?4:adventure&&data.some(p=>p.section===2)?2:data[0].section,index=0,mode='',single=0;
 function tabs(id,names,current,change){
  const area=el(id);
  area.replaceChildren();
@@ -64,10 +71,10 @@ function render(){
  const list=Object.keys(current.frames);
  if(!list.includes(mode))mode=list[0];
  const pair=current.frames[mode],two=pair.length>1;
- const labels=mode==='Before and after'?['Before','After · Classic']:['Classic','Originals'];
+ const labels=current.comparison?['Before','After']:mode==='Before and after'?['Before','After · Classic']:['Classic','Originals'];
  tabs('sections',sections,section,i=>{section=i;index=single=0;mode='';render()});
  for(let i=0;i<sections.length;i++)el('sections').children[i].hidden=!data.some(p=>p.section===i);
- tabs('places',places.map(s=>s.label),index,i=>{index=i;render()});
+ tabs('places',places.map(s=>s.label),index,i=>{if(!!current.comparison!==!!places[i].comparison)single=0;index=i;render()});
  tabs('modes',list,list.indexOf(mode),i=>{mode=list[i];render()});
  el('modes').hidden=list.length<2;
  tabs('size',['Side by side',...labels],single,i=>{single=i;render()});

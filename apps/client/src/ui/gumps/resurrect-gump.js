@@ -17,13 +17,14 @@ export class ResurrectGump extends WindowGump {
    */
   constructor(opts = {}) {
     super({ title: 'Resurrection Offered', width: 360, height: 220, x: 220, y: 180 });
+    this.addSpiritInset();
     this._net = opts.net;
     const caster = opts.caster ?? 'A stranger';
 
     this.addContent(new Label(`${caster} offers to resurrect you.`,
       { fontSize: 12, hue: 0xffe0a0 }), 12, 32);
     this.addContent(new Label('You have 30 seconds to respond.',
-      { fontSize: 10, hue: 0xa0a0a0 }), 12, 54);
+      { fontSize: 12, hue: 0xb8e6e2 }), 12, 54);
 
     const btn = (label, x, y, cb) => {
       const b = new Button({

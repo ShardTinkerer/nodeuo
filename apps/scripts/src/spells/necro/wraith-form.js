@@ -1,5 +1,5 @@
 // Wraith Form — pass through walls + drain mana on hit. Body changes
-// to wraith (0x0192) for 90s; the buff sets `_wraithUntil` which
+// to a living wraith (747/748) for 90s; the buff sets `_wraithUntil` which
 // movement.js / combat.js read:
 //   movement.js → walkability tile-checks SKIP solid statics when
 //                 `mob._wraithUntil > now`
@@ -15,10 +15,8 @@ export default {
     const caster = ctx.sender;
     if (caster._origBody) return ctx.state.sendSystemMessage('You are already transformed.');
     caster._origBody = caster.body;
-    // Audit #42 P1 #6 — ServUO `WraithForm.cs:45` returns body 747/748
-    // (0x2EB male / 0x2EC female). Was 0x192 — the human female DEATH
-    // ghost body, so wraith form silently turned everyone into a ghost.
-    caster.body = (caster.body === 0x191) ? 0x2EC : 0x2EB;
+    // Female humans, elves and gargoyles use the same wraith animation.
+    caster.body = [0x191, 0x25E, 0x29B].includes(caster.body) || caster.sex === 1 ? 0x2EC : 0x2EB;
     // Audit #39 P1 #2 — combat-formulas.damageRiders reads
     // `attacker.wraithFormUntil` (canonical no-underscore). The
     // `_wraithUntil` legacy field was dead — Wraith Form gave the body

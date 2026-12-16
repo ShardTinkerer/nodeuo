@@ -227,7 +227,7 @@ export function showStudio(ui) {
       });
     if (start) pair(12, 'Previous', () => again('', { p: options.p - 1 }));
     if (start + 8 < schools.length) pair(13, 'More', () => again('', { p: start / 8 + 1 }));
-    put(178, 406, 406, 'Study motifs only. Use Magic for real casts.', 70);
+      put(178, 406, 406, 'Dragon rehearsal · [gmland legends', 70);
   } else if (studio === 'materials') {
     heading('Material workshop');
     for (const [i, [name, id]] of finishes.entries()) {

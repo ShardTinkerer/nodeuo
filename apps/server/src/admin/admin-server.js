@@ -139,9 +139,12 @@ function etagForText(jsonText) {
 
 function applySecurityHeaders(req, res) {
   const wsOrigin = req.headers.host ? `ws://${req.headers.host} wss://${req.headers.host}` : 'ws: wss:';
-  let pathname = '';
-  try { pathname = new URL(req.url || '/', 'http://admin.local').pathname; }
-  catch { pathname = ''; }
+  let pathname = '', embeddedModel = false;
+  try {
+    const url = new URL(req.url || '/', 'http://admin.local');
+    pathname = url.pathname;
+    embeddedModel = pathname === '/model-studio' && url.searchParams.get('embedded') === '1';
+  } catch { pathname = ''; }
   // The map and data workbenches are deliberately embedded by the
   // same-origin admin shell. DENY/'none' made Chrome replace every iframe
   // with its grey blocked-page icon even though opening the exact URL in a
@@ -149,7 +152,7 @@ function applySecurityHeaders(req, res) {
   // dense three-column workspace benefits from the full viewport and no
   // longer depends on iframe policy. Keep every other page non-frameable and
   // never allow a foreign origin to embed an editor.
-  const sameOriginWorkbench = req.method === 'GET' && EMBEDDABLE_ADMIN_PATHS.has(pathname);
+  const sameOriginWorkbench = req.method === 'GET' && (EMBEDDABLE_ADMIN_PATHS.has(pathname) || embeddedModel);
   res.setHeader('x-content-type-options', 'nosniff');
   res.setHeader('x-frame-options', sameOriginWorkbench ? 'SAMEORIGIN' : 'DENY');
   res.setHeader('referrer-policy', 'no-referrer');
@@ -481,7 +484,7 @@ export function startAdminServer(opts) {
         if (!DIRECTOR_MEDIA.has(name) && !new Set(['admin.css', 'admin-core.js', 'map-worker.js', 'studio-workbenches.js',
           'director.js', 'director.css', 'director-cast.js', 'director-checks.js', 'director-scenes.js', 'director-player.js',
           'gm-land.js', 'gm-land.css', 'encounter-studio.js', 'npc-lens.js',
-          'atelier.js', 'atelier.css', 'model-studio.js', 'model-studio.css',
+          'atelier.js', 'atelier.css', 'model-studio.js', 'model-studio.css', 'model-library.js', 'model-library.css',
           'movement-core.js', 'quest-playthrough.js', 'dialog-registry.js', 'walk-preview.js', 'walk-preview.css', 'landscape-brush.js',
           'performance-lab.js', 'performance-lab.css',
           'studio-gumps.js', 'studio-gumps.css', 'studio-gump-samples.json', 'script-studio/workspace.css', 'script-studio/workspace.js']).has(name)) {

@@ -2,16 +2,23 @@ import { staticEntry, landEntry, isNoDrawStatic } from '../shared/tiledata.js';
 import { sampleBuilding, buildingHints } from './diorama-buildings.js';
 import { unnamedArt } from './diorama-relief.js';
 import { sampleFigure, swatch } from './diorama-life.js';
+import { bindEquipment } from './diorama-hand-model.js';
+import { localExhibit } from './diorama-exhibits.js';
 export { buildDiorama } from './diorama-mesh.js';
 
-export function samplePeople(scene, world, assets, origin) {
+export function samplePeople(scene, world, assets, origin, now, activePoseFor) {
   const p = world.player;
   if (!p || world.mapId !== origin.map) return [];
-  const people = [sampleFigure(p, world, assets, origin, scene._mobiles?.sprites?.get(p.serial)?._anim)];
-  for (const m of world.mobiles.values()) {
-    if (people.length >= 80) break;
+  const sample = (m, anim) =>
+    sampleFigure(m, world, assets, origin, anim, now, activePoseFor?.(m.serial, now));
+  const people = [sample(p, scene._mobiles?.sprites?.get(p.serial)?._anim)];
+  const candidates = [];
+  const mobiles =
+    world.mobilesNear?.(origin.ox, origin.oz, origin.map, origin.half, true) ?? world.mobiles.values();
+  for (const m of mobiles) {
     if (
       m.serial === p.serial ||
+      (m.map != null && m.map !== origin.map) ||
       m.hidden ||
       !Number.isFinite(m.x) ||
       !Number.isFinite(m.y) ||
@@ -22,7 +29,32 @@ export function samplePeople(scene, world, assets, origin) {
     const mobile = scene._mobiles?.sprites?.get(m.serial);
     const sprite = mobile?.container;
     if (sprite?.visible && sprite.parent && (sprite.worldAlpha ?? sprite.alpha) > 0.1)
-      people.push(sampleFigure(m, world, assets, origin, mobile._anim));
+      candidates.push({ m, anim: mobile._anim });
+  }
+  // Preserve stable actor spans in ordinary scenes. When the actor budget is
+  // exceeded, a new target at the player's feet must beat distant bystanders.
+  if (candidates.length > 79) {
+    const distance = ({ m }) => (m.x - p.x) ** 2 + (m.y - p.y) ** 2;
+    candidates.sort((a, b) => distance(a) - distance(b));
+    candidates.length = 79;
+  }
+  for (const { m, anim } of candidates) people.push(sample(m, anim));
+  for (const actor of people) {
+    if (actor.species !== 'dragon' || actor.self) continue;
+    const mob = world.mobiles.get(actor.serial);
+    if (mob?.hp > 0 && mob.hpMax > 0 && mob.hp <= mob.hpMax * 0.5)
+      actor.enrage = mob.hp <= mob.hpMax * 0.2 ? 2 : 1;
+  }
+  if (origin.overrides?.equipment || origin.overrides?.outfit) {
+    // Keep imported geometry out of crowd LOD. In a crowd the local
+    // character can still inspect their own equipment while moving.
+    for (const actor of people) {
+      if (
+        actor.self ||
+        (people.length <= 12 && (actor.x - people[0].x) ** 2 + (actor.z - people[0].z) ** 2 <= 64)
+      )
+        bindEquipment(actor, origin.overrides);
+    }
   }
   return people;
 }
@@ -32,6 +64,9 @@ function* nearbyObjects(world, { ox, oz, map, half }) {
     if (
       item.parent ||
       (item.map != null && item.map !== map) ||
+      !Number.isFinite(item.x) ||
+      !Number.isFinite(item.y) ||
+      (item.z != null && !Number.isFinite(item.z)) ||
       Math.abs(item.x - ox) > half ||
       Math.abs(item.y - oz) > half
     )
@@ -44,10 +79,13 @@ function* nearbyObjects(world, { ox, oz, map, half }) {
 // Keep scalar values because the client mutates item instances in place.
 // The spatial revision also changes when unrelated objects move off camera.
 const visibleFields = ['serial', 'itemId', 'multiId', 'x', 'y', 'z', 'hue', 'amount'];
+const shipFields = ['serial', 'itemId', 'multiId', 'hue'];
 export function sameScenery(world, origin, previous) {
   let i = 0;
   for (const item of nearbyObjects(world, origin)) {
-    for (const field of visibleFields) if (previous[i++] !== item[field]) return false;
+    const ship =
+      item.multiId != null && item.serial && origin.houses?.some((h) => h.boat && h.serial === item.serial);
+    for (const field of ship ? shipFields : visibleFields) if (previous[i++] !== item[field]) return false;
   }
   return i === previous.length;
 }
@@ -60,7 +98,7 @@ export function sampleNeighbourhood(
   assets,
   radius = 16,
   custom,
-  { capture, includePeople = true } = {},
+  { capture, includePeople = true, previous, stats, localCatalogue = false } = {},
 ) {
   const p = world.player;
   if (!p) throw Error('Enter the world first.');
@@ -75,9 +113,38 @@ export function sampleNeighbourhood(
   const origin = { map, ox, oz, height, half };
   const near = (x, z) => Math.abs(x - ox) <= half && Math.abs(z - oz) <= half;
   const y = (h) => ((h ?? height) - height) / 7;
+  // Reuse only known samples from the overlapping part of the previous
+  // footprint. Rebase in integer UO elevations to avoid cumulative drift.
+  const reuse = previous?.map === map && previous.half === half ? previous : null;
+  const side = 2 * half + 2;
+  let landHits = 0,
+    missingLand = 0;
   for (let x = -half; x <= half + 1; x++)
     for (let z = -half; z <= half + 1; z++) {
+      if (reuse) {
+        const i = x + ox - reuse.ox + half,
+          j = z + oz - reuse.oz + half;
+        const old = i >= 0 && i < side && j >= 0 && j < side && reuse.ground[i * side + j];
+        if (old?.known) {
+          landHits++;
+          ground.push(
+            old.x === x && old.z === z && reuse.height === height
+              ? old
+              : {
+                  x,
+                  z,
+                  y: y(reuse.height + Math.round(old.y * 7)),
+                  id: old.id,
+                  name: old.name,
+                  flags: old.flags,
+                  known: true,
+                },
+          );
+          continue;
+        }
+      }
       const t = assets.landAt(ox + x, oz + z, map);
+      if (!t && ox + x >= 0 && oz + z >= 0) missingLand++;
       const land = t && landEntry(assets.tiledata, t.id);
       ground.push({
         x,
@@ -89,27 +156,42 @@ export function sampleNeighbourhood(
         known: !!t,
       });
     }
+  if (stats) {
+    stats.landHits += landHits;
+    stats.landReads += ground.length - landHits;
+  }
   let truncated = false;
   const seen = new Map(),
     hints = new Map();
   function add(id, x, z, h, hue, serial, amount) {
-    if (!id || !near(x, z) || isNoDrawStatic(assets.tiledata, id)) return;
+    if (
+      !Number.isInteger(id) ||
+      id <= 0 ||
+      id >= 0xffff ||
+      !near(x, z) ||
+      isNoDrawStatic(assets.tiledata, id)
+    )
+      return;
     if (objects.length >= 9216) {
       truncated = true;
       return;
     }
-    const row = staticEntry(assets.tiledata, id);
+    // Unknown live shard graphics still need a pickable relief. Do not
+    // invent scenery for missing map records or replace no-draw markers.
+    const row = staticEntry(assets.tiledata, id) ?? (serial ? {} : null);
     const key = [x, z, h, id].join('/');
     if (!row) return;
-    // A dynamic door may occupy the exact tile and graphic in statics.
-    // Keep the live serial so the opening is still interactive.
-    if (seen.has(key)) {
-      if (serial) Object.assign(seen.get(key), { serial, amount, hue, color: swatch(assets, hue) });
-      return;
-    }
+    // Live objects are sampled first. A static copy of a door is redundant,
+    // but separate stacks sharing graphic and tile have distinct serials.
+    const previousObject = seen.get(key);
+    if (previousObject && (!serial || serial === previousObject.serial)) return;
     if (!hints.has(id)) {
       const hint = buildingHints(id, assets);
       if (!row.name && unnamedArt(assets, id)) hint.unnamed = true;
+      if (localCatalogue && !row.name) {
+        const exhibit = localExhibit(id, row);
+        if (exhibit) hint.exhibit = exhibit;
+      }
       hints.set(id, hint);
     }
     objects.push({
@@ -121,7 +203,7 @@ export function sampleNeighbourhood(
       color: swatch(assets, hue),
       serial,
       amount,
-      name: row.name?.toLowerCase() ?? '',
+      name: row.name?.trim().toLowerCase() ?? '',
       height: row.height ?? 0,
       flags: row.flags ?? 0,
       layer: row.layer ?? 0,
@@ -133,13 +215,15 @@ export function sampleNeighbourhood(
   // unusually dense cities. The old west-to-east cutoff lost whole streets.
   const pending = [];
   for (const item of nearbyObjects(world, origin)) {
-    if (capture) for (const field of visibleFields) capture.push(item[field]);
+    let fields = visibleFields;
     if (item.multiId == null) {
       pending.push(item);
     } else if (houses.length < 32) {
       const h = sampleBuilding(item, assets, origin, custom?.get(item.serial));
+      if (h?.boat && h.serial) fields = shipFields;
       if (h) houses.push(h);
     }
+    if (capture) for (const field of fields) capture.push(item[field]);
   }
   for (const item of pending) add(item.itemId, item.x, item.y, item.z, item.hue, item.serial, item.amount);
   let gaps = 0;
@@ -161,6 +245,7 @@ export function sampleNeighbourhood(
     ground,
     houses,
     gaps,
+    missingLand,
     underground:
       world.lastRegionKind === 'dungeon' ||
       world.lastRegionKind === 'crypt' ||

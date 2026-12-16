@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { drawEquipment, equipmentStyle } from '../src/renderer/diorama-equipment.js';
+import { drawEquipment, equipmentStyle, wearableVariant } from '../src/renderer/diorama-equipment.js';
+import { wield } from '../src/renderer/diorama-grip.js';
+import { anatomy } from '../src/renderer/diorama-anatomy.js';
 import { drawLife } from '../src/renderer/diorama-life.js';
 import { createGeometry, STRIDE } from '../src/renderer/diorama-geometry.js';
 import { FLAG_WEARABLE, FLAG_WALL } from '../src/shared/tiledata-flags.js';
@@ -52,6 +54,51 @@ function object(layer, name, id = 1) {
   return { x: 0, y: 0, z: 0, layer, id, flags: FLAG_WEARABLE, name };
 }
 describe('Wearables on the ground', () => {
+  it('keeps crests outward and draws the leather reverse towards the camera', () => {
+    const g = createGeometry(300);
+    const r = anatomy(g, 0, 0, 0, 0);
+    wield(r, [0, 0, 0], object(2, 'shield_virtue'), -1);
+    const { data, limited } = g.finish();
+    expect(limited).toBe(false);
+    const depths = (rgb) => {
+      const values = [];
+      for (let i = 0; i < data.length; i += STRIDE)
+        if (rgb.every((value, k) => Math.round(data[i + 3 + k] * 255) === value)) values.push(data[i + 2]);
+      expect(values.length).toBeGreaterThan(0);
+      return values;
+    };
+    expect(Math.min(...depths([194, 215, 234]))).toBeGreaterThan(Math.max(...depths([73, 51, 43])));
+  });
+  it('uses distinct silhouettes for related inventory graphics', () => {
+    const names = [
+      'tessen',
+      'cyclone',
+      'magic sword',
+      'shortblade',
+      'soul glaive',
+      'no-dachi',
+      'war fork',
+      'war mace',
+      'wooden club',
+      'double axe',
+      'scythe',
+    ];
+    const variants = new Set(),
+      shapes = new Set();
+    const g = createGeometry(300);
+    for (const name of names) {
+      g.reset();
+      const o = object(1, name);
+      variants.add(wearableVariant(o, 1));
+      drawEquipment(g, o, true);
+      const mesh = g.finish();
+      expect(mesh.limited, name).toBe(false);
+      expect(mesh.data.every(Number.isFinite), name).toBe(true);
+      shapes.add(mesh.data.filter((_, i) => i % STRIDE < 3).join(','));
+    }
+    expect(variants.size).toBe(names.length);
+    expect(shapes.size).toBe(names.length);
+  });
   it('uses the visual layer for all styles and keeps low detail below 25 triangles', () => {
     const g = createGeometry(300);
     for (const [layer, name, style] of pieces) {

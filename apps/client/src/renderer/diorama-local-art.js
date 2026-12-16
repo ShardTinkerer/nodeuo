@@ -103,16 +103,18 @@ export function reliefSheet(pixels, base, layer) {
     sd = Math.sqrt(squares / count - mean * mean);
   if (sd < 3) return null;
   const data = new Uint8ClampedArray(pixels.length);
-  const structured = layer === 1 || layer === 2 || layer === 4;
-  const amount = (layer >= 6 ? 30 : 36) / sd;
+  const structured = layer <= 5;
+  const amount = (layer === 1 ? 14 : structured ? 21 : 30) / sd;
+  const relief = layer === 4 ? 0.88 : structured ? 0.74 : 0.29;
   for (let i = 0; i < pixels.length; i += 4) {
     const value = (pixels[i] + 2 * pixels[i + 1] + pixels[i + 2]) * 0.25;
     const grain = (value - mean) * amount;
-    const relief = layer === 4 ? 0.88 : structured ? 0.45 : 0.09;
-    data[i] = 181 + grain * (layer === 4 ? 0.62 : 1) + (base[i] - 175) * relief;
-    data[i + 1] = 160 + grain * 0.93 + (base[i + 1] - 160) * (structured ? 0.57 : 0.07);
+    // Keep pigment from local art, but derive mortar, bevels and board
+    // edges from our physical map even for high resolution replacements.
+    data[i] = 182 + grain * (layer === 4 ? 0.75 : 1) + (base[i] - 178) * relief;
+    data[i + 1] = 165 + grain * (structured ? 0.42 : 0.64) + (base[i + 1] - 160) * (structured ? 0.91 : 0.33);
     // Chroma in BA. Neutral values keep procedural layers colourless.
-    data[i + 2] = 128 + (pixels[i] - pixels[i + 2]) * 1.4;
+    data[i + 2] = base[i + 2] + (pixels[i] - pixels[i + 2]) * 1.24;
     data[i + 3] = 255 - Math.max(0, pixels[i + 1] - pixels[i]) * 2.4;
   }
   return new Uint8Array(data.buffer);

@@ -394,9 +394,12 @@ class AudioManager {
     const src=this.ctx.createBufferSource(), gain=this.ctx.createGain();
     src.buffer=buffer;
     gain.gain.value=mix.gain * Math.min(1,volume);
-    if(mix.pan && this.ctx.createStereoPanner){
+    const camera=player && !localStep && this.cameraListener && profile.get('audio.enableSfx3d')!==false
+      && (x!==player.x || y!==player.y) ? this.cameraListener : null;
+    if((mix.pan || camera) && this.ctx.createStereoPanner){
       const pan=this.ctx.createStereoPanner();
       pan.pan.value=mix.pan;
+      camera?.track({node:src, listener:player, source, mix, pan:pan.pan, gain:gain.gain, volume:Math.min(1,volume)});
       src.connect(pan);
       pan.connect(gain);
     }else src.connect(gain);

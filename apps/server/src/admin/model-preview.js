@@ -4,6 +4,8 @@ import { mountMesh } from '../../../client/src/renderer/diorama-gl.js';
 import { createGeometry, STRIDE } from '../../../client/src/renderer/diorama-geometry.js';
 import { rig } from '../../../client/src/renderer/diorama-craft.js';
 import { drawModel } from '../../../client/src/renderer/diorama-model-kit.js';
+import { prepareRig, socketPoint, drawRig } from '../../../client/src/renderer/diorama-rig.js';
+import { bindEquipment } from '../../../client/src/renderer/diorama-hand-model.js';
 import { drawLife, sampleFigure, drawFigures } from '../../../client/src/renderer/diorama-life.js';
 import {
   buildingHints,
@@ -13,10 +15,29 @@ import {
 import { drawPaths } from '../../../client/src/renderer/diorama-ground.js';
 import { buildHousedataAccessor } from '../../../client/src/shared/housedata.js';
 import { staticEntry } from '../../../client/src/shared/tiledata.js';
+import { FLAG_WEARABLE } from '../../../client/src/shared/tiledata-flags.js';
+import { localExhibit } from '../../../client/src/renderer/diorama-exhibits.js';
 
 const origin = { ox: 0, oz: 0, height: 0 };
 const center = { x: 0, y: 0, z: 0, dir: 4 };
 const assets = new Map();
+let effectiveTiles;
+async function effectiveArt() {
+  const [tiledata, overrides] = await Promise.all([
+    asset('tiledata'),
+    fetch('/api/assets/editor/overrides', { cache: 'no-store' }).then(async (res) => {
+      if (!res.ok) throw Error('Could not read the custom artwork layer.');
+      return (await res.json()).value;
+    }),
+  ]);
+  // This cache belongs only to the preview. Match the client's metadata
+  // overlay without loading Pixi, individual PNGs or animation frames.
+  for (const [id, row] of Object.entries(overrides?.static ?? {})) {
+    if (/^\d+$/.test(id) && Number(id) <= 65535 && row?.metadata)
+      tiledata.statics[id] = { ...tiledata.statics[id], ...row.metadata };
+  }
+  return { tiledata, blueprints: overrides?.multi };
+}
 async function asset(name) {
   if (!assets.has(name))
     assets.set(
@@ -34,14 +55,50 @@ async function asset(name) {
   return assets.get(name);
 }
 let access;
+function previewArt() {
+  return (effectiveTiles ??= effectiveArt().catch((error) => {
+    effectiveTiles = null;
+    throw error;
+  }));
+}
+export async function fittingLayer(id) {
+  const { tiledata } = await previewArt();
+  const row = staticEntry(tiledata, id);
+  if (
+    !(row?.flags & FLAG_WEARABLE) ||
+    !Number.isInteger(row.layer) ||
+    row.layer < 1 ||
+    row.layer > 24 ||
+    row.layer === 15
+  )
+    return 0;
+  return row.layer;
+}
+function fitEquipment(g, record, { body, layer }, pose, art, stock) {
+  const person = {
+    ...center,
+    body,
+    serial: 4,
+    equipment: new Map([
+      [11, { itemId: 0x203b }],
+      [layer, { itemId: record.id }],
+    ]),
+  };
+  const actor = { ...sampleFigure(person, { player: person }, art, origin), ...pose };
+  if (!stock)
+    bindEquipment(actor, {
+      [record.variant === 'outfit' ? 'outfit' : 'equipment']: new Map([[record.id, record]]),
+    });
+  drawFigures(g, [actor]);
+}
 async function drawStock(g, kind, id, pose) {
   if (kind === 'body') {
-    const actor = { ...center, body: id, serial: 1 };
+    const actor = { ...center, body: id, serial: 1, name: pose.name, visualKey: pose.visualKey };
     drawFigures(g, [{ ...sampleFigure(actor, {}, {}, origin), ...pose }]);
     return;
   }
-  const [tiledata, housedata, multis] = await Promise.all([
-    asset('tiledata'),
+  const [{ tiledata, blueprints }, housedata, multis] = await Promise.all([
+    previewArt(),
     asset('housedata').catch(() => null),
     kind === 'multi' ? asset('multi') : null,
   ]);
@@ -51,7 +108,7 @@ async function drawStock(g, kind, id, pose) {
     housedata,
     houseRole: access?.roleFor,
     doorPiece: access?.doorPiece,
-    multiTiles: (i) => multis?.multis?.[i],
+    multiTiles: (i) => blueprints?.[i]?.components ?? multis?.multis?.[i],
   };
   const scene = { ...origin, houses: [], objects: [], ground: [], half: 18 };
   if (kind === 'multi') {
@@ -65,7 +122,9 @@ async function drawStock(g, kind, id, pose) {
       ...center,
       id,
       ...buildingHints(id, local),
+      exhibit: localExhibit(id, row),
       name: row.name?.toLowerCase(),
+      layer: row.layer,
       height: row.height,
       flags: row.flags,
     });
@@ -144,8 +203,16 @@ export function createPreview(canvas, onError) {
     drag,
     ready = false,
     night = 0.56,
+    stageMode = '',
+    stageKey,
+    stageFit,
+    stagePivot,
+    stageY,
+    climateTimer,
     pivot = 1.3,
     zoom = 1,
+    framing = 1,
+    frameKey,
     yaw = -0.48,
     pitch = -0.235;
   const gpu = mountMesh(canvas, schedule);
@@ -155,13 +222,32 @@ export function createPreview(canvas, onError) {
       frame = requestAnimationFrame(() => {
         frame = 0;
         if (!ready) return;
-        const d = (4.75 / zoom) * Math.max(1, canvas.clientHeight / canvas.clientWidth);
+        const d = (4.75 / zoom / framing) * Math.max(1, canvas.clientHeight / canvas.clientWidth);
         const eye = {
           x: -d * Math.sin(yaw) * Math.cos(pitch),
           y: pivot - d * Math.sin(pitch),
           z: d * Math.cos(yaw) * Math.cos(pitch),
         };
-        gpu.render({ first: true, eye, yaw, pitch, zoom: 1, night, time: 3100 });
+        const time = performance.now();
+        const combat = stageMode === 'combat',
+          rain = stageMode === 'rain';
+        gpu.render({
+          first: true,
+          eye,
+          yaw,
+          pitch,
+          zoom: 1,
+          night,
+          time,
+          climate: rain ? { rain: 0.92, haze: 0.25, storm: 0.7 } : undefined,
+          flashes: combat,
+          fxFlash: combat ? Math.max(0, 1 - (time % 2400) / 380) * 0.36 : 0,
+        });
+        if ((rain || combat) && !climateTimer)
+          climateTimer = setTimeout(() => {
+            climateTimer = null;
+            schedule();
+          }, 45);
       });
   }
   const observer = new ResizeObserver(() => {
@@ -201,42 +287,137 @@ export function createPreview(canvas, onError) {
     ready = false;
     onError('Graphics context lost. Reload this page.');
   };
-  const draft = createGeometry(6400);
-  async function show(record, stock, phase) {
+  const draft = createGeometry(8000),
+    pedestal = createGeometry(4000);
+  let previousRig = false;
+  async function show(record, stock, phase, guides = false, fitting = null, context = {}) {
     const nonce = ++token;
     const g = stock ? createGeometry(70000) : draft;
     g.reset();
     const pose =
       phase === 'idle' ? {} : { frame: 4, frames: 8, action: phase, stride: phase === 'walk' ? 0.26 : 0 };
     try {
-      if (stock) await drawStock(g, record.kind, record.id, pose);
+      Object.assign(pose, context);
+      const prepared =
+        !stock && record.shape === 'glb' && record.mesh?.rig
+          ? prepareRig(record, { ...center, ...pose })
+          : null;
+      if (record.variant === 'outfit' && fitting) {
+        // The procedural garment has no standalone mesh. Measure the
+        // complete fitted mannequin shown by the character renderer.
+        const art = await previewArt();
+        if (nonce !== token) return;
+        fitEquipment(g, record, fitting, pose, art, stock);
+      } else if (stock) await drawStock(g, record.kind, record.id, pose);
+      else if (prepared) drawRig(g, prepared);
       else drawModel(g, record, { ...center, ...pose });
       if (token !== nonce) return;
-      if (!g.count) throw Error('No standalone 3D model for this ID.');
+      if (!g.count && !(stock && fitting)) throw Error('No standalone 3D model for this ID.');
       if (g.full) throw Error('This multi exceeds the preview geometry budget.');
       const count = g.count;
+      // Report the dimensions and cost of the mesh alone. The mannequin
+      // uses the client's actual grip and head joints and is never saved.
+      let modelSize;
+      if (fitting && record.variant !== 'outfit') {
+        if (g.count) modelSize = bounds(g.finish().data).size;
+        const art = await previewArt().catch(() => ({}));
+        if (nonce !== token) return;
+        g.reset();
+        fitEquipment(g, record, fitting, pose, art, stock);
+      }
       const { data } = g.finish();
       const { lo, hi, size } = bounds(data);
       // Keep relative scale legible when changing the slider, with a second
       // fit for unusually large pieces that would otherwise fill the camera.
-      const fit = Math.min(2.8 / Math.max(0.01, ...size, hi[1]), 1.03);
-      const y = Math.min(0, lo[1] * fit) - 0.005;
-      pivot = (hi[1] * fit + y) / 2;
-      for (let i = 0; i < data.length; i += STRIDE) {
-        data[i] = (data[i] - (lo[0] + hi[0]) / 2) * fit;
-        data[i + 1] *= fit;
-        data[i + 2] = (data[i + 2] - (lo[2] + hi[2]) / 2) * fit;
+      const reach = stock
+        ? 0
+        : 2 * Math.max(Math.abs(lo[0]), Math.abs(hi[0]), Math.abs(lo[2]), Math.abs(hi[2]));
+      let fit = Math.min(2.8 / Math.max(0.01, ...size, hi[1], reach), 1.03);
+      // Move closer for small meshes and low, wide silhouettes. Hold the
+      // distance during transforms so scale and anchor edits are visible.
+      const key = stock ? 'default-' + (fitting?.layer ?? 0) : (fitting?.layer ?? record.shape);
+      const closeFit =
+        fitting && !stock && modelSize && Math.max(...modelSize) <= 0.72 && Math.abs(record.lift) < 0.3;
+      if (key !== frameKey) {
+        frameKey = key;
+        const wide = Math.max(size[0], size[2], reach);
+        framing = Math.max(1, Math.min(3.2, 2.45 / (size[1] * fit), 3.95 / (wide * fit)));
+        if (closeFit) framing = fitting.layer === 6 ? 2.9 : 1.75;
       }
-      dais(g, y);
-      if (g.full) throw Error('Preview exceeds geometry budget.');
+      let y = Math.min(0, lo[1] * fit) - 0.005;
+      pivot = (hi[1] * fit + y) / 2;
+      if (prepared) {
+        if (stageFit == null) {
+          stageFit = fit;
+          stagePivot = pivot;
+          stageY = -0.005;
+        }
+        fit = stageFit;
+        pivot = stagePivot;
+        y = stageY;
+      }
+      if (closeFit) pivot = (fitting.layer === 6 ? 1.515 : 1.17) * fit;
+      for (let i = 0; i < data.length; i += STRIDE) {
+        data[i] = (data[i] - (stock ? (lo[0] + hi[0]) / 2 : 0)) * fit;
+        data[i + 1] *= fit;
+        data[i + 2] = (data[i + 2] - (stock ? (lo[2] + hi[2]) / 2 : 0)) * fit;
+      }
+      const stage = prepared ? pedestal : g;
+      const signature = prepared ? [guides, record.lift, fit, y].join('/') : '';
+      const updateStage = !prepared || signature !== stageKey;
+      if (prepared) {
+        if (updateStage) pedestal.reset();
+        const marker = socketPoint(prepared, context.marker);
+        if (marker) {
+          const [x, y, z] = marker.map((v) => v * fit);
+          g.cone(x, y - 0.05, z, 0.05, 0.05, 0.1, 0xffbb33, 12, 1, 18);
+          for (let axis = 0; axis < 3; axis++)
+            g.box(
+              x,
+              y,
+              z,
+              axis === 0 ? 0.34 : 0.009,
+              axis === 1 ? 0.34 : 0.009,
+              axis === 2 ? 0.34 : 0.009,
+              0xffb637,
+              1,
+              18,
+            );
+        }
+      }
+      if (updateStage) dais(stage, y);
+      if (guides && updateStage) {
+        const height = stock ? 0 : record.lift * fit;
+        for (let i = -1.5; i <= 1.5; i++) {
+          stage.box(i * fit, -0.003, 0, 0.008, 0.008, 3 * fit, 0xb7e3dd, 1, 1);
+          stage.box(0, -0.003, i * fit, 3 * fit, 0.008, 0.008, 0xb7e3dd, 1, 1);
+        }
+        stage.box(0.55, height, 0, 1.1, 0.015, 0.015, 0xfb8050, 1, 1);
+        stage.box(0, height, 0.55, 0.015, 0.015, 1.1, 0x54d8e6, 1, 1);
+        stage.box(0, height, 0, 0.015, 1.1, 0.015, 0xfaca4b, 1, 1);
+      }
+      if (g.full || stage.full) throw Error('Preview exceeds geometry budget.');
       const lamps = [
         { x: -1.7, y: 2.56, z: 2.3, magic: false },
         { x: 1.2, y: 0.6, z: -1.8, magic: true },
       ];
-      gpu.setScene(origin, { ...g.finish(), lamps });
+      if (updateStage) gpu.setScene(origin, { ...stage.finish(), lamps });
+      stageKey = signature;
+      if (prepared) {
+        const palette = prepared.palette.map((n) => n * fit);
+        gpu.setActors({ ...g.finish(), rigs: [{ ...prepared, palette, start: 0, end: count }] }, []);
+      } else if (previousRig) gpu.setActors({ data: new Float32Array(0), count: 0 }, []);
+      previousRig = !!prepared;
       ready = true;
       schedule();
-      return { count, size, fit };
+      return {
+        count,
+        size: modelSize ?? size,
+        fit,
+        depth: -lo[1],
+        accelerated: gpu.stats.rigActors > 0,
+        cost: prepared ? gpuFootprint(record.mesh) : 0,
+      };
     } catch (error) {
       if (nonce === token) onError(error.message);
     }
@@ -244,13 +425,16 @@ export function createPreview(canvas, onError) {
   return {
     show,
     light(n) {
-      night = n;
+      stageMode = n;
+      night = n === 'rain' ? 0.52 : n === 'combat' ? 0.74 : Number(n);
       schedule();
     },
     reset() {
       yaw = -0.48;
       pitch = -0.235;
       zoom = 1;
+      frameKey = undefined;
+      stageFit = null;
       schedule();
     },
     destroy() {
@@ -258,8 +442,26 @@ export function createPreview(canvas, onError) {
       ready = false;
       observer.disconnect();
       cancelAnimationFrame(frame);
+      clearTimeout(climateTimer);
       canvas.onwebglcontextlost = null;
       gpu.release();
     },
   };
+}
+const footprints = new WeakMap();
+function gpuFootprint(mesh) {
+  if (footprints.has(mesh)) return footprints.get(mesh);
+  const texture = mesh.rig.texture,
+    vertices = new Set(),
+    faces = mesh.faces;
+  for (let i = 0; i < faces.length; i += 4)
+    for (let k = 0; k < 3; k++) vertices.add(faces[i + k] * 16777216 + faces[i + 3]);
+  const size = Math.ceil(
+    (vertices.size * 19 * 4 +
+      faces.length * 1.5 +
+      (texture ? (texture.width * texture.height * 4 * 4) / 3 : 4)) /
+      1024,
+  );
+  footprints.set(mesh, size);
+  return size;
 }

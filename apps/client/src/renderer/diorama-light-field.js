@@ -25,7 +25,9 @@ for (let j = 0, k = 0; j < size; j++)
 
 export function lightField(model, lamps) {
   if (!lamps.length) return null;
-  const pixels = new Uint8Array(size * size * lamps.length);
+  return bake(walls(model), lamps);
+}
+function walls(model) {
   const segments = [];
   function wall(o) {
     if (o.height < 9 || o.doorOpen || !o.name || /torch|window/.test(o.name)) return;
@@ -36,8 +38,12 @@ export function lightField(model, lamps) {
     if (axis !== 'z') add(true);
     if (axis !== 'x') add(false);
   }
-  for (const o of model.objects) wall(o);
-  for (const h of model.houses) for (const o of h.tiles ?? []) wall(o);
+  for (const o of model.objects ?? []) wall(o);
+  for (const h of model.houses ?? []) for (const o of h.tiles ?? []) wall(o);
+  return segments;
+}
+function bake(segments, lamps) {
+  const pixels = new Uint8Array(size * size * lamps.length);
   const ranges = new Float32Array(rays);
   let offset = 0;
   for (const lamp of lamps) {
@@ -65,4 +71,20 @@ export function lightField(model, lamps) {
     }
   }
   return pixels;
+}
+
+// Keep moving lights within the existing per-pixel limit. These three
+// additional occlusion slices are independent of the worker's 48 static ones.
+export const MAX_CARRIED = 3;
+export const STATIC_SLICES = 48;
+export function carriedShadows(model) {
+  let edges;
+  const previous = [];
+  return (slot, lamp) => {
+    const p = previous[slot];
+    if (p && Math.max(Math.abs(lamp.x - p.x), Math.abs(lamp.y - p.y), Math.abs(lamp.z - p.z)) < 0.125)
+      return null;
+    previous[slot] = { x: lamp.x, y: lamp.y, z: lamp.z };
+    return bake((edges ??= walls(model)), [lamp]);
+  };
 }

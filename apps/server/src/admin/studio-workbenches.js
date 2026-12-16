@@ -714,6 +714,7 @@
     root.innerHTML = `<div class="modal asset-picker-modal" role="dialog" aria-modal="true"><div class="asset-picker-head"><label>Search ${esc(title)}<input data-picker-search placeholder="name, decimal ID, or 0x…" autocomplete="off"></label><button data-close>Close</button></div><div class="asset-picker-grid" data-picker-grid><p class="muted">Loading visual catalogue…</p></div><div class="asset-picker-foot"><span class="muted" data-picker-status></span><button data-picker-prev>← Previous</button><button data-picker-next>Next →</button></div></div>`;
     document.body.appendChild(root);
     const grid = root.querySelector('[data-picker-grid]');
+    window.ModelLibrary?.picker(root, kind);
     const status = root.querySelector('[data-picker-status]');
     const search = root.querySelector('[data-picker-search]');
     const prev = root.querySelector('[data-picker-prev]');
@@ -769,12 +770,17 @@
         total = num(result.total);
         const entries = result.entries ?? [];
         grid.innerHTML = entries.map((entry) => pickerChoice(entry, kind)).join('') || '<p class="muted">No matching extracted assets.</p>';
+        window.ModelLibrary?.badges(grid, kind);
         observePreviews();
         status.textContent = total ? `${offset + 1}–${Math.min(offset + entries.length, total)} of ${total}` : '0 results';
         prev.disabled = offset <= 0;
         next.disabled = offset + entries.length >= total;
         grid.querySelectorAll('[data-asset-id]').forEach((button) => button.onclick = () => {
           const value = num(button.dataset.assetId);
+          if (root.classList.contains('model-picker')) {
+            window.ModelLibrary.open(kind, value, button.title);
+            return;
+          }
           if (onSelect) { close(); onSelect(value); return; }
           ctx.beforeMutate();
           if (scope === 'control') {
@@ -802,6 +808,7 @@
     ctx.root.querySelectorAll('[data-visual-picker]').forEach((button) => {
       button.disabled = !ctx.canEdit;
       button.onclick = () => showAssetPicker(ctx, button);
+      window.ModelLibrary?.quickAction(button);
     });
   }
 

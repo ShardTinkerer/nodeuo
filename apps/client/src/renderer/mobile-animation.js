@@ -206,6 +206,13 @@ function resolveActionKey(body, label, ctx = null, equipment = false) {
   const table = tableForBody(body, info);
   const exactUop = table === UOP_HIGH_GROUP && (info?.custom === true || assets.mobilesAtlas?.animationLayout >= 2);
   let key = label === 'die' ? 'die1' : label;
+  // NodeUO defense cues keep the semantic label for the 3D pose. The
+  // sprite bank uses its standard braced stance or a short recoil.
+  if (label === 'block' || label === 'parry' || label === 'dodge') {
+    key = table === PEOPLE_GROUP && ctx?.isMounted ? 'rideStand'
+      : table === PEOPLE_GROUP && label !== 'dodge' ? (ctx?.isFlying ? 'flyBlock' : 'idleWar2H')
+      : 'getHit';
+  }
   if (table === PEOPLE_GROUP && ctx) {
     if (ctx.isFlying) {
       if (key === 'walk' || key === 'run') key = 'fly';

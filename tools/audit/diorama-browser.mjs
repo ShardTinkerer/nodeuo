@@ -5,7 +5,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdir, rm } from 'node:fs/promises';
 import path from 'node:path';
-import { chromium } from '../../apps/client/node_modules/playwright/index.mjs';
+import { chromium, firefox } from '../../apps/client/node_modules/playwright/index.mjs';
 import { createServer } from '../../apps/client/node_modules/vite/dist/node/index.js';
 import { LabSupervisor } from '../../apps/server/src/lab/supervisor.js';
 import { center, zoneFor } from '../../apps/server/src/lab/green-acres.js';
@@ -25,6 +25,8 @@ const trammel = process.argv.includes('--trammel');
 const props = process.argv.includes('--props');
 const passage = process.argv.includes('--passage');
 const controls = process.argv.includes('--controls');
+const adventure = process.argv.includes('--adventure');
+const endurance = process.argv.includes('--endurance');
 const originals = process.argv.includes('--originals');
 
 // Drive the disposable shard's clock and UO weather packets, including
@@ -49,23 +51,25 @@ async function setClimate(name) {
         Math.floor(world.skyClock?.hour) === hour &&
         world.localWeather?.kind === weather &&
         world.localWeather.particles === intensity &&
-        (world.lightLevel >= 12) === (hour === 0) &&
+        world.lightLevel >= 12 === (hour === 0) &&
         view?.classList.contains('night') === (hour === 0)
       );
     },
     { hour, weather, intensity },
-    { timeout: 8500 },
+    { timeout: 18000 },
   );
 }
 
-async function join() {
-  // Keep the sign-in origin expected by lab-join.js while serving every
-  // request from this private Vite instance, even when port 5173 is busy.
-  await page.route('http://localhost:5173/**', (route) => {
-    const url = new URL(route.request().url());
-    url.host = '127.0.0.1:' + vite.httpServer.address().port;
-    return route.continue({ url: url.href });
-  });
+async function join(page, name = 'Alwen') {
+  // Gecko changes the origin of redirected modules and blocks their workers.
+  // Use the real sign-in origin there. Chromium can use an ephemeral port.
+  if (!process.argv.includes('--firefox')) {
+    await page.route('http://localhost:5173/**', (route) => {
+      const url = new URL(route.request().url());
+      url.host = '127.0.0.1:' + vite.httpServer.address().port;
+      return route.continue({ url: url.href });
+    });
+  }
   // The public client must work with Classic alone even on a developer
   // machine with the optional artwork installed.
   if (!originals)
@@ -81,12 +85,19 @@ async function join() {
   );
   const session = {
     token: randomUUID(),
-    account: 'diorama',
+    account: name === 'Alwen' ? 'diorama' : 'observer',
     source: 'account',
     created: Date.now(),
     freshUntil: Date.now() + 300_000,
   };
-  const role = play || trammel || props ? 'Admin' : 'GM';
+  const role =
+    play ||
+    trammel ||
+    props ||
+    endurance ||
+    ['--stride', '--house', '--field', '--fitting','--legends'].some((opt) => process.argv.includes(opt))
+      ? 'Admin'
+      : 'GM';
   const { adminPort, ticket } = await lab.launch(session, () => role, 'game');
   await page
     .goto(`http://127.0.0.1:${adminPort}/login#gmLaunch=${ticket}`, { waitUntil: 'commit' })
@@ -96,7 +107,7 @@ async function join() {
   await page.waitForFunction(() => location.origin === 'http://localhost:5173' && !location.hash);
   assert.equal(new URL(page.url()).searchParams.get('gmLand'), String(lab.ports.ws));
   await page.click('#cs-new');
-  await page.fill('#cc-name', 'Alwen');
+  await page.fill('#cc-name', name);
   await page.click('#cc-next');
   await page.click('#cc-next');
   await page.click('#cc-finish');
@@ -262,6 +273,8 @@ async function walkTown(serial) {
   await view.waitFor({ state: 'detached' });
 }
 async function encounters() {
+  const encounterShot = (name) =>
+    page.screenshot({ path: path.join(out, (originals ? 'originals-' : '') + name + '.png') });
   const serial = await page.evaluate(() => window.__uo.world.player.serial);
   const view = page.locator('.uo-diorama');
   const wait = async (selector) =>
@@ -278,6 +291,9 @@ async function encounters() {
       'anim:custom',
       'combat:target',
       'combat:swing',
+      'target:active',
+      'target:cleared',
+      'macro:cast-fired',
       'damage:apply',
       'fx:graphic',
       'message:journal',
@@ -288,6 +304,18 @@ async function encounters() {
     ]) {
       bus.on(key, (o) => {
         window.traces.push([key, o?.serial, o?.graphic ?? o?.action, o?.text?.slice(0, 110), o?.amount]);
+        if (window.events3D && !key.startsWith('mobile:'))
+          window.events3D.push([
+            Math.round(performance.now()),
+            key,
+            o?.serial,
+            o?.action,
+            o?.type,
+            o?.graphic,
+            o?.sourceSerial,
+            o?.targetSerial,
+            o?.amount,
+          ]);
       });
     }
   });
@@ -312,16 +340,27 @@ async function encounters() {
   const arena = zoneFor('arena');
   await wait('[data-origin="' + [arena.map, arena.x, arena.y].join(',') + '"][data-ready=true]');
   await face(180, 42);
+  let finish;
+  if (process.argv.includes('--film')) {
+    const { recordCanvas } = await import('./diorama-stride.mjs');
+    finish = await recordCanvas(page, path.join(out, (originals ? 'originals' : 'classic') + '-arena.webm'));
+  }
   const orc = await lab.request('copy-npc', { kind: 'orc', hpMax: 240, hp: 240 });
   console.log('Arena NPC', orc.id, orc.behavior);
   await wait('[data-aim="' + orc.id + '"]');
   await frame('duel');
+  await page.evaluate(() => {
+    window.events3D = [];
+  });
   await page.keyboard.press('Digit3');
   await page.keyboard.press('KeyC');
   await wait('[data-prompt=object],.uo-diorama[data-prompt=position]');
+  await wait('[data-motion=cast]');
+  await encounterShot('channel');
   await page.keyboard.press('KeyQ');
   await wait('[data-fx=true]');
-  await page.screenshot({ path: path.join(out, 'fireball.png') });
+  await page.waitForTimeout(145);
+  await encounterShot('fireball');
   await page.waitForFunction(
     (id) =>
       window.traces.some((e) => e[0] === 'fx:graphic' && e[2] === 0x36d4) &&
@@ -333,9 +372,13 @@ async function encounters() {
   await page.evaluate(() => (window.traces.length = 0));
   await page.keyboard.press('KeyX');
   await wait('[data-war=true]');
-  await wait('[data-motion=attack]');
-  await page.waitForTimeout(100);
-  await page.screenshot({ path: path.join(out, 'strike.png') });
+  // Sample brief animations on every frame. Locator polling backs off
+  // under load and can miss the whole attack between two polls.
+  await page.waitForFunction(() => document.querySelector('.uo-diorama')?.dataset.motion === 'attack', null, {
+    timeout: 10000,
+  });
+  await page.waitForTimeout(148);
+  await encounterShot('strike');
   await page.waitForFunction(
     (s) =>
       window.traces.some(
@@ -346,8 +389,57 @@ async function encounters() {
     { timeout: 8200 },
   );
   await frame('combat');
+  await page.keyboard.press('KeyT');
+  await wait('[data-shoulder=true]');
+  await page.waitForTimeout(300);
+  await encounterShot('standoff');
+  if (process.argv.includes('--trace'))
+    console.log('Encounter packets', JSON.stringify(await page.evaluate(() => window.events3D.slice(0, 60))));
   await page.keyboard.press('KeyV');
   await wait('[data-war=false]');
+  await page.keyboard.press('Digit4');
+  // The orc can legitimately disrupt a spell after melee. Back out of
+  // reach for one more cast only when the shard explicitly reports it.
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await page.evaluate(() => (window.traces.length = 0));
+    await page.keyboard.press('KeyC');
+    const result = await page.waitForFunction(
+      () => {
+        if (document.querySelector('.uo-diorama')?.dataset.prompt) return 'target';
+        if (
+          window.traces.some(
+            (e) => e[0] === 'message:journal' && e[1] === 0xffffffff && e[3] === 'Your spell was disrupted.',
+          )
+        )
+          return 'disrupted';
+      },
+      null,
+      { timeout: 6500 },
+    );
+    if ((await result.jsonValue()) === 'target') break;
+    assert.equal(attempt, 0, 'The orc interrupted both casts');
+    await page.waitForFunction(() => document.querySelector('.uo-diorama')?.dataset.motion !== 'cast', null, {
+      timeout: 850,
+    });
+    console.log('Lightning interrupted. Stepping back to cast again.');
+    await command('[go ' + arena.x + ' ' + (arena.y - 7) + ' ' + arena.z);
+    await page.waitForFunction((y) => window.__uo.world.player.y === y, arena.y - 7, { timeout: 4000 });
+    await page.waitForTimeout(600);
+  }
+  await encounterShot('focus');
+  await page.keyboard.press('KeyL');
+  await wait('[data-fx=true]');
+  await page.waitForTimeout(130);
+  await encounterShot('lightning');
+  await page.waitForFunction(
+    (id) => window.traces.some((e) => e[0] === 'damage:apply' && e[1] === id && e[4] > 0),
+    orc.id,
+    { timeout: 8500 },
+  );
+  if (finish) {
+    await page.waitForTimeout(1050);
+    await finish();
+  }
   await close();
   console.log('UO casting and attack in first person OK.');
 }
@@ -376,9 +468,15 @@ try {
   await lab.task;
   assert.equal(lab.error, '');
   assert.equal(lab.info.failed, 0, JSON.stringify(lab.info.scriptErrors));
-  vite = await createServer({ root, server: { host: '127.0.0.1', port: 0, watch: null, hmr: false } });
+  const gecko = process.argv.includes('--firefox');
+  vite = await createServer({
+    root,
+    server: { host: '127.0.0.1', port: gecko ? 5173 : 0, strictPort: gecko, watch: null, hmr: false },
+  });
   await vite.listen();
-  browser = await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge' });
+  browser = gecko
+    ? await firefox.launch()
+    : await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge' });
   page = await browser.newPage({
     viewport: { width: 1440, height: 940 },
     deviceScaleFactor: 1,
@@ -389,11 +487,14 @@ try {
   if (profile) await page.addInitScript(() => performance.setResourceTimingBufferSize(12000));
   page.setDefaultTimeout(45_000);
   const errors = [];
+  page.on('console', (message) => {
+    if (message.text().startsWith('[3D]')) console.log(message.text());
+  });
   page.on('pageerror', (e) => {
     errors.push(e.message);
     console.error(e.message);
   });
-  await join();
+  await join(page);
   // The GM field is mostly empty. Exercise a dense block with a signed
   // elevation too, so a failed module worker cannot hide behind fallback.
   const decoded = await page.evaluate(async () => {
@@ -411,7 +512,54 @@ try {
     return batch && [batch[0][0], batch[1].length];
   });
   assert.deepEqual(decoded, [{ id: 0xb20, x: 2, y: 3, z: -3, hue: 14 }, 320]);
-  if (controls || passage) {
+  if(process.argv.includes('--legends')){
+    const {legends}=await import('./diorama-legends.mjs');
+    await legends({page,visit,face,originals,setClimate,out,openCamera,close});
+    assert.deepEqual(errors,[]);
+  }else if (process.argv.includes('--stride')) {
+    const { stride } = await import('./diorama-stride.mjs');
+    await stride({ page, visit, face, frame, originals, setClimate, out });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes('--fitting')) {
+    const { fitting } = await import('./diorama-fitting.mjs');
+    await fitting({ page, visit, face, frame, originals, setClimate, out });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes('--field')) {
+    const { field } = await import('./diorama-field.mjs');
+    await field({ page, visit, face, frame, originals, lab, setClimate });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes('--recovery')) {
+    const { recovery } = await import('./diorama-adventure.mjs');
+    await recovery({ page, visit, face, frame, originals, lab });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes('--house')) {
+    const { house } = await import('./diorama-house.mjs');
+    await house({ page, visit, frame, lab });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes('--watch')) {
+    const { watch } = await import('./diorama-watch.mjs');
+    let witness;
+    if (process.argv.includes('--witness')) {
+      witness = await browser.newPage({ viewport: { width: 1440, height: 940 } });
+      witness.on('pageerror', (e) => errors.push(e.message));
+      await join(witness, 'Alden');
+      await page.bringToFront();
+    }
+    await watch({ page, visit, face, frame, originals, lab, witness, out });
+    assert.deepEqual(errors, []);
+  } else if (endurance) {
+    const { runEndurance } = await import('./diorama-endurance.mjs');
+    await runEndurance({ page, visit, face, frame, setClimate, out });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes('--windows')) {
+    const { checkWindows } = await import('./diorama-windows.mjs');
+    await checkWindows({ page, visit, face, frame, close, originals });
+    assert.deepEqual(errors, []);
+  } else if (adventure) {
+    const { expedition } = await import('./diorama-adventure.mjs');
+    await expedition({ page, visit, setClimate, face, frame, originals });
+    assert.deepEqual(errors, []);
+  } else if (controls || passage) {
     if (controls) {
       const { checkControls } = await import('./diorama-controls.mjs');
       await checkControls({ page, visit, setClimate, out, originals });
@@ -548,6 +696,18 @@ try {
   }
 } catch (error) {
   if (page) {
+    console.error(
+      await page
+        .evaluate(() =>
+          JSON.stringify({
+            source: location.origin,
+            hud: document.querySelector('.uo-diorama')?.dataset,
+            windows: [...document.querySelectorAll('.d-window-hit')].map((e) => e.dataset.window),
+            recent: document.querySelector('.d-chat-log')?.innerText.slice(-340),
+          }),
+        )
+        .catch(() => null),
+    );
     if (play)
       console.error(
         await page
@@ -555,6 +715,7 @@ try {
             JSON.stringify({
               p: document.querySelector('.uo-diorama')?.dataset,
               trace: window.traces?.slice(-10),
+              events: window.events3D?.slice(-32),
               m: [...window.__uo.world.mobiles.values()]
                 .map((m) => [m.serial, m.body, m.x, m.y, m.name])
                 .slice(0, 15),

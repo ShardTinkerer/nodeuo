@@ -28,7 +28,7 @@ import {
   isNodeUOError,
   NodeUOErrorCode,
 } from '@uo/nodeuo-protocol';
-import { nearbyClients } from '../../world/visibility.js';
+import { nearbyClients, inRange, clientUpdateRange, inWorldLayer } from '../../world/visibility.js';
 import { EntityDirty } from '../../world/interest-management.js';
 import { dispatchNodeUORpc } from './nodeuo-rpc.js';
 import {
@@ -176,6 +176,57 @@ export function sendNodeUOChannel(state, {
     requiresAck: !!(flags & NodeUOChannelFlag.AckRequired),
   });
   return sent ? sequence : false;
+}
+
+// A freshly spawned NPC may arrive via 0x78 long before any component
+// delta. Batch the public identity behind that packet, once per tick.
+// The recipient never supplies serials and cannot query other entities.
+const APPEARANCES_PER_MESSAGE = 96;
+
+function flushAppearances(state, viewer, batch) {
+  state._appearanceBatch = null;
+  if (state._closed || !viewer || state.mobile !== viewer || !state.nodeUOJsonTransport) return;
+
+  const range = clientUpdateRange(state);
+  const send = (appearances) => sendNodeUOChannel(state, {
+    channel: NodeUOChannel.Combat,
+    namespace: 'nodeuo.animation',
+    kind: NodeUOChannelMessage.Event,
+    flags: NodeUOChannelFlag.LossTolerant,
+    payload: { appearances },
+  });
+  let rows = [];
+  for (const [serial, { mob, key, body }] of batch) {
+    // Movement, a transformation or removal can invalidate the incoming packet
+    // before this microtask runs. Never attach a stale name to a reused serial.
+    if (state.ctx.world?.mobiles?.get(serial) !== mob || mob.client || mob.hidden || (mob.flags & 0x80)
+      || mob.body !== body || (mob.definitionId ?? mob.kind) !== key
+      || !inRange(viewer, mob, range) || !inWorldLayer(viewer, mob)) continue;
+    rows.push([serial, body, key]);
+    if (rows.length === APPEARANCES_PER_MESSAGE) {
+      send(rows);
+      rows = [];
+    }
+  }
+  if (rows.length) send(rows);
+}
+
+export function queueAppearance(state, packet) {
+  if (packet.length < 19 || packet[0] !== 0x78 || !state.nodeUOJsonTransport
+    || !state.supportsNodeUO?.(NodeUOFeature.SemanticAnimation)) return;
+  const serial = ((packet[3] << 24) | (packet[4] << 16) | (packet[5] << 8) | packet[6]) >>> 0;
+  const body = (packet[7] << 8) | packet[8];
+  const mob = state.ctx.world?.mobiles?.get(serial);
+  const key = mob?.definitionId ?? mob?.kind;
+  if (!mob || mob.client || mob === state.mobile || mob.hidden || (mob.flags & 0x80) || body !== mob.body
+    || typeof key !== 'string' || !/^[a-z0-9][a-z0-9-]{0,95}$/.test(key)) return;
+  if (!state._appearanceBatch) {
+    const viewer = state.mobile;
+    const batch = new Map();
+    state._appearanceBatch = batch;
+    queueMicrotask(() => flushAppearances(state, viewer, batch));
+  }
+  state._appearanceBatch.set(serial, { mob, key, body });
 }
 
 function statusBits(entity) {

@@ -19,10 +19,15 @@ export function tint(color, factor) {
     Math.min(255, (color & 255) * factor)
   );
 }
-export function rig(g, x, y, z, yaw = 0, scale = 1, textured = false) {
+export function rig(g, x, y, z, yaw = 0, scale = 1, textured = false, build = null) {
   const s = Math.sin(yaw) * scale,
     c = Math.cos(yaw) * scale;
   function point(x0, h, z0) {
+    if (build) {
+      x0 *= build[0];
+      h *= build[1];
+      z0 *= build[2];
+    }
     if (textured)
       return [x + x0 * c + z0 * s, y + h * scale, z + z0 * c - x0 * s, z0 + x0 * 0.74, h - x0 * 0.36];
     return [x + x0 * c + z0 * s, y + h * scale, z + z0 * c - x0 * s];

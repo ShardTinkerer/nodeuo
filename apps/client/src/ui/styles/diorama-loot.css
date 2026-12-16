@@ -67,6 +67,8 @@
 }
 .d-loot-row small,
 .d-loot-foot span {
+  min-width: 0;
+  overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
   color: #c5b590;
 }

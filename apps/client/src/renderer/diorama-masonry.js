@@ -94,7 +94,8 @@ export function drawArches(g, tiles, orientation, style) {
       }
       // The clear opening is a segmental arch. Radial joints, recessed
       // spandrels, soffit and a projecting keystone read from either side.
-      const n = Math.min(19, 5 + 2 * w);
+      const n = Math.min(25, 7 + 2 * w);
+      const bevel = w >= 3 && Math.abs(c) < 14 && Math.abs(cross) < 14 && g.count < 150000;
       function profile(i) {
         const angle = (i * Math.PI) / n;
         const u = centre - radius * Math.cos(angle);
@@ -119,15 +120,28 @@ export function drawArches(g, tiles, orientation, style) {
         for (const s of [-1, 1]) {
           const d = s * depth,
             back = s * 0.187;
-          g.quad(
-            p(l.u, l.v, d),
-            p(r.u, r.v, d),
-            p(r.outer, r.high, d),
-            p(l.outer, l.high, d),
-            color,
-            shade,
-            material === 4 ? 5 : material,
-          );
+          const rim = [p(l.u, l.v, d), p(r.u, r.v, d), p(r.outer, r.high, d), p(l.outer, l.high, d)];
+          const finish = material === 4 ? 5 : material;
+          if (bevel) {
+            // Inset each stone on both sides. All facets stay outside
+            // the original opening, including under the keystone.
+            const face = rim.map((v, i) => {
+              const across = rim[i ^ 1],
+                up = rim[3 - i];
+              return v.map(
+                (coord, k) =>
+                  coord +
+                  0.072 * (across[k] - coord) +
+                  0.133 * (up[k] - coord) +
+                  (k === (along ? 2 : 0) ? s * (centreStone ? 0.064 : 0.029) : 0),
+              );
+            });
+            for (let i = 0; i < 4; i++) {
+              const next = (i + 1) & 3;
+              g.quad(rim[i], rim[next], face[next], face[i], color, i === 2 ? 1.12 : 0.74, finish);
+            }
+            g.quad(...face, color, shade, finish);
+          } else g.quad(...rim, color, shade, finish);
           g.quad(
             p(l.outer, l.high, d),
             p(r.outer, r.high, d),

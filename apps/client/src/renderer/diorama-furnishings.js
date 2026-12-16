@@ -1,5 +1,6 @@
 import { FLAG_LIGHT_SRC } from '../shared/tiledata-flags.js';
 import { rig, tint } from './diorama-craft.js';
+import { gardenLampHeight } from './diorama-gardens.js';
 
 const east = Math.PI / 2;
 const iron = 0x3e3736,
@@ -14,8 +15,12 @@ const holderHeight = (id, height) => (id === 0xa29 ? 15 / 7 : Math.max(0.69, (he
 
 // The lit frames of a UO sconce are separate graphics. Unlit holders
 // must stay dark. Static geometry never decides which lights are on.
-export function furnishingLight({ x, y, z, id, name, flags, height }) {
+export function furnishingLight({ x, y, z, id, name, flags, height, exhibit }) {
   if (!(flags & FLAG_LIGHT_SRC)) return null;
+  if (exhibit === 'sconce') return { x, y: y + 0.851, z: z - 0.136, magic: false };
+  const garden = gardenLampHeight(id);
+  if (id === 0x1647 && name === 'light source') return { x, y: y + 0.19, z, magic: false };
+  if (garden && name?.startsWith('lamp ')) return { x, y: y + garden, z, magic: false };
   let lift;
   if ((id >= 0x9fb && id <= 0xa0e) || name === 'wall torch' || name === 'wall sconce') lift = 0.55;
   else if (name === 'brazier' || (id >= 0xe31 && id <= 0xe33) || id === 0x19aa || id === 0x19bb)

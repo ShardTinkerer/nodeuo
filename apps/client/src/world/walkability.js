@@ -123,7 +123,7 @@ export function isLocallyBlocked(tx, ty, fromZ, map = 1) {
   if (blocked) return true;
   // Walk static tiles too — wall pieces, closed gate sprites, etc.
   const cx = tx >> 3, cy = ty >> 3;
-  const list = assets.staticsAt(cx, cy) ?? [];
+  const list = assets.staticsAt(cx, cy, map) ?? [];
   const lx = tx & 7, ly = ty & 7;
   for (const s of list) {
     if (s.x !== lx || s.y !== ly) continue;
@@ -150,7 +150,7 @@ export function isLocallyBlocked(tx, ty, fromZ, map = 1) {
  * walkable surface exists (renderer falls back to old z visually).
  */
 export function resolveLocalStandingZ(tx, ty, fromZ, map = 1) {
-  const land = assets.landAt(tx, ty);
+  const land = assets.landAt(tx, ty, map);
   let anyCount = 0;
   let reachCount = 0;
   let bestAnyZ = fromZ;
@@ -159,13 +159,20 @@ export function resolveLocalStandingZ(tx, ty, fromZ, map = 1) {
   let bestReachDist = Infinity;
 
   if (land) {
-    const z = land.z | 0;
+    // Match movement-core.getAverageZ and the rendered triangle diagonal.
+    // Missing neighbours at a streaming boundary fall back to this corner.
+    const top = land.z | 0;
+    const bottom = assets.landAt(tx + 1, ty + 1, map)?.z ?? top;
+    const left = assets.landAt(tx, ty + 1, map)?.z ?? top;
+    const right = assets.landAt(tx + 1, ty, map)?.z ?? top;
+    const z = Math.floor((Math.abs(top - bottom) > Math.abs(left - right)
+      ? left + right : top + bottom) / 2);
     anyCount++;
     if (isBetterCandidate(fromZ, bestAnyZ, bestAnyDist, z)) {
       bestAnyZ = z;
       bestAnyDist = Math.abs(z - fromZ);
     }
-    if (z - fromZ <= MAX_CLIMB && fromZ - z <= MAX_DROP) {
+    if (Math.min(top, bottom, left, right) - fromZ <= MAX_CLIMB && fromZ - z <= MAX_DROP) {
       reachCount++;
       if (isBetterCandidate(fromZ, bestReachZ, bestReachDist, z)) {
         bestReachZ = z;
@@ -173,22 +180,15 @@ export function resolveLocalStandingZ(tx, ty, fromZ, map = 1) {
       }
     }
   }
-  // Audit #35 F6 — fold in dynamic items. Closed doors / locked chests
-  // /etc. are IMPASSABLE+!SURFACE — if any such item sits on the tile,
-  // the tile itself is unwalkable and the pathfinder must route around
-  // it. Returning `fromZ` here cooperates with the climb-budget filter
-  // (caller falls back to "no walkable surface").
-  let dynamicBlocked = false;
+  // Resolve the floor independently of obstacles. A door on another floor
+  // must not change elevation. isLocallyBlocked checks overlap at this Z.
   forEachNearbyDynamicItem(tx, ty, map, (it) => {
     if (it.x !== tx || it.y !== ty) return undefined;
     const info = staticInfo(it.itemId | 0);
     const isSurface = (info.flags & FLAG_SURFACE) !== 0;
     const isBridge  = (info.flags & FLAG_BRIDGE) !== 0;
     const isImpassable = (info.flags & FLAG_IMPASSABLE) !== 0;
-    if (isImpassable && !isSurface) {
-      dynamicBlocked = true;
-      return false;
-    }
+    if (it.door?.isOpen || (isImpassable && !isSurface)) return undefined;
     if (isSurface || isBridge) {
       const z = (it.z | 0) + calcHeight(info);
       anyCount++;
@@ -206,9 +206,8 @@ export function resolveLocalStandingZ(tx, ty, fromZ, map = 1) {
     }
     return undefined;
   });
-  if (dynamicBlocked) return fromZ;
   const cx = tx >> 3, cy = ty >> 3;
-  const list = assets.staticsAt(cx, cy) ?? [];
+  const list = assets.staticsAt(cx, cy, map) ?? [];
   const lx = tx & 7, ly = ty & 7;
   for (const s of list) {
     if (s.x !== lx || s.y !== ly) continue;

@@ -160,13 +160,16 @@ describe('admin HTTP session authorization', () => {
     });
     const cookie = login.headers.get('set-cookie').split(';', 1)[0];
 
-    for (const path of ['/data-editor', '/editor']) {
+    for (const path of ['/data-editor', '/editor', '/assets-workbench', '/model-studio?kind=art&id=2848&embedded=1']) {
       const response = await fetch(`${base}${path}`, { headers: { cookie } });
       expect(response.status).toBe(200);
       expect(response.headers.get('x-frame-options')).toBe('SAMEORIGIN');
       expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'self'");
       expect(response.headers.get('content-security-policy')).toContain("frame-src 'self'");
     }
+    const models = await fetch(`${base}/model-studio?kind=art&id=2848`, { headers: { cookie } });
+    expect(models.status).toBe(200);
+    expect(models.headers.get('x-frame-options')).toBe('DENY');
     const studio = await fetch(`${base}/studio`, { headers: { cookie } });
     expect(studio.status).toBe(200);
     expect(studio.headers.get('x-frame-options')).toBe('DENY');
@@ -269,6 +272,9 @@ describe('admin HTTP session authorization', () => {
     });
     expect(first.status).toBe(200);
     expect(first.headers.get('x-correlation-id')).toBe('rbac-test-1');
+    for (const path of ['/model-studio?kind=body&id=12&embedded=1', '/api/studio/client-models?summary=1']) {
+      expect((await fetch(base + path, { headers: { cookie } })).status).toBe(403);
+    }
     expect(first.headers.get('etag')).toMatch(/^".+"$/);
     const cached = await fetch(`${base}/api/studio/catalog`, {
       headers: { cookie, 'if-none-match': first.headers.get('etag') },

@@ -173,6 +173,9 @@ export function sampleBuilding(item, assets, { ox, oz, height }, custom) {
   return {
     id: item.multiId,
     serial: item.serial,
+    // The multi origin can sit half a tile away from the hull's centre.
+    originX: x,
+    originZ: z,
     x: x + (x0 + x1) / 2,
     y,
     z: z + (z0 + z1) / 2,
@@ -207,7 +210,10 @@ function kind(t, house, surface) {
   const f = t.flags | 0,
     n = t.name || '';
   if (t.role === 'door' || f & FLAG_DOOR || /\bdoor\b|^portcullis$/.test(n)) return 'door';
+  // Named interactives have their own geometry and serials in drawCurio.
+  if (!house && (n === 'serpent pillar' || n.startsWith('wall_safe_'))) return null;
   if (n === 'fountain') return 'fountain';
+  if (n === 'chimney' || n === 'smokestack') return 'chimney';
   if (/^(?:well$|wishing[_ ]well|well_)/.test(n)) return 'well';
   if (exterior(n, t.id)) return 'outdoor';
   // Several classic planks have both the Wall and Surface bits. They
@@ -331,7 +337,7 @@ function stair(g, t) {
   }
 }
 
-function panel(g, t, axis, part, { roofHeight, neighbours, originPhase, walls, doors, doorLeaves }) {
+function panel(g, t, axis, part, { roofHeight, neighbours, originPhase, walls, doors, doorLeaves, windows }) {
   const along = axis === 'x';
   const x = t.x + (along ? 0 : 0.5),
     z = t.z + (along ? 0.5 : 0),
@@ -396,6 +402,7 @@ function panel(g, t, axis, part, { roofHeight, neighbours, originPhase, walls, d
   if (framed) {
     const sill = h * 0.33,
       glazing = h * 0.47;
+    windows?.push({ x, y: y + sill + glazing * 0.5, z, along });
     block(0, 0, 0, 1, sill, wood ? 0.2 : 0.295, colour, material);
     block(0, sill + glazing, 0, 1, h - sill - glazing, wood ? 0.2 : 0.295, colour, material);
     for (const u of [-0.44, 0.44]) block(u, sill, 0, 0.125, glazing, 0.22, beam, WOOD);
@@ -512,7 +519,7 @@ function fixture(g, t) {
   return true;
 }
 
-export function drawBuildings(g, model, doorLeaves) {
+export function drawBuildings(g, model, doorLeaves, windows) {
   const handled = new Set(),
     walls = new Set(),
     neighbours = new Map(),
@@ -635,6 +642,7 @@ export function drawBuildings(g, model, doorLeaves) {
     doors,
     doorLeaves,
     originPhase: (model.ox ?? 0) + (model.oz ?? 0),
+    windows,
   };
   for (const t of doors.values()) panel(g, t, orientation(t, walls), 'door', context);
   for (const { t, part, house } of parts) {
@@ -646,6 +654,19 @@ export function drawBuildings(g, model, doorLeaves) {
     if (part === 'well') {
       const start = g.count;
       drawWell(g, t, t.x * t.x + t.z * t.z < 196);
+      if (t.serial) g.mark(start, t.serial);
+      continue;
+    }
+    if (part === 'chimney') {
+      // These short stacks often also have the Wall or Roof bit. Their
+      // square flue shares its centre and elevation with the smoke plume.
+      const { x, y, z } = t, start = g.count;
+      const h = Math.max(0.39, (t.height || 6) / 7);
+      g.box(x, y, z, 0.59, h - 0.09, 0.56, t.color ?? 0x8c5c42, 0.91, BRICK);
+      g.box(x, y + h - 0.111, z, 0.741, 0.111, 0.692, 0x78685b, 1, STONE);
+      g.box(x, y + h, z, 0.41, 0.009, 0.423, 0x26211f, 1, 0);
+      if (x*x + z*z < 144)
+        g.box(x, y + h - 0.293, z, 0.665, 0.067, 0.629, 0x705443, 1, STONE);
       if (t.serial) g.mark(start, t.serial);
       continue;
     }

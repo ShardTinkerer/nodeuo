@@ -1,4 +1,5 @@
 import { inWorldLayer } from '../../world/visibility.js';
+import { sendSceneCue } from '../arcane-stage-light.js';
 import { moonPhases } from '../astronomy.js';
 import { useItem } from '../../world/templates.js';
 
@@ -53,7 +54,7 @@ export function prepareScene(raw,rule,restoring,locked,house) {
 
 // A frame is a projection of a small, explicit allow-list. The gump never
 // contains world coordinates, titles, serials, people or container contents.
-export function sceneGump(wards,mob,house,rule,locked) {
+export function sceneGump(wards,mob,house,rule,locked,capture) {
   const camera=locked(rule.camera);
   if (!camera || !inWorldLayer(mob,camera)) return null;
   const tiles=[];
@@ -93,6 +94,9 @@ export function sceneGump(wards,mob,house,rule,locked) {
   }
   const parts=['{ resizepic 0 0 2620 442 426 }','{ croppedtext 22 17 386 25 2313 0 }'];
   tiles.sort((a,b)=>a[0]+a[1]-b[0]-b[1] || Number(b[4])-Number(a[4]));
+  // Only the tiles permitted in this viewer's gump. No world coordinates,
+  // record IDs, scripts or inhabitants ever enter the miniature.
+  capture?.(tiles.map(([x,y,art,hue,floor,lift])=>[mirror?y:x,mirror?x:y,art,hue,floor?0:lift?1:2]));
   for (const [x,y,art,hue,floor,lift] of tiles) {
     const px=198+(mirror?-1:1)*(x-y)*22;
     const py=Math.max(42,210+(x+y)*22-(floor?0:lift??30));
@@ -109,26 +113,33 @@ export function sceneGump(wards,mob,house,rule,locked) {
 const windowId=0x57524d52;
 export function openWindow(wards,state,gumps,h,rule,item,locked) {
   const mob=state.mobile;
-  const frame=sceneGump(wards,mob,h,rule,locked);
+  let projection;
+  const frame=sceneGump(wards,mob,h,rule,locked,tiles=>{projection=tiles;});
   if (!frame) return state.sendSystemMessage?.('The frame is dark.');
   const serial=item.serial;
   const session={rule,item,h,mob,locked,gumps,expires:Date.now()+30000};
   const reply=event=>{
-    if (wards.windows.get(state)===session) wards.windows.delete(state);
+    if (wards.windows.get(state)===session){
+      wards.windows.delete(state);
+      sendSceneCue(state,item,'dismiss');
+    }
     if (event?.buttonId===1 && state.mobile===mob && wards.views.get(state)?.get(serial)?.rule===rule) {
       wards.usePainting(state,serial,gumps);
     }
   };
-  session.paint=next=>{
+  session.paint=(next,tiles)=>{
     const id=gumps.send(state,{...next,gumpId:windowId},reply);
     const entry=id && state.activeGumps?.get(id);
     if (!entry) return;
     session.entry=entry;
     session.layout=next.layout;
     session.subtitle=next.texts[1];
+    const prior=wards.windows.get(state);
+    if(prior&&prior.item!==item)sendSceneCue(state,prior.item,'dismiss');
     wards.windows.set(state,session);
+    if(tiles)sendSceneCue(state,item,rule.form,undefined,tiles);
   };
-  session.paint(frame);
+  session.paint(frame,projection);
 }
 
 export function refreshWindow(wards,state,now) {
@@ -136,15 +147,18 @@ export function refreshWindow(wards,state,now) {
   if (!session) return;
   const {item,h,mob,rule,locked,gumps}=session;
   if (state.activeGumps?.get(windowId)!==session.entry) {
+    sendSceneCue(state,item,'dismiss');
     wards.windows.delete(state);return;
   }
   const eligible=now<session.expires && mob===state.mobile && wards.trials.eligible(mob,item,h,rule);
-  const next=eligible && sceneGump(wards,mob,h,rule,locked);
+  let projection;
+  const next=eligible && sceneGump(wards,mob,h,rule,locked,tiles=>{projection=tiles;});
   if (!next) {
+    sendSceneCue(state,item,'dismiss');
     wards.windows.delete(state);
     gumps.close(state,windowId);
   } else if (session.layout!==next.layout || session.subtitle!==next.texts[1]) {
-    session.paint(next);
+    session.paint(next,projection);
   }
 }
 

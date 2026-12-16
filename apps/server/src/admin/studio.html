@@ -4,8 +4,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Content Studio · UO Node Admin</title>
+<link rel="icon" href="data:,">
 <link rel="stylesheet" href="/admin-assets/admin.css">
 <script src="/admin-assets/admin-core.js"></script>
+<link rel="stylesheet" href="/admin-assets/model-library.css">
+<script src="/admin-assets/model-library.js"></script>
 <script src="/admin-assets/studio-gumps.js"></script>
 <script src="/admin-assets/studio-workbenches.js"></script>
 <style>
@@ -127,7 +130,7 @@ function selectedId(){return studio.selected?pathKey(studio.selected.path):null}
 function syncRecords(preferred){studio.records=deriveRecords(studio.data);studio.selected=studio.records.find(record=>pathKey(record.path)===(preferred||selectedId()))||studio.records[0]||null;filterRecords();updateChrome()}
 function resetRecordList(){studio.recordList?.destroy();studio.recordList=null}
 
-async function boot(){AdminCore.beginView();await AdminCore.syncPreferences();studio.favorites=new Set(AdminCore.preference('studio.favorites',[]));const params=new URLSearchParams(location.search);[studio.catalog,studio.me,studio.profiles]=await Promise.all([request('GET','/api/studio/catalog'),request('GET','/api/auth/me'),request('GET','/api/studio/profiles')]);const canEdit=!!studio.me?.scopes?.edit;for(const id of ['new-record','bulk','save','undo','redo'])$(id).disabled=!canEdit;renderDomains();const domain=studio.catalog.domains.find(d=>d.id===params.get('domain'))||studio.catalog.domains[0];await openDomain(domain.id,params.get('file'),params.get('record'))}
+async function boot(){AdminCore.beginView();await AdminCore.syncPreferences();studio.favorites=new Set(AdminCore.preference('studio.favorites',[]));const params=new URLSearchParams(location.search);[studio.catalog,studio.me,studio.profiles]=await Promise.all([request('GET','/api/studio/catalog'),request('GET','/api/auth/me'),request('GET','/api/studio/profiles')]);window.ModelLibrary?.init(studio.me);const canEdit=!!studio.me?.scopes?.edit;for(const id of ['new-record','bulk','save','undo','redo'])$(id).disabled=!canEdit;renderDomains();const domain=studio.catalog.domains.find(d=>d.id===params.get('domain'))||studio.catalog.domains[0];await openDomain(domain.id,params.get('file'),params.get('record'))}
 function renderDomains(){$('domains').innerHTML=studio.catalog.domains.map(domain=>`<button class="domain" data-domain="${AdminCore.escapeHtml(domain.id)}" title="${AdminCore.escapeHtml(domain.tags.join(', '))}"><span>${domain.icon}</span><span>${AdminCore.escapeHtml(domain.label)}</span><small>${domain.files.length}</small></button>`).join('');$('domains').querySelectorAll('[data-domain]').forEach(button=>button.onclick=()=>openDomain(button.dataset.domain));for(const domain of studio.catalog.domains)AdminCore.addCommand({id:`studio:${domain.id}`,label:`Studio: ${domain.label}`,keywords:domain.tags.join(' '),run:()=>openDomain(domain.id)})}
 async function openDomain(id,file,record){
   if(isDirty()&&!confirm('Discard the current unpublished draft?'))return;

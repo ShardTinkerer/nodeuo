@@ -10,6 +10,7 @@ import { net } from '../../net/net-client.js';
 import { buildChangeSkillLock, buildStatusRequest, buildUseSkill } from '../../net/outgoing.js';
 import { world } from '../../world/world.js';
 import { skillClientIndexHasAction, skillNameFromClientIndex } from '../../shared/skill-ids.js';
+import { placeSkillShortcut } from './spell-shortcut-drag.js';
 
 const ROW_H = 18;
 const HEADER_H = 20;
@@ -157,6 +158,10 @@ export class SkillsGump extends WindowGump {
       cancel();
       if (this._destroyed || !this._skills.has(id)) return;
       const hit = this._uiManager?.pickAtScreen(e.clientX, e.clientY);
+      if (dragged && hit?.gump?.type === 'actionbar' && skillClientIndexHasAction(id)) {
+        placeSkillShortcut(hit.control.actionBarSlotIndex, { id: id + 1, name: skillNameFromClientIndex(id) });
+        return;
+      }
       if (hit?.gump !== this) return;
       if (dragged) {
         const folder = hit.control.skillGroup;

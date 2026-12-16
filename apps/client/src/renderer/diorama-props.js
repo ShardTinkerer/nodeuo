@@ -1,4 +1,7 @@
-import { rig } from './diorama-craft.js';
+import { rig, tint } from './diorama-craft.js';
+import { potionGlass } from './diorama-glass.js';
+import { drawCurio } from './diorama-curios.js';
+import { puzzleSwitch } from './diorama-puzzle.js';
 import { kit } from './diorama-kaykit.js';
 import { smallGoods } from './diorama-goods.js';
 import { provisions } from './diorama-provisions.js';
@@ -91,6 +94,7 @@ function bottle(g, o, near) {
     g.cone(x, y, z, 0.097, 0.04, 0.32, glass, 5, 1, 31);
     return;
   }
+  if (potion && x * x + z * z <= 49) return potionGlass(g, o, glass);
   const count = name.startsWith('bottles') ? 3 : 1;
   for (let i = 0; i < count; i++) {
     const scale = potion ? 0.41 : 0.52;
@@ -116,20 +120,60 @@ function coins(g, o, near) {
   const n = Math.max(o.amount ?? 1, [1, 3, 6][(id - 0xeed) % 3] ?? 1);
   const c = o.color ?? (id < 0xef0 ? 0xf9bd45 : 0xc2ccd3);
   if (!near) return g.cone(x, y + 0.016, z, 0.16, 0.16, n > 1 ? 0.091 : 0.036, c, 6, 1, 16);
-  const { point } = rig(g, x, y + 0.015, z, 0.46, n > 1 ? 0.49 : 0.54);
-  if (n > 1) kit(g, 'coin_stack_small', point, null, c);
-  else kit(g, 'coin', (u, v, w) => point(u, v * 0.56 + 0.034, w), null, c);
-  if (n >= 50)
-    for (const s of [-1, 1]) {
-      const count = Math.min(s > 0 ? 7 : 4, Math.ceil(Math.log2(n) * 0.65));
-      for (let i = 0; i < count; i++)
-        g.cone(x + s * 0.227, y + 0.017 + i * 0.029, z + 0.168, 0.087, 0.087, 0.025, c, 9, 1, 16);
-    }
+  // Use one ridged outer wall per stack, with a struck face on the top
+  // coin. The logarithmic count keeps a full stack within one tile.
+  const { taper, tri } = rig(g, x, y + 0.006, z, 0.46);
+  const shadow = tint(c, 0.62),
+    gleam = tint(c, 1.24);
+  const stack = (u, v, radius, count) => {
+    const h = 0.038 * count;
+    taper(u, 0, v, radius, radius, radius, radius, h, c, 16, 12);
+    for (let j = 1; j < count; j++)
+      taper(
+        u,
+        j * 0.038 - 0.007,
+        v,
+        radius + 0.002,
+        radius + 0.002,
+        radius + 0.002,
+        radius + 0.002,
+        0.007,
+        shadow,
+        16,
+        10,
+        0,
+        0,
+        0,
+      );
+    taper(u, h, v, radius, radius, radius * 0.89, radius * 0.89, 0.008, gleam, 16, 12);
+    taper(u, h + 0.008, v, radius * 0.76, radius * 0.76, radius * 0.76, radius * 0.76, 0.003, c, 16, 10);
+    for (const s of [-1, 1])
+      tri(
+        [u, h + 0.012, v - radius * 0.61],
+        [u + s * radius * 0.43, h + 0.012, v],
+        [u, h + 0.012, v + radius * 0.61],
+        s > 0 ? gleam : shadow,
+        16,
+      );
+  };
+  const size = Math.min(7, Math.ceil(Math.log2(n + 1)));
+  stack(0, n > 2 ? -0.084 : 0, n === 1 ? 0.131 : 0.115, size);
+  if (n > 2) stack(-0.117, 0.137, 0.104, n > 12 ? 2 : 1);
+  if (n > 6) stack(0.113, 0.134, 0.103, n >= 50 ? 4 : 1);
 }
-export function drawProp(g, o, leaves) {
+const reagents = new Set([0xf7a, 0xf7b, 0xf84, 0xf85, 0xf86, 0xf88, 0xf8c, 0xf8d]);
+export function drawProp(g, o, leaves, cache) {
   const { x, y, z, id, name = '' } = o,
     d = x * x + z * z;
   const near = d <= 100 && g.count < 175000;
+  if (id >= 0x108c && id <= 0x1094 && puzzleSwitch(g, o, leaves)) return true;
+  if (near && cache && ((id >= 0xeed && id <= 0xef2) || (id >= 0xf06 && id <= 0xf30) || reagents.has(id))) {
+    // Share only the immutable shape. The caller marks the translated
+    // triangles with each item's live serial after both hits and misses.
+    const key = ['trade', id, name, o.color, Math.min(256, o.amount ?? 1), d <= 49].join('/');
+    cache.prop(g, key, o, () => drawProp(g, o, leaves));
+    return true;
+  }
   // Limit ornate props to the walkable foreground. Keep compact proxies
   // farther away so a market square cannot crowd the rest of the map out.
   if (
@@ -174,11 +218,14 @@ export function drawProp(g, o, leaves) {
       iron,
     );
   } else if ((id >= 0xf06 && id <= 0xf0e) || /\bbottles?\b|\bpotion$|^flask$/.test(name)) {
-    if (d <= 256) bottle(g, o, near);
+    if (o.serial || d <= 256) bottle(g, o, near);
   } else if (id >= 0xeed && id <= 0xef2) {
-    if (d <= 225) coins(g, o, near);
+    if (o.serial || d <= 225) coins(g, o, near);
   } else if (id === 0x1011 || (id >= 0x1769 && id <= 0x176b) || /\bkey$/.test(name)) {
-    if (!near) return true;
+    if (!near) {
+      if (o.serial) g.box(x, y + 0.012, z, 0.225, 0.044, 0.074, o.color ?? brass, 1, 16);
+      return true;
+    }
     const ring = name === 'key ring' || id === 0x1011 || (id >= 0x1769 && id <= 0x176b);
     const { point } = rig(g, x, y + 0.019, z, 1.09, 0.49);
     kit(
@@ -193,6 +240,6 @@ export function drawProp(g, o, leaves) {
     kit(g, food ? 'plate_food_B' : 'plate', rig(g, x, y, z, 0.36, food ? 0.704 : 0.46).point);
   } else if (near && name === 'candle' && o.flags & 0x800000) {
     kit(g, 'candle_lit', rig(g, x, y, z, 0.15, 0.43).point);
-  } else return provisions(g, o, near) || smallGoods(g, o, near);
+  } else return drawCurio(g, o, near) || provisions(g, o, near) || smallGoods(g, o, near);
   return true;
 }

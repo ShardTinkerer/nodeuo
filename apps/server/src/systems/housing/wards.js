@@ -5,6 +5,7 @@ import { fullMoon, isDoor, isScene, ownedDoor, gardenArt, prepareScene, openWind
 import { WardTrials, normalizeTrial } from './ward-trials.js';
 import { alignedAnchors, offerPassage } from './ward-passage.js';
 import { WardSignals, normalizeTrigger } from './ward-signals.js';
+import { sendSceneCue } from '../arcane-stage-light.js';
 
 const forms = {
   awaken: { sentinel: 0x04, elemental: 0x0e, stag: 0xea, host:0x192 },
@@ -294,11 +295,14 @@ export class HouseWards {
       extra.push(serial);
       state.send(mobileIncoming({serial,body:forms.awaken[rule.form],hue:rule.hue,x:item.x,y:item.y,z:item.z,
         direction:3,notoriety:7,equipment:[]}));
+      sendSceneCue(state, item, rule.passage ? 'guide' : 'awaken', serial);
       if (rule.greeting) state.send(unicodeMessage({serial,graphic:forms.awaken[rule.form],
         type:0,hue:0x481,name:'Stone guardian',text:rule.greeting}));
       if (rule.form==='host' && !rule.trial && !rule.passage) state.sendSystemMessage?.('Double-click the steward to announce your arrival.');
       if (rule.trial) state.sendSystemMessage?.('Double-click the guardian to hear its trial.');
       if (rule.passage) state.sendSystemMessage?.('Double-click the guide to request passage.');
+    } else if (!match.hidden && rule.form==='moongate') {
+      sendSceneCue(state, item, 'portal');
     } else if (!match.hidden && rule.effect==='veil') {
       const pieces=rule.form==='ruins' ? [0x278,0x279,0x27a,0x277,0x278,0x27a]
         : rule.form==='shrine' ? [0xc37,0xc38,0x1224,0xc37] : [0xc9e,0xc38,0xc37,0xc9e];

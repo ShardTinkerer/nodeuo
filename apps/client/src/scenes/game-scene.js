@@ -272,6 +272,7 @@ export class GameScene extends Scene {
     // login → logout → login pass left an extra listener attached and
     // each subsequent wheel-tick zoomed multiple steps at once.
     this._onWheel = (e) => {
+      if (this.viewOverlay) return;
       // If the wheel is over a UI control (gump, scroll area), let the
       // UIManager dispatch handle it instead of zooming the camera.
       // Without this guard scrolling inside the [go destination list
@@ -426,7 +427,8 @@ export class GameScene extends Scene {
       // the response. The server-gump parser stores TextInput.entryId and
       // Checkbox.switchId; we walk the originating gump tree to build the
       // payload before sending 0xB1.
-      const gump = this._ui.gumps.find((g) => g.gumpSerial === gumpSerial);
+      const gump = this._ui.gumps.find((g) =>
+        g.isServerLayout && g.gumpSerial === gumpSerial && g.serverSerial === serverSerial);
       let collectedSwitches = switches;
       let collectedEntries = textEntries;
       if (gump) {
@@ -708,8 +710,8 @@ export class GameScene extends Scene {
       g._reopenFactory = () => new SpellbookGump(serial, gumpId, { offset, hi, lo });
       this._ui.addGump(g);
     });
-    this._sub('shop:buy',         (info) => this._toggleGump(`buy:${info.vendor >>> 0}`, () => new BuyShopGump(info)));
-    this._sub('shop:sell',        (info) => this._toggleGump(`sell:${info.vendor >>> 0}`, () => new SellShopGump(info)));
+    this._sub('shop:buy',  info => this._showShardWindow(`buy:${info.vendor >>> 0}`, () => new BuyShopGump(info)));
+    this._sub('shop:sell', info => this._showShardWindow(`sell:${info.vendor >>> 0}`, () => new SellShopGump(info)));
     installNpcDialogUi(this);
     installStructuredUi(this);
     installGameSystemsUi(this);
@@ -901,8 +903,8 @@ export class GameScene extends Scene {
     // Server text-entry prompt (0xAB) → modal dialog. The gump owns
     // the response packet; on close we drop the subscription state.
     this._sub('prompt:text', (info) => {
-      this._toggleGump(`text-entry:${info.serial >>> 0}:${info.parentId}:${info.buttonId}`,
-                       () => new TextEntryDialogGump(info));
+      this._showShardWindow(`text-entry:${info.serial >>> 0}:${info.parentId}:${info.buttonId}`,
+        () => new TextEntryDialogGump(info));
     });
     // Health-bar dragout: server sends 0x77 mobileMoving + we surface
     // a "drag-bar" gesture on overhead hp bars. For now a /healthbar
@@ -1232,6 +1234,7 @@ export class GameScene extends Scene {
     // viewport). Mirrors CUO's "drag-from-bag-to-ground" gesture.
     this._sub('drag:dropped-on-world', ({ x, y }) => {
       if (!dragDrop.isHolding()) return;
+      if (this.viewOverlay) return this.viewOverlay.drop({ clientX: x, clientY: y });
       // ClassicUO `World.Player.PickUpItem` only commits a drop-to-
       // ground when the cursor is inside the game viewport AND within
       // pickup range of the player. Anything else — dropped onto the
@@ -1741,6 +1744,7 @@ export class GameScene extends Scene {
   }
 
   unload() {
+    this.viewOverlay?.dispose();
     this._openingEyes = null;
     this._cancelAutowalk();
     this._director?.destroy();
@@ -2265,6 +2269,7 @@ export class GameScene extends Scene {
   // releasing stops sending packets. Run mode (shift held) doubles speed.
 
   _onMouseMove = (e) => {
+    if (this.viewOverlay) return;
     if (ownsDomInput(e) && !this._mouseHeld && !this._dragSelectActive && !this._peekPanActive) return;
     // Audit #46 P1 — DragSelect marquee growth. While the user drags
     // with the modifier-key+LMB held, paint a yellow dashed rectangle.
@@ -2419,6 +2424,7 @@ export class GameScene extends Scene {
   _touchPinchDist = 0;
   _touchLongPressTimer = null;
   _onTouchStart = (e) => {
+    if (this.viewOverlay) return;
     // DOM-panel check — let HTML inputs receive touches normally.
     if (ownsDomInput(e)) return;
     if (e.touches.length === 1) {
@@ -2448,6 +2454,7 @@ export class GameScene extends Scene {
     }
   };
   _onTouchMove = (e) => {
+    if (this.viewOverlay) return;
     if (ownsDomInput(e)) return;
     if (e.touches.length === 1 && this._touchState) {
       const t = e.touches[0];
@@ -2493,6 +2500,7 @@ export class GameScene extends Scene {
     void e;
   };
   _onMouseDown = (e) => {
+    if (this.viewOverlay) return;
     // Don't consume clicks landing on DOM panels (HUD/journal/chat input).
     if (ownsDomInput(e)) return;
     // MMB (middle-mouse) handling. CUO's extra-mouse path can bind
@@ -2529,6 +2537,7 @@ export class GameScene extends Scene {
   // reliable even when the two picked animation frames have slightly
   // different alpha bounds.
   _onDoubleClick = (e) => {
+    if (this.viewOverlay) return;
     if (e.button !== 0 || targetManager.active || dragDrop.isHolding()) return;
     if (ownsDomInput(e)) return;
     if (this._ui?.pickAtScreen(e.clientX, e.clientY)) return;
@@ -2559,6 +2568,7 @@ export class GameScene extends Scene {
     } catch { return false; }
   }
   _onMouseUp = (e) => {
+    if (this.viewOverlay) return;
     this._mouseHeld = false; this._mouseShift = false;
     this._mouseAutoRun = false;
     // Cleanup temporary camera peeking. RMB walk and MMB peek both end
@@ -2674,6 +2684,7 @@ export class GameScene extends Scene {
     }
   }
   _onContextMenu = (e) => {
+    if (this.viewOverlay) return;
     if (ownsDomInput(e)) return;
     e.preventDefault();
   };
@@ -3169,7 +3180,7 @@ export class GameScene extends Scene {
   }
 
   _onKey = (e) => {
-    if (e.__uoUiHandled || this.opaqueView?.isConnected || ownsGumpKey(e)) return;
+    if (e.__uoUiHandled || this.viewOverlay || this.opaqueView?.isConnected || ownsGumpKey(e)) return;
     if (editingText(e.target) || editingText(document.activeElement)) return;
     if (isViewHotkey(e)) {
       if (this._requestFirstPerson()) e.preventDefault();
@@ -3206,10 +3217,10 @@ export class GameScene extends Scene {
     // close the top-most closable gump so ESC during a rename dialog
     // or container view actually dismisses it.
     if (e.key === 'Escape') {
-      const top = this._ui?.topClosableGump?.();
+      const top = this._ui?.topClosableGump?.(true);
       if (top) {
         e.preventDefault();
-        try { top.close?.() ?? this._ui.removeGump?.(top); }
+        try { if (!e.repeat) this._ui.dismissGump(top, true); }
         catch { /* gump disposed mid-close */ }
         return;
       }
@@ -3625,6 +3636,18 @@ export class GameScene extends Scene {
 
   // -------------------------------------------------------------------------
   // Server-driven gumps
+
+  // A repeated quote or text prompt replaces its predecessor. Local window
+  // history must never replay an expired trade or a completed 0xAB request.
+  _showShardWindow(key, factory) {
+    if (!this._ui) return;
+    const old = this._ui.findGump(g => g._toggleKey === key);
+    if (old) this._ui.removeGump(old);
+    const gump = factory();
+    gump._toggleKey = key;
+    gump._skipCloseHistory = true;
+    this._ui.addGump(gump);
+  }
 
   _onContainerOpen(info) {
     if (!this._ui) return;

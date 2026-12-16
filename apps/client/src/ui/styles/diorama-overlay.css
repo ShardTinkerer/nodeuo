@@ -1,0 +1,37 @@
+/* Keep native tooltips, menus and text editors above the windows, and
+   the isometric backdrop below the camera throughout the transition. */
+.uo-diorama.d-has-windows {
+  z-index: 8900;
+}
+.d-window-host,
+.d-window-host > canvas {
+  pointer-events: none;
+}
+.d-window-host {
+  z-index: 8901;
+}
+.d-window-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 8902;
+  pointer-events: none;
+  overflow: hidden;
+  user-select: none;
+}
+.d-window-layer.d-modal,
+.d-window-layer.d-capture,
+.d-window-hit {
+  pointer-events: auto;
+}
+.d-window-hit {
+  position: absolute;
+  left: 0;
+  top: 0;
+  touch-action: none;
+}
+body.uo-vn-open #dom-ui {
+  z-index: 8903;
+}
+.uo-diorama.d-quickbar-open .d-actions {
+  visibility: hidden;
+}

@@ -133,7 +133,47 @@ export function arthropod(r, m, pose, low, kind) {
   const belly = bone(base, crab ? 0.119 : 0.431, 0.128 + wave * 0.073, Math.PI - 0.217 * step);
   const n = low ? 5 : 7;
   oval(...base.p, crab ? 0.532 : 0.291, crab ? 0.264 : 0.228, crab ? 0.49 : 0.363, c, mat, n);
-  const thick = beetle ? 0.492 : scorpion ? 0.262 : 0.369;
+  const scout = m.mark === 'stalker';
+  const queen = !scout && ([70, 783, 807, 1404, 173, 735].includes(m.body) || m.mark === 'elder');
+  const soldier = !scout && [782, 806, 1403, 152].includes(m.body);
+  if (scout)
+    for (const s of sides) {
+      const tip = at(head, 0.489 * s, 0.22 + pose.wave * 0.116, 0.558);
+      link(at(head, 0.104 * s, 0.083, 0.177), tip, 0.028, 0.009, crest, mat, 4);
+      oval(...tip, 0.029, 0.045, 0.029, crest, mat, 4);
+    }
+  const thick = beetle ? 0.492 : scorpion ? 0.262 : queen ? 0.506 : soldier ? 0.289 : 0.369;
+  if (!low && (queen || soldier || beetle || m.trait === 'ice')) {
+    for (const s of sides) {
+      if (queen || m.body === 308) {
+        const joint = at(base, 0.159 * s, 0.109, -0.016);
+        const tip = at(belly, 1.08 * s, 0.832 + wave * 0.226, -0.736);
+        const arc = at(belly, 0.71 * s, 0.63 + wave * 0.168, -0.939);
+        tri(joint, tip, arc, crest, 16);
+        link(joint, tip, 0.034, 0.008, shade, 16, 5);
+        link(joint, arc, 0.036, 0.011, crest, 16, 5);
+      }
+      if (soldier || beetle) {
+        const a = at(head, 0.119 * s, 0.016, 0.147),
+          b = at(head, 0.227 * s, 0.053, 0.379 + attack * 0.105);
+        link(a, b, 0.076, 0.049, shade, mat, 6);
+        link(b, at(head, 0.09 * s, 0.171, 0.462), 0.05, 0, crest, mat, 6);
+      }
+      for (let i = 0; i < 5; i++) {
+        const t = i * 0.478 - 1;
+        const q = at(belly, s * thick * 0.669, thick * (0.66 - 0.347 * t * t), thick * t);
+        link(
+          q,
+          offset(q, s * 0.156, 0.167 + 0.078 * Math.cos(4 * t), -0.136),
+          0.063,
+          0,
+          m.trait === 'ice' ? 0x9bd5ed : crest,
+          mat,
+          6,
+        );
+      }
+    }
+  }
   oval(...belly.p, thick, thick * 0.933, crab ? 0.254 : thick * 1.283, c, mat, n + 1);
   if (terathan) broodTorso(r, base, shade, c, pose, low);
   if (scorpion) stinger(r, belly, c, pose, low, mat);

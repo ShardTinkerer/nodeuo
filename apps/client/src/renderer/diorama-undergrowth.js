@@ -67,7 +67,30 @@ export function drawUndergrowth(g, o, seed, canopy) {
     }
   } else if (/lily|lilly/.test(name)) {
     const ry = 0.044 + seed * 0.017;
-    taper(0, ry, 0, 0.348, 0.33, 0.346, 0.329, 0.012, tint(0x587e3b, 0.93 + seed * 0.25), 15, 9);
+    // Notched, cupped lily pads. The raised rim and veins catch the sky
+    // without introducing a second coplanar surface at the water line.
+    const pad = tint(0x47702e, 0.93 + seed * 0.25);
+    const centre = [0, ry + 0.008, -0.038];
+    const count = near ? 18 : 10;
+    let prev;
+    for (let i = 0; i <= count; i++) {
+      const a = 0.16 + ((Math.PI * 2 - 0.32) * i) / count;
+      const radius = 0.302 + 0.062 * seed + 0.012 * Math.sin(4 * a + seed);
+      const edge = [Math.sin(a) * radius, ry + 0.024 + 0.012 * Math.cos(a * 3), Math.cos(a) * radius * 0.92];
+      if (i) {
+        tri(centre, prev, edge, tint(pad, 0.94 + 0.067 * Math.cos(3 * a)), 15);
+        if (near && i % 3 === 0) {
+          tri(
+            [0, centre[1] + 0.003, centre[2]],
+            [prev[0], prev[1] + 0.002, prev[2]],
+            [prev[0] * 0.91 + edge[0] * 0.09, prev[1] + 0.003, prev[2] * 0.91 + edge[2] * 0.09],
+            tint(pad, 1.32),
+            15,
+          );
+        }
+      }
+      prev = edge;
+    }
     if (near && /water/.test(name))
       for (let i = 0; i < 6; i++) {
         const dx = Math.cos(i * 1.047),

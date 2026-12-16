@@ -38,7 +38,10 @@ import { openMenu, showTips } from './handlers/menus.js';
 import { canUseMahjong, leaveMahjong, prepareMahjong, syncMahjong } from './handlers/mahjong.js';
 import * as diagnostics from '../systems/operational-diagnostics.js';
 import { sharedPacketTemplates } from './packet-template-cache.js';
-import { checkpointNodeUOResume, sendNodeUOFeature, trySendNodeUOEntityDelta, trySendNodeUOEntityRemoved } from './handlers/nodeuo-modern.js';
+import {
+  checkpointNodeUOResume, queueAppearance, sendNodeUOFeature,
+  trySendNodeUOEntityDelta, trySendNodeUOEntityRemoved,
+} from './handlers/nodeuo-modern.js';
 import { ConnectionBandwidthBudget, nodeUOTrafficClass } from './connection-bandwidth.js';
 import { classicPacketForClient } from './classic-packet-compatibility.js';
 
@@ -470,6 +473,7 @@ export class NetState {
     const useHuffman = this.ctx.config.huffmanOutgoing && inGamePhase;
     const payload = useHuffman ? huffmanCompress(packet) : packet;
     this.ws.send(payload, { binary: true, compress: false });
+    if (packet[0] === 0x78 && this.nodeUOJsonTransport) queueAppearance(this, packet);
     diagnostics.recordPacketReplay('tx', packet, this);
     diagnostics.packet('tx', packet[0], payload.length, 0, false, this);
     diagnostics.connectionUpdated(this);

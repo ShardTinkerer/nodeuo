@@ -2,11 +2,12 @@ import { rig, tint } from './diorama-craft.js';
 import { drawStatue } from './diorama-figures.js';
 import { drawMoorings, anchor } from './diorama-docks.js';
 import { detail, signs, signGraphic } from './diorama-interiors.js';
-import { dungeonProp } from './diorama-dungeon-props.js';
+import { dungeonProp, mushroom } from './diorama-dungeon-props.js';
 import { drawWorkshop, workshopIndex } from './diorama-workshops.js';
 import { drawProp } from './diorama-props.js';
 import { drawEquipment } from './diorama-equipment.js';
 import { drawUndergrowth } from './diorama-undergrowth.js';
+import { arbor } from './diorama-arbor.js';
 import { drawRitual } from './diorama-rituals.js';
 import { drawSundries } from './diorama-sundries.js';
 import { eligible } from './diorama-relief.js';
@@ -89,36 +90,39 @@ function portal(g, o) {
 }
 function banner(g, o) {
   const { x, y, z, id } = o;
-  const { block, link, quad, tri } = rig(g, x, y, z, id % 2 ? 0.31 : -0.31);
+  const { block, link, point } = rig(g, x, y, z, id % 2 ? 0.31 : -0.31);
   const c = o.color ?? [0xad3f3c, 0x136e6c, 0x415e88, 0x8e3551][id % 4];
   block(0, 0, 0, 0.111, 2.085, 0.111, oak, 3);
   link([-0.601, 1.874, 0], [0.601, 1.874, 0], 0.047, 0.047, brass, 16, 6);
   g.cone(x, y + 2.01, z, 0.089, 0, 0.289, brass, 6, 1, 16);
+  // Material 34 carries distance below the crossbar in the direction
+  // channel. The woven border and diamond share every vertex with the cloth.
+  const row = (u, h) => {
+    const v = (1.818 - h) / 1.55;
+    const z = 0.128 + 0.055 * v - 0.094 * Math.abs(u) + 0.065 * Math.cos(9 * u);
+    return [...point(u, h, z), 0, 0, v];
+  };
+  const top = row(0, 1.818), crest = row(0, 1.57), centre = row(0, 1.169),
+    base = row(0, 0.741), tip = row(0, 0.268);
+  const tri = (a,b,d,col=c) => g.face(a,b,d,col,1,34);
+  const quad = (a,b,d,e,col=c) => g.quad(a,b,d,e,col,1,34);
   for (const i of [-1, 1]) {
-    quad([0, 1.818, 0.104], [i * 0.486, 1.818, 0], [i * 0.486, 0.621, 0.031], [0, 0.268, 0.158], c, 15);
-    for (const sign of [-1, 1]) {
-      const f = 0.012 * sign;
-      quad(
-        [i * 0.425, 1.818, 0.014 + f],
-        [i * 0.463, 1.818, 0.006 + f],
-        [i * 0.463, 0.625, 0.041 + f],
-        [i * 0.425, 0.599, 0.055 + f],
-        brass,
-        16,
-      );
-      quad(
-        [0, 1.526, 0.14 + f],
-        [i * 0.204, 1.17, 0.102 + f],
-        [0, 0.737, 0.167 + f],
-        [i * 0.091, 1.17, 0.127 + f],
-        0xffcf6e,
-        16,
-      );
-      tri([i * 0.029, 0.622, 0.177 + f], [0, 0.569, 0.183 + f], [-i * 0.029, 0.622, 0.177 + f], brass, 16);
-    }
+    const outer = row(0.223*i, 1.169), inner = row(0.119*i, 1.169);
+    const a = row(0.437*i, 1.818), b = row(0.437*i, 1.169), d = row(0.437*i, 0.586);
+    const aa = row(0.486*i, 1.818), bb = row(0.486*i, 1.169), dd = row(0.486*i, 0.621);
+    quad(top, a, outer, crest);
+    tri(a, b, outer);
+    tri(outer, b, d);
+    quad(outer, d, tip, base);
+    tri(crest, outer, inner, brass);
+    tri(inner, outer, base, 0xe9bb5e);
+    tri(crest, inner, centre);
+    tri(centre, inner, base);
+    quad(a, aa, bb, b, brass);
+    quad(b, bb, dd, d, brass);
   }
 }
-export function drawLife(g, model, handled = new Set(), leaves, unlisted) {
+export function drawLife(g, model, handled = new Set(), leaves, unlisted, cache, displays) {
   const trees = new Set();
   const canopy = new Set();
   for (const o of model.objects)
@@ -126,19 +130,24 @@ export function drawLife(g, model, handled = new Set(), leaves, unlisted) {
   const workshop = workshopIndex(model.objects);
   const moorings = [],
     boards = [];
-  for (const o of model.objects) {
+  for (const source of model.objects) {
     if (g.full) break;
-    if (handled.has(o)) continue;
+    if (handled.has(source)) continue;
+    const o = displays?.get(source) ?? source;
     const start = g.count;
     const { x, y, z, id, name = '' } = o;
     const n = mix(x + (model.ox ?? 0), z + (model.oz ?? 0));
     if (name === 'pier' || (name === 'rope' && id >= 0x3a6 && id <= 0x3a9)) moorings.push(o);
     else if (name === 'anchor') anchor(g, o);
     else if (signGraphic(o)) boards.push(o);
-    else if ((id >= 0xb20 && id <= 0xb25) || name === 'lamp post') lantern(g, o);
-    else if (id === 0xf6c || /moongate/.test(name)) portal(g, o);
-    else if (name === 'sparkle' || name === 'light') {
-      const points = name === 'light' ? 1 : 9;
+    else if ((id >= 0xb20 && id <= 0xb25) || name === 'lamp post') {
+      if (cache) cache.prop(g, `lamp/${id}/${o.color}`, o, () => lantern(g, o));
+      else lantern(g, o);
+    } else if (id === 0xf6c || /moongate/.test(name)) {
+      if (cache) cache.prop(g, 'portal', o, () => portal(g, o));
+      else portal(g, o);
+    } else if (name === 'sparkle' || name === 'light' || (id === 0x1647 && name === 'light source' && (o.flags & 0x800000))) {
+      const points = name === 'sparkle' ? 9 : 1;
       for (let j = 0; j < points; j++) {
         const r = points === 1 ? 0.052 : 0.016 + (j % 3) * 0.008;
         const dx = x + (points === 1 ? 0 : Math.sin(j * 2.39 + n) * 0.277),
@@ -172,29 +181,33 @@ export function drawLife(g, model, handled = new Set(), leaves, unlisted) {
       const k = x * 256 + z;
       if (!trees.has(k)) {
         trees.add(k);
-        tree(g, o, n);
+        if (cache) {
+          const key = [id, name, o.color, o.hue, x + model.ox, z + model.oz, x * x + z * z < 144].join('/');
+          cache.prop(g, key, o, () => tree(g, o, n));
+        } else tree(g, o, n);
       }
     } else if (drawUndergrowth(g, o, n, canopy)) {
       // Some canopy layers are already represented by the tree on this tile.
     } else if (/hedge|bush|fern|reed|flower|cactus|mushroom|potted|plant|small palm/.test(name))
       garden(g, o, n);
-    else if (/pillar/.test(name)) g.box(x, y, z, 0.41, 1.29, 0.41, stone, 1, 4);
+    else if (/pillar/.test(name) && name !== 'serpent pillar') g.box(x, y, z, 0.41, 1.29, 0.41, stone, 1, 4);
     else if (
-      !drawProp(g, o, leaves) &&
+      !drawProp(g, o, leaves, cache) &&
       !dungeonProp(g, o, n) &&
       !drawRitual(g, o, x * x + z * z <= 121) &&
       !detail(g, o, n) &&
       !drawSundries(g, o, x * x + z * z <= 100)
     ) {
       furniture(g, o);
-      if (
-        unlisted &&
-        unlisted.length < 80 &&
-        g.count === start &&
-        (o.serial || x * x + z * z <= 144) &&
-        eligible(o)
-      )
-        unlisted.push(o);
+      if (g.count === start && (o.serial || x * x + z * z <= 144) && eligible(o)) {
+        if (unlisted && unlisted.length < 80)
+          unlisted.push(o === source ? source : { ...source, display: { x, y, z } });
+        else if (o.serial) {
+          // A full relief buffer must not make live shard items disappear.
+          const h = Math.max(0.129, Math.min(0.6, (o.height || 0) / 7));
+          g.cone(x, y + 0.008, z, 0.172, 0.11, h, o.color ?? 0x996c49, 6, 1, 15);
+        }
+      }
     }
     if (o.serial) g.mark(start, o.serial);
   }
@@ -206,6 +219,7 @@ export function drawLife(g, model, handled = new Set(), leaves, unlisted) {
 // perforated sprays. Keep seed and branch tips anchored to world coordinates
 // even when the worker rebases the terrain or changes detail level.
 function sprays(tri, x, y, z, r, c, seed, near) {
+  tri.crown?.(x, y + r * 0.06, z);
   const k = near ? 6 : 5;
   const base = [x, y - r * 0.21, z],
     tip = [x + r * 0.17, y + r * 0.49, z - r * 0.13];
@@ -215,26 +229,26 @@ function sprays(tri, x, y, z, r, c, seed, near) {
       a = seed * 42 + (i * tau) / k;
     const u = Math.cos(a),
       v = Math.sin(a);
-    const d = r * (0.55 + 0.18 * Math.sin(seed * 328 + i * 59));
+    const d = r * (0.62 + 0.125 * Math.sin(seed * 328 + i * 59));
     const edge = [x + d * u, y + r * (0.08 + 0.22 * Math.sin(i * 15 + seed * 37)), z + d * v];
     if (j) {
-      tri(previous, base, edge, tint(c, 0.6), 10);
-      tri(previous, edge, tip, tint(c, 0.86 + 0.13 * Math.cos(i * 21)), 10);
+      tri(previous, base, edge, tint(c, 0.78), 10);
+      tri(previous, edge, tip, tint(c, 0.88 + 0.065 * Math.cos(i * 21)), 10);
     }
     previous = edge;
     if (!j) continue;
-    const b = tint(c, 0.74 + 0.33 * Math.sin(i * 36 + seed * 99));
+    const b = tint(c, 0.88 + 0.18 * Math.sin(i * 36 + seed * 99));
     const fan = ((j % 3) + 0.1) * 0.19;
     // Lower, overhanging spray, then an upward bent one. Offset the
     // silhouettes and turn the ends so the tree reads well from below.
     for (let f = 0; f < (near ? 2 : 1); f++) {
       const h = y + (f ? 0.33 : 0.05) * r;
-      const dr = r * (1.12 - 0.33 * fan - f * 0.19);
+      const dr = r * (1.13 - 0.28 * fan - f * 0.168);
       const p = [x + u * dr, h + r * (fan - 0.46 + f * 0.23), z + v * dr];
       const q = [x + u * dr * 0.48 - v * r * 0.49, h - 0.2 * r, z + v * dr * 0.48 + u * r * 0.49];
       const t = [x + u * dr * 0.57 + v * r * 0.32, h + r * (fan + 0.15), z + v * dr * 0.57 - u * r * 0.32];
       const mid = [x + u * dr * 0.62, h + r * (0.11 + fan * 0.32), z + v * dr * 0.62];
-      const col = f ? tint(c, 1.14 + fan * 0.29) : b;
+      const col = f ? tint(c, 1.08 + fan * 0.22) : b;
       tri(mid, p, q, col, 19);
       tri(mid, t, p, tint(col, 1.12), 19);
       tri(mid, q, f ? tip : base, col, 19);
@@ -244,18 +258,19 @@ function sprays(tri, x, y, z, r, c, seed, near) {
           mid,
           [p[0] - 0.21 * v * r, p[1] + 0.19 * r, p[2] + 0.21 * u * r],
           [p[0] - 0.12 * r * u, p[1] - 0.12 * r, p[2] - 0.12 * r * v],
-          tint(col, 1.36),
+          tint(col, 1.21),
           19,
         );
       }
     }
   }
+  tri.endCrown?.();
 }
 
 function greatYew(g, x, y, z, n) {
-  const { taper, link, tri } = rig(g, x, y, z, Math.PI / 4);
   const bark = 0x59402b;
   const near = x * x + z * z < 256;
+  const { taper, link, tri } = arbor(g, x, y, z, Math.PI / 4, near);
   taper(0, -0.15, 0, 1.87, 1.26, 1.24, 0.82, 1.91, bark, 20, 13, 0.11, -0.07);
   taper(0.11, 1.74, -0.07, 1.24, 0.82, 0.83, 0.62, 3.8, bark, 20, 13, -0.31, 0.16);
   for (let i = 0; i < 13; i++) {
@@ -315,7 +330,7 @@ function tree(g, o, n) {
     (bloom ? 0xac654b : pine ? 0x344c39 : [0x7d7939, 0x5e6638, 0x485a39, 0x985e2b][Math.floor(n * 4)]);
   const bark = 0x533e2d;
   const height = (fruit ? 1.82 : 2.9) + n * (fruit ? 1 : 1.55);
-  const { taper, link, oval, tri } = rig(g, x, y, z, n * tau);
+  const { taper, link, oval, tri } = arbor(g, x, y, z, n * tau, near);
   const bend = Math.sin(n * 17) * 0.35;
   taper(0, 0, 0, 0.323, 0.29, 0.211, 0.207, 0.506, bark, 20, 7);
   taper(0, 0.503, 0, 0.211, 0.207, 0.093, 0.092, height - 0.481, bark, 20, 7, bend, 0.02);
@@ -404,7 +419,7 @@ function tree(g, o, n) {
 
 function garden(g, o, n) {
   const { x, y, z, name, id } = o;
-  const { link, oval, taper, tri } = rig(g, x, y, z, n * tau);
+  const { link, oval, taper, tri } = arbor(g, x, y, z, n * tau, x*x + z*z < 81 && /hedge|bush|tree/.test(name));
   const potted = /pot|plant/.test(name),
     bloom = /flower/.test(name);
   if (/cactus/.test(name)) {
@@ -424,9 +439,7 @@ function garden(g, o, n) {
     return;
   }
   if (/mushroom/.test(name)) {
-    taper(0, 0.03, 0, 0.065, 0.067, 0.039, 0.037, 0.27, 0xd8bd97, 0, 5);
-    taper(0, 0.285, 0, 0.196, 0.183, 0.076, 0.069, 0.17, 0xc5653f, 0, 7, 0, 0, 3);
-    return;
+    return mushroom(g,o,n);
   }
   if (potted) {
     taper(0, 0, 0, 0.21, 0.21, 0.337, 0.337, 0.461, 0x89503c, 0, 8);

@@ -32,7 +32,25 @@ or [follow the Trammel tour](docs/diorama.md#trammel-tour).
 | **Britain** · The smithy at night | **GM Land** · Looting a chest in 3D |
 | [![Anvils and chain mail lit by three forges](docs/screenshots/britain-smithy.jpg)](docs/screenshots/britain-smithy.jpg) | [![An open wooden chest with coins, a potion and the Take controls](docs/screenshots/market-chest.jpg)](docs/screenshots/market-chest.jpg) |
 
+### The Unlit Lantern
+
+The [Britain night watch](docs/game-systems/bridge-watch.md) starts at the east end of the bridge.
+These two views use Classic materials in a temporary GM Land session.
+
+| Crossing the drawbridge in shoulder view | Relighting the lamp in first person |
+| --- | --- |
+| [![A traveller approaching the castle in the rain](docs/screenshots/watch-bridge.png)](docs/screenshots/watch-bridge.png) | [![Elian beside the lit lantern with sparks rising over the gate](docs/screenshots/watch-lantern.png)](docs/screenshots/watch-lantern.png) |
+
 ### Creatures and 3D Studio
+
+For a 26-second private show, enter `[gmland legends` from the map in
+GM Land, then press **F8**. Face west and watch the castle courtyard.
+Try the [3D field guide](docs/3d-legends.md) for the controls, full
+animation workflow, spell rehearsal, weather and profiling tour.
+
+The optional [starter pack and credits](apps/client/public/client-rigs/CREDITS.md)
+include three animated bodies. The client fetches their geometry locally
+as needed. Either art set can use them.
 
 The bestiary image shows a staged encounter in the client renderer. In
 [3D Studio](docs/3d-studio.md), you can preview a dragon in the admin panel
@@ -41,6 +59,8 @@ before publishing a model override.
 | Bestiary · Crimson dragon | 3D Studio · Model preview |
 | --- | --- |
 | [![A crimson dragon spreading its wings between two fires](docs/screenshots/crimson-dragon.jpg)](docs/screenshots/crimson-dragon.jpg) | [![Dragon preview with material, scale and rotation controls](docs/screenshots/3d-studio.jpg)](docs/screenshots/3d-studio.jpg) |
+| **GM Land** · Frost at the castle | **3D Studio** · Skeleton and sprite in motion |
+| [![Dragon breathing frost over the castle approach](docs/screenshots/legends-frost.jpg)](docs/screenshots/legends-frost.jpg) | [![A skeleton on the animated model timeline with the 2D reference enabled](docs/screenshots/animated-studio.jpg)](docs/screenshots/animated-studio.jpg) |
 
 <details>
 <summary>More screenshots of riding, night lighting and the admin tools</summary>
@@ -63,8 +83,9 @@ before publishing a model override.
   in a WebGL 2 browser. Both use the current game session. In first person
   you can move, open doors, loot chests, attack, cast Magery spells and ride mounts.
   **The world keeps running.** The server checks actions and movement.
-  Geometry, materials and character models are approximations. Return to
-  the isometric view for the full interface and house editing.
+  Use **T** for the shoulder camera or **Tab** for equipment, party, spells,
+  house tools and display settings. Shard windows stay above the 3D world.
+  Geometry, materials and character models are approximations.
 - **Run a shard.** The server manages movement, visibility, combat, skills,
   magic, crafting, trade, pets, guilds, parties, death and resurrection.
   Scripts supply encounters, quests, vendors, housing, boats and world events.
@@ -173,11 +194,16 @@ orbit view. Try them in GM Land at `[gmland gate` or `[gmland lamps`.
 | Open a door or interact | **E** uses a nearby door. **U** interacts with a character or world item under the reticle or mounts a tame animal. **Y** dismounts. |
 | Fight | Aim at a living target and press **X**. Toggle war mode with **V**. |
 | Choose a spell | **1–4** select Heal, Magic Arrow, Fireball or Lightning. The spell menu lists all 64 Magery spells. |
-| Cast | Press **C** and wait for the targeting prompt. Use **Q** or click for the centre reticle, **R** for yourself or **G** for visible ground when allowed. |
-| Chat and commands | **Enter** opens chat and sends a line. **[** and **/** start commands. Use **Tab** for shard command completion, **↑ ↓** for sent lines and **Esc** to cancel. Full game windows return you to 2D. |
-| Change the view | **F** switches cameras, **H** hides the interface and **Camera → Reset** restores the camera. The shard supplies the time of day, lighting and weather. |
-| Loot a nearby chest | Aim at the chest within two tiles and press **U**. **Take** moves a stack into your backpack. **Open in 2D** switches to the full container window. |
+| Cast | Press **C** and wait for the targeting prompt. Use **Q** for the centre reticle, click for a pointer target, **R** for yourself, **L** for the last visible mobile or **G** for ground. |
+| Chat and commands | **Enter** opens chat and sends a line. **[** and **/** start commands. Use **Tab** for shard command completion, **↑ ↓** for sent lines and **Esc** to cancel. Use **Tab** outside chat to open Adventure. |
+| Change the view | **T** toggles the shoulder camera, **F** toggles orbit, **H** hides the interface and **Camera → Reset** restores the camera. The shard supplies the time of day, lighting and weather. |
+| Loot a nearby chest | Aim at the chest within two tiles and press **U**. **Take** moves a stack into your backpack. **Full bag** opens the container over 3D. **Open in 2D** changes views. |
+| Inventory and spells | **B** opens the backpack, **P** equipment, **K** skills, **N** spellbook and **Z** the shared action bar. Right-click a merchant for services. |
 | Return to the game interface | **Esc** releases the mouse, closes the container, cancels targeting, then exits on successive presses. Use **×** to finish targeting an item in 2D. |
+
+Try [The Unlit Lantern](docs/game-systems/bridge-watch.md) on the Town layout.
+Enter `[gmland britain`, speak to Elian and cross the castle bridge in the rain.
+The journey uses the ordinary Trammel map inside the disposable world.
 
 For a quick ride in GM Land, enter `[mounts horse` as an Admin in an
 open area, then `[fps`. Look down to the east and press **U** when the
@@ -192,14 +218,18 @@ and characters. It derives nine surface materials from the selected set.
 Missing Originals textures fall back to Classic and then to procedural
 materials. Both views use the same world data and movement rules.
 The 3D view uses articulated creature families and stylised mounts.
-Doors, gates and chest lids follow server state. Full inventory management,
-house placement and trade windows use the isometric interface. The client
+Doors, gates and chest lids follow server state. Inventory, custom housing
+and trade windows share the same controls across views. The client
 combines procedural models and [32 adapted CC0 props by Kay Lousberg](apps/client/src/renderer/props/README.md).
 These ship with the 3D module and work without the optional Originals pack.
 
 Administrators can use [3D Studio](docs/3d-studio.md) to preview models,
-import bounded static GLB geometry, assign appearances by art, multi or
-body ID, and restore the defaults. Published geometry is public.
+import static and skinned GLBs, edit clips, assign appearances by art,
+multi, body, family or definition, and restore the defaults. Published geometry is public.
+Open **3D model** next to **2D artwork** in the asset library to keep the
+selected ID. Items can have a separate fitted model for either hand or
+the head. See [the wardrobe guide](docs/diorama.md#characters-and-equipment)
+for the fitting workflow, stock models and limitations.
 
 ## Connections and compatibility
 
@@ -409,6 +439,7 @@ Browser audits need local game data and the browser specified by the audit.
 | [Client performance audit](docs/audits/client-performance-2026-12-15.md) | `pnpm client:perf-smoke`, `pnpm client:profile`, `node tools/audit/diorama-browser.mjs --profile` |
 | GM Land, [3D](docs/diorama.md) and authoring | `pnpm audit:gm-land`, `pnpm audit:diorama`, `pnpm audit:script-studio` |
 | First-person riding, spells and combat with Classic assets | `node tools/audit/diorama-browser.mjs --play` |
+| Equipment, creature silhouettes and GLB fitting | `node tools/audit/diorama-silhouettes.mjs`, `node tools/audit/diorama-browser.mjs --fitting` |
 | View shortcut, chat, server weather and camera transitions | `node tools/audit/diorama-browser.mjs --controls --passage` |
 | Loot and scenery | `node tools/audit/diorama-browser.mjs --props`, optionally with `--originals`. Run `node tools/audit/diorama-coverage.mjs` to check geometry coverage on local Trammel statics. |
 | Trammel map comparison | Run `node tools/audit/diorama-browser.mjs --trammel`, repeat with `--originals` if installed, then run `node tools/audit/diorama-gallery.mjs` to generate `artifacts/NodeUO-3D/index.html`. |

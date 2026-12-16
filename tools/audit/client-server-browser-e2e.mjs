@@ -354,10 +354,16 @@ try {
     const journalHead = document.querySelector('.uo-journal-head');
     const buttonRect = journalButton?.getBoundingClientRect();
     const headRect = journalHead?.getBoundingClientRect();
+    const panel = document.querySelector('#uo-cmd-panel');
+    const initiallyCollapsed = panel?.classList.contains('is-collapsed');
+    head?.click();
+    await new Promise((resolve) => setTimeout(resolve, 240));
+    const expandedWidth = panel?.getBoundingClientRect().width;
     head?.click();
     await new Promise((resolve) => setTimeout(resolve, 240));
     const panelRect = document.querySelector('#uo-cmd-panel')?.getBoundingClientRect();
     const state = {
+      initiallyCollapsed, expandedWidth,
       access: document.querySelector('#uo-cmd-access')?.textContent,
       debugHidden: document.querySelector('.uo-hud-panel')?.hidden,
       collapsed: panelRect ? [panelRect.width, panelRect.height] : null,
@@ -366,9 +372,10 @@ try {
         ? Math.abs((buttonRect.top + buttonRect.height / 2) - (headRect.top + headRect.height / 2))
         : null,
     };
-    head?.click();
     return state;
   });
+  assert.ok(accessUi.initiallyCollapsed, 'A new player starts with the Commands panel collapsed');
+  assert.ok(accessUi.expandedWidth > 44, 'The Commands panel should expand on click');
   assert.equal(accessUi.access, 'Admin', `early admin catalogue was lost: ${JSON.stringify(accessUi)}`);
   assert.equal(accessUi.debugHidden, false, 'Debug must be visible for a staff account');
   assert.deepEqual(accessUi.collapsed?.map(Math.round), [44, 44], 'collapsed Commands button has invalid geometry');

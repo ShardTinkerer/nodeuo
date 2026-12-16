@@ -1,6 +1,5 @@
 import crypto from 'node:crypto';
-import { NodeUODelivery, NodeUOJsonKind } from '@uo/nodeuo-protocol';
-import { sendNodeUOFeature } from '../net/handlers/nodeuo-modern.js';
+import { publishLiveEvent } from '../net/handlers/nodeuo-wave7.js';
 
 function actor(session) {
   return String(session?.account ?? 'unknown').slice(0, 128);
@@ -15,14 +14,6 @@ function fingerprint(value) {
 export function registerPlatformRoutes(routes, { sharedCtx }) {
   const platform = sharedCtx?.platformOperations;
   const unavailable = () => ({ ok: false, error: 'platform operations service unavailable' });
-  const publishLiveEvent = (result) => {
-    if (!result?.ok) return result;
-    for (const state of sharedCtx.connections ?? []) sendNodeUOFeature(state, {
-      feature: 'world.live-event-director', kind: NodeUOJsonKind.Delta,
-      delivery: NodeUODelivery.Reliable, payload: result,
-    });
-    return result;
-  };
 
   routes.push({ method: 'GET', path: '/api/platform/overview', run: () => platform?.snapshot?.() ?? unavailable() });
   routes.push({ method: 'PUT', path: '/api/platform/policy', run: ({ body, session }) =>
@@ -81,7 +72,7 @@ export function registerPlatformRoutes(routes, { sharedCtx }) {
     platform?.listLiveEvents?.({ status: query.get('status') ?? '', includeCompleted: query.get('completed') === 'true' })
       ?? unavailable() });
   routes.push({ method: 'POST', path: '/api/platform/live-events/upsert', run: ({ body, session }) =>
-    publishLiveEvent(platform?.upsertLiveEvent?.(body, actor(session)) ?? unavailable()) });
+    publishLiveEvent(sharedCtx, platform?.upsertLiveEvent?.(body, actor(session)) ?? unavailable()) });
   routes.push({ method: 'POST', path: '/api/platform/live-events/transition', run: ({ body, session }) =>
-    publishLiveEvent(platform?.transitionLiveEvent?.(body?.eventId, body, actor(session)) ?? unavailable()) });
+    publishLiveEvent(sharedCtx, platform?.transitionLiveEvent?.(body?.eventId, body, actor(session)) ?? unavailable()) });
 }

@@ -143,10 +143,17 @@ export async function checkChatGump(page) {
   await view.locator('[data-chat]').click();
   await view.locator('.uo-chat-input').fill('[gmland');
   await view.locator('button[type=submit]').click();
-  await view.waitFor({ state: 'detached', timeout: 5000 });
+  await page.locator('.d-window-hit:visible').first().waitFor({ timeout: 8000 });
   await page.waitForFunction(() =>
     window.__uo.gc.scene._ui.gumps.some((g) => g.isServerLayout && g.gumpSerial === 0x474d4c42),
   );
+  assert.equal(await view.count(), 1);
+  assert.equal(await page.locator('.d-window-host').count(), 1);
+  await page.keyboard.press('Escape');
+  await page.locator('.d-window-hit:visible').first().waitFor({ state: 'hidden', timeout: 5000 });
+  assert.equal(await view.count(), 1);
+  await page.keyboard.press('F8');
+  await view.waitFor({ state: 'detached', timeout: 5000 });
   assert.equal(await page.locator('#dom-ui .uo-chat-input').count(), 1);
-  console.log('GM Land window opened in 2D and the chat bar returned.');
+  console.log('GM Land stays in 3D, Escape closes the gump and F8 restores chat in 2D.');
 }

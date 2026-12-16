@@ -27,11 +27,39 @@ function fixture() {
   const [get, put] = modelRoutes({ clientRoot: root, saveDir: root });
   return {
     root,
-    get: () => get.run(),
+    summary: () => get.run({ query: new URLSearchParams({ summary: '1' }) }),
+    get: (checkpoint) => get.run({ query: new URLSearchParams(checkpoint ? { checkpoint } : {}) }),
     save: (revision, ...entries) => put.run({ body: { revision, data: { schema: 1, entries } } }),
   };
 }
 describe('3D Studio publication', () => {
+  it('exposes only the fields needed to mark graphics with published models', () => {
+    const { get, save, summary } = fixture();
+    const variant = { ...lamp, variant: 'facet', match: 3, anchorX: 0.25, yaw: 64 };
+    expect(save(get().revision, lamp, variant).ok).toBe(true);
+    expect(summary()).toEqual({
+      readOnly: false,
+      entries: [
+        { kind: 'art', id: lamp.id },
+        { kind: 'art', id: lamp.id, variant: 'facet' },
+      ],
+    });
+  });
+  it('previews checkpoints without overwriting live revisions or unrelated variants', () => {
+    const { get, save } = fixture();
+    const variant = { ...lamp, variant: 'facet', match: 3, anchorX: 0.25, yaw: 64 };
+    const first = save(get().revision, lamp, variant);
+    const second = save(first.revision, { ...lamp, yaw: -3 }, { ...variant, anchorX: 0.6 });
+    const backup = get(second.history[0].id);
+    expect(backup.readOnly).toBe(true);
+    expect(backup.data).toEqual({ schema: 2, entries: [lamp, variant] });
+    expect(get().revision).toBe(second.revision);
+    expect(get('../client-models.json').error).toMatch(/checkpoint/);
+    expect(save(first.revision, variant).conflict).toBe(true);
+    const restore = save(second.revision, get().data.entries[0], backup.data.entries[1]);
+    expect(restore.ok).toBe(true);
+    expect(get().data.entries).toEqual([{ ...lamp, yaw: -3 }, variant]);
+  });
   it('keeps the shared client catalogue read-only for a GM Land child', () => {
     vi.stubEnv('UO_LAB_CHILD', '1');
     const { get, save } = fixture();

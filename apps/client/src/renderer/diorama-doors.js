@@ -1,7 +1,9 @@
-import { createGeometry } from './diorama-geometry.js';
+import { createGeometry, TRIANGLE_SIZE } from './diorama-geometry.js';
+import { createFleet } from './diorama-boats.js';
 import { tint } from './diorama-craft.js';
 import { drawChestLid } from './diorama-props.js';
 import { drawRelief } from './diorama-relief.js';
+import { drawSwitch } from './diorama-puzzle.js';
 
 const iron = 0x303536,
   steel = 0x5b6468,
@@ -114,6 +116,19 @@ function leaf(g, d, f) {
     block(0, 0, 0, 1, h, 0.295, d.colour, d.material);
     if (d.material === 4 || d.material === 8) block(0, 0, 0, 1, 0.24, 0.373, d.colour, d.material);
     block(0, h - 0.14, 0, 1, 0.14, 0.359, d.colour, d.material);
+    // Hide the mechanism until this actual leaf starts to rotate. Its
+    // exposed edge reveals an inlaid seal and the recessed bronze pins.
+    if (detail && f > 0) {
+      const u = -hinge * 0.501;
+      for (const v of [0.19, 0.81])
+        block(u, h * v, 0, 0.014, 0.087, 0.258, brass, 16);
+      const a = h * 0.5;
+      for (const side of [-1, 1]) {
+        const w = 0.107 * side, k = 0.071 * side;
+        g.quad(p(u,a+0.259,0),p(u,a,w),p(u,a,k),p(u,a+0.133,0),gold,1,16);
+        g.quad(p(u,a-0.259,0),p(u,a,w),p(u,a,k),p(u,a-0.133,0),gold,1,16);
+      }
+    }
     return;
   }
   if (style === 'bars' || style === 'grille' || lift) {
@@ -264,8 +279,9 @@ function leaf(g, d, f) {
 // Follow authoritative updates directly while the worker is preparing
 // the next static patch. There is no client-side prediction on a locked,
 // rejected or out-of-range use. Retain the current angle across rebases.
-export function doorStream() {
+export function doorStream(assets) {
   let model,
+    fleet,
     states = new Map(),
     dirty = false,
     g;
@@ -288,7 +304,9 @@ export function doorStream() {
         visible: false,
       });
     }
-    dirty = states.size > 0 || matched.size > 0 || extras.length > 0 || reliefs.length > 0;
+    const nextFleet = createFleet(next, assets);
+    dirty = !!fleet || !!nextFleet || states.size > 0 || matched.size > 0 || extras.length > 0 || reliefs.length > 0;
+    fleet = nextFleet;
     extras = reliefs;
     extraSpan = undefined;
     extraEnds = [];
@@ -338,7 +356,9 @@ export function doorStream() {
         dirty = true;
       }
     }
-    if (!dirty) return;
+    const boatsChanged = fleet?.update(world, now) ?? false;
+    if (!dirty && !boatsChanged) return;
+    const onlyBoats = !dirty;
     dirty = false;
     g ??= createGeometry(59000);
     g.reset();
@@ -358,6 +378,7 @@ export function doorStream() {
       const old = state.span;
       const span = g.section(state.pose === state.value && old, () => {
         if (state.d.lid) drawChestLid(g, state.d, state.value, state.contents);
+        else if (state.d.mechanism) drawSwitch(g, state.d, state.value);
         else leaf(g, state.d, state.value);
       });
       state.span = span;
@@ -374,7 +395,9 @@ export function doorStream() {
         },
       });
     }
-    return { ...g.finish(), ends };
+    const dirtyStart = onlyBoats ? g.count * TRIANGLE_SIZE : 0;
+    fleet?.draw(g, ends);
+    return { ...g.finish(), ends, boatsChanged, dirtyStart };
   }
   return { setScene, frame };
 }

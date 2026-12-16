@@ -1,0 +1,68 @@
+// Reuse the same stylised mesh in the world, in the portrait and in
+// camera space. Only the local transform changes when an item is worn.
+import { FLAG_WEARABLE } from '../shared/tiledata-flags.js';
+import { drawEquipment, equipmentStyle } from './diorama-equipment.js';
+import { tome, arcaneStaff } from './diorama-wardrobe.js';
+
+export function wield(r, p, item, side, reach = 0, scale = 1) {
+  if (!item) return false;
+  const o = {
+    id: item.id ?? item.itemId ?? 0,
+    name: item.name?.toLowerCase() ?? '',
+    color: item.color,
+    flags: FLAG_WEARABLE,
+    layer: side < 0 ? 2 : 1,
+    x: 0,
+    y: 0,
+    z: 0,
+  };
+  const k = equipmentStyle(o);
+  if (k === 'book') {
+    tome(r, [p[0] - side * 0.041, p[1] - 0.031, p[2] + 0.039], item.color, item);
+    return true;
+  }
+  if (!k || ['crescent', 'quiver'].includes(k)) return false;
+  const disc = k === 'shield' || k === 'kite';
+  const angle = (o.id % 4) * 0.337 - 0.514;
+  const cs = Math.cos(angle),
+    sn = Math.sin(angle);
+  const tilt = disc ? -0.07 : k === 'staff' ? 0.159 + reach * 0.76 : 0.28 + 1.07 * reach;
+  const co = Math.cos(tilt),
+    si = Math.sin(tilt);
+  if (k === 'staff') {
+    const t = scale * (/wand|scepter/.test(o.name) ? 1.22 : 1.91);
+    arcaneStaff(
+      r,
+      o,
+      (x, h) => [p[0] + x * scale + side * h * t * 0.061, p[1] + h * t * co, p[2] + h * t * si],
+      scale,
+    );
+    return true;
+  }
+  const shift = disc ? 0 : 0.22;
+  function local([u, v, w]) {
+    const x = u * cs - w * sn;
+    const y = (u * sn + w * cs) * (disc ? -1 : 1) + shift;
+    // The decorated top of a dropped shield faces away from the character.
+    // The reverse is visible in the first-person camera.
+    const z = disc ? 0.064 + v : 0.067 - v;
+    return [
+      p[0] + scale * (x + (disc ? 0 : side * 0.105 * y)),
+      p[1] + scale * (y * co - z * si),
+      p[2] + scale * (y * si + z * co),
+    ];
+  }
+  return drawEquipment(
+    {
+      count: 0,
+      face(a, b, c, col, light, m) {
+        r.tri(local(a), local(b), local(c), col, m, light);
+      },
+      quad(a, b, c, d, col, light, m) {
+        r.quad(local(a), local(b), local(c), local(d), col, m, light);
+      },
+    },
+    o,
+    true,
+  );
+}

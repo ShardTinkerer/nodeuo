@@ -1,19 +1,16 @@
-import { buildDiorama } from './diorama-mesh.js';
-import { indexMesh } from './diorama-index.js';
-import { groupScenery } from './diorama-visibility.js';
+import { createSceneryBuilder } from './diorama-mesh.js';
 
+const build = createSceneryBuilder();
 self.onmessage = ({ data }) => {
-  const result = buildDiorama(data, false);
-  const start = performance.now();
-  groupScenery(result);
-  result.boxes = indexMesh(result).boxes;
-  result.ms += performance.now() - start;
+  const result = build(data);
   self.postMessage(result, [
     result.data.buffer,
     ...(result.serials ? [result.serials.buffer] : []),
     result.contact.buffer,
     result.boxes.buffer,
     result.field.buffer,
+    result.air.field.buffer,
+    result.air.instances.buffer,
     ...(result.shade ? [result.shade.buffer] : []),
   ]);
 };

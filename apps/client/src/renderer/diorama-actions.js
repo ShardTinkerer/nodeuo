@@ -29,7 +29,7 @@ function intersect(mesh, eye, dx, dy, dz, limit = Infinity) {
       bz = (b[k + 5] - eye.z + 1e-6) * iz;
     const near = Math.max(0.0525, Math.min(ax, bx), Math.min(ay, by), Math.min(az, bz));
     if (near > Math.min(limit, Math.max(ax, bx), Math.max(ay, by), Math.max(az, bz))) continue;
-    for (let i = start, end = Math.min(start + BATCH, v.length); i < end; i += TRIANGLE_SIZE) {
+    for (let i = Math.max(start, mesh.skip ?? 0), end = Math.min(start + BATCH, v.length); i < end; i += TRIANGLE_SIZE) {
       const j = i + STRIDE,
         l = j + STRIDE;
       const ux = v[j] - v[i],
@@ -67,7 +67,7 @@ const dead = (m) => !!(m?.isDead || m?.dead || m?.ghost);
 const mounted = (m) => !dead(m) && !!(m?.isMounted || m?.equipment?.has?.(25));
 
 export function createDioramaActions(scene, world) {
-  let model, scenery, actors, ends, visible, serial, ground, subject, doors, leaves;
+  let model, scenery, actors, ends, visible, serial, ground, subject, doors, leaves, tile;
   const fixtures = new Map();
   const bySerial = new Map();
   let lastQuery = -Infinity;
@@ -77,14 +77,16 @@ export function createDioramaActions(scene, world) {
     scenery = indexMesh(mesh);
     scenery.serials = mesh.serials;
     doors = leaves = null;
-    actors = serial = ground = subject = null;
+    actors = serial = ground = subject = tile = null;
     fixtures.clear();
     bySerial.clear();
     // Only serial-bearing items can be used via double click. A static
     // decoration with identical art is still just scenery.
     for (const o of next.objects ?? []) {
-      if (!o.serial) continue;
-      bySerial.set(o.serial, o);
+      if (o.serial) bySerial.set(o.serial, o);
+      // Loose goods have exact triangle ownership, including piles spread
+      // over one cell. Their empty tile centre must still be walkable.
+      if (o.serial && mesh.itemPoses?.has(o.serial)) continue;
       const key = o.x * 128 + o.z;
       const bucket = fixtures.get(key);
       if (bucket) bucket.push(o);
@@ -117,7 +119,7 @@ export function createDioramaActions(scene, world) {
     for (const o of bucket ?? []) {
       const reach = Math.max(Math.abs(o.x - x), Math.abs(o.z - z));
       const height = Math.max(0.31, (o.height ?? 0) / 7);
-      if (reach > 0.483 || y < o.y + 0.012 || y > o.y + height + 0.23 || !liveItem(o)) continue;
+      if (reach > 0.483 || y < o.y + 0.012 || y > o.y + height + 0.23 || (o.serial && !liveItem(o))) continue;
       const d = Math.abs(y - o.y - height * 0.5) + reach;
       if (d < score) {
         score = d;
@@ -129,8 +131,9 @@ export function createDioramaActions(scene, world) {
   function setActors(people, mesh) {
     actors = indexMesh(mesh, actors);
     ends = mesh.ends;
+    actors.skip = ends[0]?.serial === world.player?.serial ? ends[0].end * TRIANGLE_SIZE : 0;
     visible = new Set(people.filter((p) => !p.self).map((p) => p.serial));
-    serial = ground = subject = null;
+    serial = ground = subject = tile = null;
   }
   function setDoors(mesh) {
     doors = indexMesh(mesh, doors);
@@ -164,8 +167,15 @@ export function createDioramaActions(scene, world) {
       distance: Math.max(Math.abs(m.x - player.x), Math.abs(m.y - player.y)),
     };
   }
-  function aim(eye, yaw, pitch) {
-    serial = ground = subject = null;
+  function distance(eye, dx, dy, dz, limit, owner) {
+    const ray = intersect(scenery, eye, dx, dy, dz, limit);
+    const leaf = intersect(doors, eye, dx, dy, dz, ray?.t ?? limit);
+    if (leaf) return leaf.t;
+    if (owner && ray && scenery.serials?.[ray.face] === owner) return limit;
+    return ray?.t ?? limit;
+  }
+  function aim(eye, yaw, pitch, origin) {
+    serial = ground = subject = tile = null;
     if (eye && world.player && model && model.map === world.mapId) {
       const dx = Math.sin(yaw) * Math.cos(pitch),
         dy = Math.sin(pitch),
@@ -173,7 +183,15 @@ export function createDioramaActions(scene, world) {
       const surface = intersect(scenery, eye, dx, dy, dz);
       const door = intersect(doors, eye, dx, dy, dz, surface?.t);
       const actor = intersect(actors, eye, dx, dy, dz, door?.t ?? surface?.t);
-      if (actor) serial = ends.find((row) => row.end > actor.face)?.serial;
+      const hit = actor ?? door ?? surface;
+      let blocked = false;
+      if (origin && origin !== eye && hit) {
+        const x = eye.x + dx * hit.t - origin.x, y = eye.y + dy * hit.t - origin.y;
+        const z = eye.z + dz * hit.t - origin.z, len = Math.hypot(x, y, z);
+        blocked = len > 0.1 && distance(origin, x / len, y / len, z / len, len) < len - 0.06;
+      }
+      if (blocked) serial = null;
+      else if (actor) serial = ends.find((row) => row.end > actor.face)?.serial;
       else if (door) subject = leaves.find((row) => row.end > door.face)?.object;
       else if (surface) {
         const exact = scenery.serials?.[surface.face];
@@ -183,7 +201,11 @@ export function createDioramaActions(scene, world) {
       }
       // Do not leak a ground pick through a creature when the user aims
       // at a mobile, even if it despawns before the input is dispatched.
-      if (!actor && !door && !subject && surface?.floor) {
+      if (subject && !subject.serial) {
+        tile = { serial: 0, graphic: subject.id, x: model.ox + subject.x, y: model.oz + subject.z,
+          z: model.height + Math.round(7 * subject.y) };
+      }
+      if (!blocked && !actor && !door && surface?.floor) {
         const x = Math.round(eye.x + dx * surface.t),
           z = Math.round(eye.z + dz * surface.t);
         const h = model.half;
@@ -191,6 +213,8 @@ export function createDioramaActions(scene, world) {
         if (Math.abs(x) <= h && Math.abs(z) <= h && tile?.known) {
           const y = eye.y + dy * surface.t;
           ground = { x: model.ox + x, y: model.oz + z, z: model.height + Math.round(y * 7) };
+          if (subject && /\b(floor|path|paving|pavement|cobblestones?)\b/.test(subject.name)) subject = null;
+          else if (subject?.serial) ground = null;
         }
       }
     }
@@ -210,6 +234,7 @@ export function createDioramaActions(scene, world) {
           : null,
       archery: archeryItem(eq?.get?.(1)) || archeryItem(eq?.get?.(2)),
       ground,
+      tile,
       prompt: targetManager.active
         ? (['object', 'position', 'multi'][targetManager.cursorType] ?? null)
         : null,
@@ -229,9 +254,21 @@ export function createDioramaActions(scene, world) {
       tm.cancel();
       return 'Target cancelled.';
     }
+    if (kind === 'last') {
+      if (!tm.active || tm.cursorType === CursorType.Multi) return 'Wait for a target prompt.';
+      const last = tm.lastTarget?.serial;
+      const mob = world.mobiles.get(last);
+      if (!mob || !visible?.has(last) || mob.hidden || model?.map !== world.mapId) return 'Last target unavailable.';
+      tm.pickEntity({ serial: last, x: mob.x, y: mob.y, z: mob.z, graphic: mob.body });
+      return 'Last target requested.';
+    }
     if (kind === 'pick' || kind === 'ground' || kind === 'self') {
       if (!tm.active) return 'Wait for a target prompt.';
-      if (tm.cursorType === CursorType.Multi) return 'Place structures in the isometric view.';
+      if (tm.cursorType === CursorType.Multi) {
+        if (kind !== 'ground' || !ground || model.map !== world.mapId) return 'Aim down and confirm placement with G.';
+        tm.pickPosition(ground.x, ground.y, ground.z);
+        return 'Placement requested.';
+      }
       if (kind === 'self') {
         tm.pickSelf(p.serial);
         return 'Targeted yourself.';
@@ -243,6 +280,10 @@ export function createDioramaActions(scene, world) {
       if (kind === 'pick' && item) {
         tm.pickEntity({ serial: subject.serial, x: item.x, y: item.y, z: item.z, graphic: item.itemId });
         return 'Targeted ' + (item.name || subject.name || 'object') + '.';
+      }
+      if (kind === 'pick' && tile && model.map === world.mapId) {
+        tm.pickEntity(tile);
+        return 'Targeted scenery.';
       }
       if (tm.cursorType !== CursorType.Position) return 'Aim at a character or an object.';
       if (!ground || model.map !== world.mapId) return 'Aim down at visible ground.';
@@ -281,7 +322,6 @@ export function createDioramaActions(scene, world) {
       const spell = MAGERY.find((s) => s.id === Number(spellId));
       if (!spell) return 'Choose a Magery spell.';
       macroManager.run([{ kind: 'cast', arg: String(spell.id) }]);
-      bus.emit('diorama:spell', { id: spell.id });
       return spell.name + ' requested.';
     }
     return 'Unknown action.';
@@ -290,10 +330,11 @@ export function createDioramaActions(scene, world) {
     setScene,
     setActors,
     setDoors,
+    distance,
     aim,
     perform,
     clearActors() {
-      actors = serial = ground = subject = null;
+      actors = serial = ground = subject = tile = null;
     },
   };
 }

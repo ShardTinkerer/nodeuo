@@ -6,7 +6,8 @@ import { masonryAxis } from './diorama-masonry.js';
 // preserved. A pier row may contain hundreds of adjacent wooden statics.
 export function drawFloors(g, floors, style, levels, model) {
   const pos = (x, z, h) => x + ',' + z + ',' + h;
-  const top = (t) => Math.round(t.y * 14) + (t.height || 0) * (t.flags & FLAG_BRIDGE ? 1 : 2);
+  // Keep the walk plane on the integer UO Z used by CalcHeight.
+  const top = (t) => Math.round(t.y * 14) + (t.flags & FLAG_BRIDGE ? (t.height >> 1) * 2 : (t.height || 0) * 2);
   const surface = new Map();
   const water = new Map();
   if (floors.some((t) => /boards|plank|wood/.test(t.name))) {

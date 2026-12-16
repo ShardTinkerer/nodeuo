@@ -1,6 +1,7 @@
 import { createDioramaActions, MAGERY } from '../renderer/diorama-actions.js';
 import { spellIconId } from './gumps/spell-data.js';
 import { bus } from '../core/event-bus.js';
+import { party as partyManager } from '../managers/party-manager.js';
 const quick = [4, 5, 18, 30];
 const keys = {
   KeyV: 'war',
@@ -11,6 +12,7 @@ const keys = {
   KeyQ: 'pick',
   KeyG: 'ground',
   KeyR: 'self',
+  KeyL: 'last',
 };
 function icon(node, assets, spell) {
   const meta = assets.gumpAtlas?.tiles?.[spellIconId(spell)];
@@ -30,7 +32,7 @@ function sigil(name) {
   };
   return '<svg aria-hidden="true" viewBox="0 0 24 24"><path d="' + paths[name] + '"/></svg>';
 }
-export function createDeck(root, scene, world, assets, prepare) {
+export function createDeck(root, scene, world, assets, prepare, placementRay) {
   const api = createDioramaActions(scene, world);
   const bar = document.createElement('div');
   bar.className = 'd-actions';
@@ -51,7 +53,7 @@ export function createDeck(root, scene, world, assets, prepare) {
   ui.innerHTML = `<div class="d-notice" role="status"></div>
  <div class="d-request" hidden><strong></strong><button data-act="pick">Q · Target</button>
  <button data-act="ground">G · Ground</button><button data-act="self">R · Self</button>
- <button data-act="cancel">Esc · Cancel</button></div>`;
+ <button data-act="last">L · Last</button><button data-act="cancel">Esc · Cancel</button></div>`;
   root.querySelector('footer').prepend(ui);
   const $ = (s) => root.querySelector(s),
     select = bar.querySelector('select');
@@ -116,11 +118,16 @@ export function createDeck(root, scene, world, assets, prepare) {
   function examine() {
     const camera = prepare();
     if (!camera) return null;
-    return api.aim(camera.eye, camera.yaw, camera.pitch);
+    return api.aim(camera.eye, camera.yaw, camera.pitch, camera.origin);
   }
   function act(kind) {
     const state = examine();
     if (!state) return;
+    if (state.prompt === 'multi' && kind === 'ground' && placementRay) {
+      const line = placementRay();
+      if (!line) return tell('Choose a visible building site.');
+      api.aim(line.eye, line.yaw, line.pitch, prepare()?.origin);
+    }
     if (kind === 'use' && state.mounted && !state.target) kind = 'dismount';
     tell(api.perform(kind, +select.value));
   }
@@ -142,7 +149,10 @@ export function createDeck(root, scene, world, assets, prepare) {
     }
     last = state;
     const { target: t, war, mounted, prompt, flag, archery } = state;
+    const ally = t?.kind === 'mobile' && partyManager.isMember(t.serial);
+    const enemy = t?.kind === 'mobile' && !ally && [5, 6].includes(world.mobiles.get(t.serial)?.notoriety);
     const key = [
+      ally, enemy,
       t?.serial,
       t?.name,
       t?.hp,
@@ -159,6 +169,8 @@ export function createDeck(root, scene, world, assets, prepare) {
     stamp = key;
     root.dataset.mounted = String(mounted);
     root.dataset.war = String(war);
+    root.dataset.ally = String(ally);
+    root.dataset.enemy = String(enemy);
     const item = t?.kind === 'item';
     root.dataset.aim = String(item ? 0 : (t?.serial ?? 0));
     root.dataset.item = String(item ? t.serial : 0);
@@ -173,7 +185,7 @@ export function createDeck(root, scene, world, assets, prepare) {
       : 'Use a person, object or mount (U)';
     $('.d-subject').hidden = !t;
     if (t) {
-      $('.d-subject b').textContent = t.name;
+      $('.d-subject b').textContent = (ally ? '◆ Party · ' : enemy ? '⚔ Hostile · ' : '') + t.name;
       $('.d-subject small').textContent =
         t.distance +
         ' ' +
@@ -185,10 +197,12 @@ export function createDeck(root, scene, world, assets, prepare) {
       hp.value = t.hp || 0;
     }
     $('.d-request').hidden = !prompt;
-    $('[data-act=ground]').hidden = prompt !== 'position';
+    $('[data-act=ground]').hidden = prompt !== 'position' && prompt !== 'multi';
+    $('[data-act=ground]').textContent = prompt === 'multi' ? 'G · Place' : 'G · Ground';
+    for (const kind of ['pick', 'self', 'last']) $('[data-act=' + kind + ']').hidden = prompt === 'multi';
     $('.d-request strong').textContent =
       prompt === 'multi'
-        ? 'Place in 2D'
+        ? 'Confirm placement'
         : (flag === 1 ? 'Harmful · ' : flag === 2 ? 'Beneficial · ' : '') + 'Choose a target';
   }
   function key(e) {
@@ -210,6 +224,9 @@ export function createDeck(root, scene, world, assets, prepare) {
   }
   return {
     api,
+    tell,
+    examine,
+    act,
     update,
     key,
     pick() {

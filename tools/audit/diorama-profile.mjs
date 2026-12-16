@@ -119,6 +119,33 @@ export async function profileClient(page, visit, openCamera, close, out) {
     assert.deepEqual(listeners[0], listeners[1], 'Scene subscriptions left after ' + mode);
   }
   await sample('restored');
+  if (process.argv.includes('--cycles')) {
+    for (let i=0;i<10;i++) {
+      await page.keyboard.press('F8');
+      await page.locator('.uo-diorama[data-ready=true]').waitFor({timeout:8000});
+      await page.evaluate(() => {
+        window.viewProbe.gl = document.querySelector('.uo-diorama canvas').getContext('webgl2');
+      });
+      if (i===9) {
+        await page.evaluate(() => window.viewProbe.gl.getExtension('WEBGL_lose_context').loseContext());
+      } else {
+        await page.keyboard.press('t');
+        await page.keyboard.press('F8');
+      }
+      await page.locator('.uo-diorama').waitFor({state:'detached',timeout:8000});
+      await page.waitForFunction(() => window.viewProbe.gl.isContextLost(), null, {timeout:3000});
+      const state = await page.evaluate(() => {
+        const p = window.viewProbe;
+        p.gl = null;
+        return [p.initial,p.snapshot(),!!document.pointerLockElement,!!window.__uo.gc.scene.viewOverlay];
+      });
+      assert.deepEqual(state[1],state[0]);
+      assert.equal(state[2]||state[3],false);
+      assert.equal(await page.locator('.d-window-host,.d-window-layer').count(),0);
+    }
+    report.additionalCycles = 10;
+    console.log('10 transitions including forced context loss restored 2D and input.');
+  }
   await writeFile(path.join(out, 'profile.json'), JSON.stringify(report, null, 2) + '\n');
   console.log('Both WebGL contexts released. Event listener counts restored.');
 }

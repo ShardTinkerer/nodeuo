@@ -3,7 +3,7 @@ import { dragDrop } from '../managers/drag-drop.js';
 import { bus } from '../core/event-bus.js';
 import './styles/diorama-loot.css';
 
-function label(assets, item) {
+export function label(assets, item) {
   const name = item.name || staticEntry(assets.tiledata, item.itemId)?.name || 'Item';
   const text = name.replace(/%([^%/]*)\/?([^%]*)%/g, (_, plural, one) => (item.amount > 1 ? plural : one));
   return (
@@ -12,7 +12,7 @@ function label(assets, item) {
     (item.amount > 1 && /^(gold|silver) coin$/i.test(text) ? 's' : '')
   );
 }
-async function picture(canvas, assets, id) {
+export async function picture(canvas, assets, id) {
   try {
     const tex = await assets.staticTexture(id);
     if (!canvas.isConnected || !tex?.frame) return;
@@ -51,13 +51,13 @@ async function picture(canvas, assets, id) {
 
 // Mirror only live, nearby world containers. Ordinary windows, spellbooks,
 // bank boxes, trading and nested inventories retain their full Pixi view.
-export function lootDrawer({ root, scene, world, assets, unlock, exit, enabled }) {
+export function lootDrawer({ root, scene, world, assets, unlock, exit, enabled, show }) {
   const panel = document.createElement('aside');
   panel.className = 'd-loot';
   panel.hidden = true;
   panel.setAttribute('aria-label', 'Open container');
   panel.innerHTML = `<div class="d-loot-head"><div><small>CONTENTS</small><h3></h3></div><button aria-label="Close container" title="Close (Esc)">×</button></div>
-    <div class="d-loot-list"></div><div class="d-loot-foot"><span aria-live="polite"></span><button>Open in 2D</button></div>`;
+    <div class="d-loot-list"></div><div class="d-loot-foot"><span aria-live="polite"></span><button data-native>Full bag</button><button data-iso>Open in 2D</button></div>`;
   root.appendChild(panel);
   const el = (q) => panel.querySelector(q),
     list = el('.d-loot-list'),
@@ -157,7 +157,13 @@ export function lootDrawer({ root, scene, world, assets, unlock, exit, enabled }
     return serial;
   }
   el('.d-loot-head button').onclick = () => dismiss();
-  el('.d-loot-foot button').onclick = () => {
+  el('[data-native]').onclick = () => {
+    if (!check()) return;
+    const native = gump;
+    dismiss(true);
+    show(native);
+  };
+  el('[data-iso]').onclick = () => {
     dismiss(true);
     exit();
   };
@@ -166,7 +172,7 @@ export function lootDrawer({ root, scene, world, assets, unlock, exit, enabled }
       const it = world.items.get(id >>> 0);
       facet = world.mapId;
       const native = scene._ui?.findGump((g) => g.type === 'container' && g.containerSerial === id >>> 0);
-      if (!enabled() || !native || !nearby(it) || gumpId >= 0xffb1) return exit();
+      if (!enabled() || !native || !nearby(it) || gumpId >= 0xffb1) return;
       dismiss();
       unlock();
       serial = id >>> 0;

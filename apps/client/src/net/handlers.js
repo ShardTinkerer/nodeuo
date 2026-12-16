@@ -1028,7 +1028,7 @@ export function registerHandlers(net) {
       serial: info.serial,
       running: !!info.running,
     });
-    if (info.serial === world.player?.serial) playerGhostState(true);
+    if (info.serial === world.player?.serial) playerGhostState(true, true);
     bus.emit('mobile:death', info);
     // Audit #35 F8 — CUO `PacketHandlers.cs:3745-3748` honours
     // `Profile.AutoOpenCorpses` here: when the dying mobile is within
@@ -1659,7 +1659,7 @@ export function registerHandlers(net) {
     const info = decodeDeathStatus(pkt);
     bus.emit('player:death-status', info);
     if (info.action === 0x00) {
-      playerGhostState(true);
+      playerGhostState(true, true);
       world.localWeather = null;
       bus.emit('atmosphere:weather', { kind: 0xFE, particles: 0, temperature: 0 });
       world.deathMusic = true;

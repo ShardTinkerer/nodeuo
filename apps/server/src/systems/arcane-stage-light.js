@@ -115,6 +115,33 @@ export function sendGlass(mob, tiles, kind = 'glass') {
       }),
     );
 }
+
+// Called only after the viewer has received the projected item or actor.
+// The serial of an awakened decoration is private. Only its virtual actor
+// crosses the wire. Neither rule text nor a passage destination belongs here.
+export function sendSceneCue(state, item, kind, actorSerial, projection) {
+  const viewer = state.mobile;
+  if (!state.nodeUOJsonTransport || state._closed || !viewer || viewer.client !== state ||
+      !state._visibleItems?.has(item.serial) || !Number.isFinite(distance(viewer, item))) return false;
+  const actor = kind === 'awaken' || kind === 'guide';
+  if (actor && (!actorSerial || actorSerial === item.serial)) return false;
+  const lamp = kind === 'lantern';
+  const { x, y, map } = item;
+  const z = item.z + (lamp ? 12 : 0);
+  return sendNodeUOChannel(state, {
+    channel: NodeUOChannel.Combat,
+    namespace: 'nodeuo.effects',
+    kind: NodeUOChannelMessage.Event,
+    flags: NodeUOChannelFlag.LossTolerant,
+    payload: {
+      kind: 'graphic', type: EffectKind.Stationary, graphic: lamp ? 0x376a : 0x375a,
+      sx: x, sy: y, sz: z, tx: x, ty: y, tz: z,
+      speed: 8, duration: 12, hue: lamp ? 2213 : actor ? hues[1] : hues[0], renderMode: 0,
+      sceneCue: { kind, map, serial: actor ? actorSerial : item.serial, ...(projection?{projection}:{}) },
+    },
+  });
+}
+
 export function tone(mob, song, beat) {
   const soundId = notes[song]?.[beat];
   if (soundId) mob.client.send(playSound({ soundId, x: mob.x, y: mob.y, z: mob.z, volume: 0xff }));

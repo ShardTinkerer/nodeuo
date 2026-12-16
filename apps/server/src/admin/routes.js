@@ -1478,7 +1478,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, clientAppD
     },
   });
 
-  routes.push(...modelRoutes({ clientRoot, saveDir }));
+  routes.push(...modelRoutes({ clientRoot, saveDir, sharedCtx }));
   routes.push({
     method: 'GET', path: '/api/studio/client-gump-definitions',
     run: () => {

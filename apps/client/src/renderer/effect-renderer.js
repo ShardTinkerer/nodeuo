@@ -280,6 +280,8 @@ export class EffectRenderer {
   static MAX_GRAPHICS_POOL = 64;
 
   async _spawn(info) {
+    // A window refresh or revocation is metadata, not a second spell.
+    if(info.sceneCue?.projection||info.sceneCue?.kind==='dismiss'||info.sceneCue?.kind==='end-preview')return;
     // Drop the oldest effect when we're at the cap so a spell-fest
     // doesn't accumulate hundreds of sprites in `this.effects`.
     if (this.effects.length >= this._effectLimit()) {

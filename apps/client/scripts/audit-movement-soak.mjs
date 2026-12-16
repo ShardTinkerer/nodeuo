@@ -9,7 +9,7 @@ const walker = new Walker();
 let now = 1_000;
 let rejects = 0;
 let wraps = 0;
-let previousSequence = 0;
+let expected = 0;
 
 let completedSteps = 0;
 for (let i = 0; i < steps || (deadline > 0 && Date.now() < deadline); i++) {
@@ -17,9 +17,9 @@ for (let i = 0; i < steps || (deadline > 0 && Date.now() < deadline); i++) {
   const mounted = i % 17 === 0;
   const reservation = walker.reserve(run, false, now, mounted);
   assert.ok(reservation, `step ${i} should reserve`);
-  assert.ok(reservation.sequence >= 1 && reservation.sequence <= 255, 'sequence must stay in 1..255');
-  if (previousSequence === 255 && reservation.sequence === 1) wraps++;
-  previousSequence = reservation.sequence;
+  assert.equal(reservation.sequence, expected, 'only a fresh or resynchronised walk starts at zero');
+  if (reservation.sequence === 255) wraps++;
+  expected = reservation.sequence === 255 ? 1 : reservation.sequence + 1;
 
   if (i > 0 && i % 997 === 0) {
     walker.onRej({ sequence: reservation.sequence, x: 100, y: 100, z: 0, direction: i & 7 });
@@ -27,6 +27,7 @@ for (let i = 0; i < steps || (deadline > 0 && Date.now() < deadline); i++) {
     assert.equal(walker.resyncRequested, true, 'reject must latch resync');
     assert.equal(walker.reserve(false, false, now + 10), null, 'movement must pause during resync');
     walker.clearResync();
+    expected = 0;
   } else {
     walker.onAck(reservation.sequence);
   }

@@ -4,8 +4,15 @@ import { chromium } from 'playwright';
 import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { family } from '../src/renderer/diorama-species.js';
+import { outfits } from './diorama-wardrobe-poses.mjs';
 
-const output = fileURLToPath(new URL('../../../artifacts/diorama/creatures/', import.meta.url));
+const atelier = process.argv.includes('--wardrobe');
+const output = fileURLToPath(
+  new URL(
+    atelier ? '../../../artifacts/diorama/wardrobe/' : '../../../artifacts/diorama/creatures/',
+    import.meta.url,
+  ),
+);
 await fs.mkdir(output, { recursive: true });
 const defs = JSON.parse(
   await fs.readFile(new URL('../../scripts/src/data/config/monsters.json', import.meta.url), 'utf8'),
@@ -254,8 +261,9 @@ const scenes = {
     haze: 0.35,
   },
 };
-const names = process.argv.slice(2);
-for (const key of names) if (!Object.hasOwn(scenes, key)) throw Error('Unknown view ' + key);
+const choices = atelier ? outfits : scenes;
+const names = process.argv.slice(2).filter((s) => s !== '--wardrobe');
+for (const key of names) if (!Object.hasOwn(choices, key)) throw Error('Unknown view ' + key);
 const browser = await chromium.launch({ channel: process.env.DIORAMA_BROWSER || 'msedge' });
 try {
   const page = await browser.newPage({ viewport: { width: 1440, height: 810 }, deviceScaleFactor: 1 });
@@ -280,11 +288,22 @@ try {
     const { mountMesh } = await import('/src/renderer/diorama-gl.js');
     const { createGeometry } = await import('/src/renderer/diorama-geometry.js');
     const { drawFigures, drawLife } = await import('/src/renderer/diorama-life.js');
+    const { sampleFigure } = await import('/src/renderer/diorama-figures.js');
+    const { drawGesture, drawHeld } = await import('/src/renderer/diorama-gesture.js');
     const { drawTerrain, contactField, terrainField } = await import('/src/renderer/diorama-ground.js');
     const { family } = await import('/src/renderer/diorama-species.js');
     const gl = mountMesh(document.querySelector('canvas'));
     let groundName;
-    window.show = ({ actors, camera, stock, land = 'grass', sunset = 0, night = 0.097, haze = 0.286 }) => {
+    window.show = ({
+      actors,
+      camera,
+      stock,
+      hands,
+      land = 'grass',
+      sunset = 0,
+      night = 0.097,
+      haze = 0.286,
+    }) => {
       let items = 0;
       if (stock || land !== groundName) {
         groundName = stock ? undefined : land;
@@ -348,14 +367,19 @@ try {
         });
       }
       const g = createGeometry(60000);
-      const people = actors.map(([body, x, z, dir, action], i) => ({
+      const people = actors.map(([body, x, z, dir, action, gear, name], i) => ({
+        ...(gear || name
+          ? sampleFigure({ body, name, x, y: z, z: 0, serial: i + 1 }, {}, {}, { ox: 0, oz: 0, height: 0 })
+          : {}),
         body,
         x,
         y: 0,
         z,
         dir,
         action,
-        species: family(body),
+        species: family(body, name),
+        gear,
+        mounted: !!gear?.[25],
         serial: i + 1,
         frame: 2,
         frames: 8,
@@ -366,7 +390,16 @@ try {
       if (mesh.limited || !mesh.data.every(Number.isFinite)) throw Error('Invalid actor mesh');
       gl.setActors(mesh, people);
       const [y, z, pitch] = camera;
+      const actor = { humanoid: true, warMode: true, gear: hands?.gear ?? {} };
+      const gesture = !hands
+        ? null
+        : hands.motion
+          ? drawGesture(createGeometry(2600), actor, hands.motion)
+          : drawHeld(createGeometry(2300), actor);
+      if (hands && (!gesture || gesture.limited || !gesture.data.every(Number.isFinite)))
+        throw Error('Invalid hand mesh');
       gl.render({
+        gesture,
         first: true,
         eye: { x: 0, y, z },
         yaw: 0,
@@ -377,11 +410,11 @@ try {
         dead: false,
         climate: { haze, sunset },
       });
-      return mesh.count + items;
+      return mesh.count + items + (gesture?.count ?? 0);
     };
   });
-  for (const key of names.length ? names : Object.keys(scenes)) {
-    const count = await page.evaluate((state) => window.show(state), scenes[key]);
+  for (const key of names.length ? names : Object.keys(choices)) {
+    const count = await page.evaluate((state) => window.show(state), choices[key]);
     await page.screenshot({ path: output + key + '.png' });
     console.log(key, count);
   }

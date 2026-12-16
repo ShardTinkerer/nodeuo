@@ -134,6 +134,16 @@ function dispatchChannel(message) {
     }
     case 'nodeuo.animation': {
       const p = message.payload ?? {};
+      if(Array.isArray(p.appearances)&&p.appearances.length<=96){
+        for(const row of p.appearances){
+          if(!Array.isArray(row)||row.length!==3)continue;
+          const [serial,body,key]=row;
+          const mob=world.mobiles.get(serial);
+          if(!mob||mob===world.player||mob.body!==body||mob.hidden||typeof key!=='string'||!/^[a-z0-9][a-z0-9-]{0,95}$/.test(key))continue;
+          mob.visualKey=key;
+          mob.visualBody=body;
+        }
+      }
       if (p.serial && typeof p.action === 'string') bus.emit('anim:custom', {
         serial: p.serial >>> 0, action: p.action, frameCount: p.frameCount,
         repeatCount: p.repeatCount ?? 1, delay: p.delayMs, reverse: !!p.reverse,
@@ -294,6 +304,11 @@ function applyWorldEntity(entity, { interpolate = false } = {}) {
       if (entity.bodyId !== undefined) mob.body = entity.bodyId;
       else if (entity.artId !== undefined) mob.bodyId = entity.artId;
       if (entity.bodyId !== undefined || entity.artId !== undefined) mob.dead = isDeadBody(mob.body);
+      if (!isSelf && (entity.visualKey !== undefined || entity.definitionId !== undefined || mob.body !== mob.visualBody)) {
+        const key = entity.visualKey ?? entity.definitionId;
+        mob.visualKey = typeof key === 'string' && /^[a-z0-9][a-z0-9-]{0,95}$/.test(key) ? key : undefined;
+        mob.visualBody = mob.body;
+      }
     }
     if (entity.mask & NodeUOWorldField.Vitals) assignDefined(mob, entity, {
       hp: 'hp', hpMax: 'hpMax', mana: 'mana', manaMax: 'manaMax',

@@ -316,6 +316,7 @@ export class World {
     /** @type {Mobile | null} */
     this.player = null;
     this.playerGhost = false;
+    this.lastFall = null;
     /** @type {Map<number, Mobile>} */
     this.mobiles = new Map();
     /** @type {Map<number, Item>} */
@@ -443,6 +444,7 @@ export class World {
     Object.assign(this, {
       player: null,
       playerGhost: false,
+      lastFall: null,
       deathMusic: false,
       lastMusicId: null,
       viewRange: 18,

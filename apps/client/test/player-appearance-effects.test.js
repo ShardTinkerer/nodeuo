@@ -24,6 +24,22 @@ afterEach(() => {
 });
 
 describe('player appearance and visibility', () => {
+  it('keeps the witnessed position through ghost movement and clears it on a new session', () => {
+    world.player = world.ensureMobile(1);
+    receive(mobileUpdate({ ...base, body: 0x192 }));
+    expect(world.lastFall).toBeNull();
+    receive(mobileUpdate(base));
+    receive(deathStatus(0));
+    receive(mobileUpdate({ ...base, body: 0x192, x: 14 }));
+    receive(deathStatus(2));
+    receive(mobileUpdate({ ...base, x: 15 }));
+    expect(world.lastFall).toEqual({ x: 10, y: 10, map: world.mapId, serial: 1 });
+    receive(deathStatus(0));
+    expect(world.lastFall.x).toBe(15);
+    world.reset();
+    expect(world.lastFall).toBeNull();
+  });
+
   it('requests a standard 24-tile window once at login and respects a smaller server reply', () => {
     world.player = world.ensureMobile(1);
     receive(Uint8Array.of(0x55));

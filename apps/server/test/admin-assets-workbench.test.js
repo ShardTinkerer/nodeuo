@@ -8,7 +8,7 @@ it('ignores asset catalogue and detail responses from an earlier selection', asy
   const window = new Window({ url: 'http://admin.local', settings: {
     enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true,
   } });
-  window.document.write(html.replace(/<script>[\s\S]*?<\/script>/i, ''));
+  window.document.write(html.replace(/<script[^>]*>[\s\S]*?<\/script>|<link[^>]*>/gi, ''));
   let finishCatalogue;
   let finishDetail;
   const requests = [];
@@ -17,9 +17,10 @@ it('ignores asset catalogue and detail responses from an earlier selection', asy
     requests.push(url);
     if (url.includes('/entries/multi')) return new Promise((resolve) => { finishCatalogue = resolve; });
     if (url.includes('/entry/multi/1')) return new Promise((resolve) => { finishDetail = resolve; });
+    if (url.includes('/entry/multi/2')) return response({ id: '2', value: [] });
     return response({ entries: [], total: 0, filtered: 0, mtime: 0 });
   };
-  window.eval(`${script}\nwindow.__workbenchTest = { state, selectKind, selectEntry };`);
+  window.eval(`${script}\nwindow.__workbenchTest = { state, selectKind, selectEntry, openExactId };`);
   const workbench = window.__workbenchTest;
   workbench.state.catalog = { modules: [{ kind: 'multi' }, { kind: 'animation' }, { kind: 'static' }] };
   try {
@@ -38,5 +39,20 @@ it('ignores asset catalogue and detail responses from an earlier selection', asy
     await earlierDetail;
     expect(workbench.state.kind).toBe('static');
     expect(workbench.state.selected).toBeNull();
+
+    // An exact graphic lookup can race the initial catalogue. Another
+    // graphic's metadata can contain the same digits as the requested ID.
+    const loading = workbench.selectKind('multi');
+    const stale = finishCatalogue;
+    window.document.getElementById('query').value = '0x02';
+    const opening = workbench.openExactId();
+    expect(requests.at(-1)).toContain('&q=2&');
+    finishCatalogue(response({ entries: [{ id: '1' }, { id: '2' }], total: 2, filtered: 2 }));
+    await opening;
+    stale(response({ entries: [{ id: '1' }], total: 1, filtered: 1 }));
+    await loading;
+    expect(requests.at(-1)).toBe('/api/assets/editor/entry/multi/2');
+    expect(workbench.state.entries.map((entry) => entry.id)).toEqual(['1', '2']);
+    expect(workbench.state.selected.id).toBe('2');
   } finally { await window.happyDOM.close(); }
 });

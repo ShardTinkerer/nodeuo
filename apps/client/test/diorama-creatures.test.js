@@ -33,7 +33,7 @@ describe('Local creature catalogue', () => {
       seen = new Set();
     for (const { bodyId, name } of defs) {
       const a = pose(bodyId, name);
-      const id = bodyId + '/' + a.species;
+      const id = [bodyId, a.species, a.variant, a.trait, a.mark, a.corvid].join('/');
       if (seen.has(id)) continue;
       seen.add(id);
       g.reset();
@@ -52,6 +52,21 @@ describe('Local creature catalogue', () => {
       expect(far.count, id).toBeLessThanOrEqual(660);
       expect(far.data.every(Number.isFinite), id).toBe(true);
     }
+  });
+  it('changes anatomy for shared creature bodies without assigning traits to characters', () => {
+    expect(pose(400, 'Elder').mark).toBeUndefined();
+    expect(pose(401, 'Fire').trait).toBeUndefined();
+    expect(pose(242, 'a deathwatch beetle hatchling').mark).toBe('young');
+    expect(pose(242, 'an elder yamandon').mark).toBe('elder');
+    expect(pose(17, 'an orc mage').trait).toBe('seer');
+    expect(pose(783, 'a red solen infiltrator').mark).toBe('stalker');
+    const height = (name) => {
+      const g = createGeometry(1470);
+      drawFigures(g, [pose(242, name)]);
+      return Math.max(...g.finish().data.filter((_, i) => i % STRIDE === 1));
+    };
+    expect(height('a deathwatch beetle hatchling')).toBeLessThan(height('a deathwatch beetle') * 0.8);
+    expect(height('an elder yamandon')).toBeGreaterThan(height('a deathwatch beetle'));
   });
   it('distinguishes attack and locomotion poses from idle in articulated families', () => {
     const g = createGeometry(1600);

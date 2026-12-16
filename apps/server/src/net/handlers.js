@@ -80,7 +80,7 @@ import {
 import { assignRace, isPaperdollBody } from '../systems/race.js';
 import { dispatchItemEvent, dispatchTileWalkEvents } from '../world/item-scripts.js';
 import {
-  hitChance, rollDamage, swingDelayMs, damageRiders, onHitProcs,
+  hitChance, swingOutcome, rollDamage, swingDelayMs, damageRiders, onHitProcs,
   effectiveSkill, effectiveWeaponSkill, primaryWeaponSkillId,
   applyConfidenceParryStamina,
   Race, raceOf, WEAPON_SKILLS, SKILL_TACTICS, SKILL_ANATOMY, SKILL_PARRYING,
@@ -6139,6 +6139,22 @@ export const combat = {
   // server internals. Treat these as the canonical implementation — the
   // built-in player auto-attack and aggressive AI both go through them.
   hitChance,
+  // Resolve once for players, AI and pets. The private animation feature
+  // is negotiated per recipient. Classic groups 18/19 are archery, so
+  // use the stock guarded stance, wince or seated pose for 0x6E instead.
+  rollHit(world, attacker, defender) {
+    const outcome = swingOutcome(attacker, defender);
+    if (outcome === 'hit') return true;
+    if (outcome === 'miss' || defender.hidden || defender.ghost || defender.dead) return false;
+    const human = [400, 401, 605, 606, 666, 667].includes(defender.body ?? defender.bodyId);
+    const mount = world.items?.get(defender._mountItemSerial >>> 0);
+    const seated = human && mount?.parent === defender.serial && mount?.layer === 25;
+    const classicAction = seated ? 25 : !human ? 13 : outcome === 'block' ? 8 : 20;
+    broadcastNodeUOSemanticAnimation(world, defender, outcome, {
+      classicAction, frameCount: 4, repeatCount: 1, delayMs: 92,
+    });
+    return false;
+  },
   rollDamage,
   swingDelayMs,
   // Skill-gain helpers exposed so scripts can award gains on custom uses
@@ -6767,20 +6783,10 @@ export const combat = {
       const defWeapon = effectiveWeaponSkill(target);
       const defParry  = effectiveSkill(target, SKILL_PARRYING);
       const difficulty = Math.max(defWeapon, defParry, 1);
-      if (Math.random() >= hitChance(mob, target)) {
+      if (!this.rollHit(world, mob, target)) {
         // Miss whoosh (0x239 in ServUO).
         this.playSoundNear(world, mob, 0x239);
         if (mob.client) mob.client.sendSystemMessage?.('You miss.');
-        // Audit #35 P3 #17 — shield-block animation. ServUO
-        // `Mobile.OnGotMeleeAttack` after a successful parry plays
-        // `Animate(18 or 19, 7, 1, true, false, 0)` so observers see
-        // the defender raise their shield. Was missing — purely
-        // visual but expected by classic clients.
-        if (target._hasShield) {
-          const animId = Math.random() < 0.5 ? 0x12 : 0x13;
-          try { this.animate(world, target, animId, { frameCount: 7, repeatCount: 1 }); }
-          catch { /* animate optional */ }
-        }
         const confidenceStam = applyConfidenceParryStamina(target);
         if (confidenceStam > 0 && target.client) {
           target.client.send(staminaUpdate({

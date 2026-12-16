@@ -2,7 +2,10 @@
 // never the container/equipment slot currently occupied by the live item.
 import { FLAG_WEARABLE } from '../shared/tiledata-flags.js';
 import { rig, tint } from './diorama-craft.js';
-import { archeryItem, moonArc, roundel, tome } from './diorama-wardrobe.js';
+import { hatType, headWear, fabric } from './diorama-outfit.js';
+import { anatomy } from './diorama-anatomy.js';
+import { regalia, relicStyle } from './diorama-regalia.js';
+import { archeryItem, moonArc, roundel, tome, bookType, staffType, arcaneStaff } from './diorama-wardrobe.js';
 
 const iron = 0x747882,
   hide = 0x72442c,
@@ -191,7 +194,7 @@ export function equipmentStyle(o) {
   if (/wizard|hood_mage/.test(n) || id === 0x1718) return 'wizard';
   if (/mask|kitsune/.test(n)) return 'mask';
   if (/robe|dress|kimono|shroud/.test(n)) return 'robe';
-  if (/horn/.test(n)) return 'horns';
+  if ((layer === 11 || layer === 16) && /horn/.test(n)) return 'horns';
   if (layer === 6 && /helm|bascinet|kabuto|coif|hatsuburi|jingasa/.test(n)) return 'helmet';
   if (/quiver/.test(n)) return 'quiver';
   if (/skirt|kilt|sarong|surong/.test(n)) return 'skirt';
@@ -200,6 +203,49 @@ export function equipmentStyle(o) {
   if (/sandals?|waraji/.test(n)) return 'sandals';
   if (/shoe/.test(n)) return 'shoes';
   return byLayer[layer];
+}
+// Stable names for art audits and preview labels. These use live layer
+// indices even where the static definition omits the wearable flag.
+export function wearableVariant(item, layer = item?.layer) {
+  if (!item || !layer) return null;
+  const id = item.id ?? item.itemId ?? item.artId;
+  const n = item.name?.toLowerCase() ?? '';
+  if (layer === 21 || (layer === 20 && n === 'backpack')) return 'pack';
+  if (layer === 6) return 'head/' + hatType({ name: n, id });
+  if (layer <= 2) {
+    if (/lantern|torch|candle/.test(n))
+      return n.includes('lantern') ? 'lantern' : n.includes('candle') ? 'candle' : 'torch';
+    if (n === 'light source') return 'light';
+  }
+  const k = equipmentStyle({ id, layer, name: n, flags: FLAG_WEARABLE });
+  if (!k) return null;
+  if (k === 'staff') return 'staff/' + staffType(n);
+  if (k === 'book') return 'book/' + bookType(n);
+  const cut = relicStyle(k, n);
+  if (cut) return k + '/' + cut;
+  if (k === 'boots')
+    return /tall|thigh/.test(n) ? 'boots/high' : n.includes('fur') ? 'boots/fur' : 'boots/short';
+  if (k === 'wig')
+    return /pony|braid|tail/.test(n)
+      ? 'wig/tail'
+      : /bun|topknot/.test(n)
+        ? 'wig/bun'
+        : /mohawk/.test(n)
+          ? 'wig/crest'
+          : k;
+  if (k === 'robe')
+    return /shroud/.test(n)
+      ? 'robe/shroud'
+      : /dress/.test(n)
+        ? 'robe/dress'
+        : /kimono/.test(n)
+          ? 'robe/kimono'
+          : k;
+  if (attire.has(k))
+    return (
+      k + '/' + (n.match(/chainmail|ringmail|plate|bone|dragon|stud|leather|hide|fur|silk/)?.[0] ?? 'cloth')
+    );
+  return k;
 }
 function palette(o, style) {
   const n = o.name?.toLowerCase() ?? '';
@@ -230,7 +276,14 @@ function palette(o, style) {
                     : style === 'book'
                       ? 0x73352d
                       : textiles[(o.id ?? 0) % textiles.length]);
-  return { c, shade: tint(c, 0.647), hi: tint(c, 1.203), mat: metal || gem ? 16 : leather ? 3 : 15, gem };
+  const dye = attire.has(style) || hats.has(style) ? fabric(o, c) : c;
+  return {
+    c: dye,
+    shade: tint(dye, 0.647),
+    hi: tint(dye, 1.203),
+    mat: metal || gem ? 16 : leather ? 3 : 15,
+    gem,
+  };
 }
 // The buckler, spellbook and archer's crescent have one silhouette across
 // both camera modes and their ground display. Lay their facing axis upward.
@@ -462,8 +515,8 @@ function clothing(r, k, { c, shade, hi, mat }) {
     block(0, height + 0.044, skirt ? back + 0.029 : 0.051, 0.063, 0.01, 0.05, brass, 16);
   }
 }
-function footwear(r, k, { c, shade, hi, mat }) {
-  const { link, oval, taper, block } = r;
+function footwear(r, k, { c, shade, hi, mat }, name) {
+  const { link, taper, block } = r;
   const boot = k === 'boots';
   for (const s of sides) {
     const x = s * 0.133;
@@ -473,11 +526,25 @@ function footwear(r, k, { c, shade, hi, mat }) {
         link([x - 0.091, 0.056, z], [x + 0.09, 0.056, z], 0.024, 0.027, c, mat, 5);
       continue;
     }
-    oval(x, 0.087, 0.039, 0.103, 0.071, 0.172, c, mat, 7);
-    const h = boot ? 0.224 : 0.081;
-    taper(x, 0.07, -0.066, 0.093, 0.119, 0.114, 0.117, h, c, mat, 7);
-    taper(x, h + 0.056, -0.066, 0.136, 0.136, 0.137, 0.134, 0.061, hi, mat, 7);
+    const h = boot ? (/thigh|tall/.test(name) ? 0.317 : 0.224) : 0.081;
+    const fur = /fur|holiday/.test(name);
+    r.profile(
+      x,
+      0.038,
+      0,
+      [
+        [0, 0.104, 0.21, 0.004],
+        [0.049, 0.098, 0.203, 0.009],
+        [0.103, 0.089, 0.124, -0.047],
+        [h + 0.048, 0.106, 0.108, -0.066],
+      ],
+      c,
+      mat,
+      8,
+    );
+    taper(x, h + 0.056, -0.066, 0.119, 0.124, 0.126, 0.13, 0.061, fur ? linen : hi, mat, 8);
     taper(x, h + 0.118, -0.066, 0.093, 0.092, 0.094, 0.092, 0.002, ink, 0, 7);
+    if (/jester/.test(name)) link([x, 0.088, 0.148], [x, 0.176, 0.247], 0.053, 0.007, c, mat);
     block(x, 0.125, 0.061, 0.17, 0.036, 0.053, shade, mat);
     block(x, 0.153, 0.063, 0.046, 0.023, 0.042, brass, 16);
   }
@@ -568,21 +635,18 @@ function headwear(r, k, style, n) {
   }
 }
 function held(r, k, { c, hi, shade, mat }, o) {
-  const { link, taper, block, tri, oval } = r;
+  const { link, taper, block, tri } = r;
+  const cut = relicStyle(k, o.name?.toLowerCase() ?? '');
   if (k === 'book') {
-    tome(laid(r, 1.971, 0.094), [0, -0.106, 0], c);
-    block(-0.154, 0.026, 0, 0.044, 0.154, 0.426, shade, 3);
-    for (const s of sides) {
-      block(-0.156, 0.062, 0.132 * s, 0.046, 0.131, 0.027, brass, 16);
-      tri([0.173, 0.187, s * 0.208], [0.101, 0.187, s * 0.208], [0.173, 0.187, s * 0.138], brass, 16);
-    }
-    gemCut(r, 0, 0.199, 0, 0.034);
+    tome(laid(r, 1.971, 0.094), [0, -0.106, 0], o.color, o, true);
     return;
   }
   if (k === 'shield') {
-    taper(0, 0.011, 0, 0.267, 0.287, 0.267, 0.286, 0.043, shade, 16, 12);
-    roundel(laid(r, 1, 0.056), [0.04, -0.04, -0.098], c);
-    gemCut(r, 0, 0.139, 0, 0.048, 0x714336);
+    const size = cut === 'small' ? 0.73 : cut === 'large' ? 1.133 : 1;
+    taper(0, 0.011, 0, 0.267 * size, 0.287 * size, 0.267 * size, 0.286 * size, 0.043, shade, 16, 16, 0, 0, 3);
+    roundel(laid(r, size, 0.056), [0.04, -0.04, -0.098], cut === 'wood' ? hide : c);
+    regalia(r, k, cut, c, size);
+    gemCut(r, 0, 0.056 + 0.083 * size, 0, 0.048, 0x714336);
     return;
   }
   if (k === 'kite') {
@@ -600,7 +664,11 @@ function held(r, k, { c, hi, shade, mat }, o) {
         [u, v] = outline[(j + 1) % outline.length];
       link([x, 0.073, z], [u, 0.073, v], 0.014, 0.014, brass, 16, 5);
     }
-    for (const s of sides) tri([0, 0.102, 0.187], [s * 0.14, 0.102, -0.074], [0, 0.102, -0.022], linen, 16);
+    for (const [j, [x, z]] of outline.entries()) {
+      const [u, v] = outline[(j + 1) % outline.length];
+      tri([0, 0.006, 0], [u, 0.006, v], [x, 0.006, z], shade, 16);
+    }
+    regalia(r, k, cut, c, 1);
     gemCut(r, 0, 0.103, -0.042, 0.037, brass);
     return;
   }
@@ -609,12 +677,7 @@ function held(r, k, { c, hi, shade, mat }, o) {
     return;
   }
   if (k === 'staff') {
-    const short = /wand|scepter/i.test(o.name);
-    const w = short ? 0.222 : 0.414;
-    link([0, 0.051, -w], [0, 0.054, w], 0.026, 0.041, o.color ?? hide, 3, 7);
-    for (let i = 0; i < 3; i++)
-      link([0, 0.054, w - 0.054 * i], [0, 0.054, w - 0.054 * i - 0.031], 0.042, 0.044, brass, 16, 5);
-    oval(0, 0.066, w + 0.023, 0.066, 0.059, 0.067, 0x6daaa0, 18, 6);
+    arcaneStaff(r, o, (x, h) => [x, 0.038, h]);
     return;
   }
   if (k === 'quiver') {
@@ -624,6 +687,7 @@ function held(r, k, { c, hi, shade, mat }, o) {
       link([0.053 * j, 0.127, 0.072], [0.083 * j, 0.159, 0.295 + j * 0.028], 0.019, 0.027, linen, 15, 5);
     return;
   }
+  if (regalia(r, k, cut, c, 1)) return;
   // Stylised inventory silhouettes on the ground, independent of combat.
   const haft = k === 'hammer' || k === 'axe';
   const length = k === 'pike' ? 0.438 : haft ? 0.317 : 0.37;
@@ -695,7 +759,27 @@ export function drawEquipment(g, o, near) {
   }
   const style = palette(o, k);
   const yaw = ((o.id ?? 0) % 4) * 0.337 - 0.514;
-  const r = rig(g, o.x, o.y + 0.016, o.z, yaw);
+  if (near && o.layer === 6 && hats.has(k)) {
+    const type = hatType(o);
+    const bottom =
+      type === 'closed'
+        ? 1.451
+        : /helmet|winged|horned/.test(type)
+          ? 1.465
+          : type === 'mask'
+            ? 1.441
+            : /cap|jester/.test(type)
+              ? 1.622
+              : 1.646;
+    const scale = 1.14;
+    const head = anatomy(g, o.x, o.y + 0.012 - bottom * scale, o.z, yaw, scale);
+    headWear(head, null, o, style.c, trim, umber, style.mat, true, false);
+    return true;
+  }
+  const r =
+    near && (attire.has(k) || k === 'staff' || style.gem || /boots|shoes|sandals/.test(k))
+      ? anatomy(g, o.x, o.y + 0.016, o.z, yaw)
+      : rig(g, o.x, o.y + 0.016, o.z, yaw);
   if (!near) {
     if (style.gem) r.taper(0, 0, 0, 0.106, 0.106, 0.081, 0.081, 0.06, style.c, 16, 5);
     else if (hats.has(k)) r.taper(0, 0, 0, 0.184, 0.174, 0.104, 0.113, 0.178, style.c, style.mat, 6);
@@ -708,7 +792,8 @@ export function drawEquipment(g, o, near) {
   } else if (style.gem) jewelry(r, k, style);
   else if (attire.has(k)) clothing(r, k, style);
   else if (hats.has(k)) headwear(r, k, style, o.name?.toLowerCase() ?? '');
-  else if (k === 'boots' || k === 'shoes' || k === 'sandals') footwear(r, k, style);
+  else if (k === 'boots' || k === 'shoes' || k === 'sandals')
+    footwear(r, k, style, o.name?.toLowerCase() ?? '');
   else held(r, k, style, o);
   return true;
 }

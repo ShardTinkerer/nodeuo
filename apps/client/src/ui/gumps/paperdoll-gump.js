@@ -35,6 +35,7 @@ import { canonicalPaperdollFitDescriptor, fittedPaperdollTexture, originalPaperd
 import { net } from '../../net/net-client.js';
 import { buildProfileRequest } from '../../net/outgoing.js';
 import { hidesPaperdollMainHand } from './paperdoll-hand-layers.js';
+import { FolioButton } from './folio-controls.js';
 import { paperdollLayerOrder, LAYER_BACKPACK, LAYER_ONE_HANDED, LAYER_TWO_HANDED } from '../../shared/layers.js';
 import { isLayerCovered as layerCovered } from '../../renderer/mobile-layer-order.js';
 import { paperdollBodyGump } from '../../shared/bodies.js';
@@ -316,6 +317,9 @@ export class PaperdollGump extends Gump {
       else view.setPosition(154, 271);
       view.onClick = (button = 0) => { if (!button) this._switchView(expanded); };
       if (expanded) {
+        this._portraitButton = this.add(new FolioButton('3D', 34, () => this._togglePortrait(), { height: 24 }));
+        this._portraitButton.setLayoutId('action-portrait-view').setPosition(330, 15);
+        this._portraitButton._lbl.setLayoutId('label-portrait-view');
         const close = this.add(new PaperdollAction({
           symbol: 'close', width: 26, height: 24, quiet: true, tooltip: 'Close paperdoll',
         }));
@@ -332,7 +336,10 @@ export class PaperdollGump extends Gump {
     }
 
     this._equipmentHooks = {
-      onLayoutChanged: () => this._applyLayoutOverrides(),
+      onLayoutChanged: () => {
+        if (this._gear?.area?.visible && this._portraitRequest) this._togglePortrait();
+        this._applyLayoutOverrides();
+      },
       onTarget: (ctrl) => {
         if (!targetManager?.active || dragDrop.isHolding()) return false;
         targetManager.pickEntity({ serial: ctrl.equipment.serial >>> 0, graphic: ctrl.equipment.itemId | 0 });
@@ -442,6 +449,33 @@ export class PaperdollGump extends Gump {
     this._invalidateUiPickCache();
   }
 
+  async _togglePortrait() {
+    if (this._portraitRequest) {
+      this._portraitRequest = null;
+      this._portrait?.dispose();
+      this._portrait = null;
+      this._portraitButton.setLabel('3D');
+      this._portraitButton.setActive(false);
+      return;
+    }
+    if (this._gear.area?.visible) this._gear.toggle.onClick();
+    const request = this._portraitRequest = {};
+    this._portraitButton.setLabel('…');
+    try {
+      const { PaperdollPortrait } = await import('./paperdoll-portrait.js');
+      if (this._portraitRequest !== request) return;
+      this._portrait = this.add(new PaperdollPortrait(this._chrome.portrait, this._equipFromHeld));
+      this._portrait.update(world.mobiles.get(this.mobileSerial));
+      this._portraitButton.setLabel('2D');
+      this._portraitButton.setActive(true);
+    } catch (error) {
+      if (this._portraitRequest !== request) return;
+      this._togglePortrait();
+      console.warn('[Paperdoll] 3D portrait unavailable', error);
+      bus.emit('chat:system', { text: 'Could not load the 3D portrait. Restored the original view.' });
+    }
+  }
+
   _switchView(classicView) {
     const ui = this._uiManager;
     if (!ui || this.mobileSerial !== world.player?.serial || dragDrop.isHolding()) return;
@@ -458,6 +492,7 @@ export class PaperdollGump extends Gump {
   }
 
   dispose() {
+    this._portraitRequest = null;
     if (this._pendingHide) { clearTimeout(this._pendingHide); this._pendingHide = null; }
     this._clearPreview();
     for (const u of this._unsubs) u();
@@ -475,6 +510,7 @@ export class PaperdollGump extends Gump {
       return;
     }
     this._gear?.update(mob);
+    this._portrait?.update(mob);
     const titleText = mob?.name || `0x${this.mobileSerial.toString(16)}`;
     const { x, y, w, h } = this._nameBounds;
     if (this._lastTitle !== titleText) {

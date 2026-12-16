@@ -1,12 +1,15 @@
 import { bindMaterials, upgradeMaterials } from './diorama-materials.js';
 import * as shader from './diorama-shaders.js';
 import { STRIDE } from './diorama-geometry.js';
-import { visibleGroups } from './diorama-visibility.js';
+import { changedRange, visibleGroups } from './diorama-visibility.js';
 import { contactPainter } from './diorama-ground.js';
 import { flightCamera } from './diorama-passage.js';
+import { createAtmosphere } from './diorama-atmosphere.js';
+import { createSkinPass } from './diorama-skin-pass.js';
+import { carriedShadows, MAX_CARRIED, STATIC_SLICES } from './diorama-light-field.js';
 
 // The lens uses the same north (+UO X east, +UO Y south) as movement.
-export function cameraFrame({ first, yaw, pitch, zoom, eye }, w, h) {
+export function cameraFrame({ first, yaw, pitch, zoom, eye, plot }, w, h) {
   const sa = Math.sin(yaw),
     ca = Math.cos(yaw),
     sb = Math.sin(pitch),
@@ -15,12 +18,32 @@ export function cameraFrame({ first, yaw, pitch, zoom, eye }, w, h) {
   const basis = [ca, 0, sa, -sa * sb, cb, ca * sb, ...forward];
   const aspect = w / h;
   const f = first ? 1.58 * zoom : zoom * 2.08 * Math.min(1, aspect);
+  const shift = plot ? (plot.offset * 61 * aspect) / f : 0;
   return {
     basis,
-    eye: first ? [eye.x, eye.y, eye.z] : [-forward[0] * 61, -0.5 - forward[1] * 61, -forward[2] * 61],
+    eye: first
+      ? [eye.x, eye.y, eye.z]
+      : [
+          (plot?.x ?? 0) - forward[0] * 61 - ca * shift,
+          (plot?.y ?? -0.5) - forward[1] * 61,
+          (plot?.z ?? 0) - forward[2] * 61 - sa * shift,
+        ],
     lens: [f / aspect, f, first ? 0 : 0.16 * Math.min(1, aspect), h],
   };
 }
+const profiles = {
+  low: { pixels: 1024, dpr: 1, lamps: 6, weather: 0.35, shadowMs: 135 },
+  medium: { pixels: 1440, dpr: 1.25, lamps: 9, weather: 0.7, shadowMs: 84 },
+  high: { pixels: 1920, dpr: 1.5, lamps: 12, weather: 1, shadowMs: 50 },
+  ultra: { pixels: 2880, dpr: 2, lamps: 12, weather: 1.35, shadowMs: 0 },
+};
+
+export function qualityProfile(quality, limit) {
+  return Object.hasOwn(profiles, quality)
+    ? profiles[quality]
+    : { ...(limit < 1400 ? profiles.low : profiles.high), pixels: limit };
+}
+
 export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
   const gl = canvas.getContext('webgl2', {
     alpha: true,
@@ -30,6 +53,24 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
   });
   if (!gl) throw Error('WebGL 2 unavailable. Close the preview to continue playing.');
   const resources = [];
+  const multiDraw = gl.getExtension('WEBGL_multi_draw');
+  const stats = {
+    frames: 0,
+    draws: 0,
+    triangles: 0,
+    shadowPasses: 0,
+    uploadBytes: 0,
+    savedBytes: 0,
+    visibleCells: 0,
+    totalCells: 0,
+    quality: 'auto',
+    width: 0,
+    height: 0,
+    multiDraw: !!multiDraw,
+  };
+  const selected = [];
+  let starts = new Int32Array(0),
+    counts = new Int32Array(0);
   const lifetime = new AbortController();
   const own = (object, release) => {
     resources.push(() => release.call(gl, object));
@@ -66,6 +107,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
       'shadows',
       'contact',
       'riding',
+      'grip',
       'flash',
       'cells',
       'cavern',
@@ -76,6 +118,20 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
       'occlusion',
       'slices[0]',
       'approach',
+      'cutawayY',
+      'terrainDetail',
+      'footprints',
+      'trailCentre',
+      'air',
+      'burst[0]',
+      'burstTint[0]',
+      'burstCount',
+      'joints[0]',
+      'skinMap',
+      'dye',
+      'surface',
+      'texelScale',
+      'finishParams',
     ];
     return {
       handle,
@@ -99,29 +155,64 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
     let size = 0,
       count = 0;
     return {
-      upload(data, start = 0, end = data.length) {
+      upload(data, start = 0, end = data.length, ranges) {
         count = data.length / STRIDE;
         if (!count) return;
         gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-        if (!dynamic || data.byteLength > size) {
+        if (data.byteLength > size) {
           if (!dynamic) {
             gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
+            stats.uploadBytes += data.byteLength;
+            size = data.byteLength;
             return;
           }
           size = data.byteLength * 2;
           gl.bufferData(gl.ARRAY_BUFFER, size, gl.DYNAMIC_DRAW);
           start = 0;
           end = data.length;
+          ranges = null;
         }
-        if (end > start)
+        if (ranges) {
+          for (const row of ranges) {
+            gl.bufferSubData(
+              gl.ARRAY_BUFFER,
+              row.start * data.BYTES_PER_ELEMENT,
+              data,
+              row.start,
+              row.end - row.start,
+            );
+            stats.uploadBytes += (row.end - row.start) * data.BYTES_PER_ELEMENT;
+          }
+          return;
+        }
+        if (end > start) {
           gl.bufferSubData(gl.ARRAY_BUFFER, start * data.BYTES_PER_ELEMENT, data, start, end - start);
+          stats.uploadBytes += (end - start) * data.BYTES_PER_ELEMENT;
+        }
       },
       draw(groups) {
         if (count) {
           gl.bindVertexArray(vao);
-          if (groups)
-            for (const { start, count: vertices } of groups) gl.drawArrays(gl.TRIANGLES, start, vertices);
-          else gl.drawArrays(gl.TRIANGLES, 0, count);
+          if (!groups) {
+            gl.drawArrays(gl.TRIANGLES, 0, count);
+            stats.triangles += count / 3;
+            stats.draws++;
+          } else if (groups.length) {
+            if (multiDraw && starts.length < groups.length) {
+              starts = new Int32Array(groups.length * 2);
+              counts = new Int32Array(starts.length);
+            }
+            for (let i = 0; i < groups.length; i++) {
+              const { start, count: vertices } = groups[i];
+              stats.triangles += vertices / 3;
+              if (multiDraw) {
+                starts[i] = start;
+                counts[i] = vertices;
+              } else gl.drawArrays(gl.TRIANGLES, start, vertices);
+            }
+            if (multiDraw) multiDraw.multiDrawArraysWEBGL(gl.TRIANGLES, starts, 0, counts, 0, groups.length);
+            stats.draws += multiDraw ? 1 : groups.length;
+          }
         }
       },
     };
@@ -133,6 +224,10 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
     const halos = program(shader.haloVertex, shader.haloFragment);
     const particles = program(shader.particleVertex, shader.particleFragment);
     const weather = program(shader.weatherVertex, shader.weatherFragment);
+    const atmosphere = createAtmosphere(gl, { own, program, stats });
+    const skins = createSkinPass(gl, { own, program, stats });
+    const bursts = new Float32Array(16),
+      burstTints = new Float32Array(12);
     const fxVao = own(gl.createVertexArray(), gl.deleteVertexArray);
     const fxBuffer = own(gl.createBuffer(), gl.deleteBuffer);
     gl.bindVertexArray(fxVao);
@@ -143,7 +238,13 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
     }
     const horse = stream(true);
     const hands = stream(true);
+    let previousHands = null;
     const doors = stream(true);
+    const preview = stream(true);
+    const windows = stream(true);
+    let panelMesh;
+    let placement,
+      previewActive = false;
     const terrain = stream(false),
       actors = stream(true);
     const sheets = own(bindMaterials(gl), gl.deleteTexture);
@@ -159,7 +260,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
     const occlusion = own(gl.createTexture(), gl.deleteTexture);
     gl.activeTexture(gl.TEXTURE4);
     gl.bindTexture(gl.TEXTURE_2D_ARRAY, occlusion);
-    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8, 48, 48, 48);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.R8, 48, 48, STATIC_SLICES + MAX_CARRIED);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -194,9 +295,15 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
       anchor = [0, 0, 0],
       width = 0,
       height = 0,
-      limit = 1920;
+      limit = 1920,
+      quality = qualityProfile('auto', limit),
+      previousTerrain,
+      lastCutaway = Infinity,
+      shadowDue = 0,
+      shadowChanged = false;
     const lampData = new Float32Array(12 * 4);
     const slices = new Float32Array(12);
+    let mobileShadow;
     let underground = false,
       groups;
     let baseContact,
@@ -204,10 +311,21 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
     const contactData = new Uint8Array(256 * 256),
       stampFoot = contactPainter(contactData);
     function setScene(model, mesh) {
+      atmosphere.setScene(model, mesh);
       baseContact = mesh.contact;
       footprintKey = '';
-      terrain.upload(mesh.data);
+      // Studio drafts reuse their typed array in place. The previous bytes
+      // are already gone in that case, so upload the entire occupied span.
+      const { start, end } = changedRange(
+        previousTerrain?.buffer === mesh.data.buffer ? null : previousTerrain,
+        mesh.data,
+      );
+      terrain.upload(mesh.data, start, end);
+      if (previousTerrain && mesh.data.length <= previousTerrain.length)
+        stats.savedBytes += mesh.data.byteLength - (end - start) * Float32Array.BYTES_PER_ELEMENT;
+      previousTerrain = mesh.data;
       groups = mesh.groups;
+      stats.totalCells = groups?.length ?? 0;
       if (mesh.shade) {
         gl.activeTexture(gl.TEXTURE4);
         gl.bindTexture(gl.TEXTURE_2D_ARRAY, occlusion);
@@ -237,11 +355,13 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
         gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 256, gl.RED, gl.UNSIGNED_BYTE, mesh.contact);
       }
       dirty = true;
-      lamps = mesh.lamps;
+      lamps = mesh.lamps.slice();
+      mobileShadow = carriedShadows(model);
       anchor = [model.ox, model.height / 7, model.oz];
     }
     function setActors(mesh, people) {
-      actors.upload(mesh.data, mesh.dirtyStart, mesh.dirtyEnd);
+      skins.set(mesh);
+      actors.upload(mesh.data, mesh.dirtyStart, mesh.dirtyEnd, mesh.ranges);
       if (baseContact && people) {
         const key = people.map((m) => [m.x, m.y, m.z, m.mounted, m.ghost, m.body].join('/')).join('|');
         if (key !== footprintKey) {
@@ -257,20 +377,23 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
           gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 256, gl.RED, gl.UNSIGNED_BYTE, contactData);
         }
       }
-      dirty = true;
+      if (mesh.dirtyStart == null || mesh.dirtyEnd > mesh.dirtyStart || !mesh.count) shadowChanged = true;
     }
     function setDoors(mesh) {
-      doors.upload(mesh.data);
-      dirty = true;
+      doors.upload(mesh.data, mesh.dirtyStart, mesh.dirtyEnd);
+      if (mesh.boatsChanged) shadowChanged = true;
+      else dirty = true;
     }
     function resize() {
       const ratio = Math.min(
-        1.5,
+        quality.dpr,
         window.devicePixelRatio || 1,
-        limit / Math.max(canvas.clientWidth, canvas.clientHeight, 1),
+        quality.pixels / Math.max(canvas.clientWidth, canvas.clientHeight, 1),
       );
       width = Math.max(1, Math.round(canvas.clientWidth * ratio));
       height = Math.max(1, Math.round(canvas.clientHeight * ratio));
+      stats.width = width;
+      stats.height = height;
       if (canvas.width !== width || canvas.height !== height) {
         canvas.width = width;
         canvas.height = height;
@@ -278,6 +401,10 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
     }
     function render(view) {
       const { first, night, eye, time, dead } = view;
+      stats.frames++;
+      const cutaway = Number.isFinite(view.cutawayY) ? view.cutawayY : 10000;
+      if (cutaway !== lastCutaway) dirty = true;
+      lastCutaway = cutaway;
       if (!width) resize();
       const cam = cameraFrame(
         view.flight?.lift ? { ...view, ...flightCamera(view, view.flight) } : view,
@@ -286,34 +413,67 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
       );
       gl.enable(gl.DEPTH_TEST);
       const { rain = 0, snow = 0, haze = 0, sunset = 0, storm = 0 } = view.climate ?? {};
-      const low = limit < 1400;
+      const low = quality.pixels < 1400;
       const bolt =
-        view.flashes && storm > 0.7 ? Math.max(0, 1 - Math.abs((time % 14700) - 8400) / 360) * 0.38 : 0;
+        view.flashes && !view.still
+          ? Math.max(
+              view.fxFlash ?? 0,
+              storm > 0.7 ? Math.max(0, 1 - Math.abs((time % 14700) - 8400) / 360) * 0.38 : 0,
+            )
+          : 0;
       const values = [rain, snow, haze, sunset];
-      if (hasShadow && dirty && night < 0.995 && !underground) {
+      if (hasShadow && (dirty || (shadowChanged && time >= shadowDue)) && night < 0.995 && !underground) {
         gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
         gl.viewport(0, 0, mapSize, mapSize);
         gl.clear(gl.DEPTH_BUFFER_BIT);
         gl.useProgram(depth.handle);
         gl.uniform3fv(depth.anchor, anchor);
         gl.uniform1i(depth.sheets, 0);
+        gl.uniform1f(depth.cutawayY, cutaway);
         terrain.draw();
         doors.draw();
         actors.draw();
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        stats.shadowPasses++;
+        shadowDue = time + quality.shadowMs;
+        shadowChanged = false;
         dirty = false;
       }
       gl.viewport(0, 0, width, height);
       gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-      const count = Math.min(lamps.length, 12);
-      if (first && lamps.length > 12) {
+      const carried = mobileShadow ? Math.min(MAX_CARRIED, view.lanterns?.length ?? 0) : 0;
+      const stationary = Math.min(lamps.length, quality.lamps - carried);
+      const count = stationary + carried;
+      if (first && lamps.length > stationary) {
         const d = (o) => (eye.x - o.x) ** 2 + (eye.z - o.z) ** 2 + (eye.y - o.y) ** 2;
         lamps.sort((a, b) => d(a) - d(b));
       }
-      for (let i = 0; i < count; i++) {
+      for (let i = 0; i < stationary; i++) {
         const l = lamps[i];
         slices[i] = l.index ?? 0;
-        lampData.set([l.x, l.y, l.z, +l.magic], i * 4);
+        lampData.set([l.x, l.y, l.z, l.y <= cutaway ? +l.magic : -1], i * 4);
+      }
+      for (let i = 0; i < carried; i++) {
+        const source = view.lanterns[i];
+        const pos = view.playerEye;
+        const lamp = source.self && pos ? { x: pos.x, y: pos.y - 0.68, z: pos.z } : source;
+        const slice = STATIC_SLICES + i;
+        slices[stationary + i] = slice;
+        lampData.set([lamp.x, lamp.y, lamp.z, lamp.y <= cutaway ? 0 : -1], (stationary + i) * 4);
+        const shade = mobileShadow(i, lamp);
+        if (shade) {
+          gl.activeTexture(gl.TEXTURE4);
+          gl.bindTexture(gl.TEXTURE_2D_ARRAY, occlusion);
+          gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, slice, 48, 48, 1, gl.RED, gl.UNSIGNED_BYTE, shade);
+          stats.uploadBytes += shade.byteLength;
+        }
+      }
+      atmosphere.frame(view, quality);
+      const burstCount = view.still || !view.flashes ? 0 : Math.min(4, view.fx?.bursts?.length ?? 0);
+      for (let i = 0; i < burstCount; i++) {
+        const { x, y, z, power, color } = view.fx.bursts[i];
+        bursts.set([x, y, z, power], i * 4);
+        burstTints.set([((color >> 16) & 255) / 255, ((color >> 8) & 255) / 255, (color & 255) / 255], i * 3);
       }
       function usePass(pass) {
         gl.useProgram(pass.handle);
@@ -327,7 +487,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
         gl.uniform1i(pass.contact, 2);
         gl.uniform2f(pass.approach, view.flight?.lift || 0, eye?.y ?? 0);
         gl.uniform1i(pass.riding, 0);
-        gl.uniform4fv(pass.flash, view.fx?.light ?? [0, 0, 0, 0]);
+        gl.uniform1f(pass.cutawayY, cutaway);
+        gl.uniform4fv(pass.flash, (view.flashes && !view.still && view.fx?.light) || [0, 0, 0, 0]);
         gl.uniform1i(pass.shadowMap, 1);
         gl.uniform1i(pass.immersed, +first);
         gl.uniform1i(pass.ghost, +!!dead);
@@ -342,18 +503,33 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
         gl.uniform1f(pass.bolt, bolt);
         gl.uniform1f(pass.night, night);
         gl.uniform1f(pass.time, view.still ? 0 : time / 1000);
+        atmosphere.bind(pass);
+        gl.uniform1i(pass.burstCount, burstCount);
+        if (burstCount) {
+          gl.uniform4fv(pass['burst[0]'], bursts);
+          gl.uniform3fv(pass['burstTint[0]'], burstTints);
+        }
       }
       if (first) {
         gl.disable(gl.DEPTH_TEST);
         gl.bindVertexArray(null);
         usePass(sky);
         gl.drawArrays(gl.TRIANGLES, 0, 3);
+        stats.draws++;
+        stats.triangles++;
         gl.enable(gl.DEPTH_TEST);
       }
       usePass(solid);
-      terrain.draw(first && groups ? visibleGroups(groups, cam) : null);
+      const cellsInView = first && groups ? visibleGroups(groups, cam, selected, cutaway) : null;
+      stats.visibleCells = cellsInView?.length ?? stats.totalCells;
+      terrain.draw(cellsInView);
       doors.draw();
-      actors.draw();
+      skins.draw(usePass, actors, solid);
+      if (view.panel) {
+        if (panelMesh !== view.panel) windows.upload(view.panel.data);
+        windows.draw();
+      }
+      panelMesh = view.panel;
       if (first && view.horse) {
         gl.uniform1i(solid.riding, 1);
         horse.upload(view.horse.data);
@@ -361,15 +537,39 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
       }
       if (first && view.gesture) {
         gl.uniform1i(solid.riding, 2);
-        hands.upload(view.gesture.data);
+        // A held object uses one cached mesh. Camera motion only changes
+        // the grip offset, independent of world-space targeting.
+        gl.uniform3f(
+          solid.grip,
+          view.step?.sway ?? 0,
+          view.step?.lift ?? 0,
+          Math.max(0.52, Math.min(1.18, 1.57 / cam.lens[1], 0.96 / cam.lens[0])),
+        );
+        if (previousHands !== view.gesture) {
+          hands.upload(view.gesture.data);
+          previousHands = view.gesture;
+        }
         hands.draw();
       }
+      if (previewActive) {
+        // Opaque world geometry still occludes the draft. The draft must
+        // never write depth, occlude particle effects or cast a shadow.
+        usePass((placement ??= program(shader.solidVertex, shader.placementFragment)));
+        gl.depthMask(false);
+        gl.enable(gl.BLEND);
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        preview.draw();
+        gl.disable(gl.BLEND);
+        gl.blendFunc(gl.ONE, gl.ZERO);
+        gl.depthMask(true);
+      }
+      atmosphere.draw(usePass);
       const points = view.fx?.data;
       const instances =
         first && !view.still
-          ? Math.floor((low ? 0.45 : 1) * (underground ? 190 : rain * 2200 + snow * 1200))
+          ? Math.floor(quality.weather * (underground ? 190 : rain * 2200 + snow * 1200))
           : 0;
-      if (count || points?.length || instances) {
+      if (stationary || points?.length || instances) {
         gl.bindVertexArray(null);
         gl.depthMask(false);
         gl.enable(gl.BLEND);
@@ -377,16 +577,20 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
         if (instances) {
           usePass(weather);
           gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, instances);
+          stats.draws++;
         }
-        if (count) {
+        if (stationary) {
           usePass(halos);
-          gl.drawArrays(gl.POINTS, 0, count);
+          gl.drawArrays(gl.POINTS, 0, stationary);
+          stats.draws++;
         }
         if (points?.length) {
           usePass(particles);
           gl.bindVertexArray(fxVao);
           gl.bindBuffer(gl.ARRAY_BUFFER, fxBuffer);
           gl.bufferData(gl.ARRAY_BUFFER, points, gl.STREAM_DRAW);
+          stats.uploadBytes += points.byteLength;
+          stats.draws++;
           gl.drawArrays(gl.POINTS, 0, points.length / 8);
         }
         gl.disable(gl.BLEND);
@@ -399,15 +603,42 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
         if (!lifetime.signal.aborted) onMaterials(n);
       });
     return {
+      stats,
       setScene,
       setActors,
       setDoors,
       render,
       resize,
       release,
+      setPreview(mesh) {
+        previewActive = !!mesh?.data?.length;
+        preview.upload(mesh?.data ?? []);
+      },
+      clearScene() {
+        skins.clear();
+        previewActive = false;
+        previousTerrain = baseContact = groups = null;
+        selected.length = 0;
+        lamps = [];
+        mobileShadow = null;
+        for (const layer of [terrain, actors, doors, preview]) layer.upload([]);
+        stats.visibleCells = stats.totalCells = 0;
+        dirty = true;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      },
+      setQuality(mode) {
+        stats.quality = Object.hasOwn(profiles, mode) ? mode : 'auto';
+        quality = qualityProfile(stats.quality, limit);
+        dirty = true;
+        resize();
+      },
       setLimit(pixels) {
         limit = pixels;
-        resize();
+        if (stats.quality === 'auto') {
+          quality = qualityProfile('auto', limit);
+          resize();
+        }
       },
     };
   } catch (error) {

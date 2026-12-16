@@ -96,7 +96,8 @@ export function prepareReliefs(items, assets) {
   return output;
 }
 export function drawRelief(g, { o, style: { w, h, bands } }) {
-  const { taper, block, oval } = rig(g, o.x, o.y + 0.009, o.z, o.id % 2 ? Math.PI / 2 : 0);
+  const pos = o.display ?? o;
+  const { taper, block, oval } = rig(g, pos.x, pos.y + 0.009, pos.z, o.id % 2 ? Math.PI / 2 : 0);
   const name = o.name ?? '';
   if (!bands?.length) {
     const c =

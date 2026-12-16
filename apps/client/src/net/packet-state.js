@@ -3,7 +3,13 @@ import { bus } from '../core/event-bus.js';
 
 // DeathStatus(2) also terminates ServUO's death sequence while the
 // player is still a ghost. Only a living body confirms resurrection.
-export function playerGhostState(dead) {
+export function playerGhostState(dead, witnessedFall = false) {
+  // A ghost at login tells us nothing about the corpse's position.
+  // Preserve the last witnessed fall across camera changes and resurrection.
+  if (dead && witnessedFall && world.player && (!world.playerGhost || !world.lastFall)) {
+    const { x, y, serial } = world.player;
+    world.lastFall = { x, y, map: world.mapId, serial };
+  }
   if (world.playerGhost === dead) return;
   world.playerGhost = dead;
   bus.emit('player:ghost', { dead });

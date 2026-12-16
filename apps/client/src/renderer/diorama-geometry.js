@@ -10,6 +10,11 @@ export function createGeometry(budget = 170000, reuse = null) {
   let end = 0,
     limited = false,
     animated = false;
+  function grow(required) {
+    const next = new Float32Array(Math.min(cap, Math.max(required, data.length * 2)));
+    next.set(data);
+    data = next;
+  }
   function point(p, c, s, m) {
     data[end++] = p[0];
     data[end++] = p[1];
@@ -19,7 +24,12 @@ export function createGeometry(budget = 170000, reuse = null) {
       // Bake brightness into RGB so the stride stays at nine floats.
       data[end++] = (((c >>> 16) & 255) * s) / 255;
       data[end++] = (((c >>> 8) & 255) * s) / 255;
-      data[end++] = ((c & 255) * s) / 255;
+      // The exact negative integer contains an 8-bit blue channel and
+      // an octahedral normal. Unmarked vertices keep the original layout.
+      data[end++] =
+        p[5] == null
+          ? ((c & 255) * s) / 255
+          : -(Math.min(255, Math.max(0, Math.round((c & 255) * s))) * 65536 + p[5] + 1);
       data[end++] = p[3] ?? p[2] + p[0] * 0.74;
       data[end++] = p[4] ?? p[1] - p[0] * 0.36;
       data[end++] = m;
@@ -29,7 +39,7 @@ export function createGeometry(budget = 170000, reuse = null) {
     data[end++] = ((c >>> 8) & 255) / 255;
     data[end++] = (c & 255) / 255;
     data[end++] = s;
-    data[end++] = 1;
+    data[end++] = p[5] == null ? 1 : -(p[5] + 1);
     data[end++] = m;
   }
   function face(a, b, c, color, s = 1, m = 0) {
@@ -49,11 +59,7 @@ export function createGeometry(budget = 170000, reuse = null) {
       m === 33
     )
       animated = true;
-    if (end + TRIANGLE_SIZE > data.length) {
-      const next = new Float32Array(Math.min(cap, Math.max(TRIANGLE_SIZE, data.length * 2)));
-      next.set(data);
-      data = next;
-    }
+    if (end + TRIANGLE_SIZE > data.length) grow(end + TRIANGLE_SIZE);
     point(a, color, s, m);
     point(b, color, s, m);
     point(c, color, s, m);
@@ -101,8 +107,32 @@ export function createGeometry(budget = 170000, reuse = null) {
     quad,
     box,
     cone,
+    // Independent snippets survive transfer of the finished mesh to WebGL.
+    // Ownership is applied by the caller so two copies can have distinct serials.
+    snapshot(start) {
+      return { data: data.slice(start * TRIANGLE_SIZE, end), animated };
+    },
+    append(part, dx = 0, dy = 0, dz = 0) {
+      const n = part.data.length;
+      if (end + n > cap) return false;
+      if (end + n > data.length) grow(end + n);
+      data.set(part.data, end);
+      if (dx || dy || dz) {
+        for (let k = end; k < end + n; k += STRIDE) {
+          data[k] += dx;
+          data[k + 1] += dy;
+          data[k + 2] += dz;
+        }
+      }
+      end += n;
+      animated ||= part.animated;
+      return true;
+    },
     get count() {
       return end / TRIANGLE_SIZE;
+    },
+    get remaining() {
+      return (cap - end) / TRIANGLE_SIZE;
     },
     // Keep ownership out of vertex attributes. Only live world items can be
     // picked and the index is allocated once, after the final face count.

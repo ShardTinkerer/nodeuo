@@ -18,6 +18,7 @@
         <span>NodeUO<small>Administration</small></span>
       </a>
       <h1>3D Studio</h1>
+      <nav class="row"><button id="browse">Bestiary</button><button id="manage">Model packs</button></nav>
       <span id="state" role="status">Reading catalogue…</span>
       <a class="return" href="/">← Admin</a>
     </header>
@@ -25,9 +26,17 @@
       <aside class="library">
         <section>
           <h2>UO reference</h2>
+          <div class="reference">
+            <img alt="" id="art" hidden />
+            <div><strong id="reference">0x0B20</strong><small id="category">Item / static</small></div>
+          </div>
           <form id="lookup">
             <label for="kind">Object family</label>
             <select id="kind"></select>
+            <label for="variant">Apply to</label>
+            <select id="variant"></select>
+            <label for="match" id="match-label" hidden>Match</label>
+            <input id="match" hidden value="0" maxlength="96" spellcheck="false" />
             <label for="id">Graphic ID · decimal or hex</label>
             <div class="row">
               <input id="id" maxlength="6" required value="0x0B20" spellcheck="false" /><button type="submit">
@@ -35,14 +44,14 @@
               </button>
             </div>
           </form>
-          <div class="reference">
-            <img alt="" id="art" hidden />
-            <div><strong id="reference">0x0B20</strong><small id="category">Item / static</small></div>
-          </div>
+          <p id="grip-note" hidden></p>
+          <a id="library-link" hidden>Open 2D artwork ↗</a>
         </section>
         <section>
           <h2>Examples</h2>
           <div id="examples" class="rows"></div>
+          <small id="starter-caption">Starter rigs</small>
+          <div id="starter" class="rows"></div>
         </section>
         <section class="catalogue">
           <h2>Published <span id="total"></span></h2>
@@ -53,6 +62,12 @@
             placeholder="Find by model or ID"
           />
           <div id="list" class="rows"></div>
+          <div class="history">
+            <label for="checkpoint">Recent checkpoints</label>
+            <select id="checkpoint"></select>
+            <button type="button" id="load-checkpoint">Preview previous mapping</button>
+            <small>Only the selected ID and variant will change. Publish the draft to roll back.</small>
+          </div>
         </section>
       </aside>
       <section class="gallery">
@@ -65,8 +80,27 @@
             <option value="0">Daylight</option>
             <option value="0.56" selected>Twilight</option>
             <option value="1">Midnight</option>
+            <option value="rain">Rainfall</option>
+            <option value="combat">Combat</option>
           </select>
           <button id="reset" title="Reset camera">Fit view</button>
+        </div>
+        <div class="row fitting" id="fitting" hidden>
+          <label id="fit-label" for="layer">Fit preview</label>
+          <select id="try-on" hidden>
+            <option value="0">On ground</option>
+            <option value="1">On character</option>
+          </select>
+          <select id="layer">
+            <option value="0">Mesh only</option>
+            <option value="1">Hand · 1</option>
+            <option value="2">Hand · 2</option>
+            <option value="6">Head · 6</option>
+          </select>
+          <select id="wearer" aria-label="Fitting mannequin" hidden>
+            <option value="400">Human · Male</option>
+            <option value="401">Human · Female</option>
+          </select>
         </div>
         <div class="stage">
           <canvas
@@ -78,7 +112,30 @@
             <h3 id="title"></h3>
           </div>
           <div class="error" role="alert" hidden id="preview-error"></div>
+          <div id="compare" hidden>
+            <img alt="2D animation" id="sprite" /><small id="sprite-label"></small>
+          </div>
           <div class="stats"><span id="triangles"></span><span id="extent"></span></div>
+        </div>
+        <div id="timeline" hidden>
+          <div class="row">
+            <button type="button" id="play" aria-pressed="false">Play</button>
+            <select id="clip" aria-label="Animation clip"></select>
+            <output id="clock" for="seek"></output>
+            <button id="compare-toggle" aria-pressed="false" title="Show the matching UO animation">
+              2D
+            </button>
+          </div>
+          <input
+            type="range"
+            min="0"
+            max="1"
+            step="0.001"
+            id="seek"
+            value="0"
+            aria-label="Animation timeline"
+          />
+          <div class="row"><small id="gpu"></small><small id="clipping"></small></div>
         </div>
         <div class="foot">
           <span>Drag to orbit · Scroll to zoom</span>
@@ -88,7 +145,16 @@
             <option value="attack">Attacking</option>
             <option value="hit">Taking a hit</option>
           </select>
-          <span>WebGL 2 · Classic</span>
+          <button id="guides" aria-pressed="false" title="Show the origin and local tile grid">
+            Tile grid
+          </button>
+        </div>
+        <div class="budget" aria-label="Estimated catalogue after publishing">
+          <label for="face-meter">Imported triangles <span id="face-count"></span></label>
+          <meter id="face-meter" min="0" max="12000"></meter>
+          <label for="size-meter">Public catalogue <span id="size-count"></span></label>
+          <meter id="size-meter" min="0" max="1048576"></meter>
+          <span id="validation" role="status" hidden></span>
         </div>
         <div id="feedback" role="status">
           Preview an example or load a graphic ID. Publishing changes only this web client’s 3D view.
@@ -96,44 +162,136 @@
       </section>
       <aside class="inspector">
         <section>
-          <h2>Model</h2>
+          <h2 id="model-heading">Model</h2>
           <select id="shape" aria-label="Replacement model"></select>
           <button id="import">↑ Import local GLB</button>
           <input type="file" id="upload" accept=".glb" hidden />
-          <details>
+          <div id="rights" hidden>
+            <label for="license">Distribution license</label>
+            <select id="license">
+              <option value="">Select a license</option>
+            </select>
+            <label for="credit">Public attribution and licence</label>
+            <input id="credit" type="text" maxlength="180" placeholder="Artist · asset · licence" />
+            <small>Include the required credits. Publish only models you have permission to share.</small>
+          </div>
+          <details id="source-picker" hidden>
+            <summary>Source clips · <span id="picked"></span></summary>
+            <p>
+              Keep up to 12 clips. Applying changes resets action assignments for this draft. Source clips
+              remain available until you leave the draft.
+            </p>
+            <div id="source-clips"></div>
+            <button type="button" id="apply-clips">Apply clip selection</button>
+          </details>
+          <details id="requirements">
             <summary>GLB requirements</summary>
             <p>
-              Static GLB 2.0, up to 2 MiB. Use flat materials and up to 2,400 triangles, or 800 for a body.
-              Remove textures, animations and compression. The longest dimension becomes one tile.
+              Static GLB 2.0, up to 2 MiB. Use flat materials and up to 2,400 triangles, 800 for a body or 450
+              for equipped gear. Remove textures, animations and compression. The longest dimension becomes
+              one tile.
             </p>
             <p>
-              Only coordinates, faces and base colours are published. Use models you can distribute. Distant
-              crowds, ghosts and riders keep their default rigs.
+              Animated bodies accept a single skin with up to 48 joints, 6,000 triangles, one embedded base
+              color atlas and 12 active clips. Up to 8 MiB before conversion. Distant crowds, ghosts and
+              riders keep their default rigs.
             </p>
+          </details>
+          <details>
+            <summary>Local pack</summary>
+            <label for="pack">Group this mapping under a short name</label>
+            <input id="pack" maxlength="96" placeholder="e.g. midnight-guard" spellcheck="false" />
+            <small>Lowercase letters, digits and hyphens. Leave empty to keep it independent.</small>
+          </details>
+        </section>
+        <section id="rigging" hidden>
+          <h2>Animation</h2>
+          <small id="summary"></small>
+          <div id="motion-settings"></div>
+          <details>
+            <summary>Match clips to actions</summary>
+            <div id="clip-map"></div>
+          </details>
+          <details id="attachment">
+            <summary>Equipment joints</summary>
+            <label for="socket">Equipped layer</label>
+            <select id="socket">
+              <option value="head">Head · 6</option>
+              <option value="right">Right hand · 1</option>
+              <option value="left">Left hand · 2</option>
+            </select>
+            <label for="joint">Attach to bone</label>
+            <select id="joint"></select>
+            <div id="offsets"></div>
+            <small
+              >The brass marker tracks the selected joint. Offsets use the normalized bind pose. Publish an
+              Equipped GLB on the matching item for in-game use.</small
+            >
           </details>
         </section>
         <section>
           <h2>Surface</h2>
           <div id="materials"></div>
+          <div id="finish" hidden></div>
           <div class="swatches">
             <label for="color">Tint</label>
             <div id="palette"></div>
             <input type="color" value="#98754c" id="color" />
           </div>
         </section>
-        <section>
+        <section id="transform">
           <h2>Transform</h2>
           <div id="sliders"></div>
+          <details id="pivot">
+            <summary>Anchor point</summary>
+            <p>Choose the point on the unscaled model that meets the tile origin. Y points up.</p>
+            <div id="anchors"></div>
+            <button id="centre">Reset anchor</button>
+          </details>
         </section>
         <section class="actions">
           <button class="primary" id="publish" disabled>Publish override</button>
+          <button id="revert" disabled>Discard draft</button>
           <button id="restore" disabled>Restore default</button>
-          <small
-            >Changes apply to this ID across all maps. Use Refresh in the 3D view after publishing.</small
-          >
+          <small>Use Refresh in the 3D view after publishing. Each variant has its own override.</small>
         </section>
       </aside>
     </main>
+    <dialog id="bestiary" aria-labelledby="book-title">
+      <div class="row">
+        <h3 id="book-title">Bestiary</h3>
+        <button data-close>Close</button>
+      </div>
+      <div class="row">
+        <input
+          type="search"
+          id="find-body"
+          aria-label="Filter bestiary"
+          placeholder="Name, definition, family or body ID"
+          autofocus
+        />
+        <select id="body-filter" aria-label="Model coverage">
+          <option value="">All models</option>
+          <option value="rig">Animated GLB</option>
+          <option value="custom">Other overrides</option>
+          <option value="auto">Procedural</option>
+          <option value="missing">Generic fallback</option>
+        </select>
+      </div>
+      <small id="coverage" role="status"></small>
+      <div id="creatures"></div>
+      <div class="row">
+        <button id="earlier">Previous</button><small id="page"></small><button id="later">Next</button>
+      </div>
+    </dialog>
+    <dialog id="packs" aria-labelledby="packs-title">
+      <div class="row">
+        <h3 id="packs-title">Model packs</h3>
+        <button data-close>Close</button>
+      </div>
+      <p>Enable or disable a group for the web client. Disabled mappings remain available to edit.</p>
+      <div id="pack-list"></div>
+    </dialog>
     <dialog id="confirm">
       <form method="dialog">
         <h3 id="question"></h3>

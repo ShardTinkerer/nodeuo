@@ -5,10 +5,13 @@ import {
   NODEUO_FEATURE_DEPENDENCIES,
   NODEUO_FEATURE_LIFECYCLE,
   NodeUOErrorCode,
+  NodeUOJsonKind,
+  NodeUODelivery,
   createNodeUOError,
   normalizeSubscription,
 } from '@uo/nodeuo-protocol';
 import { signNodeUOContent } from './nodeuo-wave3.js';
+import { sendNodeUOFeature } from './nodeuo-modern.js';
 
 const ACCESS = Object.freeze({ Player: 0, Counselor: 1, Counsellor: 1, Seer: 2,
   GM: 3, GameMaster: 3, Admin: 4, Administrator: 4 });
@@ -231,13 +234,69 @@ function worldLayers(state, payload) {
   return { ok: true, targetSerial: target.serial >>> 0, layer, serverFiltered: true };
 }
 
+const publishedEvents = new WeakMap();
+const directorFeature = 'world.live-event-director';
+
+// Keep the public view as narrow as the in-game calendar. The environment
+// is arbitrary author data, and later acts can contain unreleased story text.
+function publicAct(event, now) {
+  if (event?.status !== 'active' || event.startsAt > now || (event.endsAt && event.endsAt < now)) return null;
+  const phase = event.phases?.find(row => row.id === event.currentPhase);
+  if (!phase) return null;
+  const { id, title, description, status, startsAt, endsAt, currentPhase, revision } = event;
+  return {
+    id, title, description, status, startsAt, endsAt, currentPhase, revision,
+    phases: [{ id: phase.id, label: phase.label, objectives: phase.objectives }],
+  };
+}
+
+function rememberAct(state, id) {
+  let seen = publishedEvents.get(state);
+  if (!seen) publishedEvents.set(state, seen = new Set());
+  if (seen.size >= 128 && !seen.has(id)) seen.delete(seen.values().next().value);
+  seen.add(id);
+}
+
+// HTTP and in-game directors must use the same projection. Withdrawals
+// reference only an ID already disclosed to this particular connection.
+export function publishLiveEvent(ctx, result, source) {
+  if (!result?.ok || !result.event) return result;
+  const event = publicAct(result.event, Date.now());
+  const { id, revision, status } = result.event;
+  for (const state of ctx.connections ?? []) {
+    if (state === source || !state.mobile || state._closed || !state.supportsNodeUO?.(directorFeature)) continue;
+    const staff = isStaff(state);
+    let payload = result;
+    if (!staff) {
+      if (event) payload = { ok: true, event };
+      else if (publishedEvents.get(state)?.delete(id)) {
+        payload = { ok: true, event: { id, revision, status: status === 'completed' ? 'completed' : 'withdrawn' } };
+      } else continue;
+    }
+    const sent = sendNodeUOFeature(state, {
+      feature: directorFeature, kind: NodeUOJsonKind.Delta, delivery: NodeUODelivery.Reliable, payload,
+    });
+    if (sent && !staff && event) rememberAct(state, id);
+  }
+  return result;
+}
+
 function liveEventDirector(state, payload) {
   const operation = clean(payload.operation || 'list', 32).toLowerCase(); const platform = state.ctx.platformOperations;
   if (!platform) return error(NodeUOErrorCode.Unavailable, 'live event service unavailable');
-  if (operation === 'list') return platform.listLiveEvents({ includeCompleted: payload.includeCompleted === true });
+  if (operation === 'list') {
+    if (isStaff(state)) return platform.listLiveEvents({ includeCompleted: payload.includeCompleted === true });
+    const now = Date.now();
+    const events = platform.listLiveEvents({ status: 'active' }).events.map(row => publicAct(row, now)).filter(Boolean);
+    publishedEvents.delete(state);
+    for (const row of events) rememberAct(state, row.id);
+    return { ok: true, events };
+  }
   if (!isStaff(state)) return error(NodeUOErrorCode.PermissionDenied, 'staff access required');
-  if (operation === 'upsert') return platform.upsertLiveEvent(payload.event ?? payload, state.accountName);
-  if (operation === 'transition') return platform.transitionLiveEvent(payload.eventId, payload, state.accountName);
+  if (operation === 'upsert') return publishLiveEvent(state.ctx,
+    platform.upsertLiveEvent(payload.event ?? payload, state.accountName), state);
+  if (operation === 'transition') return publishLiveEvent(state.ctx,
+    platform.transitionLiveEvent(payload.eventId, payload, state.accountName), state);
   return error(NodeUOErrorCode.InvalidArgument, 'unknown live event operation');
 }
 
@@ -340,6 +399,7 @@ export function handleNodeUOWave7Feature(state, message) {
 }
 
 export function cleanupNodeUOWave7State(state) {
+  publishedEvents.delete(state);
   state?._nodeUOSubscriptionLeases?.clear?.();
   delete state?._nodeUOSubscriptionLeases;
   delete state?._nodeUOFrameDiagnostics;
