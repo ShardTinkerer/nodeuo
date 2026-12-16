@@ -30,8 +30,26 @@ export function streamSample(tiles, now) {
   };
 }
 
+// Project about 400 ms of the actual reserved step, including mount speed
+// and negotiated slowdowns. The visual radius includes roofs and overhang,
+// so it is much too large to use as the distance to the leading screen edge.
+export function strideLead(previous, player, facet, now, viewport) {
+  if (!player || !previous || previous.facet !== facet || !(player.offsetEndAt > now)) return null;
+  const dx = player.x - previous.x;
+  const dy = player.y - previous.y;
+  if (Math.max(Math.abs(dx), Math.abs(dy)) !== 1) return null;
+  const duration = player.offsetEndAt - player.offsetStartAt;
+  if (!(duration > 0) || player.offsetStartAt > now) return null;
+  const tiles = Math.max(1, Math.min(4, Math.ceil(400 / duration)));
+  const scale = 44 * Math.max(0.25, viewport?.zoom || 1);
+  const x = dx === dy ? Infinity : (viewport?.viewW || 800) / (scale * Math.abs(dx - dy));
+  const y = dx === -dy ? Infinity : (viewport?.viewH || 480) / (scale * Math.abs(dx + dy));
+  const reach = Math.ceil(Math.min(x, y) + 2 + tiles);
+  return { dx, dy, tiles, reach, until: player.offsetEndAt + Math.min(100, duration / 2) };
+}
+
 // Only extrapolate real steps, never a camera pan, facet jump or teleport.
-export function aheadChunks(prev, x, y, facet, reach, width, height) {
+export function aheadChunks(prev, x, y, facet, reach, width, height, extend = true) {
   if (!prev || prev.facet !== facet) return [];
   const dx = x - prev.x,
     dy = y - prev.y;
@@ -40,7 +58,7 @@ export function aheadChunks(prev, x, y, facet, reach, width, height) {
     v = Math.sign(dy),
     jobs = [];
   for (const delta of [0, -1, 1])
-    for (const d of [reach, reach + 8]) {
+    for (const d of extend ? [reach, reach + 8] : [reach]) {
       const cx = Math.floor((x + u * d - v * 8 * delta) / 8);
       const cy = Math.floor((y + v * d + u * 8 * delta) / 8);
       if (cx >= 0 && cy >= 0 && cx < width && cy < height) jobs.push([cx, cy]);

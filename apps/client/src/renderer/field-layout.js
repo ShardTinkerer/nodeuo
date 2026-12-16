@@ -161,6 +161,9 @@ export class LensZoom {
       c.zoom = Math.min(4, Math.max(1, direction > 0 ? Math.floor(c.zoom) + 1 : Math.ceil(c.zoom) - 1));
       return;
     }
+    // A burst of wheel events may arrive between two rendered frames.
+    // Sample the previous transition before retargeting its next stop.
+    if (this.target != null) this.tick(now, animate);
     const start = c.zoom;
     c.zoom = this.target ?? start;
     if (direction > 0) c.zoomIn();
@@ -169,6 +172,7 @@ export class LensZoom {
     if (animate && start !== c.zoom) {
       this.start = start;
       this.time = now;
+      this.duration = Math.max(110, Math.min(230, 90 + Math.abs(start - c.zoom) * 132));
       this.target = c.zoom;
       c.zoom = this.last = start;
     }
@@ -179,9 +183,10 @@ export class LensZoom {
       this.target = null;
       return;
     }
-    const t = animate ? Math.min(1, Math.max(0, (now - this.time) / 190)) : 1;
+    const t = animate ? Math.min(1, Math.max(0, (now - this.time) / this.duration)) : 1;
     // Keep the 22px half-diamond on the same integral grid as Camera.
-    const z = this.target + (this.start - this.target) * (1 - t) ** 3;
+    const eased = t * t * (3 - 2 * t);
+    const z = this.start + (this.target - this.start) * eased;
     this.camera.zoom = this.last = Math.round(z * 22) / 22;
     if (t === 1 || this.last === this.target) this.target = null;
   }

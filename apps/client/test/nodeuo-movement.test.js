@@ -130,6 +130,34 @@ describe('local movement cadence and controls', () => {
     expect(distance(true)).toBe(10);
   });
 
+  it.each([[false, false, 400], [false, true, 200], [true, false, 200], [true, true, 100]])(
+    'keeps the predicted stride on an authoritative stair (mounted %s, running %s)',
+    (mounted, running, duration) => {
+      const { player, scene } = start();
+      player.map = 1;
+      if (mounted) player.equipment.set(25, { serial: 99 });
+      scene._sendMove(2, running, 1000);
+      const now = 1000 + duration / 2;
+      vi.mocked(performance.now).mockReturnValue(now);
+      player.tickMoveStep(now);
+      const before = player.offsetY - 4 * player.z;
+      const sequence = [...scene._pendingMoves.keys()][0];
+      scene._onMovementReconciliation({
+        accepted: true, inputSequence: sequence,
+        position: { x: 11, y: 10, z: 5, map: 1, direction: 2 },
+      });
+      player.tickMoveStep(now);
+      expect(player.z).toBe(5);
+      expect(player.offsetY - 4 * player.z).toBeCloseTo(before);
+      expect(player.offsetX).toBe(-11);
+      expect(player.moveRunning).toBe(running);
+      expect(player.offsetEndAt).toBe(1000 + duration);
+      player.tickMoveStep(1000 + duration);
+      expect(player.offsetX).toBe(0);
+      expect(player.offsetY).toBe(0);
+    },
+  );
+
   it('keeps the first path tile after turning and never walks on a repeated Ctrl+direction', () => {
     const { player, scene, send } = start();
     scene._onKey(new KeyboardEvent('keydown', { key: 'd', ctrlKey: true }));
@@ -224,6 +252,31 @@ describe('NodeUO position updates preserve locomotion semantics', () => {
     expect(mobile.offsetEndAt).toBe(1200);
     expect(mobile.offsetX).toBe(-22);
     expect(mobile.queuedStepCount).toBe(0);
+  });
+
+  it.each(['binary-first', 'json-first'])('applies one height correction on a mounted run (%s)', (order) => {
+    const player = world.ensureMobile(1);
+    player.isPlayer = true;
+    world.player = player;
+    snapshot([position(1)]);
+    player.equipment.set(25, { serial: 99 });
+    player.beginMoveStep(1, 0, 0, 100, 950, true);
+    player.tickMoveStep(1000);
+    const binary = { handlers: new Map(), on(opcode, handler) { this.handlers.set(opcode, handler); }, send() {} };
+    registerHandlers(binary);
+    const applyBinary = () => binary.handlers.get(0x77)(mobileMoving({
+      serial: 1, body: 400, x: 10, y: 10, z: 4, direction: 0x82,
+    }));
+    const applyJson = () => delta([position(1, { z: 4, direction: 0x82 })]);
+    if (order === 'binary-first') { applyBinary(); applyJson(); }
+    else { applyJson(); applyBinary(); }
+    player.tickMoveStep(1000);
+    expect(player.z).toBe(4);
+    expect(player.offsetY - 4 * player.z).toBeCloseTo(-11);
+    expect(player.offsetEndAt).toBe(1050);
+    expect(player.moveRunning).toBe(true);
+    player.tickMoveStep(1050);
+    expect(player.offsetY).toBe(0);
   });
 
   it('does not animate a binary facing-only remote update without an active step', () => {

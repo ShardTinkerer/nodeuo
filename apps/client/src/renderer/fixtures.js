@@ -1,6 +1,7 @@
 import { Graphics } from 'pixi.js';
 import { depthKey, LAYER_STATIC, worldToScreenX, worldToScreenY } from './iso.js';
 import { assets } from '../assets/asset-manager.js';
+import { profile } from '../managers/profile-manager.js';
 import { world } from '../world/world.js';
 import { acousticBarrier } from '../managers/world-acoustics.js';
 import { OPEN_OFFSETS_BY_PIECE } from './door-tile-index.js';
@@ -29,7 +30,39 @@ function blocked(tiles,x,y,point) {
   return false;
 }
 
-export function throughLight(door,p,lights,daylight,indoors,tiles,data) {
+// At a doorway sum only light that can reach the opening. Opposing
+// beams cancel smoothly. Mixed light on the same side keeps its hue.
+// Limit wall probes even in rooms full of candles.
+function transmitted(door,lights,tiles,data) {
+  let total=0,r=0,g=0,b=0,net=0,probes=0;
+  for(const light of lights){
+    const dx=light.tileX-door.x,dy=light.tileY-door.y;
+    const axis=door.alongX?dx:dy;
+    const d2=dx*dx+dy*dy;
+    if(!axis||Math.abs(light.tileZ-door.z)>8||d2>=25)continue;
+    const strength=light.strength*Math.min(1,(25-d2)*.2)/(1+.08*d2);
+    if(!(strength>.025))continue;
+    if(++probes>8)break;
+    const source={x:Math.round(light.tileX),y:Math.round(light.tileY),z:light.tileZ};
+    if(acousticBarrier(door,source,tiles,data))continue;
+    const color=light.color??0xffe6a8;
+    net-=Math.sign(axis)*strength;
+    total+=strength;
+    r+=((color>>>16)&255)*strength;
+    g+=((color>>>8)&255)*strength;
+    b+=(color&255)*strength;
+  }
+  if(Math.abs(net)<.025)return null;
+  const color=(Math.round(r/total)<<16)|(Math.round(g/total)<<8)|Math.round(b/total);
+  return {sign:Math.sign(net),strength:Math.min(1,Math.abs(net)),color};
+}
+
+export function throughLight(door,p,lights,daylight,indoors,tiles,data,enhanced=false) {
+  if(enhanced&&lights?.length){
+    const beam=transmitted(door,lights,tiles,data);
+    if(beam)return beam;
+    lights=null;
+  }
   const axis=door.alongX ? 'x' : 'y';
   let sign=0, strength=.025, color;
   for (const l of lights??[]) {
@@ -82,6 +115,7 @@ export class Fixtures {
   glazing(p,tier,lights,now,indoor,rain) {
     const {tiles}=this;
     const wall=(x,y,t)=>blocked(tiles,x,y,t);
+    const enhanced=profile.get('video.enhanced2D')===true;
     const r=Math.min(11,tier.radius), cap=tier.id==='cinematic'?8:4;
     let used=0, count=0;
     const scan=entries=>{
@@ -91,7 +125,7 @@ export class Fixtures {
         const opening=windowOpening(t,staticEntry(assets.tiledata,t.id),p,wall);
         if (!opening) continue;
         const daylight=world.lightLevel<9 && world.lastRegionKind!=='dungeon' && world.lastRegionKind!=='cave';
-        const light=throughLight(opening,p,lights,daylight,indoor,tiles,assets);
+        const light=throughLight(opening,p,lights,daylight,indoor,tiles,assets,enhanced);
         if (!light) continue;
         const {alongX,z}=opening;
         const {sign}=light, power=Math.sqrt(Math.min(1,light.strength))*(rain?.48:1);
@@ -104,6 +138,7 @@ export class Fixtures {
           const g=this.stamp(this.windows,used++,depthKey(x,y,z,LAYER_STATIC)+.55);
           g.position.set(worldToScreenX(x,y),worldToScreenY(x,y,z));
           g.rotation=alongX?Math.PI/4:Math.PI*.75;
+          if(enhanced)g.ellipse(0,drift*i,22,17+i*2).fill({color:light.color,alpha:power*(.091-i*.019)});
           const d=sign*15.56, width=6+i*.8, alpha=power*(.35-.085*i);
           g.ellipse(0,drift*i,20,width*2.35).fill({color:light.color,alpha:alpha*.26});
           for(let j=-1;j<=1;j++) {
@@ -137,12 +172,13 @@ export class Fixtures {
       this.glazing(p,tier,lights,now,indoor,rain);
       let used=0;
       const r=Math.min(9,tier.radius);
+      const enhanced=profile.get('video.enhanced2D')===true;
       const near=this.tiles._dynamicTallsInBox?.(p.x-r,p.y-r,p.x+r,p.y+r)??[];
       for (const t of near) {
         if(Math.abs(t.z-p.z)>8 || !t.id) continue;
         const door=openThreshold(t,assets);
         if (!door || blocked(this.tiles,door.x,door.y,door)) continue;
-        const light=throughLight(door,p,lights,world.lightLevel<9,indoor,this.tiles,assets);
+        const light=throughLight(door,p,lights,world.lightLevel<9,indoor,this.tiles,assets,enhanced);
         if(!light) continue;
         const {sign,color}=light;
         const strength=Math.sqrt(Math.min(1,light.strength));
@@ -154,6 +190,7 @@ export class Fixtures {
           g.position.set(worldToScreenX(x,y),worldToScreenY(x,y,door.z));
           g.rotation=door.alongX ? Math.PI/4 : Math.PI*.75;
           const s=sign*15.56, width=11+i*2;
+          if(enhanced)g.ellipse(0,0,21,width+7).fill({color,alpha:strength*(.12-i*.04)});
           g.poly([-s,-width,s,-width-2,s,width+2,-s,width],true)
             .fill({color,alpha:strength*(.29-i*.085)});
           g.poly([-s,-width*.4,s,-width*.5,s,width*.22,-s,width*.18],true)

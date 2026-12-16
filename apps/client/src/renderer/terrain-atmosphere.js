@@ -17,6 +17,7 @@ import { Fixtures } from './fixtures.js';
 import { Wake } from './wake.js';
 import { Habitat } from './habitat.js';
 import { FieldTracks } from './field-tracks.js';
+import { groundStories } from './ground-stories.js';
 import { FieldVeil } from './field-veil.js';
 
 export function surfaceKind(id, meta) {
@@ -67,7 +68,7 @@ export class TerrainAtmosphere {
     }
     this.samples.sort((a,b)=>a.d-b.d);
   }
-  tick(now, weather) {
+  tick(now, weather, field) {
     this.echo?.tick(now);
     if (now < this.nextFrame) return;
     const quality = clientPerformanceGovernor.qualityScale();
@@ -84,7 +85,7 @@ export class TerrainAtmosphere {
       this.cover=0;
     }
     const enabled = !!p && tier.surfaces && !this.reduced?.matches && !document.hidden
-      && !isWeatherSheltered(world.playerIndoors,world.lastRegionKind);
+      && !isWeatherSheltered(world.playerIndoors && !field?.roofs.size,world.lastRegionKind);
     this.fixtures?.tick(document.hidden?null:p,tier,lightPoints.visibleLights,now,
       world.playerIndoors,weather===0||weather===1);
     const g = this.gfx;
@@ -119,13 +120,14 @@ export class TerrainAtmosphere {
     const night = world.lightLevel >= 12, rain = weather === 0 || weather === 1;
     this.cover = weatherCover(this.cover, now-(this.lastTick ?? now), weather===2, true);
     this.lastTick = now;
-    this.pass?.tick(p,tier,rain,lightPoints.visibleLights,now);
+    this.pass?.tick(p,tier,rain,lightPoints.visibleLights,now,field);
+    if(this.pass&&profile.get('video.enhanced2D'))groundStories(this.pass,p,tier,field);
     if (now >= this.nextSample || Math.abs(p.x-this.px) > 3 || Math.abs(p.y-this.py) > 3) this.sample(p, now, tier.radius);
     this.habitat?.tick(p,tier,this.samples,this.pass,now,weather);
     this.wake?.tick(this.pass,now,p,Math.min(2,Math.max(0,profile.get('graphics.waterIntensity')??1)));
     const mode = this.pass && profile.get('video.enhanced2D') ? profile.get('video.fieldWeather') : 'classic';
     const tracks = mode === 'full' || mode === 'tracks';
-    if (mode === 'full') this.veil.tick(p,this.pass,this.samples,this.habitat,weather,now);
+    if (mode === 'full' && !world.playerIndoors) this.veil.tick(p,this.pass,this.samples,this.habitat,weather,now);
     else if (this.veil?.used) this.veil.clear();
     const previous = this.last;
     if (tracks) {
@@ -157,6 +159,7 @@ export class TerrainAtmosphere {
     const count = Math.min(this.samples.length, Math.floor(tier.surfaces * quality));
     for (let i=0; i<count; i++) {
       const tile = this.samples[i];
+      if(field?.covered(tile.x,tile.y,tile.z))continue;
       const {x,y} = this.project(tile.x,tile.y,tile.z);
       if (x < viewX+pad || x > viewX+viewW-pad || y < viewY+pad || y > viewY+viewH-pad) continue;
       const t = now * .001 + tile.phase * 17;

@@ -133,15 +133,21 @@ export class Camera {
     );
   }
   zoomIn() {
-    const i = ZOOM_STEPS.indexOf(this.zoom);
-    this.zoom = ZOOM_STEPS[Math.min(ZOOM_STEPS.length - 1, (i < 0 ? 3 : i) + 1)];
+    // A lens animation or director shot can be interrupted between stops.
+    // Always advance in the requested direction, even from an interim scale.
+    for (const stop of ZOOM_STEPS) {
+      if (stop > this.zoom) { this.zoom = stop; return; }
+    }
+    this.zoom = ZOOM_STEPS.at(-1);
   }
   get atMaxZoom() {
     return this.zoom === ZOOM_STEPS[ZOOM_STEPS.length - 1];
   }
   zoomOut() {
-    const i = ZOOM_STEPS.indexOf(this.zoom);
-    this.zoom = ZOOM_STEPS[Math.max(0, (i < 0 ? 3 : i) - 1)];
+    for (let i = ZOOM_STEPS.length - 1; i >= 0; i--) {
+      if (ZOOM_STEPS[i] < this.zoom) { this.zoom = ZOOM_STEPS[i]; return; }
+    }
+    this.zoom = ZOOM_STEPS[0];
   }
 
   /** Called by the drag-resize handle. Persists the new size. The

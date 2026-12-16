@@ -61,6 +61,8 @@ export function recordClientLongTask(ms, now = performance.now(), frameMs = ms, 
   entry.ms = value;
   entry.frameMs = Math.max(0, Number(frameMs) || 0);
   entry.lagMs = Math.max(0, Number(lagMs) || 0);
+  entry.updateMs = 0;
+  entry.drawMs = 0;
   entry.subsystem = String(subsystem || 'frame');
   entry.scripts = Array.isArray(details.scripts) ? details.scripts.slice(0, 16) : [];
   clientPerfStats.longTaskHead = (clientPerfStats.longTaskHead + 1) >>> 0;
@@ -470,7 +472,11 @@ export class GameController {
     if (clientPerfStats.tickMs >= LONG_TASK_THRESHOLD_MS) {
       const subsystem = clientPerfStats.updateMs >= clientPerfStats.drawMs ? 'scene.update' : 'scene.draw';
       const latest = clientPerfStats.longTaskHistory[(clientPerfStats.longTaskHead - 1 + LONG_TASK_HISTORY_SIZE) % LONG_TASK_HISTORY_SIZE];
-      if (latest?.at === now) latest.subsystem = subsystem;
+      const sample = latest?.at === now ? latest : recordClientLongTask(
+        clientPerfStats.tickMs, now, clientPerfStats.tickMs, clientPerfStats.eventLoopLagMs, subsystem);
+      sample.subsystem = subsystem;
+      sample.updateMs = clientPerfStats.updateMs;
+      sample.drawMs = clientPerfStats.drawMs;
     }
   }
 

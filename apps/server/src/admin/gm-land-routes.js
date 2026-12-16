@@ -5,6 +5,7 @@ import { serializeMobile } from '../world/persistence.js';
 import { inspectNpc, npcProfile } from '../lab/npc-trace.js';
 import { projectMarket } from '../lab/market-trial.js';
 import { getTemplate } from '../world/templates.js';
+import { directEvent } from '../systems/event-direction.js';
 import { unpackProject } from '../systems/atelier.js';
 
 export function rehearsalProfile(ctx, serial) {
@@ -62,6 +63,19 @@ export function registerLabRoutes(routes, ctx, { saveDir, scriptsDir, signal }) 
       return { error: error.message };
     }
   };
+  signal?.addEventListener('abort',()=>directEvent(ctx,{op:'stop'}),{once:true});
+  routes.push({
+    method:'POST',path:'/api/gm-land/direction',
+    run:safe(async ({body,session})=>{
+      if(session?.accessLevel!=='Admin')throw Error('Admin access required.');
+      const {target,...input}=body;
+      if(input.op==='preview')return directEvent(ctx,input);
+      if(target==='lab')return isLaboratory ? directEvent(ctx,input) : await controller().request('direction',input);
+      if(target!=='main'||isLaboratory)throw Error('Choose a valid server.');
+      if(input.op==='start'&&input.confirm!=='RUN LIVE')throw Error('Live events require explicit confirmation.');
+      return directEvent(ctx,input);
+    }),
+  });
   routes.push({
     method: 'POST',
     path: '/api/gm-land/atelier',

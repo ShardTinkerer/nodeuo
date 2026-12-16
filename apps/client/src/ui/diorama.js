@@ -1,5 +1,8 @@
 import { createDirector } from './diorama-replay.js';
+import { adaptiveDetail } from '../renderer/diorama-load.js';
 import { frameGovernor } from './diorama-benchmark.js';
+import { regionalScene } from '../world/regional-scene.js';
+import { regionalMarks } from '../renderer/diorama-regional-marks.js';
 import { livingScene } from '../world/living-scene.js';
 import { world } from '../world/world.js';
 import { assets } from '../assets/asset-manager.js';
@@ -158,11 +161,15 @@ export function openDiorama(scene, eyes = false) {
     lastFrame = 0,
     drewLastFrame = false,
     governor = frameGovernor(),
+    sampleDetail = adaptiveDetail(),
+    cpuMs = 0,
     limited = false,
     effectsDue = 0,
     animationDue = 0;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   let climate,
+    marks = null,
+    markModel,
     still = false,
     lastSky = '';
   let third = false,
@@ -271,7 +278,10 @@ export function openDiorama(scene, eyes = false) {
     shoulder,
     configure(settings) {
       options = settings;
-      if (gpu && gpu.stats.quality !== settings.quality) gpu.setQuality(settings.quality);
+      if (gpu && gpu.stats.quality !== settings.quality) {
+        gpu.setQuality(settings.quality);
+        limited = settings.quality === 'auto' && gpu.stats.pixelLimit < 1400;
+      }
       clock = 0;
       changed = true;
     },
@@ -320,6 +330,11 @@ export function openDiorama(scene, eyes = false) {
       ' ms mesh · ' +
       Math.round((g.trackedBytes || 0) / 1048576) +
       ' MiB tracked · ' +
+      (g.cpuMs != null ? g.cpuMs.toFixed(1) + ' ms CPU · ' : '') +
+      (g.gpuMs != null ? g.gpuMs.toFixed(1) + ' ms GPU · ' : '') +
+      (g.anisotropy > 1 ? g.anisotropy + '× AF · ' : '') +
+      (g.easeMirrors ? 'local reflections · ' : '') +
+      (g.easeActors ? 'idle LOD · ' : '') +
       coverage.label()
     );
   }
@@ -528,6 +543,8 @@ export function openDiorama(scene, eyes = false) {
       focus: Number(root.dataset.aim) || 0,
       hideSelf: first && !bodyVisible,
       quality: options.quality,
+      wind: climate,
+      easeActors: gpu.stats.easeActors,
     });
     budgetRigs(
       people,
@@ -537,6 +554,7 @@ export function openDiorama(scene, eyes = false) {
       limited || options.quality === 'low',
       first && !bodyVisible,
       Number(root.dataset.aim) || 0,
+      gpu.stats.easeActors,
     );
     travellers = people.slice(1);
     dragonFire = !still && travellers.some((m) => m.enrage);
@@ -633,6 +651,7 @@ export function openDiorama(scene, eyes = false) {
         frame = requestAnimationFrame(loop);
         return;
       }
+      const cpuStart = performance.now();
       stream.tick(now);
       kit.benchmark.tick(now, document.hidden);
       if (kit.benchmark.active || (replay.recording && now >= animationDue)) changed = true;
@@ -690,7 +709,9 @@ export function openDiorama(scene, eyes = false) {
         deck.api.setDoors(leafMesh);
         changed = true;
       }
-      const shoulderView = third ? rig(pos, yaw, pitch, now, deck.api.distance, still, revision, clean && options.frameHero) : null;
+      const shoulderView = third
+        ? rig(pos, yaw, pitch, now, deck.api.distance, still, revision, clean && options.frameHero)
+        : null;
       // Carry the actual collision-limited shoulder through the reverse arc.
       // Otherwise the first frame of F8 would jump from behind the rider to their eyes.
       const showBody = !!shoulderView?.body || !!(first && flight?.lift > (pos.mounted ? 1.54 : 0.92));
@@ -757,6 +778,12 @@ export function openDiorama(scene, eyes = false) {
         if (housing.frame(model, gpu, line, ground)) changed = true;
         previewDue = now + (housing.active ? 48 : 145);
       }
+      if (markModel !== model || now >= clock) {
+        const batch = regionalMarks(model, regionalScene(world), now);
+        if (marks !== batch) changed = true;
+        marks = batch;
+        markModel = model;
+      }
       if (now >= clock) {
         clock = now + 140;
         updateInfo();
@@ -793,7 +820,8 @@ export function openDiorama(scene, eyes = false) {
       acoustics.update(yaw, world, model, travellers, climate, now, playerFigure);
       if (changed || timed) {
         updateCompass();
-        const pixels = governor(elapsed, sustained);
+        const scaleAllowed = sampleDetail(gpu.stats, elapsed, sustained, cpuMs);
+        const pixels = governor(elapsed, sustained && scaleAllowed);
         if (pixels) {
           gpu.setLimit(pixels);
           limited = pixels < 1400;
@@ -829,6 +857,7 @@ export function openDiorama(scene, eyes = false) {
             : null;
         const liveView = {
           living: livingScene(world),
+          marks,
           hidePlayer: first && !bodyVisible,
           gestureMotion,
           ...rendered,
@@ -853,6 +882,7 @@ export function openDiorama(scene, eyes = false) {
           horse: first && eye.mounted && !bodyVisible ? lastHorse : null,
         };
         gpu.render(liveView);
+        cpuMs = performance.now() - cpuStart;
         if (replay.recording) replay.capture(liveView);
         // Stop drawing the map as soon as the incoming flight fully covers it.
         if (!journey.active || (!journey.exiting && flight?.opacity === 1)) scene.opaqueView = root;

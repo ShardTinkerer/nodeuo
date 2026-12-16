@@ -37,10 +37,22 @@ uniform float vistaRange;
 uniform int economy;
 uniform vec4 climate; // precipitation, snow, ground fog and sunset
 uniform float gust;
+uniform vec2 breeze;
+uniform vec2 weatherDrift;
 uniform float bolt;
 vec4 cell(vec2 at){return textureLod(cells,(at+32.5)/64.,0.);}
 vec4 terrainAt(vec2 at){return textureLod(terrainDetail,(at+32.5)/64.,0.);}
 float coverHeight(float b){return b==0.?-1000.:(b*255.-128.)/7.;}
+// Sample the upwind wall column, ignoring trees and low railings.
+float exposure(vec3 p){
+ if(economy!=0||gust==0.)return 1.;
+ vec4 obstruction=terrainAt(p.xz-breeze*1.28);
+ float top=coverHeight(obstruction.g);
+ return obstruction.b>.52&&top<=cutawayY?.16+.84*smoothstep(-.32,.37,p.y-top):1.;
+}
+float breezePulse(vec3 wp){
+ return .64+.36*sin(time*1.72-dot(wp.xz,vec2(.74,.43)));
+}
 float pressure(vec3 p){
  vec2 at=(p.xz-trailCentre.xy)*trailCentre.w+.5;
  if(trailCentre.z<.5||max(abs(at.x-.5),abs(at.y-.5))>.498)return 0.;
@@ -173,15 +185,17 @@ void main(){
  if(kind==34){
    vec3 wp=p+anchor;
    float wave=sin(time*2.88+wp.x*3.49+wp.y*4.32+wp.z*1.17);
-   float pull=gust*code;
-   p+=vec3(.118+.045*wave,.023*(1.+wave),.072+.102*wave)*pull;
+   float pull=gust*code*exposure(p)*breezePulse(wp);
+   p.xz+=(breeze*(.118+.045*wave)+vec2(-breeze.y,breeze.x)*.102*wave)*pull;
+   p.y+=.023*(1.+wave)*pull;
    kind=15;
  }else if(kind==35){
    if(code>0.){
      vec3 wp=p+anchor;
      float bend=pressure(p-vec3(0.,code,0.));
      float sway=sin(wp.x*1.56+wp.z*1.65+time*2.02)+.42*sin(time*3.54+wp.z*6.33);
-     p+=vec3(.188*gust*sway+.52*bend,-.79*bend,.072*gust*sway+.21*bend)*code;
+     p+=vec3(.52,-.79,.21)*bend*code;
+     p.xz+=breeze*code*exposure(p)*.18*gust*(.48*sway+breezePulse(wp));
    }
    kind=10;
  }else if(code>=0.){
@@ -197,8 +211,7 @@ void main(){
  if(kind==19 || kind==10&&material.z<11.){
    vec3 wp=p+anchor;
    float wind=sin(time*1.72+wp.x*.74+wp.z*.43)+.55*sin(time*2.7+wp.y*2.+wp.z*1.37);
-   p.x+=gust*wind*(kind==19?.065:.018);
-   p.z+=gust*(.42*wind+sin(wp.x*2.11+time))*(kind==19?.031:.009);
+   p.xz+=breeze*gust*exposure(p)*(breezePulse(wp)+.38*wind)*(kind==19?.076:.022);
  }
  if(kind==2&&gust>0.&&economy==0){
    vec2 wave=(p+anchor).xz;
@@ -430,6 +443,19 @@ void main(){
    }
    albedo*=kind==3?.30+.91*tex.r:.128+1.142*tex.r;
    albedo*=vec3(1.+.42*(tex.b-.5),1.+.38*(1.-tex.a),1.-.53*(tex.b-.5));
+   // Keep courses aligned. Vary fired clay, stone and grain by individual
+   // units in world space with a soft transition through mortar.
+   if(economy==0&&fine>.01&&layer<=5){
+     vec2 grid=layer==1?vec2(2.,8.):layer==2?vec2(4.,6.):layer==3?vec2(6.,12.):
+       layer==4?vec2(6.,9.):vec2(6.,7.);
+     vec2 block=uv*grid;
+     block.x+=.5*mod(floor(block.y),2.);
+     vec2 edge=abs(fract(block)-.5);
+     float body=1.-smoothstep(.38,.5,max(edge.x,edge.y));
+     float tone=noise2(floor(block)*vec2(7.,19.)+.5)-.5;
+     float grain=layer==1?.038*sin(raw.x*3.1+raw.y*91.+coast*7.):0.;
+     albedo*=1.+fine*body*(tone*vec3(.39,.306,.19)+grain);
+   }
    // Broad deposits across many masonry courses mask repetition without
    // fracturing the alignment of the joints at tile boundaries.
    if(kind==4 || kind==8 || kind==11 || kind==25){
@@ -471,8 +497,21 @@ void main(){
  float cover=coverHeight(ground.b);
  float sheltered=cover<=cutawayY?smoothstep(.04,.31,cover-p.y):0.;
  float wet=air.y*(1.-sheltered);
+ float bed=coverHeight(terrainAt(p.xz).r);
+ float aboveBed=p.y-bed;
  bool walking=floorFace&&n.y>.65&&(kind==3||kind==4||kind==8||kind==11||kind==12||kind==13||kind==14||kind==21||kind==22||kind==23);
  float snow=walking?air.z*(1.-sheltered)*smoothstep(.67,.921,absn.y):0.;
+ if(economy==0&&kind==11&&walking&&fine>.01&&abs(aboveBed)<.38&&int(ground.r*255.+.5)==11){
+   vec2 edge=fract(p.xz+.5)-.5;
+   vec2 fade=smoothstep(vec2(.11),vec2(.55),abs(edge)+.206*(grit-.5)+.22*(wear-.5));
+   int east=int(cell(p.xz+vec2(sign(edge.x),0.)).r*255.+.5);
+   int north=int(cell(p.xz+vec2(0.,sign(edge.y))).r*255.+.5);
+   if(east!=12&&east!=14&&east!=22)fade.x=0.;
+   if(north!=12&&north!=14&&north!=22)fade.y=0.;
+   float edgeFade=fade.x+fade.y;
+   vec3 mulch=(soilTint(east)*fade.x+soilTint(north)*fade.y)/max(.001,edgeFade);
+   albedo=mix(albedo,mulch*(.493+.74*grit),fine*min(1.,edgeFade)*(.78-.42*smoothstep(.35,.68,rise)));
+ }
  if(floorFace && (kind==12||kind==14||kind==22||kind==23)){
    // Weight both neighbours at a corner so the blend never abruptly
    // changes along the tile diagonal. Keep water and buildings distinct.
@@ -515,7 +554,11 @@ void main(){
   if(kind==3||kind==5||kind==4||kind==8){
     float streak=noise2(raw*vec2(16.,1.5));
     albedo*=mix(vec3(.60,.54,.42),vec3(1.08,1.055,1.),smoothstep(.06,.68,streak*.56+wear*.44));
-    if(!floorFace)albedo*=.66+.34*smoothstep(-.05,.77,p.y+wear*.33);
+    if(!floorFace){
+      float foot=1.-smoothstep(.016,.68,abs(aboveBed)+(wear-.5)*.49);
+      albedo*=1.-foot*vec3(.34,.30,.335);
+      if(kind!=3&&kind!=5)albedo=mix(albedo,albedo*vec3(.60,.853,.365),foot*(.27+.54*damp));
+    }
   }
  }
  if(economy==0&&(kind==12||kind==14||kind==22)&&absn.y<.94)
@@ -744,7 +787,7 @@ void main(){
   vec3 d=flash.xyz-p;
   radiance+=(flash.w<0.?vec3(.29,.64,1.):vec3(1.,.51,.18))*abs(flash.w)/(1.+dot(d,d)*2.);
  }
- bool floorCloth=kind==15&&abs(p.y-coverHeight(terrainAt(p.xz).r))<.192;
+ bool floorCloth=kind==15&&abs(aboveBed)<.192;
  if(floorFace&&kind!=2&&kind!=6&&kind!=7&&kind!=10&&(kind<15||floorCloth)){
    vec2 atFoot=p.xz/42.+.5;
     float contactShade=texture(contact,atFoot).r;
@@ -752,7 +795,7 @@ void main(){
       vec2 spread=vec2(.0038,0.);
       contactShade=.56*contactShade+.11*(texture(contact,atFoot+spread).r+texture(contact,atFoot-spread).r+texture(contact,atFoot+spread.yx).r+texture(contact,atFoot-spread.yx).r);
     }
-   radiance*=1.-contactShade*.78*(1.-smoothstep(.28,1.32,p.y))*(1.-smoothstep(20.,21.,max(abs(p.x),abs(p.z))));
+   radiance*=1.-contactShade*.78*(1.-smoothstep(.28,1.32,abs(aboveBed)))*(1.-smoothstep(20.,21.,max(abs(p.x),abs(p.z))));
  }
  float puddle=0.;
  if(walking&&wet>.01&&kind!=12&&kind!=13&&kind!=22&&kind!=23){
@@ -939,7 +982,7 @@ void main(){
     vec4 veil=terrainAt(p.xz);
     if(veil.a>.01){
       float above=p.y-coverHeight(veil.r);
-      float wisps=noise2(wp.xz*1.1+vec2(time*.083,.08));
+      float wisps=noise2(wp.xz*1.1-vec2(.068,.031)*time);
       float lowFog=1.-smoothstep(.14,1.42,above-.341*wisps);
       fog+=(1.-fog)*lowFog*veil.a*(.113+.229*climate.z+.07*night)*smoothstep(1.37,7.19,fogRange);
     }
@@ -1068,7 +1111,8 @@ void main(){
  bool rain=climate.x>0.;
  vec3 extent=cavern==1?vec3(11.,5.,11.):vec3(19.,10.,19.);
  float fall=rain?10.:cavern==1?.11:1.04;
- vec3 drift=vec3((rain?1.27:.29)*gust*time,-fall*time,.077*time);
+ vec3 drift=vec3(0.,-fall*time,0.);
+ drift.xz=weatherDrift;
  if(!rain)drift.x+=sin(time*1.35+k)*.45;
  vec3 centre=mod(seed*extent+drift-eye-anchor,extent)-extent*.5;
  float d=length(centre);
@@ -1080,7 +1124,7 @@ void main(){
  }
  uv=vec2((gl_VertexID&1)==0?-1.:1.,gl_VertexID<2?-1.:1.);
  float size=rain?.005:cavern==1?.018:.035;
- pos+=basis[0]*uv.x*size+(rain?vec3(-.022*gust,.155,0.):basis[1]*size)*uv.y;
+ pos+=basis[0]*uv.x*size+(rain?vec3(-.022*gust*breeze.x,.155,-.022*gust*breeze.y):basis[1]*size)*uv.y;
  gl_Position=project(pos);
  light=(cavern==1?vec3(.35,.25,.13):rain?vec3(.17,.21,.23):vec3(.68,.75,.81))*fade*(1.-night*.55);
 }`;
@@ -1133,7 +1177,8 @@ void main(){
  }else if(effect==1){
    float q=sin(age*3.14159);
    float spiral=1.62*time-11.2*age+dot(p.xz+anchor.xz,vec2(.51,.32));
-   p+=vec3(age*age*(.41+gust*1.51)+.23*q*sin(spiral),age*(3.46-.49*gust),.217*q*cos(spiral));
+   p+=vec3(.23*q*sin(spiral),age*(3.46-.49*gust),.217*q*cos(spiral));
+   p.xz+=breeze*age*age*(.41+gust*1.51);
    size=vec2(.159,.212)+age*.713;
    c=mix(vec3(.267,.244,.218),vec3(.141,.163,.21),night)+vec3(.346,.36,.369)*age;
    f=(.316+.516*q)*(1.-age);
@@ -1142,6 +1187,16 @@ void main(){
    size=vec2(.004+.008*phase);
    c=mix(vec3(1.,.87,.59),vec3(.63,.403,.141),night);
    f=(.45+.32*sin(t*3.16))*(1.-.64*climate.z);
+ }else if(effect==24||effect==25){
+   bool glows=effect==25;
+   float beat=t*(glows?1.15:4.81);
+   p+=vec3(.26*sin(beat),.096*cos(beat*.673),.23*cos(beat*.782));
+   p.xz+=breeze*gust*.123*sin(t*1.33);
+   float flash=smoothstep(.14,.92,sin(2.2*t+1.3*sin(a+time)));
+   size=vec2(glows?.026+.028*flash:.01);
+   c=glows?vec3(1.69,1.416,.462):vec3(.116,.097,.083);
+   f=(1.-climate.z)*(1.-clamp(climate.x+climate.y,0.,1.))*
+       (glows?night*(.119+.86*flash):.82*(1.-night));
  }else if(effect==22){
    vec2 road=vec2(sin(t*1.21+sin(.94*t)),cos(t*.787));
    p+=vec3(road.x*.604,.113+.198*sin(.91*t)+.079*sin(3.14*t),road.y*.671);
@@ -1150,7 +1205,8 @@ void main(){
    f=(1.-night)*(1.-climate.z)*(1.-clamp(climate.x+climate.y,0.,1.));
  }else if(effect==23){
    age=fract(time*.407+phase);
-   p+=vec3(age*age*gust+.096*sin(a+age*7.),age*1.69,.13*cos(a+age*6.));
+   p+=vec3(.096*sin(a+age*7.),age*1.69,.13*cos(a+age*6.));
+   p.xz+=breeze*age*age*gust;
    size=vec2(.017,.041)*(1.-.79*age);
    c=vec3(1.46,.464,.11);
    f=(1.-age)*night*(1.-.83*climate.x);
@@ -1158,7 +1214,7 @@ void main(){
    float span=aux/16.;
    float height=.5*span;
    size=vec2(.022+.033*climate.x,height);
-   up=vec3(-.052*gust,1.,0.);
+   up=vec3(-.052*gust*breeze.x,1.,-.052*gust*breeze.y);
    p-=up*height;
    f=climate.x*.67;
  }else if(effect==3){
@@ -1264,7 +1320,9 @@ void main(){
  float age=variation.y;
  float alpha=light.a;
  float r=dot(uv,uv);
- if(effect==1||effect==3||effect==5||effect==11||effect==18||effect==20){
+ if(effect==25){
+   alpha*=.69*(1.-smoothstep(.003,.084,r))+.31*pow(max(0.,1.-r),3.);
+ }else if(effect==1||effect==3||effect==5||effect==11||effect==18||effect==20){
    vec2 q=uv*vec2(2.06,2.77)+vec2(a,-age*3.);
    float billow=.68*noise2(q)+.32*noise2(q*3.42+time*.43);
    alpha*=smoothstep(.035,.831,billow)*(1.-smoothstep(.019,.96,r));

@@ -66,6 +66,7 @@ export function residentPlan(world, npc, plan, hour, now) {
       activity,
       mode,
       reason,
+      hour: clock,
       goalRadius: active ? 0 : 1,
       stepDelay: mode === 'shelter' ? 470 : 760,
       facing: active ? [0, 1, 3][index] : undefined,

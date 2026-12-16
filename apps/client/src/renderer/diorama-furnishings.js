@@ -281,13 +281,35 @@ const head = new Set([
 ]);
 function bed(g, o, near) {
   const { id, x, y, z } = o;
-  const { block, taper } = rig(g, x, y, z, eastBed.has(id) ? east : 0);
+  const { block, taper, quad } = rig(g, x, y, z, eastBed.has(id) ? east : 0);
   const roll = o.name === 'bedroll' || o.name === 'bedrolls';
   const h = roll ? 0.048 : o.height >= 5 ? 0.57 : 0.302;
   const cover = o.color ?? (roll ? 0x626141 : 0x35565c);
   if (!roll) {
     block(0, 0, 0, 0.961, h, 0.999, wood, 3);
     block(0, h - 0.042, 0, 0.982, 0.133, 0.996, 0xd7caac, 15);
+  }
+  if (near && !roll && g.remaining > 56000) {
+    // Fold the dyed blanket over the two free edges. Share vertices
+    // between folds so the hems stay closed in the oblique camera.
+    const start = head.has(id) ? 0 : -0.5;
+    for (const side of [-1, 1]) {
+      const corners = (i) => {
+        const w = start + ((0.5 - start) * i) / 6;
+        return [
+          [side * 0.476, h + 0.155, w],
+          [side * (0.521 + 0.012 * (i % 2)), h + 0.057, w],
+          [side * (0.519 + 0.018 * (i % 2)), h - 0.132 + 0.017 * (i % 2), w],
+        ];
+      };
+      let a = corners(0);
+      for (let i = 1; i <= 6; i++) {
+        const b = corners(i);
+        quad(a[0], b[0], b[1], a[1], cover, 15, 1.03);
+        quad(a[1], b[1], b[2], a[2], cover, 15, i % 2 ? 0.82 : 0.98);
+        a = b;
+      }
+    }
   }
   if (!roll && head.has(id)) {
     block(0, 0.025, -0.452, 0.972, h + 0.442, 0.091, oak, 3);

@@ -1,5 +1,6 @@
 import { runtimeServiceLevels } from './service-levels.js';
 import { runtimeGovernor } from './runtime-governor.js';
+import { incidents } from './incident-window.js';
 import { runtimeProfiler } from './runtime-profiler.js';
 import { trafficReplay } from './traffic-replay.js';
 import { simulationReplay } from './simulation-replay.js';
@@ -28,6 +29,7 @@ const runtime = {
   lagSamples: [],
   ticks: new Map(),
   tickSamples: [],
+  cursor: 0,
 };
 let runtimeMonitor = null;
 const structuredEvents = [];
@@ -187,8 +189,11 @@ export function recordTick(name, durationMs) {
   entry.lastAt = Date.now();
   if (ms >= 50) entry.slow++;
   runtime.ticks.set(key, entry);
-  runtime.tickSamples.push({ at: Date.now(), name: key, ms });
-  if (runtime.tickSamples.length > 20_000) runtime.tickSamples.splice(0, runtime.tickSamples.length - 20_000);
+  const at=Date.now();
+  const slot = runtime.tickSamples[runtime.cursor] ??= {};
+  slot.at=at; slot.name=key; slot.ms=ms;
+  runtime.cursor=(runtime.cursor+1)%20000;
+  incidents.observe('tick',ms,at,key);
   runtimeServiceLevels.observe('tickDuration', ms);
   runtimeProfiler.record(key, ms);
   return ms;
@@ -215,6 +220,7 @@ export function startRuntimeMonitor(intervalMs = 1000) {
     runtime.lagSamples.push(lag);
     if (runtime.lagSamples.length > 300) runtime.lagSamples.splice(0, runtime.lagSamples.length - 300);
     runtimeServiceLevels.observe('eventLoopLag', lag);
+    incidents.observe('lag',lag);
     // Keep the control loop O(metric count); percentile sorting is reserved
     // for explicit diagnostics snapshots requested by an operator.
     const pressure = runtimeServiceLevels.pressure();

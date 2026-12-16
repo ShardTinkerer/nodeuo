@@ -29,6 +29,11 @@ function protocolConsent(state, payload) {
   }
   consent.categories[category] = payload.granted === true;
   if (category === 'diagnostics' && !consent.categories[category]) delete state.renderProbes;
+  if (category === 'performance' && !consent.categories.performance) {
+    delete state._nodeUOFrameDiagnostics;
+    delete state._nodeUOPerformanceHints;
+    delete state._nodeUOAdaptiveSubscription;
+  }
   consent.revision++;
   return { ok: true, ...structuredClone(consent) };
 }

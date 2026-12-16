@@ -395,7 +395,7 @@ export class GameScene extends Scene {
     // the dim rect so storms wash over the viewport but never drift
     // across an open gump.
     this._terrainAtmosphere = new TerrainAtmosphere(this.gc.worldOverlay, (x, y, z) => this._worldScreenPoint(x,y,z), this._tiles, this._mobiles);
-    this._weather = new Weather(this.gc.worldOverlay);
+    this._weather = new Weather(this.gc.worldOverlay, this._tiles);
     if (world.localWeather) this._weather.set(world.localWeather);
     this._deathScreen = new DeathScreen({ stage: this.gc.ui, layers: [this.gc.world, this.gc.worldOverlay] });
     /** local toggle synced from 0x72. */
@@ -1959,6 +1959,7 @@ export class GameScene extends Scene {
       viewH: camera.viewH,
       zoom: camera.zoom,
       centerZ: world.player.z,
+      zooming: this._field?.lens?.target != null || !!this._director?.shot,
       centerScreenX: camera.cx,
       centerScreenY: camera.cy,
     });
@@ -1977,7 +1978,7 @@ export class GameScene extends Scene {
     if (!this.opaqueView?.isConnected) {
       const lightLevel = this._light?.advanceLightLevel(now);
       lightPoints.tick(now, lightLevel);
-      this._terrainAtmosphere?.tick(now, this._weather?.precipitation);
+      this._terrainAtmosphere?.tick(now, this._weather?.precipitation, this._weather?.field);
       this._light?.tick(
         camera.viewX | 0, camera.viewY | 0,
         camera.viewW | 0, camera.viewH | 0,

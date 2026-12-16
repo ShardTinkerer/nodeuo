@@ -1,4 +1,5 @@
 import { simplifyRigMesh } from '../shared/model-rig.js';
+import { livingScene } from '../world/living-scene.js';
 import { gameHour } from '../world/sky.js';
 import { resolveVariant } from './diorama-overrides.js';
 
@@ -21,6 +22,23 @@ export function townActivity(world, model, actor, now) {
   if (actor.self || actor.ghost || actor.mounted || actor.stride || actor.warMode || actor.action) return;
   const mob = world.mobiles?.get(actor.serial);
   if (!mob || mob.hidden || mob.dead || mob.isPlayer) return;
+  const task = livingScene(world).residents.find((r) => r.serial === actor.serial)?.task;
+  switch (task) {
+    case 'trade':
+      return 'talking';
+    case 'read':
+      return 'reading';
+    case 'hammer':
+    case 'cook':
+    case 'rebuild':
+      return 'working';
+    case 'sleep':
+      return byBed(model.objects, actor) ? 'sleeping' : 'resting';
+    case 'shelter':
+      return 'resting';
+    case 'walk':
+      return;
+  }
   // Classic 0x78 has no NPC flag. A bare player name such as "Mage"
   // is insufficient evidence of an occupation or sleep schedule.
   if (!actor.visualKey && !mob.isNpc && !/^(?:a |an |the )|, the /i.test(mob.name ?? '')) return;
@@ -49,7 +67,16 @@ export function townActivity(world, model, actor, now) {
 // State belongs to this particular override table. The previous frame only
 // influences score near a boundary, so an old serial cannot reserve a slot.
 const residents = new WeakMap();
-export function budgetRigs(people, tables, now, still, limited, hideSelf = false, focus = 0) {
+export function budgetRigs(
+  people,
+  tables,
+  now,
+  still,
+  limited,
+  hideSelf = false,
+  focus = 0,
+  easeActors = false,
+) {
   if (!tables?.body?.size || !people.length) return;
   const [eye] = people,
     candidates = [];
@@ -92,7 +119,12 @@ export function budgetRigs(people, tables, now, still, limited, hideSelf = false
     delete actor.downgradeRig;
     delete actor.wildTick;
     const responsive = selected || actor.action || actor.flinch || actor.fall != null;
-    const interval = limited || (d > 36 && !responsive) ? 66 : 33;
+    const interval =
+      easeActors && d > 36 && !responsive && !actor.stride
+        ? 125
+        : limited || (d > 36 && !responsive)
+          ? 66
+          : 33;
     actor.rigTime = still ? 0 : Math.floor(now / interval) * interval;
   }
   residents.set(tables, next);

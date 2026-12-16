@@ -6,6 +6,7 @@ import { inRange, inWorldLayer, nearbyMobiles } from '../world/visibility.js';
 import { childrenOf, destroyItem } from '../world/items.js';
 import { resolveBackpack, notifyInventory } from './economy/market-delivery.js';
 import { createCitizens } from './living-citizens.js';
+import { regionalStorm } from './regional-weather.js';
 import { residentPlan } from './living-routines.js';
 import { travelRoad, roadReport } from './living-courier.js';
 
@@ -136,7 +137,7 @@ function dispatch(world, town, index, now) {
   write(world, from, 'A caravan of ' + GOODS[index].name + ' has left for ' + town + '.', now);
 }
 
-function reasons(npc, row, hour, now, dayNight) {
+function reasons(world, npc, row, hour, now, dayNight) {
   // Merchants do not all file out of the market on the same second.
   const advance = npc.serial % 4 * 8;
   const slot = HOURS.findLastIndex(([start]) => hour + advance / 60 >= start);
@@ -144,7 +145,7 @@ function reasons(npc, row, hour, now, dayNight) {
   if ((npc._artisan?.shelterUntil ?? 0) > now) {
     [activity, reason, dx, dy] = ['Taking shelter', 'An attack interrupted work.', 1, -3];
   } else if (hour >= 6 && hour < 22) {
-    if ([1, 3].includes(dayNight?.weatherKind) && dayNight.weatherIntensity > 20) {
+    if (([1, 3].includes(dayNight?.weatherKind) && dayNight.weatherIntensity > 20) || regionalStorm(world, npc, now)) {
       [activity, reason, dx, dy] = ['Taking shelter', 'A storm has stopped deliveries.', 0, 0];
     } else if (row.stock <= SHORT) {
       [activity, reason, dx, dy] = ['Collecting supplies', 'A shortage of ' + row.resource + ' interrupted work.', 3, 3];
@@ -245,7 +246,7 @@ export function createMarkets({ world, dayNight }) {
     const hour = Number.isFinite(simulatedHour) && simulatedHour >= 0 && simulatedHour < 24
       ? simulatedHour : hourAt(now);
     const row = stockView(world, town, TRADES.get(npc.vendorKind), simulatedStock);
-    const plan = citizens.adapt(reasons(npc, row, hour, now, dayNight), npc, town, now, hour, row);
+    const plan = citizens.adapt(reasons(world, npc, row, hour, now, dayNight), npc, town, now, hour, row);
     return { serial: npc.serial, name: npc.name, kind: npc.vendorKind, hour, ...row,
       ...residentPlan(world, npc, plan, hour, now), ...(brief ? {} : { resident: citizens.portrait(npc, town, now) }) };
   }

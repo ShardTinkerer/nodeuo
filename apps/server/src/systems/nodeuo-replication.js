@@ -39,18 +39,36 @@ function candidateStates(ctx, row, entity) {
 
 /** Coalesces authoritative world dirty events into per-viewer enhanced deltas. */
 export function installNodeUOReplication(ctx) {
-  const pending = new Map();
+  const pending = new Map(), urgent = new Map();
+  const depth = () => pending.size + urgent.size;
   const stats = { drains: 0, dirtyRows: 0, viewerRows: 0, jsonBatches: 0,
-    classicSkipped: 0, candidateChecks: 0, fullFanoutScans: 0 };
-  let scheduled = false;
-  const drain = () => {
-    scheduled = false;
-    const batch = [...pending.values()].slice(0, 1024);
-    for (const row of batch) pending.delete(row.serial);
+    classicSkipped: 0, candidateChecks: 0, fullFanoutScans: 0, peakDepth: 0,
+    peakAgeMs: 0, maxBatchRows: 0, maxDrainMs: 0 };
+  let handle, cursor, urgentCursor, closed = false;
+  function schedule() {
+    if (!closed && !handle && depth()) handle = setImmediate(drain);
+  }
+  function drain() {
+    handle = null;
+    const start = performance.now();
+    const now = Date.now();
+    // Take only this turn's work. A burst can contain a whole city.
+    // The iterator follows new keys, including serials reused after removal.
+    const count = Math.min(depth(), 1024);
+    // Keep a quarter of a busy turn for ordinary scenery so continuous
+    // motion cannot indefinitely starve an item update.
+    const fast = Math.min(urgent.size, count - Math.min(256, pending.size));
+    stats.maxBatchRows = Math.max(stats.maxBatchRows, count);
     stats.drains++;
-    stats.dirtyRows += batch.length;
+    stats.dirtyRows += count;
     const byViewer = new Map();
-    for (const row of batch) {
+    for (let i = 0; i < count; i++) {
+      const priority = (i < fast && urgent.size) || !pending.size;
+      const queue = priority ? urgent : pending;
+      const row = (priority ? urgentCursor ??= urgent.values() : cursor ??= pending.values()).next().value;
+      queue.delete(row.serial);
+      if (i === 0 || i === fast) stats.peakAgeMs = Math.max(stats.peakAgeMs, now - row.at);
+      if (!ctx.connections.size) continue;
       const entity = ctx.world.mobiles.get(row.serial) ?? ctx.world.items.get(row.serial);
       // An id can be removed then recreated before the pending batch runs.
       // Match the journal and sector stream by checking the live world.
@@ -62,45 +80,65 @@ export function installNodeUOReplication(ctx) {
       for (const state of candidates) {
         stats.candidateChecks++;
         if (!visibleTo(state, row.serial, row.kind)) continue;
-        const rows = byViewer.get(state) ?? [];
-        if (!byViewer.has(state)) byViewer.set(state, rows);
-        rows.push({ serial: row.serial, mask, removed });
         stats.viewerRows++;
-      }
-    }
-    for (const [state, rows] of byViewer) {
-      for (const row of rows) if (row.removed) trySendNodeUOEntityRemoved(state, row.serial);
-      const updates = rows.filter((row) => !row.removed);
-      if (!updates.length) continue;
-      if (state.nodeUOJsonTransport) {
-        const actor = state.mobile;
-        updates.sort((a, b) => {
-          if (!actor) return 0;
-          const ea = ctx.world.mobiles.get(a.serial) ?? ctx.world.items.get(a.serial);
-          const eb = ctx.world.mobiles.get(b.serial) ?? ctx.world.items.get(b.serial);
-          const da = ea ? Math.max(Math.abs(ea.x - actor.x), Math.abs(ea.y - actor.y)) : 1e9;
-          const db = eb ? Math.max(Math.abs(eb.x - actor.x), Math.abs(eb.y - actor.y)) : 1e9;
-          return da - db;
-        });
-        const pressured = (Number(state.ws?.bufferedAmount) || 0) > (state.backpressureLimits?.soft ?? Infinity);
-        const chunkSize = pressured ? 32 : (state.roundTripMs ?? 0) > 250 ? 64 : 128;
-        for (let offset = 0; offset < updates.length; offset += chunkSize) {
-          trySendNodeUOEntityBatch(state, updates.slice(offset, offset + chunkSize));
-          stats.jsonBatches++;
+        // Canonical UO already handles classic updates. Preserve negotiated
+        // removal notifications even on a connection without JSON batches.
+        if (!state.nodeUOJsonTransport && !removed) {
+          stats.classicSkipped++;
+          continue;
         }
-      } else {
-        // The classic visibility pipeline already emitted canonical UO
-        // packets for these mutations. Never duplicate them privately.
-        stats.classicSkipped += updates.length;
+        if (!state._nodeUOWorld?.ready || state._closed) continue;
+        let batch = byViewer.get(state);
+        if (!batch) byViewer.set(state, batch = { removed: [], updates: [] });
+        if (removed) batch.removed.push(row.serial);
+        else {
+          const actor = state.mobile;
+          const distance = actor ? Math.max(Math.abs(entity.x - actor.x), Math.abs(entity.y - actor.y)) : 0;
+          batch.updates.push({ serial: row.serial, mask, distance });
+        }
       }
     }
-    if (pending.size) { scheduled = true; setImmediate(drain); }
-  };
+    if (!pending.size) cursor = null;
+    if (!urgent.size) urgentCursor = null;
+    for (const [state, { removed, updates }] of byViewer) {
+      for (const serial of removed) trySendNodeUOEntityRemoved(state, serial);
+      if (!updates.length) continue;
+      updates.sort((a, b) => a.distance - b.distance);
+      const pressured = (Number(state.ws?.bufferedAmount) || 0) > (state.backpressureLimits?.soft ?? Infinity);
+      const chunkSize = pressured ? 32 : (state.roundTripMs ?? 0) > 250 ? 64 : 128;
+      for (let offset = 0; offset < updates.length; offset += chunkSize) {
+        if (trySendNodeUOEntityBatch(state, updates.slice(offset, offset + chunkSize))) stats.jsonBatches++;
+      }
+    }
+    stats.maxDrainMs = Math.max(stats.maxDrainMs, performance.now() - start);
+    schedule();
+  }
   const unsubscribe = ctx.world.interest.onDirty((serial, mask, kind, _revision, change) => {
-    const row = pending.get(serial);
-    if (row) { row.mask |= mask; if (change?.location) row.location = change.location; }
-    else pending.set(serial, { serial, mask, kind, location: change?.location ?? null });
-    if (!scheduled) { scheduled = true; setImmediate(drain); }
+    // A later connection receives a new baseline. It cannot consume
+    // pre-login deltas and does not need a backlog during shard boot.
+    if (!ctx.connections.size) return;
+    const priority = (mask & EntityDirty.Removed) || (kind === 'mobile' && (mask & (EntityDirty.Position | EntityDirty.Vitals)));
+    const row = urgent.get(serial) ?? pending.get(serial);
+    if (row) {
+      row.mask = mask & EntityDirty.Created ? mask : row.mask | mask;
+      row.kind = kind;
+      if (change?.location) row.location = change.location;
+      if (priority && pending.delete(serial)) urgent.set(serial, row);
+    } else {
+      (priority ? urgent : pending).set(serial, {serial, mask, kind, location: change?.location ?? null, at: Date.now()});
+      stats.peakDepth = Math.max(stats.peakDepth, depth());
+    }
+    schedule();
   });
-  return { close: unsubscribe, diagnostics: () => ({ ...stats, pending: pending.size, scheduled }) };
+  return {
+    close() {
+      closed = true;
+      unsubscribe();
+      if (handle) clearImmediate(handle);
+      urgentCursor = cursor = handle = null;
+      urgent.clear();
+      pending.clear();
+    },
+    diagnostics: () => ({ ...stats, pending: depth(), priorityPending: urgent.size, scheduled: !!handle }),
+  };
 }

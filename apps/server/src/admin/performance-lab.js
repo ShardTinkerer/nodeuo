@@ -1,3 +1,4 @@
+import { showIncidentPlot } from './incident-plot.js';
 const labels = {
   acknowledgements: 'Movement acknowledgements',
   steps: 'Accepted steps',
@@ -167,6 +168,7 @@ export async function mountPerformanceLab({ root, signal, api, esc }) {
       </section>
       <aside class="pl-card" data-pl="live"></aside>
     </div>
+    <section class="pl-card pl-trace" data-pl="incidents"></section>
   </section>`;
   const get = (name) => root.querySelector('[data-pl="' + name + '"]');
   const buttons = [...root.querySelectorAll('[data-scenario]')];
@@ -280,6 +282,7 @@ export async function mountPerformanceLab({ root, signal, api, esc }) {
     controls();
     if (rendered !== next.live.at) {
       get('live').innerHTML = liveView(next.live, esc);
+      if(!get('incidents').contains(document.activeElement)) showIncidentPlot(get('incidents'),next.live.incidents,esc);
       rendered = next.live.at;
     }
     if (latest !== (next.history[0]?.id ?? 0)) {

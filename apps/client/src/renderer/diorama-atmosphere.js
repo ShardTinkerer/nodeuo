@@ -69,7 +69,8 @@ export function createAtmosphere(gl, { own, program, stats }) {
     lastTime = now;
     const rain = air[0] ? 0 : strength(view.climate?.rain);
     const snow = air[0] ? 0 : strength(view.climate?.snow);
-    air[1] = view.still ? rain : Math.max(rain, air[1] - dt / 24);
+    const wet = air[0] ? 0 : Math.max(rain, strength(view.climate?.wetness));
+    air[1] = view.still ? wet : Math.max(wet, air[1] - dt / 24);
     air[2] = view.still ? snow : Math.max(snow, air[2] - (dt * (1 + rain * 2)) / 39);
     air[3] = view.flashes && !view.still ? strength(view.fxFlash) : 0;
     count = view.still ? 0 : Math.min(total, Math.ceil(total * quality.weather));

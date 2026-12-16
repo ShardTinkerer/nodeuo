@@ -8,6 +8,7 @@ import { chromium } from '../../apps/client/node_modules/playwright/index.mjs';
 import { World } from '../../apps/server/src/world/world.js';
 import { startAdminServer } from '../../apps/server/src/admin/admin-server.js';
 import { NodeUOSettingsStore } from '../../apps/server/src/systems/nodeuo-settings.js';
+import { incidents } from '../../apps/server/src/systems/incident-window.js';
 import { runtimeProfiler } from '../../apps/server/src/systems/runtime-profiler.js';
 
 const out = path.resolve('artifacts/performance-lab');
@@ -50,7 +51,19 @@ try {
   const params = { data: { action: 'start', profile: 'parade' }, headers: { Origin: base } };
   assert.equal((await page.request.post(pathApi + 'control', params)).status(), 403);
   await login('Admin');
+  // A synthetic delayed sample in this disposable process exercises the
+  // time alignment and incident selector without forcing an actual stall.
+  const now=Date.now();
+  incidents.observe('tick',72,now-4800,'test fixture');
+  incidents.frame([{at:now-4700,frameMs:136,drawMs:114}],'3D',now);
+  incidents.sample([],now);
+  for(let i=0;i<80;i++)incidents.touch({location:{map:1,x:1430+(i%7)*32,y:1650+(i%5)*32}},now);
   await page.goto(base + '/#performance');
+  const clips=page.locator('[data-pl=incidents] select');
+  await clips.selectOption({index:1});
+  assert.match(await page.innerText('[data-pl=incidents]'),/Client frame 136/);
+  assert.ok(await page.locator('[data-pl=incidents] svg rect title').count()>14);
+  await clips.selectOption({index:0});
   await page.locator('[data-scenario=parade]').click();
   await page.locator('[data-pl=start]').click();
   await page.locator('[data-pl=cancel]').click();

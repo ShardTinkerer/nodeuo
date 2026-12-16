@@ -15,13 +15,41 @@ export const EntityDirty = Object.freeze({
  * Multiple mutations before a consumer pass collapse into one Map entry. */
 export class InterestManager {
   constructor({ maxDirty = 100_000 } = {}) {
-    this.maxDirty = Math.max(1024, maxDirty | 0);
     this.dirty = new Map();
     this.revisions = new Map();
+    this.maxDirty = maxDirty;
     this.listeners = new Set();
     this.changeLog = new SectorChangeLog();
     this.locationResolver = null;
     this.stats = { marked: 0, coalesced: 0, consumed: 0, dropped: 0 };
+  }
+
+  get maxDirty() { return this._limit; }
+  set maxDirty(value) {
+    this._limit = Math.max(1024, value | 0);
+    // The operator may lower this budget while a shard is running.
+    if (this.dirty.size > this._limit) this._trim(this._limit);
+  }
+
+  _take() {
+    // Reusing the live FIFO cursor avoids rescanning an ever longer prefix
+    // of deleted entries on each eviction during a burst.
+    const cursor = this._cursor ??= this.dirty.values();
+    const row = cursor.next().value;
+    const serial = row.serial;
+    this.dirty.delete(serial);
+    if (!this.dirty.size) this._cursor = null;
+    // Keep the revision of a live entity across drains. A removal is the
+    // last reference to the old incarnation, even if its row is evicted.
+    if (row.mask & EntityDirty.Removed) this.revisions.delete(serial);
+    return row;
+  }
+
+  _trim(limit) {
+    while (this.dirty.size > limit) {
+      this._take();
+      this.stats.dropped++;
+    }
   }
 
   mark(serialLike, mask = EntityDirty.All, kind = 'entity') {
@@ -33,10 +61,7 @@ export class InterestManager {
       previous.kind = kind || previous.kind;
       this.stats.coalesced++;
     } else {
-      if (this.dirty.size >= this.maxDirty) {
-        this.dirty.delete(this.dirty.keys().next().value);
-        this.stats.dropped++;
-      }
+      if (this.dirty.size >= this.maxDirty) this._trim(this.maxDirty - 1);
       this.dirty.set(serial, { serial, mask: mask >>> 0, kind: String(kind), at: Date.now() });
     }
     const revision = ((this.revisions.get(serial) ?? 0) + 1) >>> 0 || 1;
@@ -53,17 +78,18 @@ export class InterestManager {
   consume(limit = 1024) {
     const rows = [];
     const take = Math.max(1, limit | 0);
-    for (const [serial, row] of this.dirty) {
-      rows.push(row); this.dirty.delete(serial);
-      if (row.mask & EntityDirty.Removed) this.revisions.delete(serial);
-      if (rows.length >= take) break;
-    }
+    while (this.dirty.size && rows.length < take) rows.push(this._take());
     this.stats.consumed += rows.length;
     return rows;
   }
 
   revision(serialLike) { return this.revisions.get(Number(serialLike) >>> 0) ?? 0; }
-  forget(serialLike) { const serial = Number(serialLike) >>> 0; this.dirty.delete(serial); this.revisions.delete(serial); }
+  forget(serialLike) {
+    const serial = Number(serialLike) >>> 0;
+    this.dirty.delete(serial);
+    if (!this.dirty.size) this._cursor = null;
+    this.revisions.delete(serial);
+  }
   onDirty(listener) { this.listeners.add(listener); return () => this.listeners.delete(listener); }
   bindLocationResolver(resolver) { this.locationResolver = typeof resolver === 'function' ? resolver : null; }
   changesSince(sequence, options) { return this.changeLog.changesSince(sequence, options); }

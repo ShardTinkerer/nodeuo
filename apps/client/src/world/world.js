@@ -168,6 +168,7 @@ class Mobile {
     this.offsetY = this.offsetStartY;
     this.offsetZ = this.offsetStartZ;
     this.offsetStartAt = now;
+    this.heightCorrectedAt = 0;
     this.offsetEndAt = now + durationMs;
     this.moveRunning = !!running;
     const logicalEndRow = Number.isFinite(sortEndRow)
@@ -177,6 +178,22 @@ class Mobile {
     this.moveSortStartRow = Number.isFinite(sortStartRow)
       ? Number(sortStartRow)
       : logicalEndRow - (dx | 0) - (dy | 0);
+  }
+
+  /** Keep a predicted foot on its projected path when a small authoritative
+   * height correction arrives on a stair. Position and depth become correct
+   * immediately. Only the screen offset changes for the remaining stride. */
+  correctStepHeight(dz, now = performance.now()) {
+    if (!dz || Math.abs(dz) > 5 || this.offsetEndAt <= now || this.offsetStartAt > now) return false;
+    const duration = this.offsetEndAt - this.offsetStartAt;
+    if (!(duration > 0)) return false;
+    const remaining = (this.offsetEndAt - now) / duration;
+    // The projected Y of the new logical floor has already moved by -4*dz.
+    // Rebase just Y. Keep the same animation, end time and depth sorting rows.
+    this.heightCorrectedAt = now;
+    this.offsetStartY += (4 * dz) / remaining;
+    this.offsetY = this.offsetStartY * remaining;
+    return true;
   }
 
   /** Append a step to the deque. Called from the 0x77 handler when the
@@ -279,7 +296,9 @@ class Mobile {
       return false;
     }
     const dur = this.offsetEndAt - this.offsetStartAt;
-    const t = (now - this.offsetStartAt) / dur;
+    // A RAF timestamp can precede a correction received in this frame.
+    // Never extrapolate the corrected height backwards.
+    const t = (Math.max(now, this.offsetStartAt, this.heightCorrectedAt || 0) - this.offsetStartAt) / dur;
     // k = residual fraction. 1 at t=0 → at start tile; 0 at t=1 → at
     // destination. Linear keeps sprite speed constant during sustained
     // walking.

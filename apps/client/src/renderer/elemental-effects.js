@@ -1,4 +1,5 @@
 import { MeshSimple, Texture } from 'pixi.js';
+import { profile } from '../managers/profile-manager.js';
 import { lightPoints } from './light-points.js';
 import { releaseTexture, retainTexture } from './sprite-pool.js';
 import { SLICES, triangleStripIndices } from './surface-projection.js';
@@ -92,14 +93,15 @@ export class ElementalEffects {
     const sp = eff.sprite;
     g.clear();
     g.alpha = fade;
-    if (kind === 'fire') {
+    if (kind === 'fire' || profile.get('video.enhanced2D') === true) {
       // Supplying x/y rebuilds the light's spatial index. Leave a stationary
       // flame indexed throughout the steady portion of its lifetime.
-      const radius = 1.75 + 2.6 * fade;
+      const radius = kind === 'fire' ? 1.75 + 2.6 * fade : 0.65 + 2.85 * fade;
+      const color = kind === 'ice' ? 0x7bcfff : kind === 'warp' ? 0x5cf1c8 : 0xff9f3c;
       const prev = eff._lightPos;
       if (!eff._ember) {
         eff._lightPos = { x, y, z, radius };
-        eff._ember = lightPoints.add({ x, y, z, radius, color: 0xff9f3c, screenOffsetY: -9 });
+        eff._ember = lightPoints.add({ x, y, z, radius, color, screenOffsetY: -9 });
       } else if (prev.x !== x || prev.y !== y || prev.z !== z) {
         Object.assign(prev, { x, y, z, radius });
         lightPoints.update(eff._ember, prev);
@@ -107,6 +109,11 @@ export class ElementalEffects {
         prev.radius = radius;
         lightPoints.update(eff._ember, { radius });
       }
+    } else if (eff._ember) {
+      lightPoints.remove(eff._ember);
+      eff._ember = eff._lightPos = null;
+    }
+    if (kind === 'fire') {
       for (let i = 0; i < (rich ? 9 : 4); i++) {
         const f = (t * 2 + i * 0.71) % 1,
           ox = Math.cos(i * 13 + t * 3) * (7 + 9 * f);

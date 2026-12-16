@@ -5,6 +5,25 @@ import { localArtSheets } from './diorama-local-art.js';
 import { surfaceSheet } from './diorama-surface.js';
 const N = 256;
 let sheets;
+// Set once per quality change. The probes must stay off the frame path.
+export function materialFiltering(gl, tex) {
+  const ext = gl.getExtension('EXT_texture_filter_anisotropic');
+  if (!ext) return () => 1;
+  const max = Math.min(4, gl.getParameter(ext.MAX_TEXTURE_MAX_ANISOTROPY_EXT) || 1);
+  let current = 1;
+  return (quality, limited) => {
+    const target =
+      limited || quality === 'low' ? 1 : quality === 'auto' || quality === 'medium' ? Math.min(max, 2) : max;
+    if (target !== current) {
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
+      gl.texParameterf(gl.TEXTURE_2D_ARRAY, ext.TEXTURE_MAX_ANISOTROPY_EXT, target);
+      current = target;
+    }
+    return current;
+  };
+}
+
 export function bindMaterials(gl) {
   sheets ??= Array.from({ length: 10 }, (_, i) => surfaceSheet(i));
   const tex = gl.createTexture();

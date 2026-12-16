@@ -1,0 +1,47 @@
+# Rehearsals, performance and local release checks
+
+## Run a rehearsal
+
+1. Start a **Town** instance from the **GM Land** tab and join the test world. Enter `[gmland gate` to visit Moonwell. The preset origin is Trammel, 5760, 1152, Z 0.
+2. As an administrator open **Director → World events**. Select **Lantern fair** and **Use template** for a peaceful demonstration, or **Siege of the Moonwell** for sentries, a storm, a temporary barricade and an orc raid.
+3. Drag a bar or click its caption to set the exact start, duration and offsets. East and south are positive tile offsets. Drift moves a front east in tiles per second. Use a negative value for west. Scrub or play the preview to see the schedule and relative positions. The diagram does not simulate pathfinding or collision.
+4. **Validate** checks the score without starting it. **Save draft** keeps one score in this browser on this admin origin. **Export** downloads JSON. A template replaces the in-memory draft.
+5. Keep the destination on **GM Land**, then choose **Start rehearsal**. Use **Read status** to reconnect to a running event. **Stop & clear** removes the remaining effects, sentries, raiders and barricades owned by that session. The **Open gates** cue removes its own barricades. **Clear effects** removes its own fronts and ground marks.
+6. In the web client switch **Enhanced 2D** on with **Alt+Shift+2**. Choose full field weather, keep weather density above zero, and try **Cinematic** atmosphere. Press **F8** to enter or leave first person. Compare lamps, wet paving and footprints. Move inside a building to see the rain continue outside. See [regional scenes](../regional-scenes.md), [travel](../architecture/travel-camera.md) and [3D](../diorama.md).
+
+### Live scope
+
+A lab request never falls back to the main server. The main panel requires an Admin session, the **Main shard** target and the exact confirmation `RUN LIVE` before starting a live event. Rehearsal has no automatic publish step. Change the origin to a suitable public location before running a live event. Sentries are temporary watch NPCs. Raiders are real combat actors. Stopping cannot undo damage, deaths, purchases or other player actions. No script text or arbitrary command executes from this editor.
+
+Each server runs one score at a time. Scores contain 1–40 cues within the first 900 seconds, with lifetimes up to 600 seconds. The server allows six pairs of actors and four barricades per score. Closed or occupied sites can interrupt placement. The score is in memory. A restart loses future cues. The normal summon, item decay and regional expiry paths also retire already spawned objects if the process exits before cleanup. Server-wide save and restore use their own lifecycle.
+
+Classic clients receive ordinary messages, sounds, items, mobiles and movement. Negotiated NodeUO features add the local front, ambient emitters and ground traces. The global weather packet remains available to other clients and emulators. No new UO packet ID is required.
+
+## Investigate a stall
+
+In **Performance lab**, use the live timeline and the incident selector. Each column holds one second of peaks. The live plot shows 60 seconds. Up to eight automatically captured incidents retain the trigger second, nine preceding seconds and four following seconds. The same second can contain work from unrelated players or systems. A coincident peak is a lead for profiling.
+
+- The rolling window records peak server work, loop drift, GC, socket backlog and round-trip time. Values can be absent, for example on a connection without RTT data.
+- The client frame channel requires negotiated support and performance consent. It sends fresh long-frame samples using the synchronized clock where available. Update and draw times describe client-side work. Raw session details are dropped on revocation. Aggregate incident columns contain no account names or entity serials.
+- The map shows a neighborhood of 32×32 tile sectors around the busiest sector. Weight decays with time. It measures changes, not population or CPU usage. Look at script callbacks, AI costs and system timings alongside it.
+- Run the same movement scenario twice, verify the state digest, then save a labeled baseline in the same browser. Compare another build with the same profile and pulse count. Use two client diagnostic bundles for frame-time comparisons.
+
+## Check a candidate locally
+
+Run `pnpm release:check` from the repository root with installed dependencies, the local data required by the server, and a browser available to the Playwright audits. The dependency audit requires registry access. This command runs Git whitespace and architecture checks, the dependency audit, a selected server regression suite, crash recovery, mixed sockets, two admin browser checks, the client test suite, the production client build and eight smoke tests. Failure stops the run. It does not publish, push, change a running shard or create CI workflows.
+
+The recovery drill terminates a disposable writer inside a transaction. It checks the recovered WAL, rolled-back edits, a detached backup, integrity and the recovered item's ownership. Admin backup rehearsals use an isolated worker and a temporary copy. Neither test replaces scheduled backups or a full restore rehearsal on the deployment hardware.
+
+For additional load and AI scenarios, follow the [server pressure guide](../architecture/server-pressure.md). The mixed test uses local protocol clients. Throughput and latency on an actual deployment require measurements on that hardware and network.
+
+## Reproduce the paired views
+
+Use a local Classic installation for the first pass. Add the optional pack in `apps/client/public/custom/nodeuo-originals` for the second. The Classic pass blocks access to private pack URLs. Both runs use a disposable GM Land process, including the standard Trammel terrain. The script checks front delivery, local particle generation, coverage, a temporary barricade and its removal. It captures the actual client in both views. The 3D geometry is shared, so the two packs can look very similar.
+
+```sh
+node tools/audit/diorama-browser.mjs --edition
+node tools/audit/diorama-browser.mjs --edition --originals
+node tools/audit/edition-gallery.mjs
+```
+
+Open `artifacts/edition/index.html`. The gallery and screenshots are local artifacts, outside source control.

@@ -273,13 +273,9 @@ export function registerHandlers(net) {
       // NodeUO Position deltas can deliver this same move before 0x77;
       // facing/notoriety-only updates must not cancel its interpolation.
     } else if (isSelf && dx === 0 && dy === 0 && dz !== 0) {
-      // Self z-correction echo. _onMovementAck already started a walk
-      // lerp using the locally-resolved z; if the server's authoritative
-      // z differs we just SNAP m.z (Object.assign already did) and let
-      // the in-flight lerp ride out — restarting beginMoveStep here
-      // produced a visible "pop" each step on stairs because the lerp
-      // restart lifted the sprite to its new start point and then
-      // re-lerped to zero, causing a doubled vertical motion.
+      // Keep the remaining projected stride continuous when stairs differ
+      // between the local tile cache and the authoritative server height.
+      m.correctStepHeight(dz);
     } else if (hadPos && oneStep && (dx !== 0 || dy !== 0 || dz !== 0)) {
       // CUO: run bit lives in the direction byte (0x80), NOT in flags.
       // The mobile flags byte's 0x40 is FLAG_WARMODE — earlier this
@@ -380,7 +376,9 @@ export function registerHandlers(net) {
       }
     }
     const clearsWalkerResync = isSelf && walker.resyncRequested;
+    const dz = info.z - m.z;
     _applyMobilePacketFields(m, info);
+    if (isSelf && !clearsWalkerResync && m.x === oldX && m.y === oldY && dz) m.correctStepHeight(dz);
     if (clearsWalkerResync) {
       walker.clearResync();
       bus.emit('player:resynced', { x: info.x | 0, y: info.y | 0, z: info.z | 0 });

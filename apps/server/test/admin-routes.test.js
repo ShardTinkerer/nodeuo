@@ -352,12 +352,12 @@ describe('admin route safety and editor behavior', () => {
     expect((await route('GET', '/api/feature-flags').run({})).flags['composer.visual-v2']).toBeTruthy();
   });
 
-  it('rehearses a JSON backup in an isolated world without changing the live save', () => {
+  it('rehearses a JSON backup in an isolated world without changing the live save', async () => {
     const { root, route } = fixture();
     const source = path.join(root, 'world.json.bak');
     const original = JSON.stringify({ version: 1, mobiles: [], items: [], serials: {}, worldMeta: {} });
     fs.writeFileSync(source, original);
-    const result = route('POST', '/api/backups/rehearse').run({ body: { name: 'world.json.bak' } });
+    const result = await route('POST', '/api/backups/rehearse').run({ body: { name: 'world.json.bak' } });
     expect(result).toMatchObject({ ok: true, source: 'world.json.bak', isolated: true,
       expected: { mobiles: 0, items: 0 }, actual: { mobiles: 0, items: 0 } });
     expect(fs.readFileSync(source, 'utf8')).toBe(original);

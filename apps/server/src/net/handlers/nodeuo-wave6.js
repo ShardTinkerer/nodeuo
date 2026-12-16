@@ -8,6 +8,8 @@ import { childrenOf } from '../../world/items.js';
 import { lineOfSight } from '../../world/los.js';
 import { currentNodeUORequestContext, requestTraceSnapshot } from '../../systems/request-context.js';
 
+import { sceneEmitters } from '../../systems/regional-audio.js';
+
 const previewSessions = new Map();
 const moderationCases = [];
 const MAX_CASES = 10_000;
@@ -205,14 +207,8 @@ function environment(state) {
 
 function audioScene(state, payload) {
   const actor = state.mobile; if (!actor) return createNodeUOError(NodeUOErrorCode.Unavailable, 'player unavailable');
-  const radius = Math.max(4, Math.min(32, Number(payload.radius) | 0 || 18)); const emitters = [];
-  for (const serial of state.ctx.world.sectors?.itemSerialsNear?.(actor.map, actor.x, actor.y, radius) ?? []) {
-    const item = state.ctx.world.items.get(serial); const soundId = Number(item?.ambientSound ?? item?.soundId);
-    if (!item || item.parent || !Number.isFinite(soundId)) continue;
-    emitters.push({ serial: item.serial >>> 0, soundId: soundId | 0, x: item.x | 0, y: item.y | 0,
-      z: item.z | 0, gain: Math.max(0, Math.min(1, Number(item.soundGain) || 1)), loop: item.soundLoop !== false });
-    if (emitters.length >= 128) break;
-  }
+  const radius = Math.max(4, Math.min(32, Number(payload.radius) | 0 || 18));
+  const emitters = sceneEmitters(state, radius, [], [], 128);
   return { ok: true, listener: { x: actor.x, y: actor.y, z: actor.z, map: actor.map }, radius,
     environment: environment(state), emitters };
 }

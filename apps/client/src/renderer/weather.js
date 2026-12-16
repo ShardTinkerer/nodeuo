@@ -20,6 +20,8 @@ import { camera } from './camera.js';
 import { world } from '../world/world.js';
 import { profile } from '../managers/profile-manager.js';
 import { clientPerformanceGovernor } from '../shared/runtime-governor.js';
+import { RainField } from './rain-field.js';
+import { regionalScene } from '../world/regional-scene.js';
 import { atmosphere, flashAllowed } from './atmosphere-settings.js';
 
 // Audit #32 P1 #4 — CUO `Game/Weather.cs:13-22` canonical enum:
@@ -82,7 +84,10 @@ class Particle {
 
 export class Weather {
   /** @param {import('pixi.js').Container} parent */
-  constructor(parent) {
+  constructor(parent, tiles) {
+    this.field=new RainField(tiles);
+    this._reduce=globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
+    this._baseline={};
     this.parent = parent;
     this._gfx = new Graphics();
     this._gfx.eventMode = 'none';
@@ -117,7 +122,12 @@ export class Weather {
 
   get precipitation() { return this._intensity ? this._kind : KIND_OFF; }
 
-  set({ kind = KIND_OFF, particles = 0, temperature = 0 } = {}) {
+  set(info = {}) {
+    this._baseline=info;
+    if(!this._front)this._apply(info);
+  }
+
+  _apply({ kind = KIND_OFF, particles = 0, temperature = 0 } = {}) {
     const previousKind = this._kind;
     this._kind = kind & 0xff;
     this._intensity = Math.max(0, Math.min(70, particles | 0));
@@ -175,7 +185,28 @@ export class Weather {
   _tick(now) {
     const dt = Math.min(0.1, (now - this._lastTick) / 1000);
     this._lastTick = now;
-    if (profile.get('graphics.weatherFx') === false || profile.get('graphics.weatherDensity')===0) {
+    const off=profile.get('graphics.weatherFx') === false || profile.get('graphics.weatherDensity')===0;
+    const field=this.field;
+    if(field&&now>=(this._regionalAt??0)){
+      this._regionalAt=now+100;
+      // Keep weather continuity under load. A tier drop already reduces the particle
+      // pool and stops reflections; it should not reset the storm or the wet ground.
+      const enhanced=!off&&!!profile.get('video.enhanced2D')&&profile.get('graphics.localAtmosphere')!==false
+        &&profile.get('graphics.atmosphereProfile')!=='classic'&&!isWeatherSheltered(false,world.lastRegionKind)
+        &&!profile.get('ui.reducedMotion')&&!this._reduce?.matches;
+      const region=enhanced?regionalScene(world):null;
+      const front=region?.front;
+      if(front){
+        const kind=front.kind==='fog'?3:front.kind==='snow'?2:front.kind==='storm'?1:0;
+        this._apply({kind,particles:Math.max(1,Math.round(front.intensity*70)),temperature:kind===2?-12:0});
+      }else if(this._front)this._apply(this._baseline);
+      this._front=!!front;
+      this._fog=front?.kind==='fog'?front.intensity:0;
+      this._gust=(front?.windX||0)-(front?.windY||0);
+      const rain=this._kind<=1?this._intensity/70:0;
+      field.update(world.player,world.mapId,now,enhanced&&(this._intensity>0||field.wet.size>0||region.scars.length>0),rain,world.playerIndoors);
+    }
+    if (off) {
       if (this._thunderTimers.size || this._nextFlashAt!=null) this._clearThunderTimers();
       if (!this._idlePainted) { this._gfx.clear(); this._idlePainted = true; }
       return;
@@ -200,13 +231,14 @@ export class Weather {
     const h  = Math.max(64, camera.viewH | 0);
     this._resizePool(w, h);
     const indoors = isWeatherSheltered(world.playerIndoors, world.lastRegionKind);
-    const exposureTarget = indoors ? 0 : 1;
+    const local=field?.active&&field.roofs.size>0;
+    const exposureTarget = indoors && !local ? 0 : 1;
     this._exposure += (exposureTarget - this._exposure) * (1 - Math.exp(-dt / 0.22));
     if (Math.abs(this._exposure - exposureTarget) < 0.01) this._exposure = exposureTarget;
 
     this._windPhase += dt * 0.4;
     const targetWind = (this._kind === KIND_FIERCE || this._kind === KIND_APPROACH) ? 90 : 30;
-    this._wind = Math.sin(this._windPhase) * targetWind;
+    this._wind = Math.sin(this._windPhase) * targetWind + (this._gust||0)*50;
     const squall = this.squall = blizzardStrength(this._kind,this._intensity,now,atmosphere().wind);
 
     // Lightning flash + thunder SFX — only during a heavy rain / storm.
@@ -262,6 +294,8 @@ export class Weather {
     }
 
     if (this._exposure <= 0.01) return;
+    if(this._fog) this._gfx.rect(vx,vy,w,h).fill({color:0xb8c9c6,alpha:this._fog*(indoors?.04:.17)*this._exposure});
+    if(local&&this._kind<=1)field.drips(this._gfx,camera,now,this._intensity/70);
     if (squall) this._gfx.rect(vx,vy,w,h).fill({color:0xc2def0,alpha:squall*.135*this._exposure});
     for (const p of this._particles) {
       if (!p.alive) {
@@ -280,6 +314,7 @@ export class Weather {
         p.alive = false; continue;
       }
       if(p.x<vx+3 || p.x>vx+w-3 || p.y<vy+3 || p.y>vy+h-3) continue;
+      if(local&&field.hidden(p.x,p.y,camera))continue;
       if (isSnow) {
         if (squall && p.x>=vx+12 && p.y>=vy+6) {
           this._gfx.moveTo(p.x,p.y).lineTo(p.x-speedX*.031,p.y-2.7).stroke({

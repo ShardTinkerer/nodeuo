@@ -23,13 +23,18 @@ export function reconcileNegotiatedMovement(scene, result = {}) {
   const oldX = player.x;
   const oldY = player.y;
   const oldMap = player.map;
+  const oldZ = player.z;
   player.x = position.x | 0;
   player.y = position.y | 0;
   player.z = position.z | 0;
   player.map = position.map | 0;
   player.direction = position.direction & 7;
-  player.offsetX = player.offsetY = player.offsetZ = 0;
-  player.offsetEndAt = 0;
+  const correctedHeight = oldMap === player.map && oldX === player.x && oldY === player.y
+    && player.correctStepHeight?.(player.z - oldZ);
+  if (!correctedHeight) {
+    player.offsetX = player.offsetY = player.offsetZ = 0;
+    player.offsetEndAt = 0;
+  }
   world.reindexMobile?.(player, oldX, oldY, oldMap);
   recordMovementTrace('json-reconcile', {
     seq: sequence, reason: String(result.reason ?? ''),

@@ -13,6 +13,7 @@ import {
 } from '@uo/nodeuo-protocol';
 import { bus } from '../core/event-bus.js';
 import { world } from '../world/world.js';
+import { acceptRegionalAudio, acceptRegionalScene } from '../world/regional-scene.js';
 import { acceptLivingScene } from '../world/living-scene.js';
 import { playerGhostState } from './packet-state.js';
 import { isDeadBody } from '../shared/bodies.js';
@@ -350,6 +351,8 @@ function applyWorldEntity(entity, { interpolate = false } = {}) {
           const durationMs = mob.isMounted ? (running ? 100 : 200) : (running ? 200 : 400);
           mob.beginMoveStep(dx, dy, dz, durationMs, now, running);
         }
+      } else if (isSelf && interpolate && !dx && !dy && oneStep) {
+        mob.correctStepHeight(dz);
       } else if (!isSelf || !oneStep) {
         // Snap first sightings, snapshots, teleports and facet changes.
         // Ordinary self echoes keep the locally predicted step untouched.
@@ -542,6 +545,18 @@ function applyNodeUOWorldDelta(net, message) {
 /** Dispatch a native NodeUO v2 JSON envelope to feature consumers. */
 export function handleNodeUOJsonMessage(net, message) {
   const payload = message.payload ?? {};
+  if (message.feature === 'world.environment' && payload.regional === true) {
+    if (message.kind !== NodeUOJsonKind.Snapshot || !net.supportsNodeUO?.(message.feature)
+        || !acceptRegionalScene(world, payload)) return false;
+    bus.emit('world:regional', world.nodeUORegional.weather);
+    return true;
+  }
+  if (message.feature === 'world.audio-scene' && payload.spatial === true) {
+    if (message.kind !== NodeUOJsonKind.Snapshot || !net.supportsNodeUO?.(message.feature)
+        || !acceptRegionalAudio(world, payload)) return false;
+    bus.emit('audio:scene', world.nodeUORegional.audio);
+    return true;
+  }
   if (message.feature === 'world.living') {
     if (message.kind !== NodeUOJsonKind.Snapshot || !net.supportsNodeUO?.('world.living')
         || !acceptLivingScene(world, payload)) return false;
@@ -816,6 +831,8 @@ export function handleNodeUOJsonMessage(net, message) {
     world.nodeUOFeatureHealth = payload;
     for (const feature of payload.disabled ?? []) net._nodeUODisabledFeatures?.add?.(String(feature));
     if (!net.supportsNodeUO?.('world.living')) delete world.nodeUOLiving;
+    if (!net.supportsNodeUO?.('world.environment')) delete world.nodeUORegional?.weather;
+    if (!net.supportsNodeUO?.('world.audio-scene')) delete world.nodeUORegional?.audio;
     bus.emit('nodeuo:feature-health', payload);
     return true;
   }
@@ -987,6 +1004,8 @@ export function installNodeUOJsonProtocol(net) {
     if (!net.nodeUOJsonTransport) return;
     world.nodeUO = capabilities;
     if (!net.supportsNodeUO?.('world.living')) delete world.nodeUOLiving;
+    if (!net.supportsNodeUO?.('world.environment')) delete world.nodeUORegional?.weather;
+    if (!net.supportsNodeUO?.('world.audio-scene')) delete world.nodeUORegional?.audio;
     attemptNodeUOSessionResume(net);
   });
 }
@@ -994,7 +1013,7 @@ export function installNodeUOJsonProtocol(net) {
 export function resetNodeUOModernState() {
   for (const timers of cinematicTimers.values()) for (const timer of timers) clearTimeout(timer);
   cinematicTimers.clear();
-  for (const key of ['nodeUOModern', 'nodeUOLiving', 'timeline', 'vendorSearch', 'questJournal',
+  for (const key of ['nodeUOModern', 'nodeUOLiving', 'nodeUORegional', 'timeline', 'vendorSearch', 'questJournal',
     'assetManifest', 'partyState', 'partyMarkers', 'partyPings', 'nodeUOWorldEvents',
     'nodeUOEditorTransaction', 'nodeUOEditorCollaboration', 'houseCollaboration', 'spectatorReplay',
     'instanceHandoff', 'voiceAuthorization', 'structuredUi', 'nodeUOLocalization',

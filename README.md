@@ -454,6 +454,15 @@ or `api.game.mobile.teleport` so ownership and position indexes stay current.
 See [gump authoring](docs/scripting/gumps.md), [configuration and publishing](docs/scripting/configuration.md)
 and the [game-system tutorial](docs/game-systems/authoring-tutorial.md).
 
+### World events and diagnostics
+
+Open **Director → World events** to rehearse a sequence in GM Land, or
+**Performance lab** to compare replay times, examine recorded stalls and
+inspect busy regions. The [operator guide](docs/operations/field-release.md)
+covers the timeline, testing, local diagnostics and rollback boundaries.
+See [regional scenes](docs/regional-scenes.md) for client features and weather,
+and [2D travel](docs/architecture/travel-camera.md) for camera controls and streaming.
+
 ## Build and verify
 
 Run checks from the workspace root. Choose focused checks during development.
@@ -461,6 +470,9 @@ Browser audits need local game data and the browser specified by the audit.
 
 | Scope | Command |
 | --- | --- |
+| [Local release checks and recovery](docs/operations/field-release.md) | `pnpm release:check` |
+| [Mixed client pressure test](docs/architecture/server-pressure.md) | `node tools/audit/mixed-shard.mjs --groups 2 --save` |
+| [Regional weather and events](docs/regional-scenes.md) | `node tools/audit/diorama-browser.mjs --edition` and repeat with `--originals` |
 | Workspace | `pnpm lint`, `pnpm test`, `pnpm build` |
 | Server and scripts | `pnpm --filter @uo/server test`, `pnpm audit:quest-chains` |
 | Client build and smoke suite | `pnpm --filter @uo/client build`, then `pnpm --filter @uo/client run smoke` |

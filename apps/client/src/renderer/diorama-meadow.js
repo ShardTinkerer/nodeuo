@@ -91,14 +91,15 @@ void main(){
     float meadowTone=noise2((p.xz+anchor.xz)*.287);
     float size=(.14+.173*n+.176*meadowTone)*fade;
     float h=size*(1.-b*.054)*(1.-bent*.78);
-    float sway=sin(rate*2.+(p.z+anchor.z)*1.1+(p.x+anchor.x)*.72)*gust*.19;
+    float flutter=sin(rate*2.+(p.z+anchor.z)*1.1+(p.x+anchor.x)*.72);
+    float sway=(breezePulse(p+anchor)+.43*flutter)*gust*.19*exposure(p);
     p.xz+=size*(dir*(height*(.18+.31*bent+b*.065))+vec2(dir.y,-dir.x)*side*mix(.14,.014,height));
-    p.x+=sway*height*h;
+    p.xz+=breeze*sway*height*h;
     p.y+=height*h;
     vec3 tip=mix(vec3(.386,.536,.251),vec3(.682,.592,.243),.7*meadowTone+.3*n);
     rgb=mix(vec3(.119,.157,.066),tip,height)*(.8+.34*n);
     if((motif==2||motif==7)&&blade>=3){
-      p=seed.xyz+vec3(sway*size,size,0.);
+      p=seed.xyz+vec3(breeze.x*sway,1.,breeze.y*sway)*size;
       p.xz+=size*(dir*height*.147+vec2(dir.y,-dir.x)*side*mix(.01,.136,height));
       p.y+=height*size*.062;
       rgb=mix(vec3(1.,.51,.06),motif==7?mix(vec3(.96,.41,.69),vec3(.42,.78,1.),n):vec3(1.,.95,.74),height);
@@ -113,11 +114,16 @@ void main(){
     rgb=vec3(1.,.91,.37);
     if(motif==3){
       p+=vec3(sin(rate+a),.58+n+.26*sin(rate*1.32+a),cos(a-rate*.72));
-      scale=.028*night*(.66+.34*cos(a+rate*5.));
+      scale=.028*night*(.66+.34*cos(a+rate*5.))*(1.-climate.z);
+      p.xz+=breeze*gust*.31*exposure(p)*sin(rate);
     }else if(motif==4){
       cycle=fract(rate*.219+n+b*.497);
       float spin=a+rate*3.72;
-      p+=vec3(sin(cycle*6.+a)+cos(a)+cycle*.381*gust,3.54*(1.-cycle)+.096*sin(spin),cos(a-cycle*3.1));
+      float pulse=breezePulse(p+anchor);
+      p+=vec3(cos(a),3.54*(1.-cycle)+.096*sin(spin),sin(a));
+      float draft=exposure(p);
+      vec2 swirl=vec2(sin(cycle*6.+a),cos(a-cycle*6.));
+      p.xz+=swirl*(.39+.61*draft)+breeze*cycle*gust*(.38+.53*pulse)*draft;
       vec2 turn=vec2(cos(spin),sin(spin));
       vec2 off=turn*side*.619+vec2(-turn.y,turn.x)*(height-.5)*(1.+.47*sin(spin*.719));
       p+=.109*fade*min(1.3,gust)*sin(cycle*3.14)*(basis[0]*off.x+basis[1]*off.y);

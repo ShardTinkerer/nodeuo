@@ -3,6 +3,7 @@
 const EMPTY = Object.freeze({ sites: Object.freeze([]), residents: Object.freeze([]) });
 const phases = new Set(['whole', 'damaged', 'burning', 'ruined', 'rebuilding']);
 const spells = new Set(['', 'hearth', 'rain', 'bloom', 'arches', 'sanctuary']);
+const tasks = new Set(['hammer', 'trade', 'read', 'cook', 'sleep', 'shelter', 'rebuild', 'walk']);
 const modes = new Set(['work', 'home', 'rest', 'shelter', 'rebuild']);
 const label = (v, max = 72) => (typeof v === 'string' ? v.slice(0, max) : '');
 const integer = (n, min, max) => Number.isInteger(n) && n >= min && n <= max;
@@ -73,6 +74,7 @@ export function acceptLivingScene(world, payload, now = Date.now()) {
       mode: r.mode,
       destination: { ...position(r.destination), map },
       next: label(r.next),
+      ...(tasks.has(r.task) ? { task: r.task, lit: r.lit === true, seated: r.seated === true } : {}),
     });
   }
   world.nodeUOLiving = { viewer, map, sites, residents, expires: now + 20_000 };

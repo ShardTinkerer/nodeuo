@@ -1,8 +1,22 @@
+import { staticArtEntry } from '../shared/tiledata.js';
+
 // A multi can contain hundreds of repeated wall, roof and floor pieces.
 // Load the distinct art in a bounded window before attaching any of them.
 // The caller still mounts in authored order, including equal-depth pieces.
 export async function prepareMultiTextures(assets, ids, stale) {
-  const queue = [...new Set(ids)];
+  const queue = [];
+  if (stale()) return new Map();
+  const pages = new Set(), repeats = [];
+  for (const id of new Set(ids)) {
+    // Six neighbouring roof pieces often share a pending page request.
+    // Start distinct pages first while keeping the same concurrency cap.
+    const page = staticArtEntry(assets.staticAtlas, id)?.page;
+    if (page == null || !pages.has(page)) {
+      queue.push(id);
+      if (page != null) pages.add(page);
+    } else repeats.push(id);
+  }
+  for (const id of repeats) queue.push(id);
   const ready = new Map();
   let head = 0;
   const load = async () => {

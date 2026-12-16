@@ -1,3 +1,4 @@
+import { incidents } from '../systems/incident-window.js';
 import { PerformanceLab } from '../systems/performance-lab.js';
 import { runtimeGovernor } from '../systems/runtime-governor.js';
 import { runtimeProfiler } from '../systems/runtime-profiler.js';
@@ -31,6 +32,7 @@ function liveMetrics(world, now, scriptRuntime, ai) {
   const { gcPauseMs, eventLoopUtilizationPercent, memory, systems } = runtimeProfiler.snapshot();
   return {
     at: now,
+    incidents: incidents.snapshot(now),
     scripts: scriptCosts(scriptRuntime, ai),
     online: world?._onlineMobilesAuthoritative ? world._onlineMobiles.size : null,
     levels: runtimeServiceLevels.snapshot(now),
@@ -46,13 +48,19 @@ function liveMetrics(world, now, scriptRuntime, ai) {
 
 export function registerPerformanceLabRoutes(
   routes,
-  { world, signal, scriptRuntime, ai, lab = new PerformanceLab() },
+  { world, signal, scriptRuntime, ai, connections, lab = new PerformanceLab() },
 ) {
   // The replay never receives a live World, network handle, credentials,
   // user code or paths. Share one worker and one monitoring sample per admin
   // server even with multiple administrators viewing this tab.
   if (signal?.aborted) lab.dispose();
   else signal?.addEventListener('abort', () => lab.dispose(), { once: true });
+  if(signal && !signal.aborted) {
+    const stop=world?.interest?.onDirty?.((serial, mask, kind, revision, change)=>incidents.touch(change,Date.now()));
+    const sample=setInterval(()=>incidents.sample(connections),1000);
+    sample.unref?.();
+    signal.addEventListener('abort',()=>{clearInterval(sample); stop?.()},{once:true});
+  }
   let live;
   const snapshot = () => {
     const now = Date.now();

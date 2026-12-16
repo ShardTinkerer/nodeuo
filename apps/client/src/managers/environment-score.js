@@ -16,15 +16,17 @@ const MOTIFS = {
   chapel:[60,-1,67,72,76,-1,79,-1,77,76,72,67,65,-1,60,-1],
   market:[65,69,72,74,76,74,72,69,67,64,67,72,65,-1,-1,-1],
   library:[59,66,71,74,-1,78,74,71,69,66,-1,64,62,59,-1,-1],
+  tempest:[50,-1,57,58,65,-1,64,62,58,-1,57,53,52,50,-1,-1],
   watch:[55,62,67,-1,66,62,-1,60,59,-1,62,57,55,-1,-1,-1],
 };
 
-export function sceneMotif({combat, target, region, guild, coastal, night}) {
+export function sceneMotif({combat, target, region, guild, coastal, night, tempest}) {
   if(combat) return isBossTarget(target) ? 'titan' : 'danger';
   if(guild || region==='guild') return 'guild';
   if(region==='dungeon'||region==='cave'||region==='underwater') return 'stone';
   if(region==='crypt' || region==='tavern' || region==='library') return region;
   if(region==='hall' || region==='cathedral' || region==='shrine') return 'chapel';
+  if(tempest) return 'tempest';
   if(region==='town') return night?'watch':'market';
   if(region==='forest') return night?'dusk':'forest';
   return coastal ? 'coast' : night ? 'dusk' : 'meadow';

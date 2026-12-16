@@ -1,3 +1,4 @@
+import { directEvent } from '../systems/event-direction.js';
 import path from 'node:path';
 import fs from 'node:fs';
 import { once } from 'node:events';
@@ -227,6 +228,7 @@ export function createLabRuntime(ctx) {
     };
   }
   function action(op, data, location) {
+    if (op === 'direction') return directEvent(ctx,data);
     if (op === 'atelier') return ctx.atelier.request(data);
     if (op === 'scenario') {
       if (running) throw Error('A script rehearsal is already running.');

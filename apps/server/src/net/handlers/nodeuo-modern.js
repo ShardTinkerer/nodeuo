@@ -422,6 +422,8 @@ function visibleSnapshot(state) {
 
 export function sendNodeUOWorldSnapshot(state) {
   if (!state.supportsNodeUO?.(NodeUOFeature.WorldDelta) || !state.mobile) return false;
+  state._nodeUOReplicationPending?.clear();
+  state._nodeUOReplicationNextAt = 0;
   const baseline = (++nextBaseline) >>> 0 || ++nextBaseline;
   const subscription = worldSubscription(state);
   const visible = visibleSnapshot(state)
@@ -446,6 +448,8 @@ export function sendNodeUOWorldSnapshot(state) {
 
 export function sendNodeUOProgressiveSnapshot(state, { radii = [8, 18, 32] } = {}) {
   if (!state?.mobile || !state.supportsNodeUO?.('world.progressive-snapshot')) return false;
+  state._nodeUOReplicationPending?.clear();
+  state._nodeUOReplicationNextAt = 0;
   const baseline = (++nextBaseline) >>> 0 || ++nextBaseline;
   const subscription = worldSubscription(state);
   const limits = [...new Set((Array.isArray(radii) ? radii : [8, 18, 32])
@@ -488,58 +492,78 @@ export function trySendNodeUOEntityDelta(state, serial, mask) {
   return trySendNodeUOEntityBatch(state, [{ serial, mask }]);
 }
 
-function deferPositionBatch(state, changes, subscription) {
-  const now = Date.now();
-  if (now >= (state._nodeUOReplicationNextAt ?? 0)) return false;
-  state._nodeUOReplicationPending ??= new Map();
-  for (const change of changes) {
-    const serial = Number(change.serial) >>> 0;
-    const previous = state._nodeUOReplicationPending.get(serial);
-    state._nodeUOReplicationPending.set(serial, {
-      serial, mask: (Number(previous?.mask) | Number(change.mask)) & 0xffff,
-    });
-  }
-  if (state._nodeUOReplicationTimer) return true;
+function positionBatchLimit(subscription) {
+  return Math.max(1, Math.min(512, subscription?.maxEntities ?? 512));
+}
+
+function schedulePositionFlush(state) {
+  if (state._nodeUOReplicationTimer || !state._nodeUOReplicationPending?.size) return;
   const flush = () => {
     state._nodeUOReplicationTimer = null;
-    if (state._closed || !state._nodeUOReplicationPending?.size) return;
-    const pending = [...state._nodeUOReplicationPending.values()].slice(0, subscription.maxEntities);
-    state._nodeUOReplicationPending.clear();
-    state._nodeUOReplicationNextAt = 0;
-    trySendNodeUOEntityBatch(state, pending);
+    const queue = state._nodeUOReplicationPending;
+    if (state._closed || !queue?.size) return;
+    if ((state._nodeUOReplicationNextAt ?? 0) > Date.now()) {
+      schedulePositionFlush(state);
+      return;
+    }
+    if ((state.ws?.bufferedAmount ?? 0) > (state.backpressureLimits?.soft ?? Infinity)) {
+      state._nodeUOReplicationNextAt = Date.now() + 50;
+      schedulePositionFlush(state);
+      return;
+    }
+    const limit = Math.min(128, positionBatchLimit(worldSubscription(state)));
+    const batch = [];
+    // Re-check the viewer after the delay. A teleport, stealth change or
+    // removal can invalidate a previously visible position.
+    let taken = 0;
+    for (const [serial, change] of queue) {
+      queue.delete(serial);
+      const kind = state.ctx.world.mobiles.has(serial) ? 'mobile' : 'item';
+      if (visibleTo(state, serial, kind)) batch.push(change);
+      if (++taken >= limit) break;
+    }
+    if (batch.length) trySendNodeUOEntityBatch(state, batch);
+    schedulePositionFlush(state);
   };
-  const delay = Math.max(1, state._nodeUOReplicationNextAt - now);
+  const delay = Math.max(1, (state._nodeUOReplicationNextAt ?? 0) - Date.now());
   state._nodeUOReplicationTimer = state.ctx.scheduler?.once
     ? state.ctx.scheduler.once(`nodeuo-replication:${state.id}`, delay, flush)
     : setTimeout(flush, delay);
   state._nodeUOReplicationTimer.unref?.();
-  return true;
 }
 
-/** Batch coalesced authoritative mutations into one JSON message per viewer. */
-export function trySendNodeUOEntityBatch(state, changes) {
-  const sync = state?._nodeUOWorld;
-  if (!sync?.ready || !state.supportsNodeUO?.(NodeUOFeature.WorldDelta)) return false;
-  const normalized = [];
-  for (const change of (changes ?? []).slice(0, 512)) {
-    const serial = Number(change?.serial) >>> 0;
-    const entity = state.ctx.world.mobiles.get(serial) ?? visibleItem(state, serial);
-    if (!entity) continue;
-    const mask = Number(change?.mask) & 0xffff;
-    if (!mask) continue;
-    normalized.push({ serial, mask, entity, row: entityDeltaRow(entity, mask) });
+function deferPositionBatch(state, changes) {
+  const queue = state._nodeUOReplicationPending ??= new Map();
+  // Keep the latest value per serial, in first-dirty order. Never retain
+  // world entities or serialized component trees between flushes.
+  for (const { serial, mask } of changes) queue.set(serial, { serial, mask });
+  // Bound stale positions on a persistently slow link. A normal viewport
+  // is much smaller. Reliable updates and removals bypass this queue.
+  while (queue.size > 4096) {
+    queue.delete(queue.keys().next().value);
+    state._nodeUOPositionEvictions = (state._nodeUOPositionEvictions ?? 0) + 1;
   }
-  if (!normalized.length) return false;
-  const subscription = worldSubscription(state);
-  const subscribed = normalized.filter(({ entity }) => subscriptionAllowsEntity(subscription, entity, state.mobile))
-    .slice(0, subscription?.maxEntities ?? 512);
-  if (!subscribed.length) return false;
-  state._nodeUOWorldKnown ??= new Set();
-  for (const entry of subscribed) state._nodeUOWorldKnown.add(entry.serial >>> 0);
+  schedulePositionFlush(state);
+}
+
+function sendEntityChunk(state, subscribed, subscription) {
+  const sync = state._nodeUOWorld;
   const positionOnly = subscribed.every((entry) => entry.mask === NodeUOWorldField.Position);
-  if (positionOnly && subscription && deferPositionBatch(state, subscribed, subscription)) return true;
-  if (!positionOnly && state._nodeUOReplicationPending) {
-    for (const entry of subscribed) state._nodeUOReplicationPending.delete(entry.serial);
+  // Defer before encoding. The transport's generic 'world.positions'
+  // replacement key would otherwise collapse unrelated actors together.
+  if (positionOnly && (state.ws?.bufferedAmount ?? 0) > (state.backpressureLimits?.soft ?? Infinity)) {
+    state._nodeUOReplicationNextAt = Math.max(state._nodeUOReplicationNextAt ?? 0, Date.now() + 50);
+  }
+  if (positionOnly && (Date.now() < (state._nodeUOReplicationNextAt ?? 0)
+      || (state._nodeUOReplicationTimer && state._nodeUOReplicationPending?.size))) {
+    deferPositionBatch(state, subscribed);
+    return;
+  }
+  state._nodeUOWorldKnown ??= new Set();
+  for (const entry of subscribed) {
+    state._nodeUOWorldKnown.add(entry.serial);
+    // A vitals update must not discard an unsent change in position.
+    if (entry.mask & NodeUOWorldField.Position) state._nodeUOReplicationPending?.delete(entry.serial);
   }
   if (positionOnly && subscription) {
     state._nodeUOReplicationNextAt = Date.now() + Math.ceil(1000 / Math.max(1, subscription.rateHz));
@@ -551,11 +575,35 @@ export function trySendNodeUOEntityBatch(state, changes) {
     ttlMs: delivery === NodeUODelivery.Latest ? 1000 : undefined,
     replace: delivery === NodeUODelivery.Latest ? 'world.positions' : undefined,
     requiresAck: delivery === NodeUODelivery.Reliable,
-    payload: { baseline: sync.baseline, entities: subscribed.map(({ serial, row }) => componentEntityRow(row,
+    payload: { baseline: sync.baseline, entities: subscribed.map(({ serial, entity, mask }) =>
+      componentEntityRow(entityDeltaRow(entity, mask),
         state.ctx.world?.interest?.revision?.(serial) ?? 0, subscription, state.mobile)) },
   });
   sync.sent += subscribed.length;
-  return true;
+}
+
+/** Send bounded deltas without truncating later rows of a negotiated batch. */
+export function trySendNodeUOEntityBatch(state, changes) {
+  if (!state?._nodeUOWorld?.ready || !state.supportsNodeUO?.(NodeUOFeature.WorldDelta)) return false;
+  const subscription = worldSubscription(state);
+  const limit = positionBatchLimit(subscription);
+  let subscribed = [];
+  let handled = false;
+  for (const change of changes ?? []) {
+    const serial = Number(change?.serial) >>> 0;
+    const mask = Number(change?.mask) & 0xffff;
+    if (!mask) continue;
+    const entity = state.ctx.world.mobiles.get(serial) ?? visibleItem(state, serial);
+    if (!entity || !subscriptionAllowsEntity(subscription, entity, state.mobile)) continue;
+    subscribed.push({ serial, mask, entity });
+    if (subscribed.length === limit) {
+      sendEntityChunk(state, subscribed, subscription);
+      subscribed = [];
+      handled = true;
+    }
+  }
+  if (subscribed.length) sendEntityChunk(state, subscribed, subscription);
+  return handled || subscribed.length > 0;
 }
 
 export function trySendNodeUOEntityRemoved(state, serialLike) {
@@ -568,6 +616,7 @@ export function trySendNodeUOEntityRemoved(state, serialLike) {
     payload: { baseline: sync.baseline, entities: [{ serial, type: 'entity', removed: true,
       stateHash: `fnv1a64:${stableJsonFingerprint({ serial, type: 'entity', removed: true })}` }] },
   });
+  state._nodeUOReplicationPending?.delete(serial);
   state._nodeUOWorldKnown?.delete(serial);
   sync.sent++;
   return true;

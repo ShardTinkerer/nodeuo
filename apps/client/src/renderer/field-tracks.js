@@ -133,9 +133,13 @@ export class FieldTracks {
     if (Math.max(Math.abs(dx), Math.abs(dy)) !== 1 || Math.abs(z - oz) > 6) return;
     const surface = walkedSurface(this.tiles, ox, oy, oz);
     const puddle = pass.surfaces.get(key(ox, oy));
-    const kind = markKind(surface, weather, puddle && Math.abs(puddle.z - oz) < 3);
+    const field=pass.field;
+    const outside=!field?.covered(ox,oy,oz);
+    const residual=surface&&field?.damp(ox,oy,oz,surface,now)>.14;
+    const kind = markKind(surface, outside?weather:0xff, outside&&puddle&&Math.abs(puddle.z-oz)<3);
+    const wetStep=outside&&residual&&kind!=='splash'&&kind!=='snow';
     foot.sign *= -1;
-    if (!kind) return;
+    if (!kind && !wetStep) return;
     const len = Math.hypot(dx - dy, dx + dy),
       u = (dx - dy) / len,
       v = (dx + dy) / len;
@@ -167,8 +171,8 @@ export class FieldTracks {
         print,
       });
     };
-    if (kind !== 'splash' && kind !== 'dust') add(true, kind === 'snow' ? 7200 : 4050);
-    if (kind === 'splash' || kind === 'dust' || (kind === 'sand' && (mounted || mob.moveRunning)))
+    if (wetStep || (kind !== 'splash' && kind !== 'dust')) add(true, wetStep?2100:kind === 'snow'?7200:4050);
+    if (kind === 'splash' || (!wetStep && (kind === 'dust' || (kind === 'sand' && (mounted || mob.moveRunning)))))
       add(false, kind === 'splash' ? 510 : 760);
   }
   tick(p, pass, weather, now) {

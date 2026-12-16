@@ -26,6 +26,8 @@ export const atmosphereKinds = {
   sunDust: 21,
   butterfly: 22,
   cinder: 23,
+  gnat: 24,
+  firefly: 25,
 };
 const K = atmosphereKinds;
 const axis = 64;
@@ -68,7 +70,7 @@ export function undergroundMood(model) {
 export const moodNames = ['outdoors', 'limestone', 'fungal', 'volcanic', 'crypt', 'cistern'];
 
 // R is the visible ground height, G is the top of a reflecting silhouette,
-// B is its material family and A is nearby tree cover. Signed heights use
+// B is its material family and A stores canopy and basin mist. Signed heights use
 // UO elevation steps relative to this mesh. Missing samples stay zero.
 export function airField(model, mesh = {}) {
   const field = new Uint8Array(64 * 64 * 4);
@@ -83,7 +85,7 @@ export function airField(model, mesh = {}) {
   const ox = model.ox ?? 0,
     oz = model.oz ?? 0;
   const seed = (x, z, s = 0) => noise(x + ox + 73 * s, z + oz - 179 * s);
-  const buckets = Array.from({ length: 24 }, () => []);
+  const buckets = Array.from({ length: 26 }, () => []);
   const add = (kind, x, y, z, phase, extra = 0) => {
     if (
       !Number.isFinite(x + y + z + phase + extra) ||
@@ -271,6 +273,22 @@ export function airField(model, mesh = {}) {
     } else {
       if (material === 12 && phase > 0.956 && !field[i + 1] && !roofs.has(i) && !mesh.field?.[i + 2])
         add(K.butterfly, x, at(x, z, y) + 0.41, z, seed(x, z, 18));
+      // Valley humidity shares the existing fog field. Only require a
+      // second pass over near, open tiles, never over the full map.
+      if (!field[i + 1] && !roofs.has(i) && !mesh.field?.[i + 2]) {
+        const level = at(x, z, y);
+        const dx = Math.min(at(x - 4, z, level), at(x + 4, z, level)) - level;
+        const dz = Math.min(at(x, z - 4, level), at(x, z + 4, level)) - level;
+        const basin = Math.min(1, Math.max(0, Math.max(dx, dz) - 0.31) * 0.72);
+        field[i + 3] = Math.max(field[i + 3], Math.round(basin * 181));
+        if (waterKind(material)) {
+          field[i + 3] = Math.max(field[i + 3], 78);
+          if (phase > 0.931) {
+            for (let j = 0; j < 3; j++) add(K.gnat, x, level + 0.29, z, seed(x, z, 47 + j));
+            add(K.firefly, x, level + 0.47, z, seed(x, z, 50));
+          }
+        }
+      }
       if (waterKind(material) && phase < 0.038) add(K.bubbles, x, at(x, z, y) + 0.088, z, phase * 26);
       if (phase < 0.258 && Math.abs(y) < 3.5 && !field[i + 1] && !roofs.has(i)) {
         const px = x + (seed(x, z, 8) - 0.5) * 0.63,
@@ -301,7 +319,13 @@ export function airField(model, mesh = {}) {
     if (length === start) break;
   }
   const always =
-    wind || mood || spray.size > 0 || stacks.size > 0 || spore.length > 0 || buckets[K.shafts].length > 0;
+    wind ||
+    mood ||
+    buckets[K.gnat].length > 0 ||
+    spray.size > 0 ||
+    stacks.size > 0 ||
+    spore.length > 0 ||
+    buckets[K.shafts].length > 0;
   return { field, instances: output.subarray(0, length), mood, trackable, always: !!always };
 }
 const waterKind = (m) => m === 2 || m === 23;

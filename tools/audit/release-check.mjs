@@ -1,0 +1,65 @@
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { resolve } from 'node:path';
+
+const root = fileURLToPath(new URL('../../', import.meta.url));
+const pkg = process.env.npm_execpath;
+if (!pkg) throw Error('Use pnpm release:check from the workspace root.');
+const node = process.execPath;
+const checks = [];
+function add(name, command, args, cwd = root) {
+  checks.push({ name, command, args, cwd });
+}
+const script = (name, file, ...args) => add(name, node, ['tools/audit/' + file + '.mjs', ...args]);
+const test = (where, workers, ...files) =>
+  add(where + ' tests', node, [
+    pkg,
+    '--dir',
+    'apps/' + where,
+    'exec',
+    'vitest',
+    'run',
+    '--maxWorkers=' + workers,
+    '--testTimeout=25000',
+    '--hookTimeout=25000',
+    ...files,
+  ]);
+
+add('Whitespace', 'git', ['diff', '--check', 'HEAD']);
+script('Architecture limits', 'architecture-budget');
+add('Workspace dependencies', node, [pkg, 'audit']);
+test(
+  'server',
+  2,
+  ...'incident-window event-direction admin-routes performance-lab nodeuo-wave7 nodeuo-wave6 nodeuo-wave4 templates-ai native-client-login performance-wave3 mount-layer regional-scenes server-pressure ai-step ai-graphs nodeuo-replication nodeuo-modern operational-diagnostics sqlite-persistence persistence.test corpse-decay-broadcast'.split(
+    ' ',
+  ),
+);
+script('Interrupted write and recovery', 'recovery-drill');
+script('TCP, WebSocket and negotiated clients', 'mixed-shard', '--groups', '1', '--rounds', '4');
+script('Event editor', 'admin-director-browser');
+script('Performance lab', 'performance-lab-browser');
+test('client', 4);
+add('Build client', node, [pkg, '--dir', 'apps/client', 'run', 'build']);
+for (const label of [
+  'dist',
+  'hotkeys',
+  'movement-animation',
+  'light-overlay',
+  'light-points',
+  'client-perf',
+  'perf-budgets',
+  'asset-cache',
+]) {
+  add('Built client / ' + label, node, ['scripts/smoke-' + label + '.mjs'], resolve(root, 'apps/client'));
+}
+const started = Date.now();
+for (const [i, step] of checks.entries()) {
+  console.log(`\n[${i + 1}/${checks.length}] ${step.name}`);
+  const result = spawnSync(step.command, step.args, { cwd: step.cwd, stdio: 'inherit', windowsHide: true });
+  if (result.error) throw result.error;
+  if (result.status !== 0) throw Error(`Failed at ${step.name} (${result.signal ?? result.status})`);
+}
+console.log(
+  `Local release checks passed in ${Math.round((Date.now() - started) / 1000)} s. No deployment was performed.`,
+);

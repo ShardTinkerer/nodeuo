@@ -3,7 +3,14 @@ import { mountingPose } from './diorama-saddle.js';
 import { landingSlope } from './diorama-fall.js';
 import { footprint } from './diorama-footing.js';
 import { poise } from './diorama-poise.js';
-import { impact, planActors, secondaryMotion, speechBeat, weightTransfer } from './diorama-performance.js';
+import {
+  followSaddle,
+  impact,
+  planActors,
+  secondaryMotion,
+  speechBeat,
+  weightTransfer,
+} from './diorama-performance.js';
 // Temporal state belongs to this viewport. Only packets for actors present
 // in the previous visibility sample can start a reaction or a death pose.
 // Do not look up hidden mobiles, move world entities or retain chat text.
@@ -220,6 +227,7 @@ export function actorDirector(world, bus) {
           m.frames = 16;
           active = true;
         }
+        if (m.detailTier < 2 && m.mounted && followSaddle(m, state, dt)) active = true;
         if (m.detailTier >= 2) {
           const listener = m.gazeSerial ?? (speaker?.until > now ? speaker.serial : null);
           const target = listener && visible.get(listener);
@@ -240,7 +248,7 @@ export function actorDirector(world, bus) {
               habitat(model, m) === 'snow');
           if (poise(m, state, now, dt, moving, m.self ? world.player : null, cold, angle, elevation))
             active = true;
-          if (secondaryMotion(m, state, now, dt)) active = true;
+          if (secondaryMotion(m, state, now, dt, options?.wind)) active = true;
         }
       }
       if (m.detailTier && grounded) m.footing = footprint(model, m);

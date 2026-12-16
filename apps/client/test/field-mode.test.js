@@ -348,3 +348,14 @@ describe('classic outfit queue', () => {
     expect(drag.dropToEquip).not.toHaveBeenCalled();
   });
 });
+
+it('starts independent house pages before joining repeated roof lookups',async()=>{
+  const tiles={},loads=[];
+  const ids=[1,2,3,4,5,6,7,8,9,10,11];
+  for(const id of ids)tiles[id+0x4000]={page:Math.max(1,id-5)};
+  const cache=await prepareMultiTextures({
+    staticAtlas:{tiles},staticTexture:async id=>{loads.push(tiles[id+0x4000].page);return {id}}
+  },ids,()=>false);
+  expect(loads.slice(0,6)).toEqual([1,2,3,4,5,6]);
+  expect(cache.size).toBe(ids.length);
+});

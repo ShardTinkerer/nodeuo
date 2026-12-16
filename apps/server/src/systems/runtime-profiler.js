@@ -1,3 +1,4 @@
+import { incidents } from './incident-window.js';
 import inspector from 'node:inspector';
 import { channel } from 'node:diagnostics_channel';
 import { monitorEventLoopDelay, PerformanceObserver, performance } from 'node:perf_hooks';
@@ -90,7 +91,10 @@ export class RuntimeProfiler {
     } catch { this._delay = null; }
     try {
       this._gcObserver = new PerformanceObserver((list) => {
-        for (const entry of list.getEntries()) this.gc.observe(entry.duration);
+        for (const entry of list.getEntries()) {
+          this.gc.observe(entry.duration);
+          incidents.observe('gc',entry.duration, performance.timeOrigin+entry.startTime);
+        }
       });
       this._gcObserver.observe({ entryTypes: ['gc'] });
     } catch { this._gcObserver = null; }
@@ -128,9 +132,10 @@ export class RuntimeProfiler {
   }
 
   sample() {
+    let intervalP99Ms = null;
     if (this._delay) {
-      const p99 = Number(this._delay.percentile(99)) / 1e6;
-      this.eventLoop.observe(p99);
+      intervalP99Ms = Number(this._delay.percentile(99)) / 1e6;
+      this.eventLoop.observe(intervalP99Ms);
       this._delay.reset();
     }
     const elu = performance.eventLoopUtilization(this._lastElu);
@@ -155,7 +160,7 @@ export class RuntimeProfiler {
     if (this.memory.length > 300) this.memory.splice(0, this.memory.length - 300);
     const eventLoop = this.eventLoop.snapshot();
     if (runtimeTelemetryChannels.sample.hasSubscribers) runtimeTelemetryChannels.sample.publish({
-      at: this.memory.at(-1)?.at ?? Date.now(), eventLoopP99Ms: eventLoop.p99,
+      at: this.memory.at(-1)?.at ?? Date.now(), eventLoopP99Ms: eventLoop.p99, intervalP99Ms,
       eventLoopUtilizationPercent: Number((Math.max(0, Math.min(1, elu.utilization)) * 100).toFixed(3)),
       gcP99Ms: this.gc.snapshot().p99, rssBytes: usage.rss, heapUsedBytes: usage.heapUsed,
     });

@@ -73,8 +73,12 @@ export function idlePoseCache() {
       const x = m.x - eye.x,
         z = m.z - eye.z;
       if (
-        x * x + z * z < 81 ||
-        x * sa - z * ca > -4 ||
+        x * x + z * z < (stats.easeActors ? 36 : 81) ||
+        (!stats.easeActors && x * sa - z * ca > -4) ||
+        m.focused ||
+        m.talking ||
+        m.flinch ||
+        m.warMode ||
         m.action ||
         m.stride ||
         m.equip ||
@@ -94,11 +98,14 @@ export function idlePoseCache() {
         m.hue,
         m.gear,
         m.warMode,
-        m.direction,
+        m.dir ?? m.direction,
+        m.activity,
+        m.mounted,
+        m.pack,
         m.color,
         m.detailTier,
       ]);
-      if (prev && prev.key === key && now >= prev.at && now - prev.at < 300) {
+      if (prev && prev.key === key && now >= prev.at && now - prev.at < (stats.easeActors ? 450 : 300)) {
         next.set(m.serial, prev);
         stats.reusedPoses++;
         return prev.pose;

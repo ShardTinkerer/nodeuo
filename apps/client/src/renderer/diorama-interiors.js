@@ -189,7 +189,17 @@ export function detail(g, t, n) {
     } else {
       block(0, 0.012, 0, 0.999, h - 0.076, shop ? 0.998 : 0.835, oak, 3);
       block(0, h - 0.065, 0, 1, 0.065, shop ? 1 : 0.933, shop ? 0x572a23 : 0x98603f, shop ? 15 : 3);
-      if (close) for (const d of [-1, 1]) block(0, h * 0.36, 0.416 * d, 0.734, h * 0.365, 0.043, 0x4c3227, 3);
+      if (close && h > 0.32)
+        for (const d of [-1, 1]) {
+          // The rim and recessed panel follow the true depth of the case.
+          const face = (shop ? 0.5 : 0.418) * d;
+          block(0, h * 0.27, face, 0.78, h * 0.41, 0.032, 0x4c3227, 3);
+          if (g.remaining <= 56000) continue;
+          block(0, h * 0.285, face + 0.015 * d, 0.683, h * 0.334, 0.024, 0x7d4a2e, 3);
+          block(0, h - 0.08, face + d * 0.026, 0.927, 0.022, 0.03, brass, 16);
+          block(0, 0.026, face, 0.985, 0.049, 0.079, 0x39211b, 3);
+          taper(0, h * 0.358, face + 0.033 * d, 0.051, 0.021, 0.051, 0.021, 0.068, brass, 16, 6);
+        }
     }
     return true;
   }

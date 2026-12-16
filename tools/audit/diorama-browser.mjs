@@ -97,7 +97,7 @@ async function join(page, name = 'Alwen') {
     props ||
     endurance ||
     hair ||
-    ['--stride', '--house', '--field', '--fitting','--legends', '--runway', '--portraits', '--atelier-portraits'].some((opt) => process.argv.includes(opt))
+    ['--edition', '--stride', '--house', '--field', '--fitting','--legends', '--runway', '--portraits', '--atelier-portraits'].some((opt) => process.argv.includes(opt))
       ? 'Admin'
       : 'GM';
   const { adminPort, ticket } = await lab.launch(session, () => role, 'game');
@@ -543,6 +543,10 @@ try {
     const { stride } = await import('./diorama-stride.mjs');
     await stride({ page, visit, face, frame, originals, setClimate, out });
     assert.deepEqual(errors, []);
+  } else if (process.argv.includes('--edition')) {
+    const { captureEdition } = await import('./edition-scenes.mjs');
+    await captureEdition({page,visit,face,lab,originals,setClimate,out,openCamera,close});
+    assert.deepEqual(errors,[]);
   } else if (hair) {
     await hair.hairPortraits({ page, visit, face, originals, setClimate, out, openCamera, close });
     assert.deepEqual(errors, []);

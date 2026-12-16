@@ -31,7 +31,7 @@ import {
 import * as operational from '../systems/operational-diagnostics.js';
 import { CURRENT_SNAPSHOT_VERSION, migrateSnapshot, planSnapshotMigration } from '../world/persistence-migrations.js';
 import { createWorldDatabaseBackup, verifyWorldDatabaseFileSync } from '../world/sqlite-store.js';
-import { rehearseBackup } from './backup-rehearsal.js';
+import { rehearseInWorker } from './backup-rehearsal.js';
 import { buildServerQualityReport, runtimeGovernor } from '../systems/runtime-governor.js';
 import { runtimeServiceLevels } from '../systems/service-levels.js';
 import {
@@ -755,7 +755,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, clientAppD
         return { ok: false, error: 'save or backup file not found' };
       }
       if (name === 'world.sqlite') return { ok: false, error: 'create a consistent SQLite backup before rehearsal' };
-      return rehearseBackup(source, name);
+      return rehearseInWorker(source, name);
     },
   });
   routes.push({
@@ -1270,7 +1270,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, clientAppD
   registerNodeUORoutes(routes, sharedCtx);
   registerScriptStudioRoutes(routes, { scriptsDir, scriptRuntime, sharedCtx });
   registerOperationsInsightRoutes(routes, { scriptsDir, scriptRuntime, sharedCtx, world, saveDir });
-  registerPerformanceLabRoutes(routes, { world, signal, scriptRuntime, ai: sharedCtx?.ai });
+  registerPerformanceLabRoutes(routes, { world, signal, scriptRuntime, ai: sharedCtx?.ai, connections: sharedCtx?.connections });
   registerAlertRoutes(routes, { saveDir });
   registerVerificationRoutes(routes, { sharedCtx, world });
   registerLabRoutes(routes, sharedCtx, { saveDir, scriptsDir, signal });

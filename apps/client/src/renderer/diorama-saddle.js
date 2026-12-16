@@ -39,6 +39,13 @@ export function riding(m) {
 
 // Neck and tack use the same local displacement. Keep the two rooting
 // points inside the chest while the poll follows the beat of the gait.
+export function saddleRise(m) {
+  // The barrel and tack move together. The rider absorbs only a small
+  // residual displacement in the knees as the hooves finish planting.
+  const lift = m.lift ?? (m.stride ?? 0) * 0.377;
+  return Math.abs(lift) * 0.43 - Math.min(0.025, (m.brace ?? 0) * 0.45);
+}
+
 export function equinePose(m) {
   const step = m.stride ?? 0;
   const lift = m.lift ?? step * 0.377;
@@ -64,7 +71,7 @@ export function equinePose(m) {
       dz = z - 0.33;
     const h = dy * cp + dz * sp,
       f = dz * cp - dy * sp;
-    return [x * cy + f * sy, 1.13 + h + Math.abs(lift) * 0.43 - 0.136 * graze, 0.33 + f * cy - x * sy];
+    return [x * cy + f * sy, 1.13 + h + saddleRise(m) - 0.136 * graze, 0.33 + f * cy - x * sy];
   };
   return {
     point,

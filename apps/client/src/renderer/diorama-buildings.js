@@ -1,3 +1,4 @@
+import { stepDirection, stepRise } from './diorama-steps.js';
 import { joinery } from './diorama-joinery.js';
 import { localStone, plinth } from './diorama-weathering.js';
 // UO coordinates are ground tile centres. In a multi a north wall is
@@ -321,20 +322,8 @@ function orientation(t, walls) {
 
 function stair(g, t) {
   const [colour, material] = style(t);
-  // The first four pieces in stairs.txt rise N/E/S/W. Examples in
-  // multi.mul also contain flared stair ends on a south entrance.
-  // Without stairs.txt, the two high tiledata bits encode N/E/W/S.
-  // Gargish steps have only two combinations of the flag bits. Their
-  // four consecutive graphics face east, north, south and west.
-  const side =
-    t.stair >= 0 && t.stair < 4
-      ? t.stair
-      : /^(gargstair|gragstair)/.test(t.name)
-        ? [1, 0, 2, 3][(t.id - 0x435a) & 3]
-        : !t.name && t.exhibit === 'district' && t.id >= 0x360a && t.id <= 0x360d
-          ? [1, 2, 0, 3][t.id - 0x360a]
-          : [0, 1, 3, 2][t.flags >>> 30];
-  const length = Math.max(2, t.height || 5) / 7;
+  const side = stepDirection(t);
+  const length = stepRise(t);
   for (let i = 0; i < 3; i++) {
     const across = side & 1;
     const run = ((i - 1) / 3) * (side === 0 || side === 3 ? -1 : 1);
@@ -381,6 +370,7 @@ function panel(
   const brick = material === BRICK;
   const trim = brick ? 0xc1aa87 : 0x9e9789;
   const detailed = t.x * t.x + t.z * t.z < 529;
+  const close = t.x * t.x + t.z * t.z < 144 && g.remaining > 56000;
   // Fill both gable ends under pitched roofs, including the back face
   // that the 2D isometric art can leave completely open.
   if (h >= 2) {
@@ -399,6 +389,30 @@ function panel(
         material,
       );
       if (wood) block(0.47, h, 0, 0.1, right - h, 0.19, beam, WOOD);
+      if (close) {
+        // Return each verge to the gable. The slope comes from the same
+        // samples used to close the roof to avoid daylight at pitched ends.
+        for (const side of [-1, 1]) {
+          g.quad(
+            point(-0.5, left, 0),
+            point(0.5, right, 0),
+            point(0.5, right - 0.082, side * 0.138),
+            point(-0.5, left - 0.082, side * 0.138),
+            wood ? beam : colour,
+            0.72,
+            wood ? WOOD : material,
+          );
+          g.quad(
+            point(-0.5, left - 0.082, side * 0.138),
+            point(0.5, right - 0.082, side * 0.138),
+            point(0.5, right - 0.141, 0),
+            point(-0.5, left - 0.141, 0),
+            beam,
+            0.63,
+            WOOD,
+          );
+        }
+      }
     }
   }
   if (part === 'door') {
@@ -435,6 +449,41 @@ function panel(
     block(0, sill + glazing * 0.55, 0, 0.78, 0.067, 0.15, beam, WOOD);
     block(0, sill - 0.08, 0, 1.075, 0.1, 0.46, wood ? timber : trim, wood ? WOOD : PLASTER);
     block(0, sill + glazing - 0.04, 0, 1.075, 0.12, 0.39, wood ? beam : trim, wood ? WOOD : PLASTER);
+    if (close) {
+      // Splayed jambs and sloped drip edges join the recessed pane to
+      // the frame. Both sides are visible in a walk-through interior.
+      const top = sill + glazing - 0.038;
+      for (const side of [-1, 1]) {
+        for (const sign of [-1, 1])
+          g.quad(
+            point(0.338 * sign, sill + 0.021, 0.032 * side),
+            point(0.381 * sign, sill + 0.021, 0.113 * side),
+            point(0.381 * sign, top, 0.113 * side),
+            point(0.338 * sign, top, 0.032 * side),
+            wood ? timber : trim,
+            sign === side ? 0.87 : 0.73,
+            wood ? WOOD : PLASTER,
+          );
+        g.quad(
+          point(-0.489, sill + 0.05, 0.076 * side),
+          point(0.489, sill + 0.05, 0.076 * side),
+          point(0.489, sill + 0.021, 0.229 * side),
+          point(-0.489, sill + 0.021, 0.229 * side),
+          wood ? timber : trim,
+          1.14,
+          wood ? WOOD : PLASTER,
+        );
+        g.quad(
+          point(-0.49, top - 0.029, 0.065 * side),
+          point(0.49, top - 0.029, 0.065 * side),
+          point(0.49, top, 0.194 * side),
+          point(-0.49, top, 0.194 * side),
+          beam,
+          0.66,
+          WOOD,
+        );
+      }
+    }
     if (!wood && detailed) {
       for (const u of [-0.46, 0.46]) block(u, sill, 0, 0.117, glazing, 0.338, trim, PLASTER, 0.96);
       block(0, sill + glazing + 0.08, 0, 0.183, 0.105, 0.412, trim, PLASTER, 1.08);

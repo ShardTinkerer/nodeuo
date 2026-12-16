@@ -7,7 +7,7 @@
 // back-to-front draw order.
 
 import { Graphics, Text } from 'pixi.js';
-import { aheadChunks, checkStream, scorePending, streamSample } from './stream-health.js';
+import { aheadChunks, checkStream, scorePending, streamSample, strideLead } from './stream-health.js';
 import { prepareMultiTextures } from './chunk-texture-batch.js';
 import { CHUNK_SIZE } from '../world/map.js';
 import { TILE_W, TILE_H, TILE_HALF_W, TILE_HALF_H, worldToScreenX, worldToScreenY, screenToWorld,
@@ -159,6 +159,8 @@ export class TileRenderer {
     this._mountDrainScheduled = false;
     this._streamScheduler = new FrameTaskScheduler();
     this._prefetchDataKeys = new Set();
+    this._prefetchInFlight = 0;
+    this._prefetchEpoch = 0;
     this._maxChunkPopulates = clientRuntimeProfile.chunkPopulates ?? MAX_CHUNK_POPULATES;
     this._mountBatchSize = clientRuntimeProfile.mountBatch ?? 32;
     this._streamFrameAt = 0;
@@ -266,6 +268,7 @@ export class TileRenderer {
         }
         this._streamFrameAt = Number(now) || performance.now();
         this._streamScheduler.observeFrame(this._streamFrameEma);
+        if (this._prefetchWaiting?.size && this._prefetchInFlight < 4) this._resumePrefetch();
         this._streamScheduler.drain();
       }),
       // Audit #46 P3 — House-customization preview brush. When the
@@ -391,6 +394,8 @@ export class TileRenderer {
       mountBatchSize: this._mountBatchSize,
       frameEmaMs: Number(this._streamFrameEma.toFixed(2)),
       stream: streamSample(this, performance.now()),
+      prefetchInFlight: this._prefetchInFlight,
+      leadTiles: this._streamLead?.until > performance.now() ? this._streamLead.tiles : 0,
       revision: this._chunkRevision >>> 0,
       scheduler: { ...this._streamScheduler.stats, budgetMs: this._streamScheduler.budgetMs },
       landMeshes: landMeshPool.stats(),
@@ -415,7 +420,7 @@ export class TileRenderer {
    * Suggestions are hints only and are bounded so a server cannot force an
    * unbounded client allocation. */
   prefetchChunks(chunks, facet = assets.activeFacet) {
-    if ((facet | 0) !== (assets.activeFacet | 0) || this._streamFrameEma >= 24) return 0;
+    if (!assets.mapMeta || (facet | 0) !== (assets.activeFacet | 0) || this._streamFrameEma >= 24) return 0;
     const centerCx = Math.floor((world.player?.x ?? 0) / CHUNK_SIZE);
     const centerCy = Math.floor((world.player?.y ?? 0) / CHUNK_SIZE);
     let scheduled = 0;
@@ -431,6 +436,15 @@ export class TileRenderer {
     return scheduled;
   }
 
+  _invalidatePrefetch() {
+    this._prefetchEpoch = ((this._prefetchEpoch ?? 0) + 1) >>> 0;
+    this._prefetchScheduled = false;
+    this._prefetchKey = null;
+    this._prefetchDataKeys?.clear();
+    this._prefetchWaiting?.clear();
+    this._streamLead = null;
+  }
+
   _scheduleDataPrefetch(cx, cy, priority = 3) {
     const key = (cy << 16) | (cx & 0xffff);
     if (this.visuals.has(key) || this._prefetchDataKeys.has(key)) return false;
@@ -438,21 +452,58 @@ export class TileRenderer {
     if (this._prefetchDataKeys.size > 512) {
       this._prefetchDataKeys.delete(this._prefetchDataKeys.values().next().value);
     }
-    const generation = this._facetGeneration;
+    const epoch = this._prefetchEpoch;
     const facet = assets.activeFacet;
+    const windowKey = this._prefetchKey;
+    const lead = this._streamLead;
     this._streamScheduler.schedule(`prefetch:${key}`, () => {
-      if (generation !== this._facetGeneration || this.visuals.has(key)) return;
-      // fetchBlock/fetchStatics cache decoded map data. The visible chunk
-      // still gets its own priority-zero sprite population when entered.
-      Promise.allSettled([
-        assets.fetchBlock(cx, cy, facet),
-        assets.fetchBlock(cx + 1, cy, facet),
-        assets.fetchBlock(cx, cy + 1, facet),
-        assets.fetchBlock(cx + 1, cy + 1, facet),
-        assets.fetchStatics(cx, cy, facet),
-      ]).catch(() => {});
+      if (epoch !== this._prefetchEpoch || facet !== assets.activeFacet) return;
+      // The scheduler limits synchronous CPU, but promises for an entire
+      // idle ring can otherwise start in one frame. Reserve two slots for
+      // predicted movement. Visible chunks never pass through this gate.
+      const moving = priority === 2;
+      if (this.visuals.has(key) || globalThis.document?.hidden || this._streamFrameEma >= (moving ? 20 : 24)
+          || (moving && lead && (lead.dx !== this._streamLead?.dx || lead.dy !== this._streamLead?.dy
+            || this._streamLead?.until < performance.now()))
+          || (!moving && (this._streamLead?.until > performance.now() || windowKey !== this._prefetchKey))) {
+        this._prefetchDataKeys.delete(key);
+        return;
+      }
+      if (this._prefetchInFlight >= (moving ? 4 : 2)) {
+        const waiting = this._prefetchWaiting ??= new Map();
+        if (waiting.size < (moving ? 12 : 8)) waiting.set(key, { cx, cy, priority, lead, windowKey });
+        else this._prefetchDataKeys.delete(key);
+        return;
+      }
+      this._prefetchInFlight = (this._prefetchInFlight || 0) + 1;
+      const meta = assets.mapMeta;
+      const east = !meta || cx + 1 < meta.blocksWide;
+      const south = !meta || cy + 1 < meta.blocksTall;
+      const reads = [assets.fetchBlock(cx, cy, facet), assets.fetchStatics(cx, cy, facet)];
+      if (east) reads.push(assets.fetchBlock(cx + 1, cy, facet));
+      if (south) reads.push(assets.fetchBlock(cx, cy + 1, facet));
+      if (east && south) reads.push(assets.fetchBlock(cx + 1, cy + 1, facet));
+      Promise.allSettled(reads).then(results => {
+        this._prefetchInFlight--;
+        if (epoch === this._prefetchEpoch && results.some(result => result.status === 'rejected')) {
+          this._prefetchDataKeys.delete(key);
+        }
+      });
     }, { priority, owner: this });
     return true;
+  }
+
+  // Re-enter the frame scheduler one job per frame. Never chain more
+  // network requests directly from a promise microtask.
+  _resumePrefetch() {
+    for (const [key, job] of this._prefetchWaiting) {
+      if (job.priority === 3 && this._prefetchInFlight >= 2) continue;
+      this._prefetchWaiting.delete(key);
+      this._prefetchDataKeys.delete(key);
+      if (job.priority === 3 && job.windowKey !== this._prefetchKey) continue;
+      if (job.priority === 2 && job.lead && job.lead !== this._streamLead) continue;
+      if (this._scheduleDataPrefetch(job.cx, job.cy, job.priority)) break;
+    }
   }
 
   _scheduleChunkPopulate(vis, centerCx, centerCy, tier = 0) {
@@ -532,7 +583,7 @@ export class TileRenderer {
     this._roofTransitions.pending.clear();
     this._facetGeneration++;
     this._clearChunkPopulateQueue();
-    this._prefetchDataKeys.clear();
+    this._invalidatePrefetch();
     for (const vis of this.visuals.values()) vis.destroy();
     this.visuals.clear();
     if (this._chunkIdleSince) this._chunkIdleSince.clear();
@@ -572,7 +623,7 @@ export class TileRenderer {
   _remountVisualWorld() {
     this._facetGeneration++;
     this._clearChunkPopulateQueue();
-    this._prefetchDataKeys.clear();
+    this._invalidatePrefetch();
     for (const vis of this.visuals.values()) vis.destroy();
     this.visuals.clear();
     if (this._chunkIdleSince) this._chunkIdleSince.clear();
@@ -1583,17 +1634,17 @@ export class TileRenderer {
     const px = (world?.player?.x ?? centerX) | 0;
     const py = (world?.player?.y ?? centerY) | 0;
     checkStream(this, now, this.parent?.children?.length ?? this.items.size);
-    if (this._lastStride?.x !== px || this._lastStride?.y !== py) {
-      const meta = assets.mapMeta;
-      if (meta && this._streamFrameEma < 20 && world.player) {
-        const reach = Math.min(56, Math.max(12, Math.ceil(tileRadius) + 4));
-        for (const [cx, cy] of aheadChunks(this._lastStride, px, py, assets.activeFacet,
-          reach, meta.blocksWide, meta.blocksTall)) this._scheduleDataPrefetch(cx, cy, 2);
+    if (this._lastStride?.x !== px || this._lastStride?.y !== py || this._lastStride?.facet !== assets.activeFacet) {
+      const previous = this._lastStride;
+      const lead = strideLead(previous, world.player, assets.activeFacet, now, viewport);
+      this._streamLead = lead;
+      if (lead && this._streamFrameEma < 20 && !viewport?.zooming && this._chunkPopulateQueue.length < 3) {
+        const meta = assets.mapMeta;
+        for (const [cx, cy] of aheadChunks(previous, px, py, assets.activeFacet,
+          lead.reach, meta.blocksWide, meta.blocksTall, lead.tiles >= 3)) {
+          this._scheduleDataPrefetch(cx, cy, 2);
+        }
       }
-      const step = this._lastStride;
-      if (step && step.facet === assets.activeFacet && Math.max(Math.abs(px - step.x), Math.abs(py - step.y)) <= 2) {
-        this._streamLead = { dx: Math.sign(px - step.x), dy: Math.sign(py - step.y), until: now + 310 };
-      } else this._streamLead = null;
       this._lastStride = { x: px, y: py, facet: assets.activeFacet };
     }
     if (Number.isFinite(viewport?.centerScreenX) && Number.isFinite(viewport?.centerScreenY)) {
@@ -1837,7 +1888,7 @@ export class TileRenderer {
     // At most two extra chunks per update and only with spare frame time.
     // Keep the entire existing viewport. Extend only the leading edge and
     // let the normal idle and eviction rules reclaim it after a turn.
-    let spare = lead && this._streamFrameEma < 20 && this._chunkPopulateQueue.length < 3 &&
+    let spare = lead && !viewport?.zooming && this._streamFrameEma < 20 && this._chunkPopulateQueue.length < 3 &&
       this.visuals.size < clientRuntimeProfile.chunkSoftLimit ? 2 : 0;
     for (let cy = cy0; cy <= cy1; cy++) {
       for (let cx = cx0; cx <= cx1; cx++) {
@@ -1849,7 +1900,7 @@ export class TileRenderer {
         const entering = !_chunkIntersectsViewport(cx, cy, centerX, centerY, viewport, 48);
         if (entering) {
           if (!lead || (!vis && !spare) || !_chunkIntersectsViewport(cx, cy,
-            centerX + lead.dx * 2, centerY + lead.dy * 2, viewport, 48)) continue;
+            centerX + lead.dx * lead.tiles, centerY + lead.dy * lead.tiles, viewport, 48)) continue;
           if (!vis) spare--;
         }
         if (!vis) {
@@ -1878,16 +1929,20 @@ export class TileRenderer {
     // and Pixi sorting after CreateWorld populated a dense region.
     const ric = (typeof globalThis !== 'undefined' ? globalThis.requestIdleCallback : null);
     const prefetchKey = `${this._facetGeneration}:${cx0}:${cy0}:${cx1}:${cy1}:${viewport?.viewW ?? 0}:${viewport?.viewH ?? 0}:${viewport?.zoom ?? 1}`;
-    if (!this._prefetchScheduled && this._prefetchKey !== prefetchKey
+    if (viewport?.zooming || (this._prefetchScheduled && this._prefetchKey !== prefetchKey)) {
+      this._prefetchKey = null;
+    }
+    if (!lead && !viewport?.zooming && !this._prefetchScheduled && this._prefetchKey !== prefetchKey
         && this._streamFrameEma < 24 && typeof ric === 'function') {
       this._prefetchScheduled = true;
       this._prefetchKey = prefetchKey;
-      const prefetchGeneration = this._facetGeneration;
+      const prefetchGeneration = this._prefetchEpoch;
       const px0 = cx0 - 1, py0 = cy0 - 1;
       const px1 = cx1 + 1, py1 = cy1 + 1;
       ric(() => {
+        if (prefetchGeneration !== this._prefetchEpoch) return;
         this._prefetchScheduled = false;
-        if (prefetchGeneration !== this._facetGeneration) return;
+        if (this._streamLead?.until > performance.now() || this._prefetchKey !== prefetchKey) return;
         if (this._streamFrameEma >= 24) {
           this._prefetchKey = null;
           return;
@@ -2036,6 +2091,7 @@ export class TileRenderer {
    *  walk but skips the idle-timer + runs immediately. Called when
    *  update() detects the player centre jumped beyond a normal step. */
   _evictDistantChunksHard(centerX, centerY, tileRadius) {
+    this._invalidatePrefetch();
     const cxC = Math.floor(centerX / CHUNK_SIZE);
     const cyC = Math.floor(centerY / CHUNK_SIZE);
     const keepRadius = Math.ceil(tileRadius / CHUNK_SIZE) + this.loadPad;
@@ -2061,6 +2117,7 @@ export class TileRenderer {
   }
 
   destroy() {
+    this._invalidatePrefetch();
     this._roofTransitions.pending.clear();
     this._clearChunkPopulateQueue();
     for (const u of this._unsubs ?? []) u();

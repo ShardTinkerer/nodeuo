@@ -15,7 +15,16 @@ import { fittedJerkin } from './diorama-tailoring.js';
 import { drapedSkirt, fittedTorso, fittedApron, metalFinish } from './diorama-couture.js';
 import { throat, baseLayer, bareArm, bareLeg, bareFoot, upperSleeve, foldedWings } from './diorama-human.js';
 import { horseBarrel, horseMask } from './diorama-field-anatomy.js';
-import { bendNeck, equinePose, riding, reins, reinEnd, saddleTrim, stirrup } from './diorama-saddle.js';
+import {
+  bendNeck,
+  equinePose,
+  saddleRise,
+  riding,
+  reins,
+  reinEnd,
+  saddleTrim,
+  stirrup,
+} from './diorama-saddle.js';
 import { face, locks, facialHair, templeLocks } from './diorama-portrait.js';
 import { beardStyle, hairStyle, headCover } from './diorama-hair-styles.js';
 import { robeCoversHead } from './mobile-layer-order.js';
@@ -311,7 +320,7 @@ function humanoid(g, m, stone = false) {
   const h =
     m.y +
     saddle.rise +
-    (m.mounted ? (m.seatBob ?? Math.abs(pose.lift) * 0.64) + pose.breath * 0.009 - crouch * 0.31 : height);
+    (m.mounted ? (m.seatBob ?? saddleRise(m)) + pose.breath * 0.009 - crouch * 0.31 : height);
   const z = m.z - sway * Math.sin(yaw) + shift * Math.cos(yaw);
   const r = anatomy(g, x, h, z, yaw + turn, size);
   const { taper, link, oval, block, quad, tri } = r;
@@ -753,6 +762,11 @@ function humanoid(g, m, stone = false) {
       target[0] -= (m.bank ?? 0) * 0.83;
       target[2] += (m.brace ?? 0) * 1.6;
     }
+    if (held && m.gripLag && !drawHand && !archer && !spell && !book && !attack && !sit) {
+      target[2] += m.gripLag * side;
+      target[1] -= Math.abs(m.gripLag) * 0.51;
+      pitch += m.gripLag * 1.57;
+    }
     if (drawHand) {
       target[0] = side > 0 ? drawHand[0] : -0.067;
       target[1] = drawHand[1];
@@ -957,8 +971,14 @@ export function drawHorseView(g, tick = 0, hue, item, actor, busy = false) {
   if (cameraSteed(g, item, tick, c, actor)) return;
   const pose = motion(actor ?? {});
   const phase = actor?.wildTick != null ? actor.wildTick * 0.14 : tick * (actor?.running ? 0.015 : 0.011);
-  const rise = Math.sin(phase) * 0.021 + Math.abs(pose.lift) * 0.24 - pose.recoil * 0.047,
-    sway = Math.sin(phase * 0.5) * 0.021 + pose.step * 0.038 - pose.attack * 0.052;
+  const travelling = !!(pose.lift || pose.step);
+  const rise =
+      (travelling ? (actor?.seatBob ?? saddleRise(actor ?? {})) * 0.54 : Math.sin(phase) * 0.021) -
+      pose.recoil * 0.047,
+    sway =
+      (travelling ? (actor?.saddleRoll ?? 0) * 0.43 : Math.sin(phase * 0.5) * 0.021) +
+      pose.step * 0.038 -
+      pose.attack * 0.052;
   const r = anatomy(g, sway, -2.584 + rise, -0.314, Math.PI, 1.08);
   const ears = equinePose({ ...actor, mounted: true, wildTick: actor?.wildTick ?? Math.floor(tick / 83) });
   const reinsInHand =
@@ -1156,7 +1176,7 @@ function equine(r, m, coat, ride, build) {
     stocking = tint(coat, 0.65);
   const step = m.stride ?? 0;
   const lift = m.lift ?? step * 0.377;
-  const bob = Math.abs(lift) * 0.43;
+  const bob = saddleRise(m);
   const pose = equinePose(m);
   const yaw = Math.PI - ((m.dir ?? 0) * Math.PI) / 4 + (m.turn ?? 0);
   // The barrel narrows behind the forelegs; the croup slopes over

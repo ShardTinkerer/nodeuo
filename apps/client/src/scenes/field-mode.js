@@ -65,7 +65,9 @@ export class FieldMode {
   sync() {
     this.windows.sync();
     this.enhanced = profile.get('video.enhanced2D') === true;
-    this.camera.pixelMotion = this.enhanced;
+    // Keep the mobile and tile origin on one pixel grid with either asset
+    // set, including when the optional field overlays are disabled.
+    this.camera.pixelMotion = true;
     this.lens.setPixelMode(this.enhanced && profile.get('video.fieldZoom') === 'pixel');
     this.scene.gc.setPixelRendering?.(this.lens.pixel && !this.suspended);
     this.textMode = profile.get('video.fieldText');
@@ -78,8 +80,12 @@ export class FieldMode {
   get animate() {
     return this.enhanced && !this.reduced?.matches && !profile.get('ui.reducedMotion');
   }
+  get smoothZoom() {
+    return (this.enhanced || profile.get('video.fieldZoom') === 'smooth')
+      && !this.reduced?.matches && !profile.get('ui.reducedMotion');
+  }
   zoom(direction) {
-    this.lens.step(direction, this.animate, performance.now());
+    this.lens.step(direction, this.smoothZoom, performance.now());
   }
   cycle(event) {
     if (!this.enhanced || this.photo || (targetManager.cursorType === 2 && targetManager.active))
@@ -265,7 +271,7 @@ export class FieldMode {
   before(now) {
     this.labels.restore();
     this.targets.tick(now);
-    this.lens.tick(now, this.animate);
+    if (this.lens.target != null) this.lens.tick(now, this.smoothZoom);
     if (this.halos) {
       for (const node of this.halos) if (!node.destroyed) node.renderable = true;
       this.halos.length = 0;

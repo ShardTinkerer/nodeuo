@@ -1,3 +1,4 @@
+import { stepDirection, stepRise, stepHeight } from './diorama-steps.js';
 import { packNormal } from './diorama-normal.js';
 
 // The terrain is a grid of north-west corner samples. A UO mobile is
@@ -34,17 +35,51 @@ function supports(objects) {
   if (!objects?.length) return;
   let index = floors.get(objects);
   if (index) return index;
-  index = new Map();
+  index = { levels: new Map(), treads: new Map() };
   for (const o of objects) {
+    if (
+      (o.role === 'stair' && o.stair >= 0 && o.stair < 4) ||
+      /stairs|steps|^(gargstair|gragstair)/i.test(o.name) ||
+      (!o.name && o.exhibit === 'district' && o.id >= 0x360a && o.id <= 0x360d)
+    ) {
+      const key = o.x * 128 + o.z;
+      const { treads } = index;
+      if (!treads.has(key)) treads.set(key, []);
+      treads.get(key).push([stepDirection(o), o.y, stepRise(o)]);
+    }
     if (!(o.flags & 0x600) && !/\b(bridge|planks?|floor|deck|stairs?|steps?|boards?)\b/i.test(o.name))
       continue;
     const key = o.x * 128 + o.z;
-    let levels = index.get(key);
-    if (!levels) index.set(key, (levels = []));
+    let levels = index.levels.get(key);
+    if (!levels) index.levels.set(key, (levels = []));
     levels.push(o.y + (o.flags & 0x400 ? o.height >> 1 : (o.height ?? 0)) / 7);
   }
   floors.set(objects, index);
   return index;
+}
+
+// A three-step tile has a discrete top, even when UO reports only
+// the centre bridge height. Keep the nearby storey and ignore stacked
+// stairs above it. The patch owns only numbers, never house references.
+function stairPatch(treads, actor, cx, cz) {
+  if (!treads?.has(cx * 128 + cz)) return;
+  const x = actor.x - cx + 1.5;
+  const z = actor.z - cz + 1.5;
+  const cells = new Array(9);
+  for (let i = 0; i < 3; i++)
+    for (let j = 0; j < 3; j++) {
+      const list = treads.get((cx + i - 1) * 128 + cz + j - 1);
+      if (!list) continue;
+      let best = 0.51;
+      for (const step of list) {
+        const gap = Math.abs(actor.y - stepHeight(step, x - i - 0.5, z - j - 0.5));
+        if (gap < best) {
+          best = gap;
+          cells[i * 3 + j] = step;
+        }
+      }
+    }
+  if (cells[4]) return { x, z, cells };
 }
 
 function height(patch, x, z) {
@@ -53,6 +88,11 @@ function height(patch, x, z) {
   const i = Math.floor(u),
     j = Math.floor(v);
   if (i < 0 || j < 0 || i > 2 || j > 2 || patch.mask & (1 << (i * 3 + j))) return;
+  if (patch.cells) {
+    const step = patch.cells[i * 3 + j];
+    if (step) return stepHeight(step, u - i - 0.5, v - j - 0.5);
+    return;
+  }
   const k = i * 4 + j;
   const { grid } = patch;
   return terrainElevation(grid[k], grid[k + 4], grid[k + 5], grid[k + 1], u - i, v - j);
@@ -73,13 +113,13 @@ export function footprint(model, actor) {
   const cx = Math.round(actor.x),
     cz = Math.round(actor.z);
   if (Math.abs(cx) > half || Math.abs(cz) > half) return;
-  if (
-    model.houses?.some(
-      (h) => Math.abs(h.x - actor.x) < h.w / 2 + 0.6 && Math.abs(h.z - actor.z) < h.d / 2 + 0.6,
-    )
-  )
-    return;
+  const house = model.houses?.find(
+    (h) => Math.abs(h.x - actor.x) < h.w / 2 + 0.6 && Math.abs(h.z - actor.z) < h.d / 2 + 0.6,
+  );
   const overlay = supports(model.objects);
+  const stairs =
+    stairPatch(overlay?.treads, actor, cx, cz) ?? stairPatch(supports(house?.tiles)?.treads, actor, cx, cz);
+  if (stairs || house) return stairs;
   const grid = new Array(16);
   const patch = { grid, x: actor.x - cx + 1.5, z: actor.z - cz + 1.5, mask: 0 };
   const width = 2 * half + 2;
@@ -108,7 +148,7 @@ export function footprint(model, actor) {
         r == null ||
         s == null ||
         Math.max(p, q, r, s) - Math.min(p, q, r, s) > 0.64 ||
-        overlay?.get((cx + i - 1) * 128 + cz + j - 1)?.some((y) => Math.abs(y - actor.y) < 0.32)
+        overlay?.levels.get((cx + i - 1) * 128 + cz + j - 1)?.some((y) => Math.abs(y - actor.y) < 0.32)
       )
         patch.mask |= 1 << (i * 3 + j);
     }
@@ -118,19 +158,19 @@ export function footprint(model, actor) {
   return patch;
 }
 
-export function footHeight(actor, x, z, yaw, fallback = 0, limit = 0.192) {
+export function footHeight(actor, x, z, yaw, fallback = 0, limit = actor.footing?.cells ? 0.317 : 0.192) {
   if (!actor.footing) return fallback;
   const c = Math.cos(yaw),
     s = Math.sin(yaw);
   const y = height(actor.footing, x * c + z * s, z * c - x * s);
-  if (y == null || Math.abs(y - actor.y) > 0.36) return fallback;
+  if (y == null || Math.abs(y - actor.y) > (actor.footing.cells ? 0.51 : 0.36)) return fallback;
   return clamp(y - actor.y, limit);
 }
 
 // Sample both edges of the sole. Limit pitch and roll, so the shoe cannot
 // snap through the shin as a toe leaves a ridge.
 export function shoePlane(actor, x, z, yaw, y, weight) {
-  if (!actor.footing || weight <= 0) return;
+  if (!actor.footing || actor.footing.cells || weight <= 0) return;
   const dx = (footHeight(actor, x + 0.08, z, yaw, y) - footHeight(actor, x - 0.08, z, yaw, y)) / 0.16;
   const dz = (footHeight(actor, x, z + 0.19, yaw, y) - footHeight(actor, x, z - 0.09, yaw, y)) / 0.28;
   if (Math.abs(dx) + Math.abs(dz) < 0.001) return;

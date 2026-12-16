@@ -734,7 +734,14 @@ export function installNodeUOServices(net, { performanceStats, assets } = {}) {
       bus.emit('nodeuo:notice', { level: 'warning', title: 'Content release', text: error.message });
     }
   });
-  const consentUnsubscribe = bus.on('nodeuo:consent', () => { void reportAssetProfile().catch(() => {}); });
+  let frameCursor=performance.now(), frameRequest=false;
+  let previousConsent=world.nodeUOConsent?.categories?.performance===true;
+  const consentUnsubscribe = bus.on('nodeuo:consent', () => {
+    const allowed=world.nodeUOConsent?.categories?.performance===true;
+    if(!allowed || !previousConsent) frameCursor=performance.now();
+    previousConsent=allowed;
+    void reportAssetProfile().catch(() => {});
+  });
   const publishDiagnostics = () => {
     const atlas = assets?.atlasPageStats;
     const frameMs = Math.max(0, Number(performanceStats?.frameMs) || 0);
@@ -754,14 +761,24 @@ export function installNodeUOServices(net, { performanceStats, assets } = {}) {
     }
     if (net.supportsNodeUO?.('diagnostics.client-frame')
         && world.nodeUOConsent?.categories?.performance === true) {
-      const samples = (performanceStats?.longTaskHistory ?? []).filter((row) => row?.at > 0)
-        .map((row) => ({ at: row.at, frameMs: row.frameMs || row.ms,
-          updateMs: row.subsystem === 'update' ? row.ms : 0,
-          drawMs: row.subsystem === 'draw' ? row.ms : 0,
-          scripts: row.scripts ?? [] })).slice(-32);
-      void publishNodeUOClientFrames(net, samples, performanceStats?.renderer ?? '', {
+      if(frameRequest) return;
+      const shift=Date.now()-performance.now()+(net.nodeUOClock?.offsetMs || 0);
+      const fresh=(performanceStats?.longTaskHistory ?? []).filter(row=>row?.at>frameCursor).sort((a,b)=>a.at-b.at).slice(-32);
+      if(!fresh.length && !performanceStats?.deviceLost) return;
+      const last=fresh.at(-1)?.at ?? frameCursor;
+      const samples = fresh.map((row) => ({
+        at: Math.round(shift+row.at), frameMs: Math.max(row.frameMs||0,row.ms||0),
+        updateMs: row.updateMs || (row.subsystem?.endsWith('update') ? row.ms : 0),
+        drawMs: row.drawMs || (row.subsystem?.endsWith('draw') || row.subsystem==='pixi.render' ? row.ms : 0),
+        scripts: row.scripts ?? [],
+      }));
+      frameRequest=true;
+      const view=globalThis.document?.querySelector?.('.uo-diorama')?'3D':'2D';
+      void publishNodeUOClientFrames(net, samples, view, {
         deviceLost: performanceStats?.deviceLost === true,
-      }).catch(() => {});
+      }).then(reply=>{if(reply?.ok!==false) frameCursor=Math.max(frameCursor,last);}).catch(() => {}).finally(()=>{frameRequest=false});
+    } else {
+      frameCursor=performance.now();
     }
   };
   let clockSyncInFlight = false;
@@ -806,6 +823,8 @@ export function installNodeUOServices(net, { performanceStats, assets } = {}) {
         synchronizedAt: clientReceivedAt,
         offsetMs: previous ? previous.offsetMs * 0.75 + offsetMs * 0.25 : offsetMs,
         roundTripMs: previous ? previous.roundTripMs * 0.75 + roundTripMs * 0.25 : roundTripMs,
+        jitterMs: previous ? (previous.jitterMs ?? 0) * .75
+          + Math.abs(roundTripMs - previous.roundTripMs) * .25 : 0,
         serverTick: sample?.serverTick ?? null,
         samples: (previous?.samples ?? 0) + 1,
       };

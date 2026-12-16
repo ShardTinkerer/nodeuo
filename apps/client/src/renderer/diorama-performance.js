@@ -1,3 +1,5 @@
+import { saddleRise } from './diorama-saddle.js';
+
 // Body slots are shared with unrelated shard creatures (7 may be a crow,
 // 18 a bone magus). Check both identifiers before selecting a close study.
 const closeBodies = {
@@ -14,7 +16,7 @@ const closeBodies = {
 // Small, view-local pools. Spend the costly face and cloth work on actors
 // the camera can actually inspect. Adjacent ranks overlap so moving one
 // tile does not repeatedly rebuild the same two characters.
-export function planActors(people, previous, { limited, quality, focus, hideSelf } = {}) {
+export function planActors(people, previous, { limited, quality, focus, hideSelf, easeActors } = {}) {
   const [eye] = people;
   const candidates = [];
   const crowded = people.length > 22;
@@ -48,6 +50,16 @@ export function planActors(people, previous, { limited, quality, focus, hideSelf
     const d = (actor.x - eye.x) ** 2 + ((actor.y ?? 0) - (eye.y ?? 0)) ** 2 + (actor.z - eye.z) ** 2;
     const selected = actor.focused;
     if (d > (selected ? 100 : prior ? 64 : 49)) continue;
+    if (
+      easeActors &&
+      !selected &&
+      !actor.self &&
+      !actor.action &&
+      !actor.talking &&
+      !actor.warMode &&
+      d > (prior ? 36 : 25)
+    )
+      continue;
     const priority =
       (selected ? 144 : actor.self ? 80 : 0) +
       (actor.action ? 4 : 0) +
@@ -149,6 +161,16 @@ export function impact(actor, state, now) {
   actor.impactSide = state.impact.side;
 }
 
+function wornMass(actor) {
+  const gear = actor.gear;
+  if (!gear) return 0;
+  let mass = 0;
+  if (/plate|chain|ringmail|metal|scale/.test(gear[13]?.name)) mass += 0.57;
+  if (/plate|chain|ringmail|metal/.test(gear[19]?.name)) mass += 0.18;
+  if (/shield|buckler/.test(gear[2]?.name)) mass += 0.25;
+  return mass;
+}
+
 // Weight transfer is calculated from presentation velocity, never world
 // displacement. Camera rebases and teleports cannot create false braking.
 // The slow spring tracks momentum, the faster one controls the shoulders.
@@ -159,19 +181,36 @@ export function weightTransfer(actor, state, dt) {
   const moving = !!(actor.stride || actor.lift);
   const speed = moving ? (actor.running ? 1 : 0.54) : 0;
   const turn = clamp(actor.turn ?? 0, 1.3);
-  const momentum = settle(state, 'momentum', speed, 13, dt);
+  const mass = wornMass(actor);
+  const momentum = settle(state, 'momentum', speed, 13 - 2.6 * mass, dt);
   const burst = clamp(speed - momentum, 1);
   const drive = actor.mounted ? 0.075 : 0.046;
   const pitch = settle(state, 'lean', speed * drive + burst * 0.094, 26, dt);
   const bank = settle(state, 'bank', -turn * (0.014 + 0.059 * momentum), 24, dt);
-  const sink = settle(state, 'brace', Math.max(0, -burst) * 0.073, 22, dt);
+  // Armoured actors take a little more of a confirmed hit in the knees.
+  // Stop impulses die away on the spring even after stride reaches zero.
+  const load =
+    Math.max(0, -burst) * (0.073 + 0.016 * mass) + Math.min(1, actor.flinch ?? 0) * (0.018 + 0.047 * mass);
+  const sink = settle(state, 'brace', load, 22 - 4 * mass, dt);
   if (Math.abs(pitch) > 0.002) actor.pitchForward = quant(pitch, 240);
   if (Math.abs(bank) > 0.002) actor.bank = quant(bank, 240);
   if (sink > 0.002) actor.brace = quant(sink, 240);
   return !!(actor.bank || (!moving && (actor.pitchForward || actor.brace)));
 }
 
-export function secondaryMotion(actor, state, now, dt) {
+export function followSaddle(actor, state, dt) {
+  if (!actor.mounted || actor.seating != null) return false;
+  const step = actor.stride ?? 0;
+  const lift = actor.lift ?? step * 0.377;
+  const angle = (actor.running ? 0.38 : 0.22) * lift + step * 0.058;
+  actor.saddleRoll = quant(clamp(settle(state, 'roll', angle, 19, dt), 0.061), 240);
+  const rise = saddleRise(actor);
+  const carry = settle(state, 'seat', rise, 23, dt);
+  actor.seatBob = quant(clamp(rise + clamp((carry - rise) * 0.41, 0.016), 0.081), 240);
+  return !!(!step && !lift && (actor.seatBob || actor.saddleRoll));
+}
+
+export function secondaryMotion(actor, state, now, dt, wind) {
   mouth(actor, state.speech, now);
   const angle = actor.turn ?? 0;
   const step = actor.stride ?? 0;
@@ -185,7 +224,9 @@ export function secondaryMotion(actor, state, now, dt) {
     actor.detailTier >= 2 &&
     (actor.gear?.[20] || actor.gear?.[11] || actor.gear?.[22] || actor.gear?.[23] || actor.mounted)
   ) {
-    const cross = 0.016 * Math.sin(time * 1.72) + 0.011 * Math.cos(time * 2.15);
+    const yaw = Math.PI - ((actor.dir ?? 0) * Math.PI) / 4 + angle;
+    const lateral = wind?.windX == null ? 0 : Math.cos(yaw) * wind.windX - Math.sin(yaw) * wind.windY;
+    const cross = 0.016 * Math.sin(time * 1.72) + 0.011 * Math.cos(time * 2.15) + lateral * 0.073;
     const gust = turn * 0.187 + lift * 0.519 + step * 0.294 + force * 0.092 + cross - (actor.bank ?? 0);
     actor.drape = quant(clamp(settle(state, 'hem', gust, 13, dt), 0.255), 160);
     actor.drag = quant(clamp(settle(state, 'trail', speed + Math.abs(turn) * 0.13, 10, dt), 1), 32);
@@ -195,10 +236,15 @@ export function secondaryMotion(actor, state, now, dt) {
       actor.pleat = quant(clamp(pleat - actor.drape, 0.187), 160);
     }
   }
-  if (actor.mounted && actor.seating == null) {
-    const angle = (actor.running ? 0.38 : 0.22) * lift + step * 0.058;
-    actor.saddleRoll = quant(clamp(settle(state, 'roll', angle, 19, dt), 0.061), 240);
-    actor.seatBob = quant(clamp(settle(state, 'seat', Math.abs(lift) * 0.5, 23, dt), 0.067), 240);
+  const settling = followSaddle(actor, state, dt);
+  if (actor.gear?.[1] || actor.gear?.[2]) {
+    const load = wornMass(actor);
+    // Relative motion of the hands only. Solve wrists and gear from
+    // the same target so a shield cannot detach from its supporting arm.
+    const drive = step * 0.114 + turn * 0.047 - force * 0.062 + (actor.brace ?? 0) * 0.92;
+    const held = settle(state, 'held', drive, 16 - load * 5, dt);
+    const lag = clamp((held - drive) * 0.81, 0.056);
+    if (Math.abs(lag) > 0.002) actor.gripLag = quant(lag, 240);
   }
   const response = clamp(-0.25 * turn + 0.081 * step - 0.112 * force, 0.27);
   const counter = settle(state, 'neck', response, 17, dt);
@@ -212,6 +258,8 @@ export function secondaryMotion(actor, state, now, dt) {
     actor.eyeRise = quant(clamp((actor.eyeRise ?? 0) - dip - flinch * 0.136, 0.25), 40);
   }
   return !!(
+    settling ||
+    (!moving && actor.gripLag) ||
     actor.talking ||
     actor.flinch ||
     Math.abs(counter) > 0.01 ||

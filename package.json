@@ -35,6 +35,7 @@
     "audit:regression": "node tools/audit/diorama-regression.mjs",
     "originals:check": "node packages/extractor/check-originals.mjs",
     "audit:equipment-window": "node tools/audit/equipment-window.mjs",
+    "release:check": "node tools/audit/release-check.mjs",
     "audit:performance-lab": "node tools/audit/performance-lab.mjs --all && node tools/audit/performance-lab-browser.mjs",
     "docs:script-api": "node tools/audit/scripting-reference.mjs",
     "audit:references": "node tools/audit/reference-check.mjs --json artifacts/reference-sources.json",
@@ -80,6 +81,7 @@
   },
   "pnpm": {
     "overrides": {
+      "semver@>=7.0.0 <7.8.6": "7.8.6",
       "brace-expansion@>=4.0.0 <5.0.12": "5.0.12",
       "source-map-js@<1.2.2": "1.2.2",
       "undici@>=7.0.0 <7.30.1": "7.30.1",

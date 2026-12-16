@@ -3,7 +3,7 @@
 import { Filter, GlProgram, GpuProgram, UniformGroup, Graphics, defaultFilterVert } from 'pixi.js';
 import { staticEntry } from '../shared/tiledata.js';
 import { livingScene } from '../world/living-scene.js';
-import { atmosphere } from './atmosphere-settings.js';
+import { atmosphere, lightField } from './atmosphere-settings.js';
 import { lightPoints } from './light-points.js';
 
 const fragment = `
@@ -94,19 +94,12 @@ export function specularity(name = '') {
 }
 
 export function lightBearing(mob, sun, lights) {
-  let strength = 0,
-    dx = -(sun?.skew ?? 0.45);
-  for (const light of lights ?? []) {
-    const x = light.tileX - mob.x,
-      y = light.tileY - mob.y;
-    if (Math.abs(light.tileZ - mob.z) > 8 || x * x + y * y > 30) continue;
-    const attenuated = light.strength / (1 + 0.24 * (x * x + y * y));
-    if (attenuated > strength) {
-      strength = attenuated;
-      dx = x - y;
-    }
-  }
-  return { x: Math.sign(dx) || -1, warmth: Math.min(1, strength * 1.6) };
+  const field = lightField(mob.x, mob.y, mob.z, mob.serial, lights);
+  const day = -Math.sign(sun?.skew ?? 0.45) || -1;
+  if (!field) return { x: day, warmth: 0 };
+  const mix = Math.min(1, field.power * 1.5);
+  const side = day * (1 - mix) - 1.5 * field.x * mix;
+  return { x: Math.max(-1, Math.min(1, side)), warmth: field.warmth * mix };
 }
 
 function detach(effect) {

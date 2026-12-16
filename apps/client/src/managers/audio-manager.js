@@ -15,6 +15,8 @@ import { bus } from '../core/event-bus.js';
 import { profile } from './profile-manager.js';
 import { world } from '../world/world.js';
 import { acousticMix, CUTOFF_HZ, groundMaterial, stepSound, shelterExposure, terrainUnder } from './world-acoustics.js';
+import { regionalScene } from '../world/regional-scene.js';
+import { RegionalAudio, regionalWeather } from './regional-audio.js';
 import { EnvironmentScore, sceneMotif } from './environment-score.js';
 import { surveyPlace, accentForPlace, gearMaterial, instrumentNote } from './acoustic-places.js';
 import { MusicTransition } from './music-transition.js';
@@ -441,6 +443,7 @@ class AudioManager {
 
   endEnvironment(){
     this._scene++;
+    this._regional?.stop();
     this._score?.destroy();
     this._score=this._tiles=this._data=null;
     this._target=this._nextAccent=this._guildUntil=this._nextSceneTick=0;
@@ -477,15 +480,21 @@ class AudioManager {
       const ambient=enabled ? (profile.get('audio.ambient')??.3) : 0;
       const score=profile.get('audio.adaptiveScore')!==false && !this._silence
         && !me.isDead && !world.playerGhost && typeof this._musicId!=='string' && (profile.get('audio.music')??.4)>0;
-      if(!ambient && !score && !this._score) return;
+      if(!ambient && !score && !this._score && !this._regional?.voices.size) return;
       const exposure=shelterExposure(me,tiles,data,world.playerIndoors,region);
-      const weather=world.localWeather;
+      const {front,emitters}=regionalScene(world);
+      const weather=regionalWeather(world.localWeather,front);
+      if(emitters.length || this._regional?.voices.size){
+        this._regional ??= new RegionalAudio(this);
+        this._regional.update(world,emitters,now,{ambient,exposure,front,bard,combat:this._inCombat});
+      }
       const hour=gameHour(world.skyClock,Date.now());
       const night=hour==null ? world.lightLevel>=12 : hour<6 || hour>=20;
       const terrain=terrainUnder(me,data,tiles);
       const coastal=terrain==='wet' || tiles?.visuals?.get(((me.y>>3)<<16)|(me.x>>3))?._water?.length>2;
       const combat=this._inCombat;
-      const motif=sceneMotif({combat,region,night,coastal,target:world.mobiles.get(this._target),guild:now<this._guildUntil});
+      const motif=sceneMotif({combat,region,night,coastal,
+        tempest:front?.kind==='storm' && front.intensity*exposure>.46,target:world.mobiles.get(this._target),guild:now<this._guildUntil});
       this._score ??= new EnvironmentScore(this.ctx,this._master,this._music,this._sfx);
       this._score.tick({weather,exposure,ambient,motif,score,recorded:!!this._musicEl,
         combat,bard,allowCombat:profile.get('audio.combatMusic')!==false});
@@ -502,6 +511,7 @@ class AudioManager {
       if(id!=null) this.play(id,ambient*(region==='tavern'||region==='town'?.28:.58)).catch(()=>{});
     } catch (error) {
       // An older WebAudio implementation must not block client updates.
+      this._regional?.stop();
       this._scoreDisabled=true;
       this._score?.destroy();
       this._score=null;

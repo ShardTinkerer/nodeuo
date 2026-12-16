@@ -665,7 +665,7 @@ const ITEM_EXT_KEYS = [
   // immortal as long as the operator restarted the shard often enough.
   // `_noDecay` opts an item out entirely (used by quest items, GM marks,
   // anything that shouldn't disappear unattended).
-  'decayAt', '_noDecay',
+  'decayAt', '_noDecay', 'eventBarrier',
   'sourceKind', 'sourceDefinitionId', 'sourceBody', 'sourceWasPlayer', 'carveYields', 'carvedAt',
   // Spellbook marker — set by `handleUseReq` the first time a spellbook
   // graphic gets opened. The hand-mutex (`handleWearItem`) reads it to

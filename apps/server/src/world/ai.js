@@ -40,6 +40,12 @@ const DIRECTION_DELTAS = [
 // Node timer that drives all AI bindings.
 export const ServUOBaseAIClasses = Object.freeze(['BaseAI', 'AITimer']);
 
+function needsAttention(binding, mob, now) {
+  return mob._aiForceActive || binding.behavior === 'pet' || binding.behavior === 'summoned'
+    || (mob.combatant | 0) !== 0 || (binding.state?.targetSerial | 0) !== 0
+    || (mob._fleeingUntil ?? 0) > now;
+}
+
 export class AIScheduler {
   /**
    * @param {import('./world.js').World} world
@@ -83,7 +89,7 @@ export class AIScheduler {
     this.schedulerDiagnostics = {
       pulses: 0, budgetYields: 0, maxPulseMs: 0, lastPulseMs: 0,
       checked: 0, ticked: 0, hibernating: 0, circuitSkips: 0,
-      wakeups: 0, orderCompactions: 0,
+      wakeups: 0, orderCompactions: 0, sleepSkips: 0,
       perceptionHits: 0, perceptionMisses: 0,
     };
     // Production shards can hold 10k+ persisted NPC bindings. There is no
@@ -132,16 +138,16 @@ export class AIScheduler {
     }
     const b = this.behaviors.get(behaviorName);
     const serial = mob.serial >>> 0;
-    if (!this.bindings.has(serial)) {
-      this._bindingSlots.set(serial, this._bindingOrder.length);
-      this._bindingOrder.push(serial);
-    }
-    this.bindings.set(serial, {
+    const binding = {
       behavior: behaviorName,
       state: state ?? (b.initState ? b.initState() : {}),
       nextEligibleAt: 0,
       lod: 'active',
-    });
+    };
+    const slot = this._bindingSlots.get(serial) ?? this._bindingOrder.length;
+    this._bindingSlots.set(serial, slot);
+    this._bindingOrder[slot] = { serial, binding };
+    this.bindings.set(serial, binding);
   }
 
   detach(mob) {
@@ -166,10 +172,10 @@ export class AIScheduler {
     if (this._bindingHoles < 64 || this._bindingHoles * 4 < this._bindingOrder.length) return;
     let write = 0;
     for (let read = 0; read < this._bindingOrder.length; read++) {
-      const serial = this._bindingOrder[read];
-      if (!serial || !this.bindings.has(serial)) continue;
-      this._bindingOrder[write] = serial;
-      this._bindingSlots.set(serial, write++);
+      const entry = this._bindingOrder[read];
+      if (!entry) continue;
+      this._bindingOrder[write] = entry;
+      this._bindingSlots.set(entry.serial, write++);
     }
     this._bindingOrder.length = write;
     this._bindingHoles = 0;
@@ -438,16 +444,27 @@ export class AIScheduler {
     const start = slotCount > 0 ? this._tickCursor % slotCount : 0;
     let scanned = 0;
     let ticked = 0;
+    let sleeping = 0;
     for (; scanned < slotCount && ticked < mobileBudget; scanned++) {
-      if (scanned > 0 && performance.now() - pulseStarted >= this.tickBudgetMs) {
+      const entry = slots[(start + scanned) % slotCount];
+      if (!entry) continue;
+      const { serial, binding } = entry;
+      const mob = this.world.mobiles.get(serial);
+      // Some scripts assign combat targets directly between pulses. Check
+      // these wake signals even while proximity tests are asleep. Poll the
+      // clock once per 32 passive slots, always before running a behavior.
+      const passive = hibernateEnabled && binding.lod === 'hibernating'
+        && binding.nextEligibleAt > now && mob && !mob.mounted && mob._aiActiveUntil > now
+        && !(mob._provokedUntil > now) && !(mob._peacefulUntil > now)
+        && !needsAttention(binding, mob, now);
+      if (scanned && (!passive || !(scanned & 31)) && performance.now() - pulseStarted >= this.tickBudgetMs) {
         this.schedulerDiagnostics.budgetYields++;
         break;
       }
-      const serial = slots[(start + scanned) % slotCount];
-      if (!serial) continue;
-      const binding = this.bindings.get(serial);
-      if (!binding) continue;
-      const mob = this.world.mobiles.get(serial);
+      if (passive) {
+        sleeping++;
+        continue;
+      }
       if (!mob) {
         this._removeBinding(serial);
         continue;
@@ -485,14 +502,8 @@ export class AIScheduler {
         // is only stamped by bard skills + player handlers). Adding the
         // state-target test prevents a chasing mob from hibernating
         // mid-pursuit when its target steps past the 24-tile gate.
-        const stateTargetSerial = (binding.state?.targetSerial | 0);
-        const forceActive = mob._aiForceActive
-                         || binding.behavior === 'pet'
-                         || binding.behavior === 'summoned'
-                         || (mob.combatant | 0) !== 0
-                         || stateTargetSerial !== 0
-                         || (mob._fleeingUntil ?? 0) > now;
-        if (!forceActive && (mob._aiActiveUntil ?? 0) < now) {
+        const forceActive = needsAttention(binding, mob, now);
+        if (!forceActive && (mob._aiActiveUntil ?? 0) <= now) {
           const nearest = this.world._onlineMobilesAuthoritative && sectors.nearestOnlineDistance
             ? sectors.nearestOnlineDistance(this.world, mob.map, mob.x, mob.y, 48)
             : (() => {
@@ -594,6 +605,7 @@ export class AIScheduler {
     if (scanned < slotCount || ticked >= mobileBudget) adaptiveBudget.noteSkipped(Math.max(0, total - ticked));
     this.schedulerDiagnostics.pulses++;
     this.schedulerDiagnostics.checked += scanned;
+    this.schedulerDiagnostics.sleepSkips += sleeping;
     this.schedulerDiagnostics.ticked += ticked;
     this.schedulerDiagnostics.lastPulseMs = Math.round(pulseMs * 1000) / 1000;
     this.schedulerDiagnostics.maxPulseMs = Math.max(this.schedulerDiagnostics.maxPulseMs, this.schedulerDiagnostics.lastPulseMs);

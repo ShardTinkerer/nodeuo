@@ -91,7 +91,7 @@ export function tickDecay(world, now = Date.now(), decayMs = DEFAULT_DECAY_MS) {
       const it = world.items.get(serial);
       if (!it) continue;
       if (it.parent != null) continue;
-      if (it.movable === false) continue;
+      if (it.movable === false && !it.eventBarrier) continue;
       if (it.isDecoration) continue;
       if (it._noDecay) continue;
       if (inHouse(it)) continue;                         // BH #13 B4
@@ -106,7 +106,7 @@ export function tickDecay(world, now = Date.now(), decayMs = DEFAULT_DECAY_MS) {
   } else {
     for (const it of world.items.values()) {
       if (it.parent != null) continue;
-      if (it.movable === false) continue;
+      if (it.movable === false && !it.eventBarrier) continue;
       if (it.isDecoration) continue;
       if (it._noDecay) continue;
       if (inHouse(it)) continue;                         // BH #13 B4

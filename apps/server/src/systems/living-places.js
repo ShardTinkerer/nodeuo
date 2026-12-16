@@ -16,6 +16,7 @@ import {
   wards,
 } from './living-yards.js';
 import { createSceneSender, homeOf, homeRecord, negotiated, observe } from './living-scenes.js';
+import { createRegionalScenes } from './regional-scenes.js';
 import { displayLivingFolio } from './living-folio.js';
 
 const stale = 'The site changed. Read the new entry first.';
@@ -23,6 +24,8 @@ const denied = 'Only the current mayor of an active town may change the yard.';
 const label = (m) => clean(m.name, 16) || 'A visitor';
 
 export function createLivingPlaces(ctx, lab = false) {
+  const regions = createRegionalScenes(ctx, { auto: process.env.UO_REGIONAL_FRONTS === '1', lab });
+  ctx.regionalScenes = regions;
   const { world } = ctx,
     scenes = createSceneSender(ctx);
   const bindings = new WeakMap(),
@@ -80,7 +83,11 @@ export function createLivingPlaces(ctx, lab = false) {
         }))
       : site;
     if (home) Object.assign(record, { x: m.x, y: m.y, z: m.z, map: m.map });
-    if (record.phase === 'burning') extinguish(world, record, label(m), now);
+    if (record.phase === 'burning') {
+      extinguish(world, record, label(m), now);
+      if (pad) ctx.regionalScenes?.trace(record, 'ash', now);
+    }
+    if (pad && rune === 'bloom') ctx.regionalScenes?.trace(record, 'bloom', now);
     record.spell = rune;
     record.spellUntil = now + (lab ? 120_000 : 900_000);
     chronicle(world, record, label(m) + ' cast ' + name + '.', now);
@@ -150,6 +157,7 @@ export function createLivingPlaces(ctx, lab = false) {
     if (op === 'douse') {
       requireThat(site.phase === 'burning', 'The fire is already out.');
       extinguish(world, site, who, now);
+      ctx.regionalScenes?.trace(site, 'ash', now);
       remember(world, m, 'Saved ' + site.name + ' from the flames.', now);
     } else if (op === 'repair') {
       requireThat(!running && !sound, 'Quench the fire or wait for the builders.');
@@ -299,6 +307,9 @@ export function createLivingPlaces(ctx, lab = false) {
       for (const yard of Object.values(ledger.yards)) {
         const previous = yard.phase;
         transaction(world, () => advanceYard(ctx, yard, now, lab));
+        if (previous === 'burning' && yard.phase !== previous) {
+          ctx.regionalScenes?.trace(yard, yard.phase === 'ruined' ? 'rubble' : 'ash', now);
+        }
         if (!lab && previous === 'rebuilding' && yard.phase === 'whole') {
           yard.protectedUntil = now + 300_000;
           changed(world);
@@ -327,6 +338,8 @@ export function createLivingPlaces(ctx, lab = false) {
     dispose() {
       for (const cancel of listeners.splice(0)) cancel();
       ctx.commands.unregister('living');
+      regions.dispose();
+      if (ctx.regionalScenes === regions) delete ctx.regionalScenes;
     },
   };
 }

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import { incidents } from '../../systems/incident-window.js';
 import {
   buildNodeUOConformanceFixtures,
   NODEUO_FEATURE_CATALOG,
@@ -214,6 +215,7 @@ function clientFrames(state, payload) {
   }));
   state._nodeUOFrameDiagnostics = { receivedAt: Date.now(), renderer: clean(payload.renderer, 32),
     deviceLost: payload.deviceLost === true, samples };
+  incidents.frame(samples, payload.renderer === '3D' ? '3D' : '2D');
   return { ok: true, accepted: samples.length, retained: 'session', rawInput: false };
 }
 

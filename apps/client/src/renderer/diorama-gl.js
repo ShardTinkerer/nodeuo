@@ -1,8 +1,9 @@
+import { gpuProbe } from './diorama-load.js';
 import { meadow } from './diorama-meadow.js';
 import { createVista } from './diorama-vista.js';
 import { waterMirror, adaptEyes } from './diorama-optics.js';
 import { depthCells } from './diorama-depth-cells.js';
-import { bindMaterials, upgradeMaterials } from './diorama-materials.js';
+import { bindMaterials, upgradeMaterials, materialFiltering } from './diorama-materials.js';
 import * as shader from './diorama-shaders.js';
 import { STRIDE } from './diorama-geometry.js';
 import { changedRange, visibleGroups } from './diorama-visibility.js';
@@ -72,6 +73,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
     visibleCells: 0,
     totalCells: 0,
     quality: 'auto',
+    pixelLimit: 1920,
     width: 0,
     height: 0,
     multiDraw: !!multiDraw,
@@ -122,6 +124,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       'vistaRange',
       'climate',
       'gust',
+      'breeze',
+      'weatherDrift',
       'bolt',
       'economy',
       'occlusion',
@@ -234,6 +238,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
     };
   }
   try {
+    const timer = gpuProbe(gl, own, stats);
     const depth = program(shader.depthVertex, shader.depthFragment);
     const solid = program(shader.solidVertex, shader.solidFragment);
     const sky = program(shader.skyVertex, shader.skyFragment);
@@ -265,12 +270,14 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
     const doors = stream(true);
     const preview = stream(true);
     const windows = stream(true);
-    let panelMesh;
+    const marks = stream(true);
+    let markMesh, panelMesh;
     let placement,
       previewActive = false;
     const terrain = stream(false),
       actors = stream(true);
     const sheets = own(bindMaterials(gl), gl.deleteTexture);
+    const filtering = materialFiltering(gl, sheets);
     const contact = own(gl.createTexture(), gl.deleteTexture);
     gl.activeTexture(gl.TEXTURE2);
     gl.bindTexture(gl.TEXTURE_2D, contact);
@@ -327,6 +334,9 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
     const lampData = new Float32Array(12 * 4);
     const slices = new Float32Array(12);
     let mobileShadow;
+    let driftX = 0,
+      driftZ = 0,
+      lastWind = 0;
     let underground = false,
       groups;
     let baseContact,
@@ -430,7 +440,15 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       }
     }
     function render(view) {
-      const { first, night, eye, time, dead } = view;
+      const measured = timer?.begin();
+      try {
+        drawFrame(view);
+      } finally {
+        if (measured) timer.end();
+      }
+    }
+    function drawFrame(view) {
+      const { first, night, eye, time = 0, dead } = view;
       stats.frames++;
       const cutaway = Number.isFinite(view.cutawayY) ? view.cutawayY : 10000;
       if (cutaway !== lastCutaway) dirty = true;
@@ -445,6 +463,21 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       const { rain = 0, snow = 0, haze = 0, sunset = 0, storm = 0 } = view.climate ?? {};
       const pressure = gpuEnvelope(stats, globalThis.navigator?.deviceMemory);
       const low = quality.pixels < 1400 || (pressure && stats.quality === 'auto');
+      stats.anisotropy = filtering(stats.quality, low || stats.easeMirrors);
+      // A low prevailing breeze eases into weather arriving from a front.
+      const wx = view.climate?.windX ?? 0,
+        wz = view.climate?.windY ?? 0;
+      const base = Math.max(0, 1 - Math.hypot(wx, wz));
+      const bx = 0.91 * base + wx,
+        bz = 0.414 * base + wz;
+      const gust = view.still ? 0 : 0.45 + rain + storm + snow * 0.38;
+      // Integrate travel instead of multiplying an absolute page clock
+      // by changing wind speed. The particle grid repeats every 19 tiles.
+      const distance =
+        Math.min(0.25, Math.max(0, (time - lastWind) / 1000)) * gust * (rain > 0 ? 1.27 : 0.29);
+      lastWind = time;
+      driftX = (driftX + bx * distance) % 19;
+      driftZ = (driftZ + bz * distance) % 19;
       const bolt =
         view.flashes && !view.still
           ? Math.max(
@@ -539,7 +572,9 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         gl.uniform1f(pass.vistaRange, reflected ? 0 : vistaRange);
         gl.uniform1i(pass.economy, +low);
         gl.uniform4fv(pass.climate, values);
-        gl.uniform1f(pass.gust, view.still ? 0 : 0.45 + rain + storm);
+        gl.uniform1f(pass.gust, gust);
+        gl.uniform2f(pass.weatherDrift, driftX, driftZ);
+        gl.uniform2f(pass.breeze, bx, bz);
         gl.uniform1f(pass.bolt, bolt);
         gl.uniform1f(pass.night, night);
         gl.uniform1f(pass.time, view.still ? 0 : time / 1000);
@@ -560,7 +595,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         gl.enable(gl.DEPTH_TEST);
         if (vistaRange) vista.draw(usePass);
       }
-      if (first && !low && !view.flight?.lift) {
+      if (first && !low && !stats.easeMirrors && !view.flight?.lift) {
         plane = mirror.draw(
           cam,
           groups,
@@ -594,6 +629,11 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         windows.draw();
       }
       panelMesh = view.panel;
+      if (view.marks?.data?.length) {
+        if (markMesh !== view.marks) marks.upload(view.marks.data);
+        marks.draw();
+      }
+      markMesh = view.marks;
       if (first && view.horse) {
         gl.uniform1i(solid.riding, 1);
         if (previousMount !== view.horse) {
@@ -694,20 +734,22 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         selected.length = 0;
         lamps = [];
         mobileShadow = null;
-        for (const layer of [terrain, actors, doors, preview]) layer.upload([]);
+        markMesh = null;
+        for (const layer of [terrain, actors, doors, preview, marks]) layer.upload([]);
         stats.visibleCells = stats.totalCells = 0;
         dirty = true;
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
       },
       setQuality(mode) {
+        stats.easeActors = stats.easeMirrors = false;
         stats.quality = Object.hasOwn(profiles, mode) ? mode : 'auto';
         quality = qualityProfile(stats.quality, limit);
         dirty = true;
         resize();
       },
       setLimit(pixels) {
-        limit = pixels;
+        stats.pixelLimit = limit = pixels;
         if (stats.quality === 'auto') {
           quality = qualityProfile('auto', limit);
           resize();
