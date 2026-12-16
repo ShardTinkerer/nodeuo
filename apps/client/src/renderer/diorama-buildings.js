@@ -1,4 +1,5 @@
-import {joinery} from './diorama-joinery.js';
+import { joinery } from './diorama-joinery.js';
+import { localStone, plinth } from './diorama-weathering.js';
 // UO coordinates are ground tile centres. In a multi a north wall is
 // drawn at the *south* edge of its tile, a west wall at its east edge.
 // Keep that convention for map statics and live doors as well.
@@ -325,10 +326,14 @@ function stair(g, t) {
   // Without stairs.txt, the two high tiledata bits encode N/E/W/S.
   // Gargish steps have only two combinations of the flag bits. Their
   // four consecutive graphics face east, north, south and west.
-  const side = t.stair >= 0 && t.stair < 4 ? t.stair
-    : /^(gargstair|gragstair)/.test(t.name) ? [1, 0, 2, 3][(t.id - 0x435a) & 3]
-    : !t.name && t.exhibit === 'district' && t.id >= 0x360a && t.id <= 0x360d ? [1, 2, 0, 3][t.id - 0x360a]
-    : [0, 1, 3, 2][t.flags >>> 30];
+  const side =
+    t.stair >= 0 && t.stair < 4
+      ? t.stair
+      : /^(gargstair|gragstair)/.test(t.name)
+        ? [1, 0, 2, 3][(t.id - 0x435a) & 3]
+        : !t.name && t.exhibit === 'district' && t.id >= 0x360a && t.id <= 0x360d
+          ? [1, 2, 0, 3][t.id - 0x360a]
+          : [0, 1, 3, 2][t.flags >>> 30];
   const length = Math.max(2, t.height || 5) / 7;
   for (let i = 0; i < 3; i++) {
     const across = side & 1;
@@ -348,7 +353,13 @@ function stair(g, t) {
   }
 }
 
-function panel(g, t, axis, part, { roofHeight, neighbours, originPhase, walls, doors, doorLeaves, windows }) {
+function panel(
+  g,
+  t,
+  axis,
+  part,
+  { roofHeight, neighbours, originPhase, stone, walls, doors, doorLeaves, windows },
+) {
   const along = axis === 'x';
   const x = t.x + (along ? 0 : 0.5),
     z = t.z + (along ? 0.5 : 0),
@@ -357,7 +368,9 @@ function panel(g, t, axis, part, { roofHeight, neighbours, originPhase, walls, d
   // Use only adjacent walls on this storey when filling the gable.
   const adjacent = (u) => neighbours.get(pos({ x: t.x + (along ? u : 0), y, z: t.z + (along ? 0 : u) }));
   const adjacentWall = (part === 'door' || part === 'window') && (adjacent(-1) ?? adjacent(1));
-  const [colour, material] = style(adjacentWall || t);
+  const [base, material] = style(adjacentWall || t);
+  const skin = stone(t, base, along);
+  const colour = material === STONE || material === BRICK ? skin.tone : base;
   const h = (t.height === 19 ? 20 : t.height || 20) / 7;
   const point = (u, v, w) => [x + (along ? u : w), y + v, z + (along ? w : u)];
   const block = (u, v, w, width, height, depth, c, m, s = 1) => {
@@ -433,6 +446,8 @@ function panel(g, t, axis, part, { roofHeight, neighbours, originPhase, walls, d
     block(0, 0, 0, 1, h, foundation ? 0.34 : masonry ? 0.295 : 0.2, colour, material);
     if (foundation)
       block(0, h - 0.09, 0, 1, 0.09, 0.433, brick ? trim : colour, brick ? PLASTER : material, 1.12);
+    if (masonry && part === 'wall' && (foundation || h >= 2) && !/dungeon/.test(t.name))
+      plinth(g, t, point, skin, material, foundation);
     if (masonry && h >= 2) {
       block(0, 0, 0, 1, 0.24, 0.373, colour, material, 0.69);
       if (part === 'wall' && detailed && !/dungeon/.test(t.name)) {
@@ -468,7 +483,7 @@ function panel(g, t, axis, part, { roofHeight, neighbours, originPhase, walls, d
     }
   }
   if (h < 2) return;
-  joinery(g,t,originPhase,block,point,h,wood,framed);
+  joinery(g, t, skin, block, point, h, wood, framed);
   if (wood) {
     block(0, 0, 0, 1, 0.14, 0.27, beam, WOOD);
     block(0.47, 0, 0, 0.11, h, 0.25, beam, WOOD);
@@ -660,6 +675,7 @@ export function drawBuildings(g, model, doorLeaves, windows) {
     doors,
     doorLeaves,
     originPhase: (model.ox ?? 0) + (model.oz ?? 0),
+    stone: localStone(model),
     windows,
   };
   for (const t of doors.values()) panel(g, t, orientation(t, walls), 'door', context);
@@ -682,19 +698,19 @@ export function drawBuildings(g, model, doorLeaves, windows) {
     if (part === 'chimney') {
       // These short stacks often also have the Wall or Roof bit. Their
       // square flue shares its centre and elevation with the smoke plume.
-      const { x, y, z } = t, start = g.count;
+      const { x, y, z } = t,
+        start = g.count;
       const h = Math.max(0.39, (t.height || 6) / 7);
       g.box(x, y, z, 0.59, h - 0.09, 0.56, t.color ?? 0x8c5c42, 0.91, BRICK);
       g.box(x, y + h - 0.111, z, 0.741, 0.111, 0.692, 0x78685b, 1, STONE);
       g.box(x, y + h, z, 0.41, 0.009, 0.423, 0x26211f, 1, 0);
-      if(x*x+z*z<144&&g.remaining>40000){
-        for(const offset of [-.216,.216]){
-          g.box(x+offset,y+h,z,.059,.074,.48,0x765540,1,8);
-          g.box(x,y+h,z+offset,.377,.074,.053,0x815e47,1,8);
+      if (x * x + z * z < 144 && g.remaining > 40000) {
+        for (const offset of [-0.216, 0.216]) {
+          g.box(x + offset, y + h, z, 0.059, 0.074, 0.48, 0x765540, 1, 8);
+          g.box(x, y + h, z + offset, 0.377, 0.074, 0.053, 0x815e47, 1, 8);
         }
       }
-      if (x*x + z*z < 144)
-        g.box(x, y + h - 0.293, z, 0.665, 0.067, 0.629, 0x705443, 1, STONE);
+      if (x * x + z * z < 144) g.box(x, y + h - 0.293, z, 0.665, 0.067, 0.629, 0x705443, 1, STONE);
       if (t.serial) g.mark(start, t.serial);
       continue;
     }

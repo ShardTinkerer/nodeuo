@@ -179,7 +179,8 @@ export async function localArtSheets(sheets, n, signal, atlas, pack) {
   if (!sheets || signal?.aborted || typeof globalThis.createImageBitmap !== 'function') return [];
   const key = pack?.index ?? atlas ?? sheets;
   const prior = cache.get(key);
-  if (prior?.sheets === sheets && prior.n === n && prior.revision === key.updatedAt) return prior.layers;
+  if (prior?.sheets === sheets && prior.n === n && prior.revision === key.updatedAt && prior.atlas === atlas &&
+      prior.atlasRevision === atlas?.updatedAt && (prior.layers.length === materials.length || prior.until > Date.now())) return prior.layers;
   let bitmap, ctx;
   const ready = new Map();
   function paint(spec, page, original) {
@@ -215,6 +216,6 @@ export async function localArtSheets(sheets, n, signal, atlas, pack) {
     }
   if (signal?.aborted) return [];
   const layers = [...ready.values()].sort((a, b) => a.layer - b.layer);
-  if (layers.length) cache.set(key, { sheets, n, revision: key.updatedAt, layers });
+  if (layers.length) cache.set(key, { sheets, n, revision: key.updatedAt, atlas, atlasRevision:atlas?.updatedAt, until:Date.now()+15000, layers });
   return layers;
 }

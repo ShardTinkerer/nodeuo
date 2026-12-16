@@ -16,6 +16,8 @@ import { EchoReplay } from './echo-replay.js';
 import { Fixtures } from './fixtures.js';
 import { Wake } from './wake.js';
 import { Habitat } from './habitat.js';
+import { FieldTracks } from './field-tracks.js';
+import { FieldVeil } from './field-veil.js';
 
 export function surfaceKind(id, meta) {
   const name = meta?.name || '';
@@ -43,6 +45,8 @@ export class TerrainAtmosphere {
     this.echo = tiles?.parent ? new EchoReplay(tiles.parent) : null;
     this.fixtures = tiles?.parent ? new Fixtures(tiles) : null;
     this.habitat = this.pass ? new Habitat(tiles,mobiles) : null;
+    this.tracks = this.pass ? new FieldTracks(tiles,mobiles) : null;
+    this.veil = this.pass ? new FieldVeil(tiles) : null;
     this.wake = this.pass ? new Wake() : null;
     this.nextSample = this.nextFrame = 0;
     this.reduced = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -90,6 +94,8 @@ export class TerrainAtmosphere {
       this.prints.length = 0;
       this.steps.length = 0;
       this.pass?.clear();
+      this.veil?.clear();
+      this.tracks?.clear();
       this.habitat?.clear();
       this.wake?.clear();
       this.lastTick = now;
@@ -99,6 +105,8 @@ export class TerrainAtmosphere {
     }
     const map = p.map ?? world.mapId;
     if (map !== this.map) {
+      this.veil?.clear();
+      this.tracks?.clear();
       this.habitat?.clear();
       this.wake?.clear();
       this.map = map;
@@ -115,8 +123,17 @@ export class TerrainAtmosphere {
     if (now >= this.nextSample || Math.abs(p.x-this.px) > 3 || Math.abs(p.y-this.py) > 3) this.sample(p, now, tier.radius);
     this.habitat?.tick(p,tier,this.samples,this.pass,now,weather);
     this.wake?.tick(this.pass,now,p,Math.min(2,Math.max(0,profile.get('graphics.waterIntensity')??1)));
+    const mode = this.pass && profile.get('video.enhanced2D') ? profile.get('video.fieldWeather') : 'classic';
+    const tracks = mode === 'full' || mode === 'tracks';
+    if (mode === 'full') this.veil.tick(p,this.pass,this.samples,this.habitat,weather,now);
+    else if (this.veil?.used) this.veil.clear();
     const previous = this.last;
-    if (!previous || previous.x !== p.x || previous.y !== p.y) {
+    if (tracks) {
+      this.steps.length = this.prints.length = 0;
+      this.last = null;
+      this.tracks.tick(p,this.pass,weather,now);
+    } else if (this.tracks?.walkers.size) this.tracks.clear();
+    if (!tracks && (!previous || previous.x !== p.x || previous.y !== p.y)) {
       if (previous && !p.isDead && !p.isFlying && Math.max(Math.abs(p.x-previous.x),Math.abs(p.y-previous.y)) === 1) {
         const land = assets.landAt?.(previous.x,previous.y);
         const surface = this.pass?.surfaces.get((previous.y<<16)|(previous.x&65535));
@@ -192,6 +209,8 @@ export class TerrainAtmosphere {
     }
   }
   destroy() {
+    this.veil?.destroy();
+    this.tracks?.destroy();
     this.wake?.destroy();
     this.habitat?.destroy();
     this.fixtures?.destroy();

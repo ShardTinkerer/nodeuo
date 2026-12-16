@@ -3,6 +3,7 @@ import { anatomy } from './diorama-anatomy.js';
 import { at, bone, rootJoint } from './diorama-skeleton.js';
 import { dragonShapes, wildMotion } from './diorama-fauna.js';
 import { dragonBody, dragonHead, dragonWings } from './diorama-dragon.js';
+import { dragonCrown } from './diorama-field-anatomy.js';
 
 import { exotics } from './diorama-exotics.js';
 import { family } from './diorama-species.js';
@@ -65,10 +66,10 @@ function horn(r, a, b, c, radius, col, n = 5) {
 }
 // Folded wings sit behind the cape while on foot. Use the same joint
 // chain as large winged creatures, at the shorter player wingspan.
-export function gargoyleFeatures(r, pose, skin, hornColor, near) {
+export function gargoyleFeatures(r, pose, skin, hornColor, near, cover = 'none', jawColor = iv) {
   wings(r, [0, 1.325, -0.164], tint(skin, 0.804), pose, 0.424, true);
   for (const s of sides) {
-    horn(
+    if (cover === 'none') horn(
       r,
       [s * 0.06, 1.655, -0.006],
       [s * 0.14, 1.748, -0.062],
@@ -84,7 +85,7 @@ export function gargoyleFeatures(r, pose, skin, hornColor, near) {
       tint(skin, 0.887),
       17,
     );
-    r.link([s * 0.041, 1.515, 0.113], [s * 0.043, 1.555, 0.131], 0.009, 0, iv, 0, 4);
+    if (cover !== 'closed') r.link([s * 0.041, 1.515, 0.113], [s * 0.043, 1.555, 0.131], 0.009, 0, jawColor, 0, 4);
   }
 }
 function neck(m, { wave, attack, step, recoil, look, breathe, alert, nuzzle }) {
@@ -145,7 +146,7 @@ function dragon(r, m, pose, low) {
     0x405342;
   const ridge = tint(scales, 0.51),
     belly = 0x948267;
-  const bake = !low && m.bindSkin;
+  const bake = !low && (m.bindSkin || m.study === 2);
   const joints = neck(m, pose);
   const { root, chest, throat, brow, skull } = joints;
   const muzzle = at(skull, 0, -0.017, 0.568);
@@ -184,6 +185,7 @@ function dragon(r, m, pose, low) {
   } else {
     dragonBody(r, joints, scales, pose, bake);
     dragonHead(r, skull, chin, scales, ridge, pose, bake);
+    if (m.study === 2 && !m.bindSkin) dragonCrown(r, skull, chin, scales, pose);
     // Each run of overlapping belly plates follows the lower normal
     // of its parent bone, including the throat when the neck arches.
     if (!skeletal)
@@ -1213,7 +1215,7 @@ export function drawBestiary(g, m, low = false, kind = m.species ?? family(m.bod
   const yaw = Math.PI - ((m.dir ?? 0) * Math.PI) / 4 + (m.turn ?? 0);
   const r = low
     ? rig(g, m.x, m.y, m.z, yaw, scale, true, build)
-    : anatomy(g, m.x, m.y, m.z, yaw, scale, build, true);
+    : anatomy(g, m.x, m.y, m.z, yaw, scale, build, m.study && !m.bindSkin ? 'field' : true);
   const pose = wildMotion(m, kind);
   if (m.trait && (kind === 'slime' || kind === 'beetle') && colony(r, m, pose, low)) return true;
   if (Object.hasOwn(exotics, kind)) exotics[kind](r, m, pose, low);

@@ -168,7 +168,14 @@ const CLOTHING_HUES = [
   { hue: 1190, label: 'White' },
 ];
 
-const HUMAN_HAIR_HUES = CLOTHING_HUES.filter((h) => h.hue >= 1102 && h.hue <= 1149);
+// The six eight-step natural hair ramps in hues.mul are independent of
+// the clothing presets. Keep every shade available to both hair layers.
+const HUMAN_HAIR_HUES = ['Slate', 'Brown', 'Blond', 'Gold', 'Copper', 'Chestnut'].flatMap((tone, ramp) =>
+  Array.from({ length: 8 }, (_, shade) => ({
+    hue: 1102 + ramp * 8 + shade,
+    label: `${tone} ${shade + 1}`,
+  })),
+);
 const ELF_HAIR_HUE_VALUES = [
   0x034, 0x035, 0x036, 0x037, 0x038, 0x039, 0x058, 0x08E,
   0x08F, 0x090, 0x091, 0x092, 0x101, 0x159, 0x15A, 0x15B,
@@ -294,7 +301,7 @@ function normalizeCreationAppearance(c) {
   const beardStyles = creationBeardStyles(c.race, c.sex);
   if (!beardStyles.some((s) => s.id === c.beardId)) c.beardId = 0;
   if (beardStyles.length <= 1) c.beardId = 0;
-  c.beardHue = c.hairHue;
+  if (!hairHues.some((h) => h.hue === c.beardHue)) c.beardHue = c.hairHue;
   return c;
 }
 

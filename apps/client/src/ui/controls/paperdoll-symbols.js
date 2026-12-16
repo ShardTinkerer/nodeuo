@@ -21,7 +21,7 @@ export const EQUIPMENT_RACKS = [
 
 // Original line drawings in 24 × 24 coordinates. Keep the shape distinct
 // from item art and the strokes legible on a 1× backbuffer.
-const paths = {
+export const equipmentPaths = {
   helm: 'M4 13V9Q4 3 12 2Q20 3 20 9V13L18 14V19L14 22V14L17 12H7L10 14V22L6 19V14Z M4 10Q12 8 20 10 M12 2V9',
   collar: 'M5 5Q12 1 19 5L21 13L12 21L3 13Z M5 5Q12 10 19 5 M4 10L12 16L20 10 M12 16V21',
   chest: 'M4 3L8 2Q12 8 16 2L20 3L19 9L21 11L17 16V20L12 22L7 20V16L3 11L5 9Z M4 10L12 14L20 10 M12 6V14 M7 17L12 19L17 17',
@@ -57,6 +57,7 @@ const paths = {
   bag: 'M4 20V9Q4 5 8 5H16Q20 5 20 9V20Z M4 10H20 M9 5V2H15V5 M9 10V14H15V10',
 };
 
+const paths = equipmentPaths;
 const cache = new Map();
 export function paperdollSymbol(key, size = 25) {
   if (!cache.has(key)) cache.set(key, new GraphicsPath(paths[key]));

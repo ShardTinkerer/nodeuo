@@ -1,3 +1,5 @@
+import { eave, ridgeCaps } from './diorama-weathering.js';
+
 const timber = 0x6f4930;
 const wood = 3,
   roof = 6,
@@ -55,8 +57,11 @@ function cottageRoof(g, tiles, cells) {
         );
       }
       g.box(edge, base - 0.17, z + 0.5, 0.105, 0.17, front - back, timber, 0.89, wood);
+      for (let j = 0; j < 7; j++)
+        eave(g, [edge, base, back + j + (s > 0 ? 1 : 0)], [edge, base, back + j + (s > 0 ? 0 : 1)]);
     }
     g.box(ridge, peak - 0.08, z + 0.5, 0.18, 0.146, front - back + 0.05, timber, 1, wood);
+    if (m === roof) ridgeCaps(g, [ridge, peak, front], [ridge, peak, back], c);
   }
   return patch;
 }
@@ -117,6 +122,7 @@ export function buildRoof(g, tiles) {
     g.quad(a, b, board(b, 0.012), board(a, 0.012), timber, 0.92, wood);
     g.quad(board(a, 0.012), board(b, 0.012), board(b, -0.192), board(a, -0.192), timber, 0.87, wood);
     g.quad(lower(a), lower(b), board(b, -0.192), board(a, -0.192), timber, 0.62, wood);
+    eave(g, a, b);
   }
   const joined = cottageRoof(g, tiles, cells);
   for (const t of tiles) {
@@ -162,6 +168,7 @@ export function buildRoof(g, tiles) {
         edge(back, a, detailed);
       }
       g.box(x - 0.5, y + 0.13, z - 0.5, ridgeX ? 0.19 : 1, 0.16, ridgeX ? 1 : 0.19, timber, 1, wood);
+      if (m === roof) ridgeCaps(g, front, back, c);
       continue;
     }
     for (let i = 0; i < 4; i++) {

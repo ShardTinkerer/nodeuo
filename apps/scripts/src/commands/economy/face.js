@@ -1,175 +1,192 @@
+// The standard UO gump edits the actual worn items. All action IDs map to
+// server-owned styles and dyes, never to a client-supplied art ID or serial.
 import { mobileBySerial } from '../../_entities.js';
-import { allMobiles } from '../../_spatial.js';
-import { equipmentForMobile } from '../../_equipment.js';
-// `[face` — character / NPC paperdoll customization gump.
-//
-// ServUO `Engines/Customization/FaceChange.cs`. Players visit a Barber
-// or Tailor NPC and re-roll their face/hair/skin hue. We expose the
-// same as a chat command opening a gump with adjustment buttons; for
-// GMs the target arg lets them customize any mob.
-//
-//   [face                — open the gump targeting yourself
-//   [face npc            — (GM) target an NPC to customize
-//
-// Persistent fields the gump writes:
-//   mob.hue              — skin hue (0..0x0BBA in the Skin palette)
-//   mob.hair             — hair item kind id (0..N from HAIR_STYLES)
-//   mob.hairHue          — hair hue (0..0x0FAA)
-//   mob.facialHair       — beard style (male only)
-//   mob.facialHairHue    — beard hue
+import {
+  canRestyle,
+  clearStyle,
+  groomingStyles,
+  publishAppearance,
+  styleItem,
+  wearStyle,
+} from '../../_grooming.js';
 
-const SKIN_HUES = [
-  0x83EA, 0x83E6, 0x03E0, 0x03E1, 0x03E2, 0x03E3, 0x03E4,
-  0x03E5, 0x03E6, 0x03E7, 0x03E8, 0x03E9, 0x03EA, 0x03EB,
+const SKIN_HUES = [1002, 1003, 1005, 1008, 1010, 1013, 1015, 1018, 1021, 1026, 1030, 1034, 1040, 1048];
+const ELF_SKIN_HUES = [
+  0x4de, 0x76c, 0x835, 0x430, 0x24d, 0x24e, 0x24f, 0xbf, 0x4a7, 0x361, 0x375, 0x367, 0x3e8, 0x3de,
 ];
-const HAIR_STYLES = [
-  { id: 0x203B, name: 'Short' },
-  { id: 0x203C, name: 'Long' },
-  { id: 0x203D, name: 'Ponytail' },
-  { id: 0x2044, name: 'Mohawk' },
-  { id: 0x2045, name: 'Pageboy' },
-  { id: 0x2047, name: 'Topknot' },
-  { id: 0x2048, name: 'Curly' },
-  { id: 0x2049, name: 'Spiky' },
+const STONE_HUES = Array.from({ length: 14 }, (_, i) => 1755 + Math.round((i * 24) / 13));
+const COLORS = [
+  0,
+  0x021,
+  0x044,
+  0x047e,
+  0x058,
+  0x489,
+  0x500,
+  0x07b,
+  ...Array.from({ length: 48 }, (_, index) => 1102 + index),
 ];
-const HAIR_HUES = [
-  0,       // black
-  0x021,   // red
-  0x044,   // gold
-  0x047E,  // pure-blonde
-  0x481,   // grey
-  0x489,   // ash
-  0x500,   // light brown
-  0x4F2,   // teal (fantasy)
-];
+const TONES = ['Accent', 'Slate', 'Brown', 'Blond', 'Gold', 'Copper', 'Chestnut'];
+const staff = (state) => ['Admin', 'GM', 'GameMaster'].includes(state.account?.accessLevel);
 
-function openFaceGump(api, ctx, target) {
-  if (!api.gumps?.send) {
-    ctx.state.sendSystemMessage?.('Gump system unavailable.');
-    return;
+function openFaceGump(api, ctx, target, layer = 11) {
+  const { sender, state } = ctx;
+  if (!api.gumps?.send) return state.sendSystemMessage('Gump system unavailable.');
+  if (!target || target.dead || (target !== sender && (!staff(state) || target.client || target.isPlayer))) {
+    return state.sendSystemMessage('Choose a living character you can style.');
   }
-  const W = 420, H = 280;
-  const parts = [`{ resizepic 0 0 9200 ${W} ${H} }`];
+  const { body } = target;
+  const piece = styleItem(api, target, layer);
+  const styles = canRestyle(api, target, layer, piece) ? groomingStyles(body, layer) : [];
+  const horns = body === 0x29a || body === 0x29b;
+  const canBeard = groomingStyles(body, 16).length > 0;
+  if (layer === 16 && !canBeard) return;
+  const parts = ['{ page 0 }', '{ resizepic 0 0 5054 560 452 }', '{ checkertrans 12 12 536 428 }'];
   const texts = [];
-  texts.push(`Face Customization — ${target.name ?? 'subject'}`);
-  parts.push(`{ text 16 12 1153 ${texts.length - 1} }`);
-
-  // Skin row.
-  texts.push('Skin hue:'); parts.push(`{ text 16 50 1149 ${texts.length - 1} }`);
-  SKIN_HUES.forEach((hue, i) => {
-    const x = 100 + (i % 7) * 38;
-    const y = 50 + Math.floor(i / 7) * 28;
-    parts.push(`{ button ${x} ${y} 4005 4006 1 0 ${100 + i} }`);
-    if (target.hue === hue) {
-      texts.push('●');
-      parts.push(`{ text ${x + 12} ${y + 2} 1167 ${texts.length - 1} }`);
-    }
+  const actions = new Map();
+  const text = (x, y, value, hue = 1153, width = 540 - x) => {
+    parts.push(`{ croppedtext ${x} ${y} ${width} 22 ${hue} ${texts.length} }`);
+    texts.push(value);
+  };
+  const button = (x, y, id, action, selected) => {
+    parts.push(`{ button ${x} ${y} ${selected ? '4008 4010' : '4005 4007'} 1 0 ${id} }`);
+    actions.set(id, action);
+  };
+  const chip = (x, y, hue) => parts.push(`{ gumppic ${x} ${y} 2227 hue=${hue & 0x3fff} }`);
+  text(24, 19, 'Salon   /   ' + (target.name ?? 'Adventurer'), 53, 300);
+  parts.push('{ button 506 18 4017 4019 1 0 0 }');
+  text(23, 49, 'Skin');
+  const skin = horns ? STONE_HUES : body === 0x25d || body === 0x25e ? ELF_SKIN_HUES : SKIN_HUES;
+  skin.forEach((hue, i) => {
+    const x = 89 + i * 32;
+    chip(x + 5, 48, hue);
+    button(
+      x,
+      70,
+      100 + i,
+      () => {
+        target.hue = hue | 0x8000;
+      },
+      (target.hue & 0x3fff) === hue,
+    );
   });
-
-  // Hair style row.
-  texts.push('Hair:');     parts.push(`{ text 16 120 1149 ${texts.length - 1} }`);
-  HAIR_STYLES.forEach((h, i) => {
-    const x = 70 + i * 42;
-    parts.push(`{ button ${x} 120 4005 4006 1 0 ${200 + i} }`);
-    texts.push(h.name);
-    parts.push(`{ text ${x + 12} 138 1153 ${texts.length - 1} }`);
-    if (target.hair === h.id) {
-      texts.push('●');
-      parts.push(`{ text ${x + 12} 100 1167 ${texts.length - 1} }`);
-    }
+  const tab = (x, k, label) => {
+    button(x, 105, k === 11 ? 500 : 501, () => openFaceGump(api, ctx, target, k), k === layer);
+    text(x + 35, 105, label, k === layer ? 53 : 1153, 107);
+  };
+  tab(23, 11, horns ? 'Horns' : 'Hair');
+  if (canBeard) tab(170, 16, horns ? 'Jaw horns' : 'Beard');
+  text(320, 105, piece ? 'Current hue   ' + (piece.hue & 0x3fff) : 'Choose a style', 70, 175);
+  if (piece) chip(509, 106, piece.hue);
+  styles.forEach(([id, label], i) => {
+    const x = 23 + (i % 5) * 104,
+      y = 138 + Math.floor(i / 5) * 26;
+    button(
+      x,
+      y,
+      (layer === 11 ? 200 : 600) + i,
+      () => (piece?.itemId === id ? piece : wearStyle(api, target, layer, id)),
+      piece?.itemId === id,
+    );
+    text(x + 33, y, label, piece?.itemId === id ? 53 : 1153, 72);
   });
-
-  // Hair hue row.
-  texts.push('Hair hue:'); parts.push(`{ text 16 170 1149 ${texts.length - 1} }`);
-  HAIR_HUES.forEach((hue, i) => {
-    const x = 100 + i * 38;
-    parts.push(`{ button ${x} 170 4005 4006 1 0 ${300 + i} }`);
-    if (target.hairHue === hue) {
-      texts.push('●');
-      parts.push(`{ text ${x + 12} 152 1167 ${texts.length - 1} }`);
-    }
-  });
-
-  // Random / Reset
-  parts.push(`{ button 16 230 4005 4006 1 0 9000 }`);
-  texts.push('Randomize');
-  parts.push(`{ text 46 232 1153 ${texts.length - 1} }`);
-
-  parts.push(`{ button 150 230 4014 4015 1 0 9001 }`);
-  texts.push('Reset');
-  parts.push(`{ text 180 232 1153 ${texts.length - 1} }`);
-
-  // Close X
-  parts.push(`{ button ${W - 30} 8 4017 4018 1 0 0 }`);
-
-  api.gumps.send(ctx.state, {
-    definitionId: 'server:commands-economy-face:open-face-gump',
-    x: 100, y: 80, layout: parts.join(''), texts,
-  }, (resp) => {
-    const b = resp.buttonId;
-    if (b === 0) return;
-    if (b >= 100 && b < 100 + SKIN_HUES.length) {
-      target.hue = SKIN_HUES[b - 100];
-    } else if (b >= 200 && b < 200 + HAIR_STYLES.length) {
-      target.hair = HAIR_STYLES[b - 200].id;
-    } else if (b >= 300 && b < 300 + HAIR_HUES.length) {
-      target.hairHue = HAIR_HUES[b - 300];
-    } else if (b === 9000) {
-      // Randomize.
-      target.hue = SKIN_HUES[(Math.random() * SKIN_HUES.length) | 0];
-      target.hair = HAIR_STYLES[(Math.random() * HAIR_STYLES.length) | 0].id;
-      target.hairHue = HAIR_HUES[(Math.random() * HAIR_HUES.length) | 0];
-    } else if (b === 9001) {
-      target.hue = SKIN_HUES[0];
-      target.hair = HAIR_STYLES[0].id;
-      target.hairHue = HAIR_HUES[0];
-    }
-    // Re-broadcast so the new look propagates to nearby clients.
-    try {
-      const incoming = api.protocol?.mobileIncoming?.({
-        serial: target.serial, body: target.body,
-        x: target.x, y: target.y, z: target.z,
-        direction: target.direction ?? 0,
-        hue: target.hue ?? 0, flags: target.flags ?? 0,
-        notoriety: target.notoriety ?? 1, equipment: equipmentForMobile(api, target),
-      });
-      if (incoming) for (const m of allMobiles(api)) {
-        if (!m.client || m.map !== target.map) continue;
-        if (Math.abs(m.x - target.x) > 18 || Math.abs(m.y - target.y) > 18) continue;
-        m.client.send(incoming);
+  if (piece && styles.length) {
+    button(439, 164, 700, () => clearStyle(api, target, layer));
+    text(472, 164, horns ? 'Remove' : layer === 11 ? 'Bald' : 'Shave', 1153, 69);
+    for (let row = 0; row < TONES.length; row++) {
+      const y = 197 + row * 27;
+      text(23, y, TONES[row], 1153, 66);
+      for (let col = 0; col < 8; col++) {
+        const i = row * 8 + col;
+        const x = 90 + col * 56;
+        const dye = COLORS[i];
+        button(
+          x,
+          y,
+          (layer === 11 ? 300 : 400) + i,
+          () => {
+            piece.hue = (piece.hue & 0x8000) | dye;
+          },
+          (piece.hue & 0x3fff) === dye,
+        );
+        chip(x + 30, y + 1, dye);
       }
-    } catch { /* tolerate */ }
-    openFaceGump(api, ctx, target);   // refresh
-  });
+    }
+  } else {
+    text(
+      23,
+      219,
+      styles.length ? 'Pick a style above before selecting a color.' : 'No styles available for this form.',
+    );
+  }
+  if (styles.length) {
+    const restyle = (i, hue) => {
+      const item = wearStyle(api, target, layer, styles[i][0]);
+      if (item) item.hue = hue;
+    };
+    button(23, 403, 9000, () =>
+      restyle(Math.floor(Math.random() * styles.length), 1102 + Math.floor(Math.random() * 48)),
+    );
+    text(58, 403, 'Randomize');
+    button(172, 403, 9001, () => restyle(0, 1117));
+    text(207, 403, 'Reset');
+    text(328, 403, 'Changes apply immediately.', 70);
+  }
+
+  let active = true;
+  api.gumps.send(
+    state,
+    {
+      definitionId: 'server:commands-economy-face:open-face-gump',
+      gumpId: 0x48414952,
+      x: 100,
+      y: 80,
+      layout: parts.join(' '),
+      texts,
+    },
+    ({ buttonId }) => {
+      if (!active || state._closed || state.mobile !== sender || sender.client !== state) return;
+      active = false;
+      const action = actions.get(buttonId);
+      if (!action || target.dead || target.body !== body || mobileBySerial(api, target.serial) !== target)
+        return;
+      if (target !== sender && (!staff(state) || target.client || target.isPlayer)) return;
+      if (
+        styleItem(api, target, layer) !== piece ||
+        (styles.length && !canRestyle(api, target, layer, piece))
+      )
+        return;
+      action();
+      if (buttonId === 500 || buttonId === 501) return;
+      publishAppearance(api, target, piece);
+      openFaceGump(api, ctx, target, layer);
+    },
+  );
 }
 
 export default function register(api) {
   if (!api.commands) return () => {};
-
   api.commands.register({
     name: 'face',
-    help: '[face / [face npc — open the face customization gump (NPC variant is GM-only).',
+    help: '[face or [face beard — change style and color. [face npc is GM-only.',
     access: 'Player',
     run(ctx) {
-      const sub = String(ctx.args[0] ?? '').toLowerCase();
+      const sub = String(ctx.args?.[0] ?? '').toLowerCase();
       if (sub === 'npc') {
-        const access = ctx.state?.account?.accessLevel ?? 'Player';
-        if (access !== 'GM' && access !== 'Admin') {
-          ctx.state.sendSystemMessage?.('GM only.');
-          return;
-        }
-        ctx.state.sendSystemMessage?.('Target the NPC to customize.');
+        if (!staff(ctx.state)) return ctx.state.sendSystemMessage('GM only.');
+        ctx.state.sendSystemMessage('Target the NPC to customize.');
         api.targeting?.request?.(ctx.state, (picked) => {
-          if (!picked?.serial) return;
-          const mob = mobileBySerial(api, picked.serial >>> 0);
-          if (!mob) { ctx.state.sendSystemMessage?.('Not a mobile.'); return; }
-          openFaceGump(api, ctx, mob);
+          if (picked?.serial) openFaceGump(api, ctx, mobileBySerial(api, picked.serial));
         });
         return;
       }
-      openFaceGump(api, ctx, ctx.sender);
+      openFaceGump(
+        api,
+        ctx,
+        ctx.sender,
+        sub === 'beard' && groomingStyles(ctx.sender.body, 16).length ? 16 : 11,
+      );
     },
   });
-
   return () => api.commands.unregister('face');
 }

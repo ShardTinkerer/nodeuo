@@ -11,6 +11,11 @@ This directory keeps documentation that is larger than the root quickstart.
 | [atelier.md](atelier.md) | GM Land studios, client inspector, visual editor, module deployment and rollback |
 | [diorama.md](diorama.md) | first-person, shoulder and orbit cameras, inventory, combat, housing and browser checks |
 | [Field rehearsal](field-rehearsal.md) | shared quality profiles, benchmark, local replay, camera keys, dye masks and screenshot comparisons |
+| [2D and 3D field journal](visual-tour.md) | hands-on tour, paired local gallery, performance notes and studio review |
+| [Illustrated paperdoll](illustrated-paperdoll.md) | portrait styles, gear close-ups, full-body camera and paired Trammel gallery |
+| [Close character heads](head-models.md) | MakeHuman CC0 source, mesh fitting, levels of detail and visual comparison |
+| [Character portraits](character-portraits.md) | character creation, last seen appearance, NPC conversations and admin preview |
+| [Distant terrain](3d-horizon.md) | eight Trammel stops, scenery budgets and terrain streaming |
 | [Enhanced 2D](2d-enhanced.md) | lighting, precision targeting, outfits, HUD layouts and the Field kit |
 | [Living actors](3d-living-actors.md) | character movement, ground contacts, portraits, gesture timing and combat feedback |
 | [Living districts](3d-living-world.md) | residents, settlement workshops, reconstruction, chronicle and five runes |

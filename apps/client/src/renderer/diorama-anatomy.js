@@ -73,7 +73,7 @@ export function anatomy(g, x, y, z, yaw, scale = 1, build, wrapSkin = false) {
   function profile(x, y, z, rows, color, mat = 0, n = 8, caps = 0) {
     const rim = circle(n);
     const width =
-      wrapSkin && (mat === 26 || mat === 27)
+      (wrapSkin && (mat === 26 || mat === 27)) || mat === 38 || mat === 39 || mat === 41
         ? Math.PI * rows.reduce((v, r) => Math.max(v, r[1] + r[2]), 0) * 0.84
         : 0;
     let previous;
@@ -178,7 +178,10 @@ export function anatomy(g, x, y, z, yaw, scale = 1, build, wrapSkin = false) {
       if (to || !end.length)
         end.push(vertex(b[0] + x * to, b[1] + y * to, b[2] + z * to, to ? packed : normal(i, j, k)));
     }
-    const width = wrapSkin && (mat === 26 || mat === 27) ? Math.PI * (from + to) : 0;
+    const width =
+      (wrapSkin && (mat === 26 || mat === 27)) || mat === 38 || mat === 39 || mat === 41
+        ? Math.PI * (from + to)
+        : 0;
     if (width) {
       unwrap(start, width, 0);
       unwrap(end, width, length);
@@ -191,6 +194,15 @@ export function anatomy(g, x, y, z, yaw, scale = 1, build, wrapSkin = false) {
   function sweep(rows, guide, color, mat = 17, n = 6) {
     let [ux, uy, uz] = guide;
     let prev;
+    // Transport a constant UV seam around the section, then accumulate
+    // distance along the spine. A planar projection on a turning shoulder
+    // produced wood-grain bands across short fur. Opt in on live field
+    // models only, so compiled skin coordinates stay byte-identical.
+    const width =
+      (wrapSkin === 'field' && (mat === 26 || mat === 27)) || mat === 38 || mat === 39 || mat === 41
+        ? Math.PI * rows.reduce((max, [, x, z = x]) => Math.max(max, x + z), 0) * 0.84
+        : 0;
+    let distance = 0;
     const rim = circle(n);
     for (let j = 0; j < rows.length; j++) {
       const [p, a, b = a] = rows[j];
@@ -247,7 +259,11 @@ export function anatomy(g, x, y, z, yaw, scale = 1, build, wrapSkin = false) {
         const sign = j ? 1 : -1;
         row = [vertex(p[0], p[1], p[2], normal(sign * x, sign * y, sign * z))];
       }
-      if (prev) strip(prev, row, color, mat);
+      if (width) {
+        distance += Math.hypot(p[0] - left[0][0], p[1] - left[0][1], p[2] - left[0][2]);
+        unwrap(row, width, distance);
+      }
+      if (prev) strip(prev, row, color, mat, width);
       prev = row;
     }
   }
@@ -270,12 +286,41 @@ export function anatomy(g, x, y, z, yaw, scale = 1, build, wrapSkin = false) {
           y = d[1] - c[1],
           z = d[2] - c[2];
         const n = normal(v * z - w * y, w * x - u * z, u * y - v * x);
-        current.push(vertex(p[0], p[1], p[2], n));
+        const corner = vertex(p[0], p[1], p[2], n);
+        if (mat === 41 && p.length >= 5) {
+          corner[3] = p[3];
+          corner[4] = p[4];
+        }
+        current.push(corner);
         if (i && j) g.quad(previous[j - 1], previous[j], current[j], current[j - 1], color, 1, mat);
       }
       if (closed && previous) g.quad(previous.at(-1), previous[0], current[0], current.at(-1), color, 1, mat);
       previous = current;
     }
   }
-  return { ...shape, profile, taper, oval, link, sweep, surface };
+  // Indexed skin has colour and normal at each shared vertex. Mirror the
+  // half mesh in local space, with winding preserved after reflection.
+  function skinPatch(points, indices, materials, side) {
+    const corners = new Array(points.length);
+    for (let i = 0; i < points.length; i++) {
+      const p = points[i];
+      if (p) corners[i] = vertex(side * p[0], p[1], p[2], normal(side * p[3], p[4], p[5]));
+    }
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = indices[i],
+        b = indices[i + (side > 0 ? 1 : 2)],
+        d = indices[i + (side > 0 ? 2 : 1)];
+      g.face(
+        corners[a],
+        corners[b],
+        corners[d],
+        points[a][6],
+        1,
+        materials[i / 3],
+        points[b][6],
+        points[d][6],
+      );
+    }
+  }
+  return { ...shape, profile, taper, oval, link, sweep, surface, skinPatch };
 }

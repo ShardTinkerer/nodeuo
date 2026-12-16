@@ -334,11 +334,27 @@ function tree(g, o, n) {
   const bend = Math.sin(n * 17) * 0.35;
   taper(0, 0, 0, 0.323, 0.29, 0.211, 0.207, 0.506, bark, 20, 7);
   taper(0, 0.503, 0, 0.211, 0.207, 0.093, 0.092, height - 0.481, bark, 20, 7, bend, 0.02);
-  if (near)
+  if (near) {
+    // Five asymmetric buttresses, each with a curved exposed ridge,
+    // two flanks and a split reaching back down into the soil.
     for (let i = 0; i < 5; i++) {
-      const a = i * 1.257;
-      link([0, 0.398, 0], [0.52 * Math.cos(a), 0.04, 0.52 * Math.sin(a)], 0.108, 0.039, bark, 20, 4);
+      const a = i * 1.257 + n * .417, c = Math.cos(a), s = Math.sin(a);
+      const arc = Math.sin(4.291*i+n*7), span = .741+.153*arc;
+      const p = (r,y,w) => [r*c-w*s,y,r*s+w*c];
+      const spine = [p(.127,.63+.15*arc,0),p(.359,.224,.056*arc),p(span*.759,.089,.092*arc),p(span,-.046,.043*arc)];
+      const shade = tint(bark,.92+.12*arc);
+      for (const sign of [-1,1]) {
+        const inner = p(.19,.084,sign*.138), outer = p(span*.77,-.027,sign*.083+.092*arc);
+        tri(spine[0],inner,spine[1],shade,20);
+        tri(spine[1],inner,outer,shade,20);
+        tri(spine[1],outer,spine[2],shade,20);
+        tri(spine[2],outer,spine[3],shade,20);
+      }
+      const root=p(span*.622,.077,.066*arc);
+      tri(spine[2],root,p(span*.905,-.017,.224),shade,20);
+      if(i%2===0)tri(spine[2],spine[1],p(.43,.11,.053),0x526132,10);
     }
+  }
   if (pine) {
     for (let i = 0; i < 4; i++) {
       const h = i * 0.774 + height * 0.336,

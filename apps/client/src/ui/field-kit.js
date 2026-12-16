@@ -22,7 +22,7 @@ import { installFieldStyle } from './field-style.js';
 import { markOf } from './voyage.js';
 
 const slots = new Map(EQUIPMENT_RACKS.flat());
-const tabs = ['View', 'Pack', 'Outfits', 'Effects'];
+const tabs = ['View', 'Pack', 'Outfits', 'Effects', 'Windows'];
 const el = (parent, tag, text = '', style = '') => {
   const node = document.createElement(tag);
   node.textContent = text;
@@ -198,6 +198,7 @@ export class FieldKit {
     if (this.tab === 'Pack') this.showPack();
     else if (this.tab === 'Outfits') this.showOutfits();
     else if (this.tab === 'Effects') this.showEffects(performance.now());
+    else if (this.tab === 'Windows') this.showWindows();
     else this.showView();
   }
   option(title, path, choices) {
@@ -208,16 +209,94 @@ export class FieldKit {
         line,
         text,
         () => {
+          const previousScroll = this.section.scrollTop;
           profile.set(path, value);
           this.field.sync();
           this.nextUpdate = 0;
           this.draw();
+          this.section.scrollTop = previousScroll;
         },
         profile.get(path) === value,
       );
   }
+  showWindows() {
+    const desk = this.field.windows;
+    const area = this.section;
+    this.option('Panel finish', 'video.fieldTheme', [
+      ['Classic', 'classic'],
+      ['Nightfall', 'night'],
+      ['Amber', 'amber'],
+    ]);
+    el(
+      area,
+      'p',
+      'Styles resizable backgrounds in local windows and standard shard panels. Original books, bags and custom artwork keep their own shapes.',
+    );
+    this.option('Window placement', 'video.fieldWindows', [
+      ['Manual', 'manual'],
+      ['Explore', 'explore'],
+      ['Combat', 'combat'],
+      ['Workshop', 'workshop'],
+    ]);
+    el(
+      area,
+      'p',
+      'Explore keeps maps high. Combat brings stats and spells forward. Workshop puts supplies beside your gear. Presets arrange open and new windows around the character.',
+    );
+    const refresh = (text) => {
+      this.draw();
+      this.message(text);
+    };
+    const actions = row(area);
+    btn(actions, 'Arrange now', () => refresh('Arranged ' + desk.arrange(true) + ' windows.'));
+    btn(actions, 'Undo', () => refresh('Restored ' + desk.undo() + ' windows.')).disabled =
+      !desk.previous.size;
+    el(area, 'h3', 'Your layouts');
+    el(
+      area,
+      'p',
+      'Save positions for up to 32 open windows. Restore moves matching windows and returns to Manual. Pinned, grouped, locked and shard windows stay put.',
+    );
+    const saveLine = row(area);
+    const input = el(saveLine, 'input');
+    input.placeholder = 'Layout name';
+    input.maxLength = 26;
+    input.setAttribute('aria-label', 'Layout name');
+    const save = () => refresh(desk.save(input.value));
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' && !e.isComposing) save();
+    });
+    btn(saveLine, 'Save layout', save);
+    for (const entry of desk.sets) {
+      const line = row(el(area, 'article'));
+      el(line, 'strong', entry.name);
+      el(line, 'small', entry.points.length + ' saved');
+      btn(line, 'Restore', () => {
+        const n = desk.restore(entry);
+        refresh(n ? 'Restored ' + n + ' windows.' : 'No matching windows are open.');
+      });
+      const forget = btn(line, 'Forget', () => {
+        if (forget.textContent === 'Forget') {
+          forget.textContent = 'Confirm';
+          return;
+        }
+        desk.forget(entry);
+        refresh('Layout removed.');
+      });
+    }
+  }
   showView() {
     const area = this.section;
+    const actions = row(area);
+    btn(actions, '3D fitting room', () => {
+      this.close();
+      bus.emit('ui:fitting-room');
+    });
+    btn(actions, 'Photo mode', () => this.field.photoMode());
+    btn(actions, 'Graphics options', () => {
+      this.close();
+      bus.emit('macro:gump', { kind: 'options' });
+    });
     this.option('2D rendering', 'video.enhanced2D', [
       ['Classic', false],
       ['Enhanced', true],
@@ -238,6 +317,36 @@ export class FieldKit {
         'p',
         'Clear sight fades covering trees and walls. Cutaway also fades upper walls of your current building.',
       );
+      this.option('Zoom stops', 'video.fieldZoom', [
+        ['Smooth', 'smooth'],
+        ['Pixel perfect · 1–4×', 'pixel'],
+      ]);
+      if (this.field.lens.pixel)
+        el(
+          area,
+          'p',
+          'Integer zoom keeps full render resolution. Use Smooth to allow downscaling on slower devices.',
+        );
+      this.option('Overhead text', 'video.fieldText', [
+        ['Scale with world', 'world'],
+        ['Adaptive', 'adaptive'],
+        ['Large', 'large'],
+      ]);
+      this.option('Ground and sky', 'video.fieldWeather', [
+        ['Classic', 'classic'],
+        ['Tracks only', 'tracks'],
+        ['Tracks + weather', 'full'],
+      ]);
+      this.option('Spell visuals', 'video.fieldMagic', [
+        ['Classic', 'classic'],
+        ['Target only', 'target'],
+        ['Schools + target', 'full'],
+      ]);
+      el(
+        area,
+        'p',
+        'Enable environmental details in Graphics for mist, cloud shadows and tracks. Reduced motion and frame pressure limit extra effects.',
+      );
     } else
       el(
         area,
@@ -254,12 +363,6 @@ export class FieldKit {
       'p',
       'Travel replaces the action bar with vitals and timed effects. Minimal also tucks away the menu, journal and diagnostics. Open Field again with Alt + Shift + 2.',
     );
-    const actions = row(area);
-    btn(actions, 'Photo mode', () => this.field.photoMode());
-    btn(actions, 'Graphics options', () => {
-      this.close();
-      bus.emit('macro:gump', { kind: 'options' });
-    });
     const { sites, residents } = livingScene(world);
     if (!sites.length && !residents.length) return;
     el(area, 'h3', 'Life nearby');

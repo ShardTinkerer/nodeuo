@@ -1,10 +1,7 @@
-import { noise } from './diorama-ground.js';
-
 // Restrict decoration to a thin skin on already classified full-height walls.
 // No inferred doors, openings, stairs or collision changes.
-export function joinery(g, t, phase, block, point, h, wood, framed) {
+export function joinery(g, t, { seed: n, outside }, block, point, h, wood, framed) {
   if (h < 2.1 || t.x * t.x + t.z * t.z > 169 || g.remaining < 48000) return;
-  const n = noise(t.x + phase, t.z - phase);
   const oak = 0x5d402c,
     iron = 0x454039,
     copper = 0x93724c;
@@ -42,8 +39,8 @@ export function joinery(g, t, phase, block, point, h, wood, framed) {
   }
   // Projecting drip course, corbels and occasional drain with copper bands.
   block(0, h - 0.172, 0, 1, 0.047, wood ? 0.345 : 0.387, wood ? oak : 0x877761, wood ? 3 : 4, 0.94);
-  if (n < 0.24 && !framed) {
-    const side = n < 0.12 ? 1 : -1;
+  if (n < 0.24 && !framed && outside) {
+    const side = outside;
     const tube = (v, w, a, b, c) => block(0.31, v, side * w, a, b, a, c, 16);
     tube(0.084, 0.207, 0.062, h - 0.243, 0x59665b);
     tube(0.062, 0.226, 0.083, 0.101, 0x605e49);

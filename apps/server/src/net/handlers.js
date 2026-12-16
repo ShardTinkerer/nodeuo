@@ -111,6 +111,7 @@ import {
 } from '@uo/protocol';
 import { attackLimiter } from './attack-limiter.js';
 import { equipmentWindow, equipmentFor } from './handlers/equipment-visibility.js';
+import { applyRaceAppearance } from './handlers/race-appearance.js';
 import { sceneryItems, updateSceneryWindow } from './handlers/scenery-window.js';
 import { canQueryMobile, clientUpdateRange, facingDoor, hidesPublicInterior, MAX_UPDATE_RANGE, queryTarget } from './handlers/query-visibility.js';
 import { handleChatAction, handleChatOpen } from './handlers/conference.js';
@@ -1579,14 +1580,14 @@ function createPlayerMobile(state, choice) {
       createItem(world, {
         itemId: choice.hair.itemId, hue: choice.hair.hue ?? 0,
         x: mob.x, y: mob.y, z: mob.z, map: mob.map,
-        parent: mob.serial, layer: 11,
+        parent: mob.serial, layer: 11, movable: false,
       });
     }
     if (choice.beard?.itemId && isValidCreatorBeard(race, female, choice.beard.itemId)) {
       createItem(world, {
         itemId: choice.beard.itemId, hue: choice.beard.hue ?? 0,
         x: mob.x, y: mob.y, z: mob.z, map: mob.map,
-        parent: mob.serial, layer: 16,
+        parent: mob.serial, layer: 16, movable: false,
       });
     }
     // Always end with a backpack on layer 21.
@@ -2249,7 +2250,8 @@ function handleExtendedCommand(state, pkt) {
     const sex    = r.readU8();
     const answer = r.readU8();
     let skinHue = 0, hairId = 0, hairHue = 0, beardId = 0, beardHue = 0;
-    if (r.remaining >= 10) {
+    const appearance = r.remaining >= 10;
+    if (appearance) {
       skinHue  = r.readU16();
       hairId   = r.readU16();
       hairHue  = r.readU16();
@@ -2275,7 +2277,7 @@ function handleExtendedCommand(state, pkt) {
     const raceName = raceNameFromCreatorIndex(createRace);
     mob.female = female;
     assignRace(mob, raceName);
-    mob.body   = BODIES[raceId][female ? 'female' : 'male'];
+    mob.bodyId = mob.body = BODIES[raceId][female ? 'female' : 'male'];
     if (skinHue) mob.hue = normalizeCreatorSkinHue(createRace, skinHue);
     mob._pendingRaceChange = 0;
     // Audit rev.9 P2 #14 — re-equip paperdoll items into pack when they
@@ -2304,34 +2306,7 @@ function handleExtendedCommand(state, pkt) {
         } catch { /* swallow item-state errors */ }
       }
     } catch { /* best-effort */ }
-    // Apply hair / facial-hair / beard ids (server-side virtual items
-    // on layers 11 + 16). We replace if existing.
-    try {
-      const equipHair = (layer, itemId, hue) => {
-        if (!itemId) return;
-        mob.equipHairOrBeard?.(layer, itemId, hue);
-      };
-      if (hairId && isValidCreatorHair(createRace, female, hairId)) equipHair(11, hairId,  hairHue);
-      // Female gargoyles + female humans normally lack a beard slot;
-      // we silently drop beardId when sex=female unless the shard
-      // overrides via `mob.allowFemaleBeard`.
-      if (beardId && (mob.allowFemaleBeard || isValidCreatorBeard(createRace, female, beardId))) equipHair(16, beardId, beardHue);
-    } catch { /* best-effort */ }
-    // Broadcast updated body/hue to neighbours.
-    try {
-      const moving = mobileMoving({
-        serial: mob.serial, body: mob.body,
-        x: mob.x, y: mob.y, z: mob.z,
-        direction: mob.direction ?? 0, hue: mob.hue ?? 0,
-        flags: mob.flags ?? 0, notoriety: mob.notoriety ?? 1,
-      });
-      for (const o of state.ctx.world.mobiles.values()) {
-        if (!o.client) continue;
-        if (o.map !== mob.map) continue;
-        if (Math.abs(o.x - mob.x) > 18 || Math.abs(o.y - mob.y) > 18) continue;
-        o.client.send(moving);
-      }
-    } catch { /* best-effort */ }
+    applyRaceAppearance(state, createRace, female, appearance ? { hairId, hairHue, beardId, beardHue } : null);
     state.sendSystemMessage?.(`Race changed to ${['', 'Human', 'Elf', 'Gargoyle'][raceId]}.`);
     return;
   }

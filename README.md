@@ -229,6 +229,16 @@ open area, then `[fps`. Look down to the east and press **U** when the
 horse's name appears. Try `[gmland arena` and **Creatures** for combat.
 To try the market chest in the Town layout, go to `[gmland thieves`,
 walk four tiles west, enter `[fps` and look west and down at the chest.
+The [2D and 3D field journal](docs/visual-tour.md) walks through the fitting
+room, close creature models, distant terrain, 3D Studio and local comparison
+gallery. Try the docks at dusk or the bank windows in rain.
+
+For a closer look, open **Paperdoll → Gear → Art**. Turn the figure, zoom
+to the face or try **Fit** to preview an outfit. The [illustrated paperdoll
+guide](docs/illustrated-paperdoll.md) covers the optional full-body camera,
+[character portraits](docs/character-portraits.md) and paired local screenshots.
+Close views use [adapted MakeHuman head geometry](docs/head-models.md) under CC0.
+
 The [3D guide](docs/diorama.md) includes a route through Trammel with
 coordinates and camera directions for the bridge, waterfall and smithy.
 

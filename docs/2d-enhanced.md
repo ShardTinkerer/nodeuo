@@ -11,7 +11,32 @@ Open **Field** on the game toolbar or press **Alt+Shift+2** while the game has k
 5. At dusk, stand near a torch in armor, then compare a leather or cloth outfit. Turn on **Environmental details** and select **Enhanced** or **Cinematic** in the existing atmosphere setting. Nearby equipment and qualifying loose objects catch directional light after dye processing. Rain darkens material and strengthens reflections, snow adds a cool edge and indoor cover keeps the character dry. Soft contact shadows anchor actors beneath their projected silhouettes.
 6. On a NodeUO GM Land instance with living scenes, enter `[gmland living`. Open **Magic** and try **Wild garden**. Close the server gump and look for green motes over the visible parts of the workshop. **Field → View** also lists nearby residents and workshop state when the shard provides that information. Reopen this tab to refresh the snapshot.
 
+## Camera, weather and spells
+
+Open **Field → View** and select **Enhanced**. Rendering settings are stored for the current character.
+
+| Setting | What to try |
+| --- | --- |
+| Zoom stops | **Smooth** eases between the regular stops. **Pixel perfect** jumps between 1×, 2×, 3× and 4× at integral render resolution. This can cost more on a slower device. The setting preserves the sampling chosen by the active art pack. Browser zoom and operating system scaling still affect physical pixels. |
+| Overhead text | **Adaptive** keeps labels readable when zoomed out and limits their size up close. **Large** increases the target by 28%. **Scale with world** retains the original scale. Window bounds also reserve space when arranging visible names. |
+| Ground and sky | **Tracks only** distinguishes boots and hooves. Try snow, sand, dirt and rain. Running over sand kicks up dust. Wet stone and shallow water splash. **Tracks + weather** adds low mist around rivers, cloud shadows on open ground and patches of sunlight near trees. **Classic** keeps the existing environment effects. |
+| Spell visuals | **Target only** marks the hovered aim point of a recognized cast. Its rim follows the shard's harmful or beneficial cursor flag. **Schools + target** adds a caster seal, school-specific trails and interrupted-cast feedback. **Classic** leaves the ordinary effect renderer in charge. |
+
+For the full environment, enable **Environmental details**, weather and animated water. Select **Cinematic** in the atmosphere options. Try the castle bridge during rain and compare it with a wooded path at noon. Moving marks are limited to 25 in Enhanced and 48 in Cinematic. Nearby hidden, flying and dead actors leave no new marks. The client sorts mist at water height and checks for a walkable surface before stamping a footfall. A projected wisp can drift beyond the shoreline.
+
+Cast **Heal** from the book or a macro. Aim at a visible character, then select yourself. Try another cast and dismiss the cursor with **Esc**. Cancellation contracts the seal. A recognized disruption breaks it apart. A school-specific release requires a matching effect. Unknown graphics, thrown objects and arrows keep the shard's visuals. Spell IDs come from the normal cast intent, explicit effect metadata or a negotiated NodeUO spell cooldown start. Ordinary UO effects do not always identify a caster or school. On shards without that information, unidentified effects retain their regular appearance. Local reticles make no predictions about spell success, range or line of sight.
+
+## Windows and panel finishes
+
+Open Skills, Status and a bag, then choose **Field → Windows**. **Manual** is the default. **Explore** favors a high map position, **Combat** places stats and combat tools near the upper corners, and **Workshop** puts supplies and character equipment on opposite sides. The presets also place newly opened local windows. Dragging a window keeps that placement for the current preset. **Arrange now** recomputes placement and **Undo** restores the previous positions in Manual mode. When there is insufficient space the solver minimizes overlap, with extra weight on title bars.
+
+Name a layout and choose **Save layout**. Up to six layouts of 32 movable windows are stored per character. **Restore** positions matching open windows, using relative coordinates to accommodate display and UI scale changes. It never opens a missing bag or sends a game action. Locked, grouped, pinned, modal and shard windows are outside the placement solver.
+
+**Nightfall** and **Amber** replace the resizable background of compatible local windows and large standard shard panels. **Classic** brings the original frame back immediately. Page numbers, button IDs, text fields, server geometry and single-image artwork stay intact. These settings are independent of Enhanced rendering.
+
 ## Inventory and outfits
+
+The **3D fitting room** shortcut in **Field → View** opens the same fitting room as the paperdoll.
 
 - In **Pack**, click **Open bag** and open any nested containers you want to inspect. The list includes known items inside your backpack. Use the category tabs, favorites or a search by name, private note or serial. Only 24 rows are mounted at once. A thumbnail uses available base art, with the current dye number in the detail row. Compressed or unloaded art can show a category symbol instead.
 - Click an item to see its slot and compare available numeric properties with the worn piece. The order is **worn → selected**. Missing values are shown as a dash. **Inspect** pins the shard's property list when available. Click **Unpin** to remove it. **Use** runs the normal item action. **Equip** fills an empty wearable slot. **Swap** asks for confirmation before stowing the old piece.
@@ -38,16 +63,16 @@ Choose **View → Photo mode** when the cursor is free. The HUD, overhead labels
 - Local lights, contact shadows and living-scene motes follow the existing atmosphere and runtime performance settings. Up to five or ten material layers receive the extra light pass in the enhanced and cinematic tiers respectively. Critical frame pressure, the classic atmosphere tier or reduced motion suppresses these optional effects. Targeting and the kit remain available.
 - Each 8×8 terrain block samples a shared 9×9 height grid through the same map-editor-aware land accessor. This takes 81 reads for a fully drawable block whose independent corners previously required 256 reads. A per-population cache groups repeated atlas lookups by kind and art ID. Every tile retains its own depth, hue, water clipping, animation and positional overrides. `TileRenderer.diagnosticsSnapshot().textureBatch` reports texture lookups and reuse inside the renderer across resident blocks.
 - Houses and ships prepare distinct multi graphics in batches of up to six concurrent lookups per structure. Once ready, the pieces mount in authored order. Stale results are discarded if the structure or facet changes.
-- Profile keys are `video.enhanced2D`, `video.fieldFloors`, `video.fieldHud` and `ui.fieldOutfits`. The client event bus accepts `ui:field-controls` and `ui:field-photo` to toggle the corresponding tool.
+- Profile keys are `video.enhanced2D`, `video.fieldFloors`, `video.fieldHud`, `video.fieldZoom`, `video.fieldText`, `video.fieldWeather`, `video.fieldMagic`, `video.fieldWindows`, `video.fieldTheme`, `video.fieldDesks` and `ui.fieldOutfits`. The client event bus accepts `ui:field-controls`, `ui:field-photo` and `ui:fitting-room`.
 
 ## Validation
 
 From the repository root, run the focused client tests and the isolated browser check.
 
 ```sh
-pnpm --dir apps/client exec vitest run test/field-mode.test.js test/journal-options.test.js test/atmosphere.test.js test/chunk-visual-activation.test.js
+pnpm --dir apps/client exec vitest run test/field-mode.test.js test/field-detail.test.js test/journal-options.test.js test/atmosphere.test.js test/chunk-visual-activation.test.js
 node tools/audit/enhanced-2d-browser.mjs
 node tools/audit/enhanced-2d-browser.mjs --originals
 ```
 
-The browser tool starts a disposable GM Land instance, serves the client through Vite and signs in with a temporary staff ticket. It expects local classic assets and Edge, or a Chromium channel selected by `BROWSER_CHANNEL`. The second run requires the optional Originals directory. It saves PNGs and a JSON report in `artifacts/enhanced-2d/<art set>/`. The effect timer check uses explicit test events. Equipment moves, travel, the living workshop and rain use the disposable shard. Material captures request a single normal-budget draw to exercise shaders even on a software renderer, then restore adaptive quality. The report records the pressure seen before each such draw.
+The browser tool starts a disposable GM Land instance, serves the client through Vite and signs in with a temporary staff ticket. It expects local classic assets and Edge, or a Chromium channel selected by `BROWSER_CHANNEL`. The second run requires the optional Originals directory. It saves PNGs and a JSON report in `artifacts/enhanced-2d/<art set>/`. Equipment moves, a Heal macro and its target reply, travel, the living workshop and rain use the disposable shard. Timed effects, the six-step track replay, Spellweaving projectile and interruption use deterministic client fixtures. The visual probes briefly request nominal quality to exercise effects even on a software renderer, then restore the governor. These captures demonstrate rendering behavior under that budget and do not measure frame rate.

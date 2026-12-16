@@ -18,6 +18,14 @@ import { buildHousedataAccessor } from '../../../client/src/shared/housedata.js'
 import { staticEntry } from '../../../client/src/shared/tiledata.js';
 import { FLAG_WEARABLE } from '../../../client/src/shared/tiledata-flags.js';
 import { localExhibit } from '../../../client/src/renderer/diorama-exhibits.js';
+import { locationScene } from './model-sites.js';
+
+export async function previewSite(site, signal) {
+  if (!site) return null;
+  const [art, house] = await Promise.all([previewArt(), asset('housedata').catch(() => null)]);
+  const roles = buildHousedataAccessor(house);
+  return locationScene(site, { ...art, houseRole: roles?.roleFor, doorPiece: roles?.doorPiece }, signal);
+}
 
 const origin = { ox: 0, oz: 0, height: 0 };
 const center = { x: 0, y: 0, z: 0, dir: 4 };
@@ -85,7 +93,13 @@ function fitEquipment(g, record, { body, layer }, pose, art, stock) {
       [layer, { itemId: record.id }],
     ]),
   };
-  const actor = { ...sampleFigure(person, { player: person }, art, origin), ...pose };
+  const actor = {
+    ...sampleFigure(person, { player: person }, art, origin),
+    ...pose,
+    detailTier: 3,
+    refine: true,
+    portrait: true,
+  };
   if (!stock)
     bindEquipment(actor, {
       [record.variant === 'outfit' ? 'outfit' : 'equipment']: new Map([[record.id, record]]),
@@ -95,7 +109,9 @@ function fitEquipment(g, record, { body, layer }, pose, art, stock) {
 async function drawStock(g, kind, id, pose) {
   if (kind === 'body') {
     const actor = { ...center, body: id, serial: 1, name: pose.name, visualKey: pose.visualKey };
-    drawFigures(g, [{ ...sampleFigure(actor, {}, {}, origin), ...pose }]);
+    drawFigures(g, [
+      { ...sampleFigure(actor, {}, {}, origin), ...pose, detailTier: 3, refine: true, portrait: true },
+    ]);
     return;
   }
   const [{ tiledata, blueprints }, housedata, multis] = await Promise.all([
@@ -212,6 +228,8 @@ export function createPreview(canvas, onError) {
     stageY,
     climateTimer,
     pivot = 1.3,
+    portrait = false,
+    portraitScale = 1,
     zoom = 1,
     framing = 1,
     frameKey,
@@ -224,17 +242,22 @@ export function createPreview(canvas, onError) {
       frame = requestAnimationFrame(() => {
         frame = 0;
         if (!ready) return;
-        const d = (4.75 / zoom / framing) * Math.max(1, canvas.clientHeight / canvas.clientWidth);
+        const distance = portrait ? 0.87 * portraitScale : 4.75 / framing;
+        const d = (distance / zoom) * Math.max(1, canvas.clientHeight / canvas.clientWidth);
         const eye = {
           x: -d * Math.sin(yaw) * Math.cos(pitch),
-          y: pivot - d * Math.sin(pitch),
+          y: (portrait ? 1.46 * portraitScale : pivot) - d * Math.sin(pitch),
           z: d * Math.cos(yaw) * Math.cos(pitch),
         };
         const time = performance.now();
         const combat = stageMode === 'combat',
           rain = stageMode === 'rain';
         camera = {
-          ...cameraFrame({ first: true, eye, yaw, pitch, zoom: 1 }, canvas.clientWidth, canvas.clientHeight),
+          ...cameraFrame(
+            { first: true, eye, yaw, pitch, zoom: 1 },
+            canvas.clientWidth,
+            canvas.clientHeight,
+          ),
           width: canvas.clientWidth,
           height: canvas.clientHeight,
         };
@@ -246,11 +269,15 @@ export function createPreview(canvas, onError) {
           zoom: 1,
           night,
           time,
-          climate: rain ? { rain: 0.92, haze: 0.25, storm: 0.7 } : undefined,
+          climate: rain
+            ? { rain: 0.92, haze: 0.25, storm: 0.7 }
+            : stageMode === 'snow'
+              ? { snow: 0.88, haze: 0.38 }
+              : undefined,
           flashes: combat,
           fxFlash: combat ? Math.max(0, 1 - (time % 2400) / 380) * 0.36 : 0,
         });
-        if ((rain || combat) && !climateTimer)
+        if ((rain || combat || stageMode === 'snow') && !climateTimer)
           climateTimer = setTimeout(() => {
             climateTimer = null;
             schedule();
@@ -296,15 +323,20 @@ export function createPreview(canvas, onError) {
   };
   const draft = createGeometry(8000),
     pedestal = createGeometry(4000);
-  let previousRig = false;
+  let mannequin;
+  let previousRig = false,
+    previousSite;
   async function show(record, stock, phase, guides = false, fitting = null, context = {}) {
     const nonce = ++token;
-    const g = stock ? createGeometry(70000) : draft;
+    // Keep room for the same detailed anatomy, clothing and hair as the
+    // in-game portrait, even when the override mesh is close to its limit.
+    const g = fitting ? (mannequin ??= createGeometry(70000)) : stock ? createGeometry(70000) : draft;
     g.reset();
     const pose =
       phase === 'idle' ? {} : { frame: 4, frames: 8, action: phase, stride: phase === 'walk' ? 0.26 : 0 };
     try {
-      Object.assign(pose, context);
+      const { site, ...controls } = context;
+      Object.assign(pose, controls);
       const prepared =
         !stock && record.shape === 'glb' && record.mesh?.rig
           ? prepareRig(record, { ...center, ...pose })
@@ -333,6 +365,7 @@ export function createPreview(canvas, onError) {
         fitEquipment(g, record, fitting, pose, art, stock);
       }
       const { data } = g.finish();
+      const visibleCount = g.count;
       const { lo, hi, size } = bounds(data);
       // Keep relative scale legible when changing the slider, with a second
       // fit for unusually large pieces that would otherwise fill the camera.
@@ -363,7 +396,13 @@ export function createPreview(canvas, onError) {
         pivot = stagePivot;
         y = stageY;
       }
+      if (site) {
+        framing = Math.min(1.7, Math.max(0.18, 2.1 / Math.max(1.4, ...size)));
+        fit = 1;
+        pivot = Math.max(0.22, hi[1] * 0.5);
+      }
       if (closeFit) pivot = (fitting.layer === 6 ? 1.515 : 1.17) * fit;
+      portraitScale = fit;
       for (let i = 0; i < data.length; i += STRIDE) {
         data[i] = (data[i] - (stock ? (lo[0] + hi[0]) / 2 : 0)) * fit;
         data[i + 1] *= fit;
@@ -437,15 +476,20 @@ export function createPreview(canvas, onError) {
         { x: -1.7, y: 2.56, z: 2.3, magic: false },
         { x: 1.2, y: 0.6, z: -1.8, magic: true },
       ];
-      if (updateStage) gpu.setScene(origin, { ...stage.finish(), lamps });
+      if (site) {
+        if (previousSite !== site) gpu.setScene(site.model, site.mesh);
+      } else if (updateStage || previousSite) gpu.setScene(origin, { ...stage.finish(), lamps });
+      previousSite = site;
       stageKey = signature;
       if (prepared && context.showJoints) {
         gpu.setActors({ data: g.finish().data.subarray(count * 3 * STRIDE), count: g.count - count }, []);
       } else if (prepared) {
         const palette = prepared.palette.map((n) => n * fit);
         gpu.setActors({ ...g.finish(), rigs: [{ ...prepared, palette, start: 0, end: count }] }, []);
-      } else if (previousRig) gpu.setActors({ data: new Float32Array(0), count: 0 }, []);
-      previousRig = !!prepared;
+      } else if (site)
+        gpu.setActors({ data: data.subarray(0, visibleCount * STRIDE * 3), count: visibleCount }, []);
+      else if (previousRig) gpu.setActors({ data: new Float32Array(0), count: 0 }, []);
+      previousRig = !!prepared || !!site;
       ready = true;
       schedule();
       return {
@@ -466,6 +510,19 @@ export function createPreview(canvas, onError) {
   return {
     show,
     camera: () => camera,
+    portrait(on) {
+      portrait = !!on;
+      if (portrait) {
+        yaw = -0.29;
+        pitch = -0.06;
+        zoom = 1;
+      } else {
+        yaw = -0.48;
+        pitch = -0.235;
+        zoom = 1;
+      }
+      schedule();
+    },
     orient(angle, tilt, scale) {
       yaw = angle;
       pitch = tilt;
@@ -474,10 +531,11 @@ export function createPreview(canvas, onError) {
     },
     light(n) {
       stageMode = n;
-      night = n === 'rain' ? 0.52 : n === 'combat' ? 0.74 : Number(n);
+      night = n === 'rain' ? 0.52 : n === 'snow' ? 0.23 : n === 'combat' ? 0.74 : Number(n);
       schedule();
     },
     reset() {
+      portrait = false;
       yaw = -0.48;
       pitch = -0.235;
       zoom = 1;

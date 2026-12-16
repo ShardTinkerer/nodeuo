@@ -48,6 +48,9 @@ export class VoyageMedia {
         }
         for (const halo of scene?._effects?._halos?.values() ?? []) hide(halo.g);
         air?.habitat?.hideForCapture?.(hide);
+        for (const mark of air?.tracks?.marks ?? []) hide(mark.g);
+        for (const mist of air?.veil?.pool ?? []) hide(mist);
+        for (const g of scene?._field?.magic?.pool ?? []) hide(g);
       }
       for (const entry of scene?._worldText?.entries ?? []) hide(entry.node);
       app.render();

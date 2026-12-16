@@ -34,6 +34,9 @@ const defaults = {
   minimal: false,
   motion: true,
   flashes: true,
+  closeFocus: false,
+  frameHero: false,
+  horizon: true,
 };
 const commands = [
   ['Companions', 'all follow me', 'all stay', 'all guard me', 'all stop', 'stable', 'claim'],
@@ -71,6 +74,9 @@ export function mountAdventure({ root, overlay, chat, pause, configure, world, d
     ['minimal', 'Compact HUD'],
     ['motion', 'Ambient motion'],
     ['flashes', 'Weather flashes'],
+    ['closeFocus', 'Widen view in close combat'],
+    ['frameHero', 'Center character with hidden HUD (T then H)'],
+    ['horizon', 'Distant terrain'],
   ];
   panel.innerHTML = `<div class="d-kit-title">Adventurer’s kit<button aria-label="Close adventure menu" data-dismiss>×</button></div>
     <div class="d-pages"><button data-tab="Character">Character</button><button data-tab="Speech">Speech</button><button data-tab="Display">Display</button></div>

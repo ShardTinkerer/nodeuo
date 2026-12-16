@@ -16,7 +16,14 @@ function cameraArm(r, actor, p, side, cast, reach) {
   const skin = fabric(glove, glove ? 0x594431 : (actor.color ?? 0xba815d));
   const outer = gear[22] ?? gear[19] ?? gear[13] ?? gear[5];
   const cloth = fabric(outer, 0x534135);
-  const elbow = [side * (0.418 + reach * 0.024), -0.417 + reach * 0.043, 0.177];
+  // Keep the forearm outside the torso as the hand crosses the lens.
+  // A casting palm opens upward, while a punch rolls the elbow outward.
+  const across = Math.max(0, 0.301 - p[0] * side);
+  const elbow = [
+    side * (0.418 + reach * (cast ? 0.017 : 0.039) + 0.078 * across),
+    -0.417 + reach * (cast ? 0.022 : 0.069),
+    0.177 + 0.058 * across,
+  ];
   const plated = armMetal(gear[19]);
   // Visible robes cover sleeves. Their dyed fabric reaches the cuffs.
   const cuff = gear[22] ? cloth : fabric(gear[19], 0x56372b);
@@ -31,8 +38,9 @@ function cameraArm(r, actor, p, side, cast, reach) {
     plated && !gear[22],
     cast,
     gear[22] || gear[19] ? wearSurface(outer) : undefined,
+    outer?.wear,
   );
-  hand(r, p, side, mode, skin, wearSurface(glove, glove ? LEATHER : 17), 2, reach);
+  hand(r, p, side, mode, skin, wearSurface(glove, glove ? LEATHER : 17), 2, reach, r.fineHands);
   wristWear(r, actor, side, wrist, p, elbow, true, mode);
 }
 
@@ -62,6 +70,7 @@ export function drawHeld(g, actor) {
   const kind = armament(gear);
   if (kind === 'unarmed' && !actor.warMode) return null;
   const r = anatomy(g, 0, 0, 0, 0);
+  r.fineHands = g.remaining >= 2400 && !gear[1]?.custom && !gear[2]?.custom;
   for (const side of [-1, 1]) {
     const item = gear[side === 1 ? 1 : 2];
     if (!item && kind !== 'unarmed') continue;
@@ -88,6 +97,7 @@ export function drawGesture(g, player, motion) {
   const reach = Math.sin(Math.PI * Math.pow(t, cast ? 0.78 : 0.67));
   const r = anatomy(g, 0, 0, 0, 0),
     { oval, tri } = r;
+  r.fineHands = g.remaining >= 2400 && !gear[1]?.custom && !gear[2]?.custom;
   const react = ['block', 'dodge', 'hit'].includes(motion.kind);
   const style = player.style ?? (player.mounted ? 'mounted' : swingStyle(null, gear));
   const loose = t < 0.63 ? 1 - (1 - t / 0.63) ** 2 : Math.exp(-34 * (t - 0.63));

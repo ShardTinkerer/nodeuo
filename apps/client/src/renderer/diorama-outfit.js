@@ -2,6 +2,11 @@
 // Never infer jewelry from armour colour. Classic ring, talisman, wrist
 // and ear slots occupy distinct points on the rig.
 import { tint } from './diorama-craft.js';
+import { metalFinish, tailored } from './diorama-couture.js';
+import { forgedYoke, pendant, setStone } from './diorama-filigree.js';
+import { shapedHeadwear } from './diorama-headgear.js';
+import { headwearType } from './diorama-hair-styles.js';
+import { tailoredCap, foldedLapel, garmentYoke } from './diorama-tailoring.js';
 import { drawHeadOverride } from './diorama-hand-model.js';
 
 const sides = [-1, 1];
@@ -57,7 +62,8 @@ function gem({ tri }, x, y, z, w, c) {
   }
 }
 
-export function wristWear({ link, tri }, m, side, wrist, palm, elbow, detailed, mode = 'grip') {
+export function wristWear(r, m, side, wrist, palm, elbow, detailed, mode = 'grip') {
+  const { link, tri } = r;
   if (!detailed || m.ghost) return;
   const item = m.gear?.[side > 0 ? 8 : 14];
   if (!item) return;
@@ -65,6 +71,12 @@ export function wristWear({ link, tri }, m, side, wrist, palm, elbow, detailed, 
   if (side < 0) {
     link(mix(wrist, elbow, 0.038), mix(wrist, elbow, 0.147), 0.059, 0.064, c, 16, 8);
     const [x, y, z] = mix(wrist, elbow, 0.091);
+    if ((m.portrait || m.avatarLod === 2) && !m.bindSkin) {
+      for (const t of [0.038, 0.138])
+        link(mix(wrist, elbow, t), mix(wrist, elbow, t + 0.012), 0.065, 0.065, tint(c, 1.35), 16, 16);
+      setStone(r, [x + side * 0.024, y, z + 0.055], 0.016, c, jewel(item), m.portrait);
+      return;
+    }
     gem({ tri }, x + side * 0.034, y, z + 0.053, 0.014, jewel(item));
   } else {
     const [x, y, z] = palm;
@@ -83,8 +95,19 @@ export function wristWear({ link, tri }, m, side, wrist, palm, elbow, detailed, 
               [x + 0.024, y - 0.014, z + 0.022],
               [x + 0.011, y - 0.014, z + 0.03],
             ];
-    link(a, b, 0.016, 0.016, c, 16, 7);
+    link(a, b, 0.016, 0.016, c, 16, m.portrait ? 14 : 7);
     const mid = mix(a, b, 0.5);
+    if (m.portrait && !m.bindSkin) {
+      setStone(
+        r,
+        [mid[0] + 0.006, mid[1] + (mode === 'cast' ? 0.013 : 0), mid[2] + (mode === 'cast' ? 0 : 0.014)],
+        0.008,
+        c,
+        jewel(item),
+        true,
+      );
+      return;
+    }
     gem(
       { tri },
       mid[0] + 0.006,
@@ -102,12 +125,14 @@ export function shoulderWear(r, m, side, arm, base, edge, hideColor, cloth, isMe
   const solid = sleeve ? armMetal(sleeve) : isMetal;
   const c = cloth === 4 ? base : fabric(sleeve, tint(base, solid ? 1.175 : 1.095));
   const outer = sleeve ?? m.gear?.[13] ?? m.gear?.[5];
-  const mat =
+  let mat =
     cloth === 4
       ? 4
       : m.bindSkin
         ? (outer?.surface ?? (solid ? 16 : 15))
         : wearSurface(outer, solid ? 16 : 15);
+  const ornate = tailored(m) && near && cloth !== 4;
+  if (ornate) mat = metalFinish(outer, mat);
   const scale = solid ? 1.03 : hide.test(n) ? 0.911 : 0.856;
   const plain = !sleeve && !m.gear?.[5] && !m.gear?.[13] && !m.gear?.[22];
   const trim = solid ? edge : hide.test(n) ? hideColor : tint(c, 0.67);
@@ -150,6 +175,14 @@ export function shoulderWear(r, m, side, arm, base, edge, hideColor, cloth, isMe
   // The convex shell sits on the shoulder. Only the lower lames move
   // with the upper arm, keeping the seam tucked under the cape clasp.
   const soft = !solid && m.detailTier >= 2 && !m.bindSkin && !hide.test(n);
+  if ((solid || mat === 39) && elbow && ornate) {
+    forgedYoke(r, m, side, arm, elbow, c, mat);
+    return;
+  }
+  if (!solid && elbow && m.detailTier >= 2 && !m.bindSkin && mat !== 39) {
+    garmentYoke(r, side, arm, elbow, c, mat, m.portrait);
+    return;
+  }
   r.profile(
     x,
     0,
@@ -164,7 +197,7 @@ export function shoulderWear(r, m, side, arm, base, edge, hideColor, cloth, isMe
     ],
     c,
     mat,
-    soft ? 12 : 8,
+    m.portrait ? 22 : soft ? 12 : 8,
   );
   r.taper(
     x,
@@ -193,8 +226,8 @@ export function shoulderWear(r, m, side, arm, base, edge, hideColor, cloth, isMe
       ],
       [1, 0, 0],
       tint(c, 0.82),
-      16,
-      7,
+      mat,
+      m.portrait ? 16 : 7,
     );
     r.link(along(0.535), along(0.486), 0.101, 0.104, trim, 16, 7);
     for (const s of sides) gem(r, x + 0.066 * s, 1.302, drift * 0.58 + 0.107, 0.009, bronze);
@@ -263,9 +296,65 @@ export function neckWear(r, m, base, edge, cloth, detailed) {
   const collar = /gorget|collar|mempo|neck_/.test(label(neck));
   const c = collar ? fabric(neck, edge) : tint(base, 0.68);
   const mat = collar ? wearSurface(neck, cloth) : (neck?.surface ?? cloth);
-  r.taper(0, 1.363, 0, 0.172, 0.137, 0.098, 0.094, 0.084, c, mat, 8);
+  const upper = eq[22] ?? eq[13] ?? eq[17] ?? eq[5];
+  if (detailed && tailored(m) && (collar || upper) && cloth !== 4) {
+    const rigid = collar || mat === 16;
+    const leather = mat === LEATHER;
+    const material = collar ? mat : metalFinish(upper, mat);
+    const top = rigid ? 1.451 : 1.425;
+    const n = m.portrait ? 28 : 16;
+    r.profile(
+      0,
+      0,
+      0,
+      [
+        [1.341, 0.158, 0.134],
+        [1.362, 0.154, 0.133],
+        [1.387, 0.128, 0.116],
+        [1.4, 0.109, 0.102],
+        [top - 0.008, 0.095, 0.09],
+        [top, 0.093, 0.092],
+      ],
+      c,
+      material,
+      n,
+    );
+    r.profile(
+      0,
+      0,
+      0,
+      [
+        [1.355, 0.159, 0.137],
+        [1.368, 0.152, 0.135],
+      ],
+      leather ? tint(c, 1.44) : tint(base, 1.14),
+      rigid ? 16 : material,
+      n,
+    );
+    r.profile(
+      0,
+      0,
+      0,
+      [
+        [top - 0.006, 0.097, 0.094],
+        [top, 0.095, 0.094],
+        [top + 0.003, 0.088, 0.09],
+      ],
+      rigid ? edge : tint(c, 1.57),
+      rigid ? 16 : material,
+      n,
+    );
+    if (leather) {
+      for (const s of sides) {
+        r.link([s * 0.027, 1.417, 0.09], [s * 0.036, 1.356, 0.132], 0.004, 0.005, tint(c, 0.6), LEATHER, 6);
+        r.oval(s * 0.013, 1.388, 0.119, 0.006, 0.007, 0.006, edge, 16, 6);
+      }
+    }
+  } else if (collar || !m.avatarLod || upper)
+    r.taper(0, 1.363, 0, 0.172, 0.137, 0.098, 0.094, 0.084, c, mat, 8);
   if (m.ghost || cloth === 4) return;
-  if (collar) r.taper(0, 1.438, 0, 0.11, 0.098, 0.093, 0.091, 0.034, tint(c, 1.21), mat, 8, 0, 0, 0);
+  if (collar && !tailored(m))
+    r.taper(0, 1.438, 0, 0.11, 0.098, 0.093, 0.091, 0.034, tint(c, 1.21), mat, 8, 0, 0, 0);
   if (!detailed) return;
   waistWear(r, eq, edge, base, m);
   if (ears) {
@@ -273,10 +362,13 @@ export function neckWear(r, m, base, edge, cloth, detailed) {
     else
       for (const s of sides) {
         r.link([s * 0.101, 1.572, 0.017], [s * 0.108, 1.526, 0.023], 0.007, 0.005, ears.color ?? edge, 16, 4);
-        gem(r, s * 0.108, 1.515, 0.027, 0.014, jewel(ears));
+        if (m.portrait && !m.bindSkin)
+          setStone(r, [s * 0.108, 1.515, 0.027], 0.014, ears.color ?? edge, jewel(ears), true);
+        else gem(r, s * 0.108, 1.515, 0.027, 0.014, jewel(ears));
       }
   }
-  if (neck && !collar) {
+  if (neck && !collar && tailored(m)) pendant(r, m, neck.color ?? edge, jewel(neck));
+  else if (neck && !collar) {
     for (const s of sides) {
       const p = [s * 0.089, 1.353, 0.132];
       r.link([s * 0.084, 1.417, 0.073], p, 0.007, 0.008, neck.color ?? edge, neck.surface ?? 16, 4);
@@ -348,12 +440,16 @@ function waistWear(r, eq, edge, base, m) {
           taper(0, y, -0.009, 0.257, 0.193, 0.256, 0.192, 0.03, trim, 15, 10, 0, 0, 0);
         }
       }
+      const rolled = fitted && !strap && m.detailTier === 3;
+      if (rolled) foldedLapel(r, c, trim, edge, formal);
       for (const s of sides) {
         const a = [s * 0.061, 1.439, fitted ? 0.105 : 0.093],
           b = [s * 0.153, 1.369, fitted ? 0.129 : 0.107];
         const d = [s * 0.028, 1.273, fitted ? 0.179 : 0.171];
-        tri(a, b, d, trim, 15);
-        tri(a, d, [0, 1.374, fitted ? 0.152 : 0.137], tint(trim, 0.736), 15);
+        if (!rolled) {
+          tri(a, b, d, trim, 15);
+          tri(a, d, [0, 1.374, fitted ? 0.152 : 0.137], tint(trim, 0.736), 15);
+        }
         if (strap) r.link(b, [s * 0.132, 0.963, 0.119], 0.023, 0.021, leather, 15, 5);
         if (formal)
           for (let i = 0; i < 5; i++) {
@@ -361,7 +457,8 @@ function waistWear(r, eq, edge, base, m) {
             tri([0, y, 0.172], [s * (0.059 - 0.007 * i), y, 0.164], [0, y - 0.048, 0.185], ivory, 15);
           }
       }
-      if (!strap) for (let i = 0; i < 4; i++) gem(r, 0, 1.24 - i * 0.061, 0.169 - i * 0.008, 0.009, edge);
+      if (!strap && !rolled)
+        for (let i = 0; i < 4; i++) gem(r, 0, 1.24 - i * 0.061, 0.169 - i * 0.008, 0.009, edge);
     } else if (eq[13] && !/stud|plate|chain|ringmail|metal|bone|dragon|leather/.test(label(eq[13]))) {
       const n = label(eq[13]);
       const trim = /stone/.test(n) ? 0xa1a3a6 : /ninja/.test(n) ? leather : edge;
@@ -442,29 +539,105 @@ function waistWear(r, eq, edge, base, m) {
 }
 
 export function hatType(item) {
-  const name = label(item);
-  if (item?.id === 0x1718 || /wizard|hood_mage/.test(name)) return 'wizard';
-  if (/garland|circlet/.test(name)) return 'circlet';
-  if (/glasses/.test(name)) return 'glasses';
-  if (/mask|kitsune/.test(name)) return 'mask';
-  if (/wing|raven|vulture|dragon/.test(name)) return 'winged';
-  if (/norse|horn|kabuto/.test(name)) return 'horned';
-  if (/plate|close|bascinet/.test(name)) return 'closed';
-  if (/helm|coif|mempo|jingasa|hatsuburi/.test(name)) return 'helmet';
-  if (/jester/.test(name)) return 'jester';
-  if (/tricorne|pirate/.test(name)) return 'tricorne';
-  if (/cap|bandana|hood|bonnet/.test(name)) return 'cap';
-  if (/straw/.test(name)) return 'straw';
-  if (/feather/.test(name)) return 'feathered';
-  return 'hat';
+  // Ground items use these families for their placement height.
+  const shape = headwearType(item);
+  if (shape === 'veil' || shape === 'hood') return 'closed';
+  if (shape === 'pelt') return 'mask';
+  return shape;
+}
+
+// An open cowl follows the head joint. Its cheeks stop short of the beard,
+// while the lining closes the gap behind full-face masks at oblique angles.
+function cowl(r, hat, shape, color, detail) {
+  const veil = shape === 'veil';
+  const mat = wearSurface(hat);
+  const n = detail ? 20 : 8;
+  const c = shape === 'mask' ? tint(color, 0.57) : color;
+  const rows = [
+    [1.451, 0.14, 0.138, -0.024, 0.84],
+    [1.501, 0.133, 0.151, -0.016, 0.83],
+    [1.592, 0.133, 0.177, -0.013, 0.75],
+    [1.636, 0.135, 0.18, -0.012, 0.6],
+    [1.653, 0.135, 0.18, -0.012, 0.37],
+    [1.667, 0.133, 0.18, -0.011, 0],
+    [1.716, 0.12, 0.164, -0.022, 0],
+    [1.763, 0.086, 0.121, -0.034, 0],
+    [1.786, 0.044, 0.058, -0.043, 0],
+  ];
+  const point = ([y, w, d, z, gap], t) => {
+    const a = gap + t * 2 * (Math.PI - gap);
+    return [w * Math.sin(a), y, z + d * Math.cos(a)];
+  };
+  const cloth = rows.map((row) => Array.from({ length: n + 1 }, (_, i) => point(row, i / n)));
+  r.surface(cloth, c, mat);
+  const rim = cloth.at(-1),
+    peak = [0, 1.79, -0.047];
+  for (let i = 0; i < n; i++) r.tri(rim[i], rim[i + 1], peak, c, mat);
+  if (detail && shape !== 'mask') {
+    for (const i of [0, n])
+      r.sweep(
+        cloth.slice(0, 6).map((row) => [row[i], 0.006]),
+        [0, 0, 1],
+        tint(c, 1.24),
+        mat,
+        5,
+      );
+  }
+  if (veil) {
+    const band = (y, depth) =>
+      Array.from({ length: n + 1 }, (_, i) => {
+        const u = (i / n - 0.5) * 2;
+        return [u * 0.105, y - 0.022 * u * u, depth - 0.081 * u * u];
+      });
+    r.surface([band(1.465, 0.136), band(1.5, 0.151), band(1.54, 0.158), band(1.573, 0.176)], c, mat);
+    r.surface([band(1.56, 0.174), band(1.573, 0.179)], tint(c, 1.23), mat);
+  } else if (shape === 'pelt') {
+    const deer = hat.id === 0x1547 || hat.id === 0x1548 || /deer/.test(label(hat));
+    const fox = hat.id === 0xa42b || hat.id === 0xa42c || /kitsune/.test(label(hat));
+    const feather = hat.id === 0x26a1 || hat.id === 0x26a2 || /feather/.test(label(hat));
+    for (const s of sides) {
+      if (deer) {
+        const fork = [s * 0.163, 1.872, -0.042];
+        r.link([s * 0.077, 1.742, 0], fork, 0.021, 0.014, ivory, 0);
+        r.link(fork, [s * 0.132, 2.013, -0.072], 0.014, 0, ivory, 0);
+        r.link(fork, [s * 0.216, 1.971, 0.003], 0.012, 0, ivory, 0);
+      } else if (feather) {
+        for (let i = 0; i < 4; i++)
+          r.link([s * 0.081, 1.71, 0], [s * (0.051 + i * 0.039), 1.913 - i * 0.05, -0.078], 0.027, 0, c, mat);
+      } else if (fox) {
+        r.link([s * 0.071, 1.733, 0], [s * 0.119, 1.887, -0.042], 0.052, 0, c, mat);
+      } else r.oval(s * 0.094, 1.752, 0, 0.037, 0.043, 0.028, c, mat, detail ? 8 : 5);
+    }
+    if (!feather) {
+      r.oval(0, 1.688, 0.151, 0.055, 0.032, 0.056, tint(c, 1.17), mat, detail ? 9 : 5);
+      r.oval(0, 1.69, 0.204, 0.021, 0.013, 0.011, 0x271c19, 0, detail ? 7 : 4);
+    }
+  }
 }
 
 export function headWear(r, m, hat, base, edge, hideColor, cloth, detailed, stone) {
   if (!stone && drawHeadOverride(r, hat)) return true;
-  const k = stone ? 'helmet' : hatType(hat);
+  const k = stone ? 'helmet' : headwearType(hat);
+  if (k === 'none') return;
   const c = stone ? hideColor : fabric(hat, /helmet|winged|horned|closed/.test(k) ? iron : base);
+  if (k === 'hood' || k === 'veil' || k === 'pelt' || k === 'mask') {
+    cowl(r, hat, k, c, detailed && !!m);
+    if (k !== 'mask') return;
+  }
+  if (!stone && detailed && shapedHeadwear(r, m, k, hat, c, edge)) return;
   const n = detailed ? 10 : 6;
   const { taper, tri, quad, link } = r;
+  if (k === 'cap' && m?.detailTier >= 2 && detailed && !m.bindSkin) {
+    const mat = hat.id === 0x1db9 || hat.id === 0x1dba ? LEATHER : wearSurface(hat);
+    return tailoredCap(
+      r,
+      mat,
+      mat === LEATHER ? (hat.color ?? hideColor) : c,
+      edge,
+      mat === LEATHER,
+      m.portrait,
+    );
+  }
   if (k === 'glasses') return spectacles(r, hat.color ?? edge);
   if (k === 'circlet') {
     const metal = hat.color ?? edge;
@@ -478,7 +651,7 @@ export function headWear(r, m, hat, base, edge, hideColor, cloth, detailed, ston
     return;
   }
   if (k === 'mask') {
-    const long = /deer|kitsune|bear/.test(label(hat));
+    const long = hat.id === 0x141b || hat.id === 0x141c || /orc/.test(label(hat));
     for (const s of sides) {
       const a = [s * 0.102, 1.63, 0.066],
         b = [s * 0.087, 1.544, 0.09];

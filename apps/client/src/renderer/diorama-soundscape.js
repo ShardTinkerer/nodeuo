@@ -47,19 +47,24 @@ export function soundField(model, p, place) {
       if (Math.abs(dx) < 0.77) reach[dz < 0 ? 0 : 1] = Math.min(reach[dz < 0 ? 0 : 1], Math.abs(dz));
       if (Math.abs(dz) < 0.77) reach[dx < 0 ? 2 : 3] = Math.min(reach[dx < 0 ? 2 : 3], Math.abs(dx));
     }
-    const kind = /waterfall|fountain|well$/.test(name)
-      ? 'water'
-      : /anvil|forge/.test(name)
-        ? 'smith'
-        : /town crier|shop sign|lamp post|bell|bank|inn sign/.test(name)
-          ? 'town'
-          : /tree|pine|cypress|willow|cedar/.test(name)
-            ? 'tree'
-            : /stalagmite|flowstone|stalactite/.test(name)
-              ? 'drip'
-              : /lava|campfire|embers|fire pit/.test(name)
-                ? 'heat'
-                : undefined;
+    const kind =
+      /wood.*floor|floor.*wood|board floor|plank floor/.test(name) && Math.abs(dy) < 0.7
+        ? 'floor'
+        : /window|shutter/.test(name)
+          ? 'window'
+          : /waterfall|fountain|well$/.test(name)
+            ? 'water'
+            : /anvil|forge/.test(name)
+              ? 'smith'
+              : /town crier|shop sign|lamp post|bell|bank|inn sign/.test(name)
+                ? 'town'
+                : /tree|pine|cypress|willow|cedar/.test(name)
+                  ? 'tree'
+                  : /stalagmite|flowstone|stalactite/.test(name)
+                    ? 'drip'
+                    : /lava|campfire|embers|fire pit/.test(name)
+                      ? 'heat'
+                      : undefined;
     if (!kind) return;
     if (kind === 'smith' || kind === 'town') urban++;
     const dist = dx * dx + dz * dz + dy * dy;
@@ -93,6 +98,7 @@ export function createSoundscape(manager, settings = profile) {
     spell = 0,
     turn = 0;
   let disabled = false,
+    boardDue = 0,
     rustle = 0,
     pulse = 0,
     stepDue = 0,
@@ -129,6 +135,7 @@ export function createSoundscape(manager, settings = profile) {
     next = ambience = tack = beast = spell = 0;
     casting.clear();
     rustle = pulse = stepDue = turnBeat = 0;
+    boardDue = 0;
     cache.clear();
   }
 
@@ -284,6 +291,18 @@ export function createSoundscape(manager, settings = profile) {
     const steps = effects && settings.get('audio.footstepSfx') !== false ? volume('footsteps', 0.7) : 0;
     if (
       steps &&
+      now >= boardDue &&
+      world.playerIndoors &&
+      !hero.mounted &&
+      hero.stride &&
+      field.nearest.floor &&
+      Math.hypot(field.nearest.floor.point.x - hero.x, field.nearest.floor.point.z - hero.z) < 1.25
+    ) {
+      play('boards', manager._sfx, null, 0.21 * steps * quiet, 0.86 + Math.random() * 0.23);
+      boardDue = now + 1800 + Math.random() * 1600;
+    }
+    if (
+      steps &&
       now >= rustle &&
       !hero.ghost &&
       !hero.mounted &&
@@ -391,7 +410,24 @@ export function createSoundscape(manager, settings = profile) {
     let name, point;
     const wet = clamp(climate?.rain ?? 0);
     const variation = turn++ % 4;
-    if (objects.heat && variation === 1) {
+    const inside = world.playerIndoors && !field.cavern;
+    const patrons =
+      inside &&
+      travellers?.filter(
+        (m) =>
+          m.humanoid &&
+          !m.hidden &&
+          !m.ghost &&
+          Math.abs(m.y - hero.y) < 1.5 &&
+          Math.hypot(m.x - hero.x, m.z - hero.z) < 5,
+      );
+    if (inside && wet > 0.15 && objects.window && variation % 2 === 0) {
+      name = 'eaves';
+      point = objects.window;
+    } else if (patrons?.length >= 2 && (field.town || place === 'tavern') && variation === 3) {
+      name = 'parlour';
+      point = { point: patrons[0] };
+    } else if (objects.heat && variation === 1) {
       name = 'embers';
       point = objects.heat;
     } else if (objects.water && variation === 2) {
@@ -409,7 +445,13 @@ export function createSoundscape(manager, settings = profile) {
     }
     const gain =
       quiet *
-      (field.cavern ? 1 : world.playerIndoors ? 0.29 : 1 - 0.49 * wet) *
+      (field.cavern
+        ? 1
+        : world.playerIndoors
+          ? ['parlour', 'embers', 'tink', 'eaves'].includes(name)
+            ? 0.79
+            : 0.23
+          : 1 - 0.49 * wet) *
       (manager._ambientEl ? 0.43 : 1);
     const pace = 0.946 + Math.random() * 0.108;
     play(

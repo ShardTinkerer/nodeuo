@@ -2,6 +2,7 @@ import { createSceneryBuilder } from './diorama-mesh.js';
 import { bus } from '../core/event-bus.js';
 import { loadDioramaOverrides, workerModels } from './diorama-overrides.js';
 import { sampleNeighbourhood, sameScenery } from './diorama-model.js';
+import { aheadLoader } from './diorama-residency.js';
 
 export function needsOrigin(origin, player, map, range = 4) {
   return (
@@ -24,11 +25,13 @@ async function warm(assets, { ox: x, oz: y, map }, radius) {
 }
 export function createSceneStream({ scene, world, assets, custom, apply, onError, getLocalCatalogue }) {
   const stats = {
+    prefetched: 0, prefetchErrors: 0,
     builds: 0, discarded: 0, invalidations: 0, skipped: 0, retries: 0, workerFallbacks: 0,
     landHits: 0, landReads: 0, terrainHits: 0, propHits: 0, reusedTriangles: 0,
     sampleMs: 0, meshMs: 0, totalMs: 0, peakMs: 0, gaps: 0,
   };
   let localBuild;
+  const warmAhead = aheadLoader(assets, stats);
   let worker = null,
     threaded = typeof Worker === 'function',
     closed = false,
@@ -162,6 +165,7 @@ export function createSceneStream({ scene, world, assets, custom, apply, onError
       discard();
     }
     const shifted = needsOrigin(origin, world.player, world.mapId);
+    if (!shifted && !dirty) warmAhead(origin, world.player, now);
     const retry = now >= retryAt;
     if (!dirty && !shifted && !retry && revision === world._itemSpatialRevision) return;
     if (now - last < (dirty ? 140 : shifted ? 300 : 750)) return;

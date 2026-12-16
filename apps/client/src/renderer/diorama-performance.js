@@ -1,3 +1,16 @@
+// Body slots are shared with unrelated shard creatures (7 may be a crow,
+// 18 a bone magus). Check both identifiers before selecting a close study.
+const closeBodies = {
+  orc: new Set([7, 17, 18, 138, 140, 181, 182, 189]),
+  troll: new Set([53, 54, 55, 267]),
+  goblin: new Set([334, 723, 724]),
+  skeleton: new Set([50, 57, 147, 148, 309]),
+  zombie: new Set([3, 153, 155]),
+  wolf: new Set([23, 25, 34, 98, 99, 100, 225, 739]),
+  horse: new Set([118, 119, 200, 204, 226, 291, 1408, 1410]),
+  dragon: new Set([12, 46, 59, 60, 106, 180, 197, 826, 1417, 1419, 1422]),
+};
+
 // Small, view-local pools. Spend the costly face and cloth work on actors
 // the camera can actually inspect. Adjacent ranks overlap so moving one
 // tile does not repeatedly rebuild the same two characters.
@@ -9,14 +22,29 @@ export function planActors(people, previous, { limited, quality, focus, hideSelf
   const high = quality === 'high' || quality === 'ultra' || quality === 'cinematic';
   let portraits = crowded || limited ? 1 : high ? 3 : 2;
   let near = crowded || limited ? 3 : high ? 9 : 6;
+  let studies = crowded || limited ? 1 : high ? 3 : 2;
   let supports = limited ? 4 : crowded ? 7 : high ? 16 : 12;
   for (const actor of people) {
     const last = previous.get(actor.serial)?.last;
     const prior = last?.body === actor.body ? (last.detailTier ?? 0) : 0;
     actor.detailTier = 0;
+    delete actor.liveBody;
+    delete actor.study;
+    delete actor.preferNative;
     actor.refine = false;
     actor.focused = !!focus && focus === actor.serial;
     if (actor.ghost || (actor.self && hideSelf)) continue;
+    const species =
+      !actor.previewSource &&
+      !actor.bindSkin &&
+      !actor.humanoid &&
+      Object.hasOwn(closeBodies, actor.species) &&
+      closeBodies[actor.species].has(actor.body)
+        ? actor.species
+        : null;
+    // Keep an orc's outline stable even after leaving the portrait pool.
+    if (species === 'orc') actor.liveBody = species;
+    if (species === 'skeleton') actor.preferNative = true;
     const d = (actor.x - eye.x) ** 2 + ((actor.y ?? 0) - (eye.y ?? 0)) ** 2 + (actor.z - eye.z) ** 2;
     const selected = actor.focused;
     if (d > (selected ? 100 : prior ? 64 : 49)) continue;
@@ -25,13 +53,26 @@ export function planActors(people, previous, { limited, quality, focus, hideSelf
       (actor.action ? 4 : 0) +
       (actor.gazeSerial || actor.talking ? 1 : 0) +
       prior * 0.8;
-    candidates.push({ actor, d, prior, score: d - priority, selected });
+    const kept = species && last?.body === actor.body && last?.study;
+    candidates.push({ actor, d, prior, score: d - priority - (kept ? 1 : 0), selected, species, kept });
   }
   candidates.sort((a, b) => a.score - b.score || a.actor.serial - b.actor.serial);
-  for (const { actor, d, prior, selected } of candidates) {
+  for (const { actor, d, prior, selected, species, kept } of candidates) {
     if (!supports) break;
     supports--;
     actor.detailTier = 1;
+    if (species && studies) {
+      // The dragon's snout extends several tiles ahead of its pivot.
+      const radius =
+        (limited ? 2.1 : high ? 3.6 : 3.2) +
+        (species === 'dragon' ? 2.9 : species === 'horse' ? 1.34 : 0) +
+        (kept ? 0.65 : 0);
+      if (d < radius ** 2 || (selected && d <= 25)) {
+        actor.liveBody = species;
+        actor.study = limited || crowded ? 1 : 2;
+        studies--;
+      }
+    }
     if (!(actor.humanoid || actor.species === 'humanoid') || !near) continue;
     near--;
     actor.detailTier = 2;
@@ -40,6 +81,7 @@ export function planActors(people, previous, { limited, quality, focus, hideSelf
       portraits--;
       actor.detailTier = 3;
       actor.refine = !limited && !crowded;
+      if (actor.humanoid && !actor.previewSource && !actor.bindSkin) actor.liveBody = 'person';
     }
   }
 }
@@ -107,6 +149,28 @@ export function impact(actor, state, now) {
   actor.impactSide = state.impact.side;
 }
 
+// Weight transfer is calculated from presentation velocity, never world
+// displacement. Camera rebases and teleports cannot create false braking.
+// The slow spring tracks momentum, the faster one controls the shoulders.
+export function weightTransfer(actor, state, dt) {
+  delete actor.pitchForward;
+  delete actor.bank;
+  delete actor.brace;
+  const moving = !!(actor.stride || actor.lift);
+  const speed = moving ? (actor.running ? 1 : 0.54) : 0;
+  const turn = clamp(actor.turn ?? 0, 1.3);
+  const momentum = settle(state, 'momentum', speed, 13, dt);
+  const burst = clamp(speed - momentum, 1);
+  const drive = actor.mounted ? 0.075 : 0.046;
+  const pitch = settle(state, 'lean', speed * drive + burst * 0.094, 26, dt);
+  const bank = settle(state, 'bank', -turn * (0.014 + 0.059 * momentum), 24, dt);
+  const sink = settle(state, 'brace', Math.max(0, -burst) * 0.073, 22, dt);
+  if (Math.abs(pitch) > 0.002) actor.pitchForward = quant(pitch, 240);
+  if (Math.abs(bank) > 0.002) actor.bank = quant(bank, 240);
+  if (sink > 0.002) actor.brace = quant(sink, 240);
+  return !!(actor.bank || (!moving && (actor.pitchForward || actor.brace)));
+}
+
 export function secondaryMotion(actor, state, now, dt) {
   mouth(actor, state.speech, now);
   const angle = actor.turn ?? 0;
@@ -122,10 +186,14 @@ export function secondaryMotion(actor, state, now, dt) {
     (actor.gear?.[20] || actor.gear?.[11] || actor.gear?.[22] || actor.gear?.[23] || actor.mounted)
   ) {
     const cross = 0.016 * Math.sin(time * 1.72) + 0.011 * Math.cos(time * 2.15);
-    const gust = turn * 0.187 + lift * 0.519 + step * 0.294 + force * 0.092 + cross;
+    const gust = turn * 0.187 + lift * 0.519 + step * 0.294 + force * 0.092 + cross - (actor.bank ?? 0);
     actor.drape = quant(clamp(settle(state, 'hem', gust, 13, dt), 0.255), 160);
     actor.drag = quant(clamp(settle(state, 'trail', speed + Math.abs(turn) * 0.13, 10, dt), 1), 32);
     actor.lockSway = quant(clamp(settle(state, 'lock', gust * 0.49, 19, dt), 0.113), 200);
+    if (actor.gear?.[20] || actor.gear?.[22] || actor.gear?.[23]) {
+      const pleat = settle(state, 'pleat', actor.drape, 10, dt);
+      actor.pleat = quant(clamp(pleat - actor.drape, 0.187), 160);
+    }
   }
   if (actor.mounted && actor.seating == null) {
     const angle = (actor.running ? 0.38 : 0.22) * lift + step * 0.058;
@@ -146,6 +214,7 @@ export function secondaryMotion(actor, state, now, dt) {
     actor.flinch ||
     Math.abs(counter) > 0.01 ||
     (actor.drag && !moving) ||
-    (actor.seatBob && !moving)
+    (actor.seatBob && !moving) ||
+    (Math.abs(actor.pleat ?? 0) > 0.024 && !moving)
   );
 }

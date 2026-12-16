@@ -32,8 +32,8 @@ import { assets } from '../assets/asset-manager.js';
 import { saveGraphicsVersion, usesGfxV2 } from '../assets/gfxv2.js';
 import { originalsStatus, prepareLoginGraphics, probeLoginGraphics, restoreClassicGraphics } from '../assets/login-graphics.js';
 import { world } from '../world/world.js';
-import { bodyForRace } from '../shared/bodies.js';
-import { LAYER_BEARD, LAYER_HAIR, LAYER_PANTS, LAYER_SHIRT } from '../shared/layers.js';
+import { LoginPortrait, creationPortrait, rosterPortraitControls } from './login-portraits.js';
+import { portraitSlot, recordPortrait, rosterPortrait } from './roster-portrait.js';
 import {
   ADVANCED_PROFESSION_ID, CLOTHING_HUES,
   PROFESSIONS, _loadCustomProfessions, creationBeardStyles, creationHairHues,
@@ -134,7 +134,7 @@ export class LoginScene extends Scene {
     /** CharCreation working buffer — built page-by-page. */
     this._creation = null;
     this._creationPage = 0;
-    this._previewPaintToken = 0;
+    this._portrait = null;
     this._reconnectTryCounter = 0;
     this._reconnectTimer = null;
     this._reconnectTicker = null;
@@ -206,6 +206,8 @@ export class LoginScene extends Scene {
   }
 
   unload() {
+    this._portrait?.dispose();
+    this._portrait = null;
     this._labSession = null;
     this._stopLoadingHeartbeat();
     this._stopServerPingProbe();
@@ -268,6 +270,8 @@ export class LoginScene extends Scene {
 
   /** Mount a fresh panel element (replaces any previous panel). */
   _mountPanel(html, opts = {}) {
+    this._portrait?.dispose();
+    this._portrait = null;
     this._panel?.remove();
     this._injectStyles();
     const wrap = document.createElement('div');
@@ -795,6 +799,7 @@ export class LoginScene extends Scene {
   _onCharList(info) {
     const enteringLab = this._labSession && this._step === LoginSteps.LoginInToServer;
     receiveCharacterRoster(this, info, LoginSteps);
+    for (let slot = 0; slot < this._characters.length; slot++) rosterPortrait(this, slot);
     if (enteringLab) {
       const characters = this._characters.filter(c => c.name.trim());
       if (characters.length === 1) {
@@ -832,12 +837,17 @@ export class LoginScene extends Scene {
         </aside>
         <main class="uo-login-content">
           <header class="uo-screen-heading">
+            <button type="button" class="uo-button" id="cs-portrait" disabled>Portrait</button>
             <div class="uo-eyebrow">Character selection</div>
             <h2>Character roster</h2>
             <p>Creation limit: ${characterCreationLimit(this)} per account.</p>
           </header>
           <div class="uo-char-list uo-choice-list" role="listbox" aria-label="Characters">${slots}</div>
           <div id="cs-msg" class="uo-status-line" role="status"></div>
+          <dialog id="cs-inspect" aria-label="Character portrait">
+            <div class="uo-character-preview"></div>
+            <button type="button" class="uo-button" id="cs-portrait-close">Close</button>
+          </dialog>
           <footer class="uo-actions uo-actions--roster">
             <button id="cs-back" class="uo-button uo-button--quiet">← Back</button>
             <button id="cs-delete" class="uo-button uo-button--danger">Delete</button>
@@ -852,6 +862,7 @@ export class LoginScene extends Scene {
     const slotsEl = [...this._panel.querySelectorAll('.uo-char-slot')];
     const playBtn = this._panel.querySelector('#cs-play');
     const delBtn  = this._panel.querySelector('#cs-delete');
+    const portrait = rosterPortraitControls(this);
     const refresh = () => {
       this._chosenSlot = chosen >= 0 ? chosen : null;
       slotsEl.forEach((r) => {
@@ -861,6 +872,7 @@ export class LoginScene extends Scene {
       });
       const c = this._characters[chosen];
       const isEmpty = !c?.name || !c.name.trim();
+      portrait(chosen >= 0 && !isEmpty);
       playBtn.disabled = chosen < 0 || isEmpty;
       delBtn.disabled  = chosen < 0 || isEmpty || this._deletingSlot != null;
     };
@@ -930,9 +942,9 @@ export class LoginScene extends Scene {
       skills: normalizeCreationSkills(PROFESSIONS[0].skills),
       skinHue: creationSkinHues(0)[2].hue,
       hairId: creationHairStyles(0, 0)[1].id,
-      hairHue: creationHairHues(0)[1].hue,
+      hairHue: 1117,
       beardId: 0,
-      beardHue: creationHairHues(0)[1].hue,
+      beardHue: 1117,
       shirtHue: 0,
       pantsHue: 0,
       city: this._cities?.[0]?.index ?? 0,
@@ -1053,52 +1065,16 @@ export class LoginScene extends Scene {
 
   async _renderCcPreview(target) {
     if (!target || !this.gc.app?.renderer) return;
-    const token = ++this._previewPaintToken;
-    const valid = () => token === this._previewPaintToken && target.isConnected;
     const c = this._creation;
-    const gargoyle = c.race === 2;
-    const body = bodyForRace(['human', 'elf', 'gargoyle'][c.race], c.sex === 1);
-    const equipment = [
-      { itemId: c.sex === 1 ? 0x1518 : 0x1517, layer: LAYER_SHIRT, hue: c.shirtHue },
-      { itemId: gargoyle ? 0 : 0x1539, layer: LAYER_PANTS, hue: c.pantsHue },
-      { itemId: c.hairId, layer: LAYER_HAIR, hue: c.hairHue },
-      { itemId: c.beardId, layer: LAYER_BEARD, hue: c.beardHue },
-    ].filter(({ itemId }) => itemId);
-    try {
-      const [{ renderPaperdollPortrait }] = await Promise.all([
-        import('../ui/npc-paperdoll-portrait.js'), assets.initCharacterCreation(),
-      ]);
-      if (!valid()) return;
-      const canvas = await renderPaperdollPortrait(this.gc.app.renderer,
-        { body, hue: c.skinHue, equipment }, valid, { crop: true });
-      if (!valid()) return;
-      if (!canvas) throw new Error('Paperdoll art is unavailable');
-      if (!target.querySelector('.uo-preview-canvas')) {
-        target.innerHTML = `
-          <div class="uo-preview-frame">
-            <div class="uo-preview-halo"></div>
-            <div class="uo-preview-ground"></div>
-          </div>
-          <div class="uo-preview-caption"><strong>${esc(c.name.trim() || 'Adventurer')}</strong>
-            <small>${['Human','Elf','Gargoyle'][c.race]}</small></div>
-        `;
-      }
-      canvas.className = 'uo-preview-canvas';
-      if (!usesGfxV2(assets.graphicsVersion)) canvas.style.imageRendering = 'pixelated';
-      canvas.setAttribute('aria-label', 'Live character preview');
-      const previous = target.querySelector('.uo-preview-canvas');
-      if (previous) previous.replaceWith(canvas);
-      else target.querySelector('.uo-preview-frame').append(canvas);
-    } catch (error) {
-      if (valid()) throw error;
-    }
+    this._portrait ??= new LoginPortrait(target, this);
+    await this._portrait.update(creationPortrait(c), c.name.trim());
   }
 
   _renderCcAppearance() {
     loadInterfaceArt(this, 'gallery-at-dusk');
     const c = normalizeCreationAppearance(this._creation);
     const skinOpts = creationSkinHues(c.race).map((h) => `<option value="${h.hue}" ${h.hue === c.skinHue ? 'selected' : ''}>${esc(h.label)}</option>`).join('');
-    const hairOpts = creationHairHues(c.race).map((h) => `<option value="${h.hue}" ${h.hue === c.hairHue ? 'selected' : ''}>${esc(h.label)}</option>`).join('');
+    const hairOpts = (hue) => creationHairHues(c.race).map((h) => `<option value="${h.hue}" ${h.hue === hue ? 'selected' : ''}>${esc(h.label)}</option>`).join('');
     const clothingOpts = CLOTHING_HUES.map((h) => `<option value="${h.hue}" ${h.hue === c.shirtHue ? 'selected' : ''}>${esc(h.label)}</option>`).join('');
     const pantsOpts = CLOTHING_HUES.map((h) => `<option value="${h.hue}" ${h.hue === c.pantsHue ? 'selected' : ''}>${esc(h.label)}</option>`).join('');
     const styleList = creationHairStyles(c.race, c.sex);
@@ -1137,13 +1113,14 @@ export class LoginScene extends Scene {
             </div>
             <div class="uo-appearance-grid">
               <div class="uo-field"><label for="cc-skin">Skin tone</label><select id="cc-skin">${skinOpts}</select></div>
+              <button type="button" class="uo-randomize" id="cc-randomize">${loginIcon('dice')} Randomize appearance</button>
               <div class="uo-field"><label for="cc-hair-id">${hairStyleLabel}</label><select id="cc-hair-id">${styleOpts}</select></div>
-              <div class="uo-field"><label for="cc-hair-hue">${hairColorLabel}</label><select id="cc-hair-hue">${hairOpts}</select></div>
+              <div class="uo-field"><label for="cc-hair-hue">${hairColorLabel}</label><select id="cc-hair-hue">${hairOpts(c.hairHue)}</select></div>
               <div id="cc-beard-block" class="uo-field" ${showBeard?'':'style="display:none"'}><label for="cc-beard-id">${beardLabel}</label><select id="cc-beard-id">${beardOpts}</select></div>
+              <div class="uo-field" ${showBeard?'':'style="display:none"'}><label for="cc-beard-hue">${c.race === 2 ? 'Facial Horn Color' : 'Beard Color'}</label><select id="cc-beard-hue">${hairOpts(c.beardHue)}</select></div>
               <div class="uo-field"><label for="cc-shirt-hue">Shirt color</label><select id="cc-shirt-hue">${clothingOpts}</select></div>
               <div id="cc-pants-block" class="uo-field" ${showPants?'':'style="display:none"'}><label for="cc-pants-hue">Pants color</label><select id="cc-pants-hue">${pantsOpts}</select></div>
             </div>
-            <button type="button" class="uo-randomize" id="cc-randomize">${loginIcon('dice')} Randomize appearance</button>
           </div>
           <aside id="cc-preview" class="uo-character-preview"></aside>
         </div>
@@ -1183,6 +1160,9 @@ export class LoginScene extends Scene {
       cc.shirtHue = +this._panel.querySelector('#cc-shirt-hue')?.value || 0;
       cc.pantsHue = +this._panel.querySelector('#cc-pants-hue')?.value || 0;
       cc.beardId = +this._panel.querySelector('#cc-beard-id')?.value || 0;
+      const beardColor = panel.querySelector('#cc-beard-hue');
+      beardColor.disabled = !cc.beardId;
+      cc.beardHue = +beardColor.value;
       normalizeCreationAppearance(cc);
     };
     const showPreviewError = (err) => {
@@ -1203,7 +1183,7 @@ export class LoginScene extends Scene {
         showPreviewError(err);
       }
     };
-    ['cc-skin', 'cc-hair-id', 'cc-hair-hue', 'cc-beard-id', 'cc-shirt-hue', 'cc-pants-hue']
+    ['cc-skin', 'cc-hair-id', 'cc-hair-hue', 'cc-beard-id', 'cc-beard-hue', 'cc-shirt-hue', 'cc-pants-hue']
       .forEach((id) => this._panel.querySelector('#' + id)?.addEventListener('change', refreshPreview));
     panel.querySelector('#cc-randomize').addEventListener('click', () => {
       for (const el of panel.querySelectorAll('.uo-appearance-grid select')) {
@@ -1250,7 +1230,7 @@ export class LoginScene extends Scene {
       c2.shirtHue = +this._panel.querySelector('#cc-shirt-hue')?.value || 0;
       c2.pantsHue = +this._panel.querySelector('#cc-pants-hue')?.value || 0;
       c2.beardId = +this._panel.querySelector('#cc-beard-id')?.value || 0;
-      c2.beardHue = c2.hairHue;
+      c2.beardHue = +this._panel.querySelector('#cc-beard-hue').value;
       normalizeCreationAppearance(c2);
       this._creationPage = 1;       // → Profession
       this._renderCharacterCreation();
@@ -1348,6 +1328,7 @@ export class LoginScene extends Scene {
 
   _submitCreation(cityIndex) {
     const c = this._creation;
+    this._chosenSlot = c.slot;
     this._enteringAs = c.name.trim();
     c.city = cityIndex;
     this._setStep(LoginSteps.CharacterCreationDone);
@@ -1641,7 +1622,10 @@ export class LoginScene extends Scene {
         .map(part => encodeURIComponent(String(part))).join('/'),
       character: this._enteringAs,
     } : null;
-    await this.gc.setScene(new GameScene(this.gc, identity));
+    const portraitKey = portraitSlot(this, this._chosenSlot);
+    const game = new GameScene(this.gc, identity);
+    await this.gc.setScene(game);
+    recordPortrait(game, world, portraitKey, this._enteringAs);
   }
 
   /** Warm the 5×5 chunk neighbourhood centred on the confirmed player.

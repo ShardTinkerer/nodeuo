@@ -405,6 +405,7 @@ export class GameScene extends Scene {
     this._ui = new UIManager(this.gc.ui);
     uiManagerInstance.set(this._ui);
     this._field = new FieldMode(this);
+    this._sub('ui:fitting-room', () => this._field?.fit());
     this._voyage = new VoyageService(this.gc, this._ui, async point => {
       const current = this._ui;
       const WorldMap = await lazyWorldmap();
@@ -1750,6 +1751,7 @@ export class GameScene extends Scene {
   unload() {
     this.viewOverlay?.dispose();
     this._field?.destroy();
+    this._field = null;
     this._openingEyes = null;
     this._cancelAutowalk();
     this._director?.destroy();
@@ -3385,8 +3387,8 @@ export class GameScene extends Scene {
    *  Without this, holding two keys at once snapped between cardinals
    *  every frame and the avatar walked in 4 directions only — even
    *  though the sprite has 8-direction frames in anim.mul. */
-  _resolveHeldDirection() {
-    const has = (d) => this._heldDirs.has(d);
+  _resolveHeldDirection(directions = this._heldDirs) {
+    const has = (d) => directions.has(d);
     const n = has(0), e = has(2), s = has(4), w = has(6);
     if (n && e) return 1;     // NE
     if (e && s) return 3;     // SE

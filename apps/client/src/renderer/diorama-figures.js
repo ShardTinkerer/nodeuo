@@ -10,8 +10,16 @@ import { bestiaryKind, drawBestiary, gargoyleFeatures } from './diorama-bestiary
 import { mountInfoForItem } from '../shared/mount-data.js';
 import { hinge, motion, walkingPose } from './diorama-skeleton.js';
 import { anatomy } from './diorama-anatomy.js';
+import { raider } from './diorama-raiders.js';
+import { fittedJerkin } from './diorama-tailoring.js';
+import { drapedSkirt, fittedTorso, fittedApron, metalFinish } from './diorama-couture.js';
+import { throat, baseLayer, bareArm, bareLeg, bareFoot, upperSleeve, foldedWings } from './diorama-human.js';
+import { horseBarrel, horseMask } from './diorama-field-anatomy.js';
 import { bendNeck, equinePose, riding, reins, reinEnd, saddleTrim, stirrup } from './diorama-saddle.js';
-import { face, locks, facialHair } from './diorama-portrait.js';
+import { face, locks, facialHair, templeLocks } from './diorama-portrait.js';
+import { beardStyle, hairStyle, headCover } from './diorama-hair-styles.js';
+import { robeCoversHead } from './mobile-layer-order.js';
+import { hairstyle, whiskers } from './diorama-human-hair.js';
 import { drawHandOverride } from './diorama-hand-model.js';
 import { armTarget, beltDetails, swingStyle } from './diorama-action.js';
 import { worldCastTarget, palmSeal } from './diorama-signs.js';
@@ -225,26 +233,37 @@ function humanoid(g, m, stone = false) {
   const yaw = Math.PI - ((m.dir ?? 0) * Math.PI) / 4 + (m.turn ?? 0);
   const sit = m.sitting && !m.mounted && !m.centaur && !stone;
   const takingStep = !sit && !m.centaur && !m.mounted && !m.ghost && (pose.step || pose.lift);
+  const resting = m.avatarLod && !m.mounted && !sit && !m.warMode && !m.action && m.seating == null;
+  // Fade the contrapposto before the first heel lifts. Keep both support
+  // samples and IK on the same staggered stance, even on a sloping roof.
+  const relax = resting ? Math.max(0, 1 - 4.5 * Math.abs(pose.step) - 13 * Math.abs(pose.lift)) : 0;
+  const hero = m.portrait ? relax : 0;
   const saddle = riding(m);
   const mount = m.mounted && mountBody(m.gear?.[25]);
   const riddenHorse = mount && ['horse', 'nightmare', 'unicorn'].includes(mountKind(mount));
   const sway =
+    -0.018 * relax -
+    0.04 * hero +
     (takingStep ? -pose.lift * (pose.heavy ? 0.34 : 0.19) : 0) +
     pose.evade * (m.mounted ? 0.09 : 0.247) -
     pose.guard * 0.043 +
     saddle.side +
+    (m.bank ?? 0) +
     (m.saddleRoll ?? 0) +
     (m.flinch ?? 0) * (m.impactSide ?? 1) * 0.063;
   const crouch =
     (pose.heavy ? 0.038 : 0.015) * pose.windup +
     pose.evade * 0.153 +
     pose.guard * 0.092 +
-    pose.recoil * 0.105;
+    pose.recoil * 0.105 +
+    (m.brace ?? 0);
   const gait = takingStep
     ? Math.abs(pose.lift) * (m.running ? 0.32 : 0.17) - Math.abs(pose.step) * (pose.heavy ? 0.147 : 0.09)
     : 0;
   let height = (sit ? -0.358 : gait) - crouch + pose.breath * 0.008;
   const turn =
+    0.076 * relax +
+    0.106 * hero +
     (takingStep ? pose.step * (pose.heavy ? 0.29 : 0.42) : 0) +
     (m.action === 'attack' ? 0.183 * pose.windup - (m.style === 'jab' ? 0.14 : 0.406) * pose.attack : 0) -
     pose.guard * 0.324 +
@@ -252,6 +271,9 @@ function humanoid(g, m, stone = false) {
     pose.recoil * 0.254 +
     (m.flinch ?? 0) * (m.impactSide ?? 1) * 0.176;
   const shift =
+    0.012 * relax +
+    0.003 * hero +
+    (m.pitchForward ?? 0) +
     pose.attack * (m.mounted ? 0.104 : 0.071) -
     pose.recoil * 0.102 -
     pose.guard * 0.034 -
@@ -261,8 +283,8 @@ function humanoid(g, m, stone = false) {
   const planted = m.footing && !sit && !m.mounted && !m.ghost && !m.centaur && m.seating == null;
   const upright =
     m.detailTier != null && !m.bindSkin && !sit && !m.mounted && !m.ghost && !m.centaur && m.seating == null;
-  const stride = pose.step + (pose.guard - pose.recoil) * 0.124;
-  const footX = 0.119 + pose.guard * 0.071;
+  const stride = pose.step + (pose.guard - pose.recoil) * 0.124 + 0.074 * relax + 0.029 * hero;
+  const footX = 0.119 + pose.guard * 0.071 + 0.008 * relax + 0.054 * hero;
   const left = planted
     ? footHeight(m, -footX * size, -stride * size, yaw, -(m.grade ?? 0) * pose.step) / size
     : 0;
@@ -286,7 +308,9 @@ function humanoid(g, m, stone = false) {
   const { taper, link, oval, block, quad, tri } = r;
   const eq = m.gear ?? {},
     statue = 0x9da7a2;
-  const n = m.serial >>> 0,
+  // The local roster retains only this appearance signature. Never
+  // substitute it for the full serial in picking or equipment lookup.
+  const n = m.serial & 0xffff,
     step = m.stride ?? 0;
   const hat = eq[6],
     hair = eq[11],
@@ -311,8 +335,10 @@ function humanoid(g, m, stone = false) {
   const hide = stone ? 0x727d7b : m.ghost ? 0x71898e : leather;
   const pants = stone ? 0x626e70 : fabric(eq[24] ?? eq[4], 0x403443);
   const boots = stone ? hide : fabric(eq[3], 0x412b28);
-  const hairColor = stone ? 0x798986 : (hair?.color ?? [0x4c291e, 0x342118, 0x97683c, 0x7d4923][n % 4]);
-  const hood = m.ghost || (!hat && robe?.name?.includes('shroud'));
+  const natural = stone ? 0x798986 : [0x4c291e, 0x342118, 0x97683c, 0x7d4923][n % 4];
+  const hairColor = stone ? natural : (hair?.color ?? natural);
+  const hood = m.ghost || robeCoversHead(robe?.id, m.body) || (!hat && robe?.name?.includes('shroud'));
+  const cover = hood ? 'helm' : headCover(hat);
   const skirt = robe || eq[23] || m.ghost || stone;
   const cloth = stone
     ? 4
@@ -343,7 +369,17 @@ function humanoid(g, m, stone = false) {
   const detailed = near && !stone && (!m.mounted || premium) && !m.centaur;
   const close = detailed && (m.detailTier == null ? m.x * m.x + m.z * m.z < 16 : m.detailTier >= 2);
   const refine = premium && close && !m.ghost && m.refine && (g.remaining ?? Infinity) >= 7800;
-  if (gargoyle) gargoyleFeatures(r, pose, skin, hair?.color ?? 0xb7a58c, near);
+  const lod = refine ? (m.avatarLod ?? 0) : 0;
+  // Keep the readable face and exact item layers of the middle
+  // distance. Individual locks, shoulder stitching and saddle trim
+  // are subpixel there. Do not simplify the hero or the offline bake.
+  const simplified = !m.self && !m.bindSkin && (m.detailTier === 0 || m.detailTier === 1);
+  const accessories = m.portrait || lod === 2;
+  const sleeveless = lod && !chest && !eq[19];
+  if (gargoyle) {
+    if (lod) foldedWings(r, lod, pose, skin, feminine);
+    else gargoyleFeatures(r, pose, skin, hair?.color ?? 0xb7a58c, near, cover, beard?.color);
+  }
 
   if (!m.ghost && !m.centaur) {
     const legs = m.mounted || m.seating != null ? r : anatomy(g, m.x, m.y, m.z, yaw, size);
@@ -360,9 +396,15 @@ function humanoid(g, m, stone = false) {
       const floor = planted ? (side === -1 ? left : right) : (m.grade ?? 0) * step * side;
       if (planted) knee[1] += floor * 0.49;
       const ankle = [
-        side * (ride ? 0.412 : 0.119 + pose.guard * 0.071) + side * saddle.sweep * 0.126,
+        side * (ride ? 0.412 : footX) + side * saddle.sweep * 0.126,
         (ride ? 0.241 : 0.115 + lift + floor) + (side > 0 ? 0.48 : 0.046) * saddle.sweep,
-        (sit ? 0.42 : ride ? 0.054 : step * side + (pose.guard - pose.recoil) * side * 0.124) -
+        (sit
+          ? 0.42
+          : ride
+            ? 0.054
+            : step * side +
+              (pose.guard - pose.recoil) * side * 0.124 +
+              (0.074 * relax + 0.029 * hero) * side) -
           (side > 0 ? 0.294 : 0.053) * saddle.sweep,
       ];
       if (!skirt || ride || sit) {
@@ -372,14 +414,31 @@ function humanoid(g, m, stone = false) {
             0,
             1,
           ]);
-          legWear(legs, hip, joint, ankle, eq, skin, pants, boots, hide, m.variant === 'satyr');
+          if (lod && !eq[3] && !eq[4] && !eq[24])
+            bareLeg(legs, lod, skin, hip, joint, ankle, pants, side, feminine);
+          else
+            legWear(
+              legs,
+              hip,
+              joint,
+              ankle,
+              eq,
+              skin,
+              pants,
+              boots,
+              hide,
+              m.variant === 'satyr',
+              refine,
+              m.portrait,
+            );
         } else {
           legs.link(hip, knee, 0.105, 0.081, pants, (eq[24] ?? eq[4])?.surface ?? cloth, 7);
           legs.link(knee, ankle, 0.083, 0.062, boots, stone ? 4 : (eq[3]?.surface ?? 3), 7);
           legs.link(knee, [knee[0], knee[1] - 0.084, knee[2]], 0.094, 0.09, hide, stone ? 4 : 3, 7);
         }
       }
-      if (riddenHorse && !m.compact && (m.seating == null || m.seating > 0.89)) stirrup(legs, side, ankle);
+      if (riddenHorse && !m.compact && !simplified && (m.seating == null || m.seating > 0.89))
+        stirrup(legs, side, ankle);
       if (detailed) {
         const plane =
           planted &&
@@ -395,8 +454,10 @@ function humanoid(g, m, stone = false) {
             yaw,
             size,
           );
-          shoes(shoe, ankle, eq, boots, skin, m.variant === 'satyr');
-        } else shoes(legs, ankle, eq, boots, skin, m.variant === 'satyr');
+          if (lod && !eq[3]) bareFoot(shoe, lod, ankle, skin, side);
+          else shoes(shoe, ankle, eq, boots, skin, m.variant === 'satyr', accessories);
+        } else if (lod && !eq[3]) bareFoot(legs, lod, ankle, skin, side);
+        else shoes(legs, ankle, eq, boots, skin, m.variant === 'satyr', accessories);
       } else {
         legs.taper(
           ankle[0],
@@ -427,44 +488,46 @@ function humanoid(g, m, stone = false) {
       const flutter = step * 0.103 + pose.lift * 0.291 + turn * 0.076 + (m.drape ?? 0) * 0.38;
       const hem = 0.139 + swing * 0.12 + crouch;
       const depth = 0.272 + swing * 0.363;
-      r.profile(
-        0,
-        0,
-        0,
-        [
-          [hem, 0.358, depth, -0.029, flutter],
-          [0.328, 0.308, 0.231 + swing * 0.267, -0.013, flutter * 0.5],
-          [0.551, 0.262, 0.186 + swing * 0.132, 0, flutter * 0.24],
-          [0.784, 0.211, 0.157],
-          [0.893, 0.184, 0.146],
-        ],
-        c,
-        skirtMat,
-        14,
-        1,
-      );
-      taper(
-        flutter,
-        hem - 0.003,
-        -0.029,
-        0.365,
-        depth + 0.005,
-        0.356,
-        depth,
-        0.028,
-        edge,
-        16,
-        14,
-        -0.066 * flutter,
-        0,
-        0,
-      );
-      for (const s of [-1, 1]) {
-        const a = [flutter + 0.091 * s, hem + 0.026, depth - 0.037];
-        const b = [flutter * 0.5 + 0.068 * s, 0.328, 0.221 + swing * 0.267];
-        const d = [0.032 * s, 0.537, 0.184 + swing * 0.132];
-        quad(a, b, [b[0] + s * 0.012, b[1], b[2]], [a[0] + s * 0.016, a[1], a[2]], edge, 16);
-        tri(b, d, [b[0] + s * 0.012, b[1], b[2]], edge, 16);
+      if (!drapedSkirt(r, m, c, skirtMat, edge, hem, depth, flutter, swing)) {
+        r.profile(
+          0,
+          0,
+          0,
+          [
+            [hem, 0.358, depth, -0.029, flutter],
+            [0.328, 0.308, 0.231 + swing * 0.267, -0.013, flutter * 0.5],
+            [0.551, 0.262, 0.186 + swing * 0.132, 0, flutter * 0.24],
+            [0.784, 0.211, 0.157],
+            [0.893, 0.184, 0.146],
+          ],
+          c,
+          skirtMat,
+          14,
+          1,
+        );
+        taper(
+          flutter,
+          hem - 0.003,
+          -0.029,
+          0.365,
+          depth + 0.005,
+          0.356,
+          depth,
+          0.028,
+          edge,
+          16,
+          14,
+          -0.066 * flutter,
+          0,
+          0,
+        );
+        for (const s of [-1, 1]) {
+          const a = [flutter + 0.091 * s, hem + 0.026, depth - 0.037];
+          const b = [flutter * 0.5 + 0.068 * s, 0.328, 0.221 + swing * 0.267];
+          const d = [0.032 * s, 0.537, 0.184 + swing * 0.132];
+          quad(a, b, [b[0] + s * 0.012, b[1], b[2]], [a[0] + s * 0.016, a[1], a[2]], edge, 16);
+          tri(b, d, [b[0] + s * 0.012, b[1], b[2]], edge, 16);
+        }
       }
     } else {
       taper(0, 0.15, 0, 0.353, 0.294, 0.2, 0.151, 0.748, c, skirtMat, 9);
@@ -472,32 +535,36 @@ function humanoid(g, m, stone = false) {
       tri([-0.158, 0.196, 0.262], [0.158, 0.196, 0.262], [0, 0.91, 0.162], tint(c, 0.76), skirtMat);
     }
   }
-  taper(0, 0.76, 0, 0.216, 0.164, 0.16, 0.137, 0.187, tint(base, 0.92), cloth, 8);
-  if (detailed) {
-    r.profile(
-      0,
-      0,
-      0,
-      [
-        [0.9, waist + 0.022, 0.137],
-        [1.012, waist, 0.134, 0.003],
-        [1.102, waist + 0.009, 0.136, 0.001],
-        [1.19, shoulder - 0.007, 0.154, 0.004],
-        [1.259, shoulder + 0.007, 0.158, 0.004],
-        [1.306, shoulder + 0.012, 0.147],
-        [1.348, shoulder, 0.132],
-        [1.404, 0.094, 0.084],
-      ],
-      base,
-      cloth,
-      refine ? 16 : 11,
-      1,
-    );
-  } else {
-    taper(0, 0.9, 0, waist, 0.131, shoulder, 0.153, 0.388, base, cloth, 8);
-    taper(0, 1.288, 0, shoulder, 0.153, 0.123, 0.105, 0.118, base, cloth, 8);
+  const linen = lod && !chest && !skirt;
+  if (linen) baseLayer(r, lod, waist, shoulder, base, pants, feminine);
+  else if (!fittedTorso(r, m, base, cloth, waist, shoulder, metal, refine)) {
+    taper(0, 0.76, 0, 0.216, 0.164, 0.16, 0.137, 0.187, tint(base, 0.92), cloth, 8);
+    if (detailed) {
+      r.profile(
+        0,
+        0,
+        0,
+        [
+          [0.9, waist + 0.022, 0.137],
+          [1.012, waist, 0.134, 0.003],
+          [1.102, waist + 0.009, 0.136, 0.001],
+          [1.19, shoulder - 0.007, 0.154, 0.004],
+          [1.259, shoulder + 0.007, 0.158, 0.004],
+          [1.306, shoulder + 0.012, 0.147],
+          [1.348, shoulder, 0.132],
+          [1.404, 0.094, 0.084],
+        ],
+        base,
+        cloth,
+        refine ? 16 : 11,
+        1,
+      );
+    } else {
+      taper(0, 0.9, 0, waist, 0.131, shoulder, 0.153, 0.388, base, cloth, 8);
+      taper(0, 1.288, 0, shoulder, 0.153, 0.123, 0.105, 0.118, base, cloth, 8);
+    }
   }
-  if (apron) {
+  if (apron && !fittedApron(r, m, apron, hide, cloth, refine)) {
     quad(
       [-0.137, 1.313, 0.154],
       [0.137, 1.313, 0.154],
@@ -510,55 +577,75 @@ function humanoid(g, m, stone = false) {
   }
   if (eq[20] || stone) mantle(r, m, pose, eq[20]?.color ?? tint(base, 0.82), stone);
   if (m.pack && !stone && !m.ghost && near && !gargoyle) satchel(r, m, pose);
-  if (!stone && !m.ghost && near && !robe && !apron) cuirass(r, base, metal, m);
-  const cinch = close && m.detailTier != null && !m.bindSkin && !eq[12];
-  if (cinch) {
-    r.profile(
-      0,
-      0,
-      0,
-      [
-        [0.884, 0.221, 0.179],
-        [0.946, 0.196, 0.161],
-      ],
-      hide,
-      LEATHER,
-      14,
-    );
-    r.profile(
-      0,
-      0,
-      0,
-      [
-        [0.935, 0.203, 0.168],
-        [0.941, 0.201, 0.166],
-      ],
-      tint(hide, 1.39),
-      LEATHER,
-      14,
-    );
-  } else taper(0, 0.884, 0, 0.203, 0.158, 0.191, 0.157, 0.069, hide, cloth, 8);
-  block(0, 0.895, cinch ? 0.172 : 0.151, 0.071, 0.047, 0.029, edge, stone ? 4 : 16);
-  if (!stone && !m.ghost && !m.mounted && !sit) {
-    block(0.171, 0.781, 0.08, 0.093, 0.15, 0.12, hide, 3);
-    if (close && (g.remaining ?? Infinity) > 1890) beltDetails(r, m, pose, hide, edge);
-  }
-  // A diagonal strap follows the upper body, with a folded collar and
-  // weathered seams. Keep the arms and bracers on the same joint chain.
-  if (!m.ghost && !stone && !metal && m.detailTier != null && close) {
-    if (!apron && !/sash|harness|amazon/.test(eq[17]?.name)) baldric(r, shoulder, hide, edge, refine);
-  } else if (!m.ghost && !stone && !metal) {
-    for (const s of [-1, 1]) {
-      const l = [-0.122, 1.301, s * 0.148],
-        r = [-0.078, 1.334, s * 0.153];
-      const b = [0.023, 1.102, s * 0.151],
-        d = [0.061, 1.122, s * 0.146];
-      quad([-0.193, 1.394, s * 0.078], [-0.148, 1.417, s * 0.102], r, l, hide, 3);
-      quad(l, r, d, b, hide, 3);
-      quad(b, d, [0.171, 0.925, s * 0.129], [0.113, 0.913, s * 0.145], hide, 3);
+  const outerCoat = m.detailTier >= 2 && !m.bindSkin && eq[17] && !/sash|apron/.test(eq[17].name);
+  const jerkin =
+    !linen &&
+    !stone &&
+    !m.ghost &&
+    close &&
+    !robe &&
+    !apron &&
+    !outerCoat &&
+    !metal &&
+    fittedJerkin(r, m, base, waist, shoulder, wearSurface(eq[13]));
+  if (!linen && !stone && !m.ghost && near && !robe && !apron && !outerCoat && !jerkin)
+    cuirass(r, base, metal, m);
+  if (!linen) {
+    const cinch = close && m.detailTier != null && !m.bindSkin && !eq[12];
+    if (cinch) {
+      r.profile(
+        0,
+        0,
+        0,
+        [
+          [0.884, 0.221, 0.179],
+          [0.946, 0.196, 0.161],
+        ],
+        hide,
+        LEATHER,
+        14,
+      );
+      r.profile(
+        0,
+        0,
+        0,
+        [
+          [0.935, 0.203, 0.168],
+          [0.941, 0.201, 0.166],
+        ],
+        tint(hide, 1.39),
+        LEATHER,
+        14,
+      );
+    } else taper(0, 0.884, 0, 0.203, 0.158, 0.191, 0.157, 0.069, hide, cloth, 8);
+    block(0, 0.895, cinch ? 0.172 : 0.151, 0.071, 0.047, 0.029, edge, stone ? 4 : 16);
+    if (!stone && !m.ghost && !m.mounted && !sit) {
+      if (!accessories) block(0.171, 0.781, 0.08, 0.093, 0.15, 0.12, hide, 3);
+      if (close && (g.remaining ?? Infinity) > 1890) beltDetails(r, m, pose, hide, edge);
     }
-    block(-0.018, 1.164, 0.158, 0.044, 0.042, 0.014, edge, 16);
-    block(-0.018, 1.17, 0.166, 0.031, 0.029, 0.008, hide, 3);
+    // A diagonal strap follows the upper body, with a folded collar and
+    // weathered seams. Keep the arms and bracers on the same joint chain.
+    if (!m.ghost && !stone && !metal && m.detailTier != null && close) {
+      if (
+        !jerkin &&
+        !apron &&
+        !/sash|harness|amazon/.test(eq[17]?.name) &&
+        (!lod || (!robe && !/dragon|scale mail/i.test(eq[13]?.name)))
+      )
+        baldric(r, shoulder, hide, edge, refine);
+    } else if (!m.ghost && !stone && !metal) {
+      for (const s of [-1, 1]) {
+        const l = [-0.122, 1.301, s * 0.148],
+          r = [-0.078, 1.334, s * 0.153];
+        const b = [0.023, 1.102, s * 0.151],
+          d = [0.061, 1.122, s * 0.146];
+        quad([-0.193, 1.394, s * 0.078], [-0.148, 1.417, s * 0.102], r, l, hide, 3);
+        quad(l, r, d, b, hide, 3);
+        quad(b, d, [0.171, 0.925, s * 0.129], [0.113, 0.913, s * 0.145], hide, 3);
+      }
+      block(-0.018, 1.164, 0.158, 0.044, 0.042, 0.014, edge, 16);
+      block(-0.018, 1.17, 0.166, 0.031, 0.029, 0.008, hide, 3);
+    }
   }
   neckWear(r, m, base, edge, cloth, detailed);
   const archer = armament(eq) === 'archery' || m.action === 'archery';
@@ -606,6 +693,21 @@ function humanoid(g, m, stone = false) {
               : 0.415 - 0.08 * side * step,
         ]
       : [arm * 1.26, 0.716 + step * step * 0.81, 0.077 - side * step * 0.924];
+    if (!raised && relax) {
+      target[0] +=
+        relax * (side * ((feminine ? 0.239 : 0.254) + (side > 0 && !linen ? 0.019 : 0)) - arm * 1.26);
+      target[1] += relax * (0.015 - side * 0.011);
+      target[2] += relax * (0.005 - side * 0.059);
+    }
+    // Let one forearm lift towards the viewer. Solve the wrist at
+    // the same pitch as the hand so the fingers do not hang from it.
+    const offering = !raised && !m.activity && hero;
+    const pitch = offering && side < 0 ? 1.074 * hero : 0;
+    if (offering) {
+      target[0] += hero * (side < 0 ? -0.134 : 0.087);
+      target[1] += hero * (side < 0 ? 0.248 : 0.064);
+      target[2] += hero * (side < 0 ? 0.169 : 0.066);
+    }
     if (!stone && !m.ghost) target = armTarget(target, m, pose, side, held);
     if (spell && !m.bindSkin && !held && m.school) worldCastTarget(target, m.school, side, castT);
     const reading = spell || m.activity === 'reading';
@@ -613,14 +715,24 @@ function humanoid(g, m, stone = false) {
     if (book) target = [side * 0.183, 1.128 + 0.098 * pose.attack, 0.324];
     const holding = riddenHorse && !held && !spell && !attack && !drawHand && m.seating == null;
     if (holding) target = [side * 0.148, 1.042 + pose.lift * 0.28, 0.381 - pose.step * side * 0.054];
+    if (holding) {
+      // Reins give a little as the horse lowers its poll. The fingers and
+      // the reins always terminate at the same solved palm.
+      target[0] -= (m.bank ?? 0) * 0.64;
+      target[1] -= (m.seatBob ?? 0) * 0.72;
+      target[2] -= (m.pitchForward ?? 0) * 0.49;
+    } else if (!raised) {
+      target[0] -= (m.bank ?? 0) * 0.83;
+      target[2] += (m.brace ?? 0) * 1.6;
+    }
     if (drawHand) {
       target[0] = side > 0 ? drawHand[0] : -0.067;
       target[1] = drawHand[1];
       target[2] = side > 0 ? drawHand[2] : 0.557;
     }
     const root = [arm, 1.339, 0];
-    const goal = wristAt(target, side, mode);
-    const pole = [side * (attack ? 0.86 : 0.44), raised ? -0.91 : -0.23, raised ? -0.32 : -1];
+    const goal = wristAt(target, side, mode, pitch);
+    const pole = [side * (attack ? 0.86 : 0.44), raised ? -0.91 : -0.23 - pitch * 0.7, raised ? -0.32 : -1];
     const { joint: elbow, end: wrist } = hinge(root, goal, 0.307, 0.276, pole);
     const palm = target.map((v, i) => v + wrist[i] - goal[i]);
     if (riddenHorse) {
@@ -628,28 +740,47 @@ function humanoid(g, m, stone = false) {
       const end = holding ? reinEnd(palm, turn, sway, h - m.y, shift) : null;
       reins(frame, m, side, end, mountBuild(mount, true));
     }
-    if (close) {
-      const bicep = root.map((v, i) => v * 0.57 + elbow[i] * 0.43);
-      r.sweep(
-        [
-          [root, 0.088, 0.098],
-          [bicep, 0.086, 0.091],
-          [elbow, 0.066, 0.07],
-          [elbow.map((v, i) => v * 0.85 + wrist[i] * 0.15), 0.061],
-        ],
-        [1, 0, 0],
-        sleeveColor,
-        sleeveMat,
-        7,
+    if (sleeveless) bareArm(r, lod, skin, side, root, elbow, wrist, feminine);
+    else if (close) {
+      const finish = lod ? metalFinish(robe ?? eq[19], sleeveMat) : sleeveMat;
+      if (lod) upperSleeve(r, root, elbow, wrist, sleeveColor, finish, lod, feminine, plated);
+      else {
+        const bicep = root.map((v, i) => v * 0.57 + elbow[i] * 0.43);
+        r.sweep(
+          [
+            [root, 0.088, 0.098],
+            [bicep, 0.086, 0.091],
+            [elbow, 0.066, 0.07],
+            [elbow.map((v, i) => v * 0.85 + wrist[i] * 0.15), 0.061],
+          ],
+          [1, 0, 0],
+          sleeveColor,
+          sleeveMat,
+          7,
+        );
+      }
+      sleeve(
+        r,
+        elbow,
+        wrist,
+        tint(sleeveColor, 0.91),
+        cuff,
+        finish,
+        refine ? 2 : 1,
+        plated,
+        false,
+        lod && cuffSurface != null ? finish : cuffSurface,
+        (robe ?? eq[19])?.wear,
+        lod,
       );
-      sleeve(r, elbow, wrist, tint(sleeveColor, 0.91), cuff, sleeveMat, 1, plated, false, cuffSurface);
     } else {
       link(root, elbow, 0.092, 0.069, sleeveColor, sleeveMat, 6);
       link(elbow, wrist, 0.069, 0.046, tint(sleeveColor, 0.91), sleeveMat, 6);
       const band = elbow.map((a, i) => a * 0.47 + wrist[i] * 0.53);
       link(band, wrist, 0.072, 0.054, cuff, stone ? 4 : plated ? 16 : 3, 6);
     }
-    shoulderWear(r, m, side, arm, base, edge, hide, cloth, metal, near, elbow);
+    if (!sleeveless)
+      shoulderWear(r, m, side, arm, base, edge, hide, cloth, metal, near && !simplified, elbow);
     hand(
       r,
       palm,
@@ -660,6 +791,8 @@ function humanoid(g, m, stone = false) {
       close ? (premium ? 3 : 1) : 0,
       pose.attack,
       refine,
+      lod,
+      pitch,
     );
     wristWear(r, m, side, wrist, palm, elbow, detailed, mode);
     if (spell && !stone && !book && !m.bindSkin) {
@@ -682,9 +815,9 @@ function humanoid(g, m, stone = false) {
     if (held && drawHandOverride(r, palm, held, extension)) continue;
     if (book)
       openFolio(r, palm, held, side, 0.94, spell ? (m.frame ?? 0) / (m.frames || 8) : 0, m.actionTint);
-    else if (side === -1 && archer) moonArc(r, palm, 1, extension, held?.color, drawHand);
-    else if (held && isLantern(held)) lantern(r, palm, held);
-    else if (held) wield(r, palm, held, side, extension);
+    else if (side === -1 && archer) moonArc(r, palm, 1, extension, held?.color, drawHand, accessories);
+    else if (held && isLantern(held)) lantern(r, palm, held, accessories);
+    else if (held) wield(r, palm, held, side, extension, 1, accessories);
     else if (m.variant === 'dancer') fan(r, palm, side);
     else if (m.activity === 'reading' && side < 0 && !eq[1] && !m.action && detailed)
       openFolio(r, palm, { color: 0x734127 }, side, 0.83, ((m.idle ?? 0) + 1) / 2);
@@ -692,7 +825,8 @@ function humanoid(g, m, stone = false) {
   // Scale a jaw, cheekbones and cranial vault separately. The camera height
   // passes through the eyes. Brows and hair locks cast real silhouette shadows.
   const flesh = stone ? 4 : 17;
-  if (premium && detailed) {
+  if (lod) throat(r, lod, skin, feminine, linen);
+  else if (premium && detailed) {
     r.profile(
       0,
       0,
@@ -710,7 +844,7 @@ function humanoid(g, m, stone = false) {
     );
   } else taper(0, 1.35, 0, 0.074, 0.071, 0.062, 0.063, 0.17, skin, flesh, 7, 0, 0.012, 0);
   const nod = m.activity === 'reading' ? 0.063 : m.talking ? 0.018 * (m.idle ?? 0) : 0;
-  const gaze = (m.look ?? 0) + (m.follow ?? 0);
+  const gaze = (m.look ?? 0) + (m.follow ?? 0) + 0.093 * relax;
   const head =
     gaze || nod || turn || pose.recoil
       ? anatomy(
@@ -756,7 +890,11 @@ function humanoid(g, m, stone = false) {
       );
     }
   }
-  if (beard || stone) facialHair(head, beard, hairColor, stone, detailed);
+  const growth = beardStyle(beard);
+  if (stone || (!gargoyle && growth !== 'none' && growth !== 'horns' && cover !== 'closed')) {
+    if (lod) whiskers(head, m, growth, beard.color ?? natural, cover === 'helm');
+    else facialHair(head, beard, natural, stone, detailed && !simplified);
+  }
   if (hood) {
     taper(0, 1.303, -0.111, 0.213, 0.129, 0.117, 0.155, 0.396, base, cloth, 7, 0, 0, 0);
     oval(0, 1.707, -0.024, 0.151, 0.093, 0.19, base, cloth, 6);
@@ -767,13 +905,13 @@ function humanoid(g, m, stone = false) {
   } else if (hat || stone) {
     headWear(head, m, hat, base, edge, hide, cloth, detailed, stone);
   }
-  if (
-    !hood &&
-    (!hat || /circlet|garland|glasses|mask/.test(hat.name)) &&
-    hair &&
-    !coiffure(head, hair, hairColor, pose)
-  ) {
-    locks(head, hair, hairColor, pose, detailed, premium, refine);
+  const style = hairStyle(hair);
+  const underCap = cover === 'cap' && close && !m.bindSkin && (m.detailTier ?? 3) >= 2;
+  if (!gargoyle && style !== 'none' && style !== 'horns' && (cover === 'none' || underCap)) {
+    if (lod) hairstyle(head, m, style, hairColor, pose, feminine, underCap);
+    else if (underCap) templeLocks(head, hair, hairColor, pose, refine);
+    else if (!coiffure(head, hair, hairColor, pose, style))
+      locks(head, hair, hairColor, pose, detailed && !simplified, premium, refine);
   }
 }
 
@@ -821,6 +959,7 @@ export function drawHorseView(g, tick = 0, hue, item, actor, busy = false) {
         metal,
         false,
         gear[22] || gear[19] ? wearSurface(garment) : undefined,
+        garment?.wear,
       );
       hand(
         r,
@@ -865,18 +1004,57 @@ export function drawHorseView(g, tick = 0, hue, item, actor, busy = false) {
   }
 }
 
-function horseHead({ link, oval, quad, tri, taper }, coat, ride, close, low, pose, riderGrip) {
+function horseHead(
+  { link, oval, quad, tri, taper, sweep },
+  coat,
+  ride,
+  close,
+  low,
+  pose,
+  riderGrip,
+  portrait = false,
+) {
   const mane = tint(coat, 0.365),
     muzzle = tint(coat, 0.577);
   // Mounted figures share one span with the rider. Spend detail on the
   // visible mane and ears, compensating for tack and the rider's outfit.
   const tack = low;
-  link([0, 1.129, 0.416], [0, 1.734, 0.799], 0.271, 0.133, coat, 27, 8);
+  if (portrait)
+    sweep(
+      [
+        [[0, 1.083, 0.372], 0.244, 0.324],
+        [[0, 1.191, 0.456], 0.242, 0.301],
+        [[0, 1.356, 0.526], 0.207, 0.255],
+        [[0, 1.524, 0.634], 0.162, 0.208],
+        [[0, 1.672, 0.719], 0.138, 0.172],
+        [[0, 1.765, 0.778], 0.121, 0.124],
+      ],
+      [1, 0, 0],
+      coat,
+      27,
+      13,
+    );
+  else link([0, 1.129, 0.416], [0, 1.734, 0.799], 0.271, 0.133, coat, 27, 8);
   link([0, 1.134, 0.236], [0, 1.76, 0.683], 0.129, 0.085, mane, 27, 6);
   oval(0, 1.736, 0.842, 0.151, 0.193, 0.191, coat, 27, tack ? 8 : 11);
-  link([0, 1.771, 0.908], [0, 1.462, 1.186], 0.147, 0.096, coat, 27, tack ? 8 : 10);
+  if (portrait)
+    sweep(
+      [
+        [[0, 1.746, 0.862], 0.143, 0.141],
+        [[0, 1.728, 0.953], 0.143, 0.148],
+        [[0, 1.638, 1.029], 0.121, 0.134],
+        [[0, 1.563, 1.092], 0.105, 0.104],
+        [[0, 1.492, 1.151], 0.098, 0.096],
+        [[0, 1.455, 1.189], 0.099, 0.068],
+      ],
+      [1, 0, 0],
+      coat,
+      27,
+      13,
+    );
+  else link([0, 1.771, 0.908], [0, 1.462, 1.186], 0.147, 0.096, coat, 27, tack ? 8 : 10);
   oval(0, 1.46, 1.181, 0.112, 0.103, 0.119, muzzle, 27, tack ? 6 : 9);
-  tri([-0.041, 1.868, 1.009], [0.041, 1.868, 1.009], [0, 1.499, 1.264], tint(coat, 1.41));
+  if (!portrait) tri([-0.041, 1.868, 1.009], [0.041, 1.868, 1.009], [0, 1.499, 1.264], tint(coat, 1.41));
   for (const s of [-1, 1]) {
     const ear = [s * 0.082, 1.841, 0.768];
     const flick = pose.flick(s);
@@ -890,7 +1068,7 @@ function horseHead({ link, oval, quad, tri, taper }, coat, ride, close, low, pos
       if (tack) taper(s * 0.136, 1.738, 0.968, 0.019, 0.027, 0, 0, 0.03, 0x211c19, 0, 5, 0, 0, 2);
       else oval(s * 0.13, 1.739, 0.967, 0.023, 0.019, 0.026, 0x211c19, 0, 5);
       tri([s * 0.143, 1.749, 0.982], [s * 0.138, 1.744, 0.991], [s * 0.149, 1.741, 0.981], 0xffe6c6);
-      if (!tack) {
+      if (!tack && !portrait) {
         link([s * 0.092, 1.796, 1.013], [s * 0.151, 1.756, 0.924], 0.026, 0.018, tint(coat, 1.24), 27, 6);
         oval(s * 0.062, 1.482, 1.268, 0.022, 0.031, 0.017, mane, 0, 5);
         link([0, 1.428, 1.281], [s * 0.096, 1.436, 1.202], 0.006, 0.009, mane, 0, 5);
@@ -949,8 +1127,13 @@ function equine(r, m, coat, ride, build) {
   const yaw = Math.PI - ((m.dir ?? 0) * Math.PI) / 4 + (m.turn ?? 0);
   // The barrel narrows behind the forelegs; the croup slopes over
   // the hocks. Two diagonal pairs share each phase of the trot.
-  oval(0, 0.944 + bob, 0, 0.341, 0.387, 0.784, coat, 27, ride || m.low ? 8 : 11);
-  oval(0, 1.021 + bob, -0.507, 0.327, 0.357, 0.351, coat, 27, ride || m.low ? 7 : 10);
+  const portrait =
+    !m.low && !m.compact && !m.bindSkin && (m.study === 2 || (m.mounted && m.detailTier === 3));
+  if (portrait) horseBarrel(r, bob, coat, m);
+  else {
+    oval(0, 0.944 + bob, 0, 0.341, 0.387, 0.784, coat, 27, ride || m.low ? 8 : 11);
+    oval(0, 1.021 + bob, -0.507, 0.327, 0.357, 0.351, coat, 27, ride || m.low ? 7 : 10);
+  }
   for (const s of [-1, 1])
     for (const end of [-1, 1]) {
       const rear = end < 0;
@@ -1031,7 +1214,8 @@ function equine(r, m, coat, ride, build) {
   if (ride) {
     taper(0, 1.175 + bob, 0, 0.389, 0.39, 0.291, 0.331, 0.22, leather, 3, 7);
     for (const s of [-1, 1]) {
-      if (!m.compact) saddleTrim(r, s, bob, m.gear?.[20]?.color ?? 0x803031);
+      if (!m.compact && (m.self || m.bindSkin || m.detailTier == null || m.detailTier > 1))
+        saddleTrim(r, s, bob, m.gear?.[20]?.color ?? 0x803031);
       quad(
         [s * 0.281, 1.288, 0.314],
         [s * 0.415, 0.779, 0.295],
@@ -1045,7 +1229,8 @@ function equine(r, m, coat, ride, build) {
   }
   if (m.body !== 101) {
     const neck = bendNeck(r, pose);
-    horseHead(neck, coat, ride, false, m.low || m.compact, pose);
+    horseHead(neck, coat, ride, false, m.low || m.compact, pose, null, portrait);
+    if (portrait) horseMask(neck, pose, coat, m.serial);
     crest(neck, ride ? mountBody(m.gear?.[25]) : m.body);
   }
   for (let i = 0; i < 4; i++) {
@@ -1080,6 +1265,7 @@ function steed(g, m, ride = false, body = m.body) {
     Math.PI - ((m.dir ?? 0) * Math.PI) / 4 + (m.turn ?? 0),
     1,
     m.low ? true : build,
+    !m.low && !m.bindSkin && (m.study || m.detailTier === 3) ? 'field' : false,
   );
   const coat = (ride ? m.gear?.[25]?.color : m.color) ?? mountColour(id);
   if (!drawSteed(r, m, id, coat, ride)) equine(r, m, coat, ride, build);
@@ -1175,8 +1361,15 @@ function distantPerson(g, m) {
   }
 }
 const range2 = (m) => m.x * m.x + m.z * m.z;
+const avatarBodies = new Set([400, 401, 605, 606, 666, 667]);
+const heroCost = 25000,
+  neighbourCost = 12400;
 function drawFigure(g, m, distant) {
   if (m.fall != null || m.activity === 'sleeping') g = topple(g, m);
+  if (!distant && m.liveBody && /^(orc|troll|goblin|zombie|skeleton)$/.test(m.liveBody)) {
+    raider(g, m);
+    return;
+  }
   if (m.humanoid ?? (canRenderWearables(m.body) || isDeadBody(m.body))) {
     if (distant) distantPerson(g, m);
     else {
@@ -1241,21 +1434,50 @@ export function drawFigures(g, people, ends, section) {
     const layered = detailedHuman && m.gear && Object.keys(m.gear).length > 7;
     const portrait = m.detailTier == null ? range2(m) < 25 : m.detailTier === 3;
     const detailedCost = portrait && !crowded ? 4670 : m.detailTier === 0 ? 1210 : 2840;
+    const creatureCost = m.study === 2 ? 3840 : m.liveBody ? 2290 : 810;
+    const remaining = (g.remaining ?? Infinity) - (order.length - i - 1) * 660;
+    // Keep baked models byte-identical. An offline, single-subject
+    // portrait may use the full dedicated stream. A live actor still
+    // reserves space for equipment, adjacent pick targets and a mount.
+    const studio = order.length === 1 && m.portrait && remaining >= 60000;
+    const allowance = Math.min(remaining, spare + 660) - (m.mounted ? 2910 : 0) - 450 * custom;
+    let avatarLod = 0;
+    if (
+      human &&
+      m.detailTier === 3 &&
+      m.refine &&
+      !m.bindSkin &&
+      !m.compact &&
+      !m.ghost &&
+      avatarBodies.has(m.body) &&
+      (studio || !crowded || m.self)
+    ) {
+      if (studio) avatarLod = 3;
+      else if (m.self && allowance >= heroCost) avatarLod = 2;
+      else if (allowance >= neighbourCost) avatarLod = 1;
+    }
     const detail =
-      (m.mounted ? (portrait && !crowded ? 3110 : 2090) : detailedHuman ? detailedCost : 810) +
-      450 * custom +
-      (layered ? 960 : 0);
+      avatarLod && !studio
+        ? (avatarLod === 2 ? heroCost : neighbourCost) - 660 + 450 * custom
+        : (m.mounted ? (portrait && !crowded ? 3110 : 2090) : detailedHuman ? detailedCost : creatureCost) +
+          450 * custom +
+          (layered ? 960 : 0);
     // Reserve room for every subsequent pick target. The portrait,
     // equipment and moving fingers can be much larger than the blank
     // standing pose, particularly in a doorway full of long-haired NPCs.
-    const remaining = (g.remaining ?? Infinity) - (order.length - i - 1) * 660;
     const reserve = detail + 660 + (m.mounted && portrait && !crowded ? 2910 : 0);
     const distant = (detail > spare || (order.length > 1 && reserve > remaining)) && !m.self;
     if (!distant) spare -= detail;
     const compact = m.mounted && (crowded || spare < 2800 || (g.remaining ?? Infinity) < 5200);
     if (!distant && m.mounted && !compact && portrait) spare -= 2910;
     // Include saddle detail in the pose key when the crowd changes.
-    const actor = compact ? { ...m, compact: true } : m;
+    let actor = m;
+    if (avatarLod || compact || (m.portrait && !studio)) {
+      actor = { ...m };
+      if (compact) actor.compact = true;
+      else if (avatarLod) actor.avatarLod = avatarLod;
+      if (m.portrait && !studio) actor.portrait = false;
+    }
     if (section) section(actor, distant, () => drawFigure(g, actor, distant));
     else drawFigure(g, actor, distant);
     ends?.push({ serial: m.serial, end: g.count });

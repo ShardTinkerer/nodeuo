@@ -1,6 +1,8 @@
 import { tint } from './diorama-craft.js';
 import { bone, at, rootJoint } from './diorama-skeleton.js';
 import { bodyShape, mammalShapes } from './diorama-fauna.js';
+import { winterCoat } from './diorama-field-anatomy.js';
+import { footHeight } from './diorama-footing.js';
 
 const dark = 0x251d19,
   ivory = 0xdfcca3,
@@ -244,19 +246,24 @@ export function quadruped(r, m, pose, low, kind) {
                 ? 0.067
                 : 0.617;
   const rise = predator ? Math.abs(pose.lift) * (bear ? 0.159 : m.running ? 0.407 : 0.214) : 0;
-  const pelvis = rootJoint(0, Math.max(h * 0.939, haunch + 0.024) + rise, -len * 0.478);
+  const study = canine && !low && !m.bindSkin && m.study;
+  const pelvis = rootJoint(
+    0,
+    Math.max(h * 0.939, haunch + 0.024) + rise - (study ? (m.brace ?? 0) : 0),
+    -len * 0.478,
+  );
   const lower = pose.nuzzle * (deer ? 1.89 : rat || rabbit ? 0.42 : hoof ? 0.83 : 0.72);
   const chest = bone(
     pelvis,
     len,
     0.063 + Math.abs(flex) + 0.063 * recoil - 0.077 * attack + 0.011 * pose.breathe - 0.09 * pose.nuzzle,
-    flex + pose.quiver * 0.05,
+    flex + pose.quiver * 0.05 + (study ? (m.bank ?? 0) : 0),
   );
   const nape = bone(
     chest,
     neck * throat,
     0.34 + pitch + posture + recoil * 0.468 - 0.37 * attack - lower + 0.17 * pose.alert,
-    pose.look * 0.32,
+    pose.look * 0.32 + (study ? (m.bank ?? 0) * 1.32 : 0),
   );
   // Extend the skull beyond the shoulder volume. Brows must clear
   // the mane from the side as well as a head-on camera at ground level.
@@ -273,7 +280,8 @@ export function quadruped(r, m, pose, low, kind) {
     muzzle + 0.037,
     -0.214 - (hoof ? 0.135 : 0.627) * attack - (canine ? 0.095 * (1 + wave) * pose.alert : 0),
   );
-  const n = low ? 5 : 7;
+  if (study === 2) winterCoat(r, head, jaw, chest, skull, muzzle, coat, pose);
+  const n = low ? 5 : study === 2 ? 10 : 7;
   if (predator && !low) pelt(r, pelvis, chest, nape, width, haunch, skull, coat, bear, feline);
   else {
     oval(...pelvis.p, haunch, haunch * 1.173, haunch * 1.314, coat, 27, n);
@@ -476,7 +484,7 @@ export function quadruped(r, m, pose, low, kind) {
         root[2] - (front ? 0.033 : 0.106) + f * 0.641,
       ];
       // The sniff and shake move the shoulders, never the planted toes.
-      const ground = (m.grade ?? 0) * (d * 0.5 + f);
+      let ground = (m.grade ?? 0) * (d * 0.5 + f);
       const restZ = front ? len * (Math.cos(0.063) - 0.478) : -len * 0.478;
       const restX = (front ? girth * (1 + pose.stock) : haunch) * 0.598 * 1.18 * s;
       const paw = [
@@ -484,6 +492,13 @@ export function quadruped(r, m, pose, low, kind) {
         w * 0.81 + lift + ground,
         (!predator && (step || pose.lift) ? root[2] : restZ) + f + 0.022,
       ];
+      if (study && m.footing) {
+        const [x, y, z] = r.point(paw[0], 1, paw[2]);
+        const scaleY = y - m.y;
+        const support = footHeight(m, x - m.x, z - m.z, 0, ground * scaleY) / scaleY;
+        paw[1] += support - ground;
+        ground = support;
+      }
       elbow[1] += ground * 0.41;
       ankle[1] += ground * 0.78;
       if (predator && !low) pawLimb(r, root, elbow, ankle, paw, w, front, bear, coat);

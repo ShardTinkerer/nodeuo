@@ -23,6 +23,14 @@ export function pickLayerOrder(animDir) {
   return animDir === 0 ? front : side;
 }
 
+export function robeCoversHead(robe, body) {
+  if (!robe) return false;
+  if ([0x2042, 0x2043, 0x204e, 0x204f, 0x2050, 0x2fb9, 0x3173].includes(robe)
+    || (robe >= 0x2683 && robe <= 0x2687)) return true;
+  const gargoyle = [0x0299, 0x029a].includes(paperdollBodyGump(body));
+  return !gargoyle && ([0x4b9d, 0x7816, 0xb2b7].includes(robe) || (robe >= 0xa0ab && robe <= 0xa0af));
+}
+
 /** A robe's raw graphic and an equipment animation ID belong to different banks. */
 export function isLayerCovered(mob, layer, statics, available = -1) {
   const get = l => (available & (1 << l)) ? mob?.equipment?.get?.(l) : undefined;
@@ -60,10 +68,7 @@ export function isLayerCovered(mob, layer, statics, available = -1) {
     case LAYER_HAIR:
     case LAYER_HELM: {
       if (layer === LAYER_HAIR && [0xa42b, 0xa42c].includes(graphic(LAYER_HELM))) return true;
-      if ([0x2042, 0x2043, 0x204e, 0x204f, 0x2050, 0x2fb9, 0x3173].includes(robe)
-        || (robe >= 0x2683 && robe <= 0x2687)) return true;
-      const gargoyle = [0x0299, 0x029a].includes(paperdollBodyGump(mob?.body));
-      return !gargoyle && ([0x4b9d, 0x7816, 0xb2b7].includes(robe) || (robe >= 0xa0ab && robe <= 0xa0af));
+      return robeCoversHead(robe, mob?.body);
     }
     case LAYER_SKIRT:
       return openSkirt && shortPants;

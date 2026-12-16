@@ -11,6 +11,7 @@ import { Control } from '../control.js';
 import { assets } from '../../assets/asset-manager.js';
 import { createShimmer } from '../loading-shimmer.js';
 import { acquireUiSprite, releaseUiSprite } from '../../renderer/sprite-pool.js';
+import { paintFieldPanel } from '../field-panel.js';
 
 export class ResizePic extends Control {
   constructor(gumpId, w = 100, h = 80) {
@@ -35,6 +36,21 @@ export class ResizePic extends Control {
     super.setSize(w, h);
     this._shimmer?.resize(w, h);
     this._layout();
+    if(this._fieldPanel)paintFieldPanel(this._fieldPanel,this._fieldMode,w,h);
+  }
+
+  setFieldPanel(mode) {
+    if(this._fieldMode === mode || (!this._fieldPanel && !mode))return;
+    this._fieldMode = mode;
+    if(mode){
+      this._fieldPanel = paintFieldPanel(this._fieldPanel,mode,this.width,this.height);
+      if(!this._fieldPanel.parent)this.node.addChild(this._fieldPanel);
+    }else{
+      this._fieldPanel.destroy();
+      this._fieldPanel = null;
+    }
+    if(this._shimmer?.gfx)this._shimmer.gfx.renderable = !mode;
+    for (const slice of this._slices) if (slice) slice.renderable = !mode;
   }
 
   setGumpId(id) {
@@ -54,13 +70,17 @@ export class ResizePic extends Control {
     if (!this.asyncGenerationValid(generation)) return;
     if (!results.some(result => result.tex)) return;
     for (let i = 0; i < this._slices.length; i++) {
-      if (this._slices[i]) releaseUiSprite(this._slices[i]);
+      if (this._slices[i]) {
+        this._slices[i].renderable = true;
+        releaseUiSprite(this._slices[i]);
+      }
       this._slices[i] = null;
       this._sizes[i] = { w: 0, h: 0 };
     }
     for (const { i, tex } of results) {
       if (!tex) continue;
       const sp = acquireUiSprite(tex);
+      sp.renderable = !this._fieldPanel;
       this._slices[i] = sp;
       this._sizes[i]  = { w: tex.width, h: tex.height };
       this.node.addChild(sp);
@@ -73,6 +93,7 @@ export class ResizePic extends Control {
   }
 
   dispose() {
+    this.setFieldPanel(null);
     for (let i = 0; i < this._slices.length; i++) {
       if (this._slices[i]) releaseUiSprite(this._slices[i]);
       this._slices[i] = null;

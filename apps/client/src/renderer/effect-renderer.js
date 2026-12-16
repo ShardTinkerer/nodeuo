@@ -29,6 +29,7 @@ import { acquireSprite, releaseSprite } from './sprite-pool.js';
 import { effectLifetimeMs } from './effect-timing.js';
 import { atmosphere, flashAllowed } from './atmosphere-settings.js';
 import { spellTrace, spellTraceColor } from './arcane-traces.js';
+import { schoolTrace } from './field-spells.js';
 import { ElementalEffects, elementOf } from './elemental-effects.js';
 import { profile } from '../managers/profile-manager.js';
 
@@ -623,8 +624,9 @@ export class EffectRenderer {
         this._releaseGraphics(eff._element);
         eff._element = null;
       }
+      const school = traces && this.fieldSpells?.trace(info);
       const tone = traces ? spellTraceColor(info.graphic, info.hue) : null;
-      if (tone) {
+      if (school || tone) {
         traces--;
         if (!eff._trace) {
           eff._trace = this._acquireGraphics();
@@ -637,7 +639,8 @@ export class EffectRenderer {
         const dy = trail ? projY-worldToScreenY(eff._sourceX, eff._sourceY,eff._sourceZ) : 0;
         eff._trace.position.set(projX,projY);
         eff._trace.zIndex = eff.sprite.zIndex-.2;
-        spellTrace(eff._trace, tone, eff.elapsed/eff.lifetime, rich, dx, dy);
+        if (school) schoolTrace(eff._trace, school, eff.elapsed/eff.lifetime, rich, dx, dy);
+        else spellTrace(eff._trace, tone, eff.elapsed/eff.lifetime, rich, dx, dy);
       } else if (eff._trace) {
         this._releaseGraphics(eff._trace);
         eff._trace = null;

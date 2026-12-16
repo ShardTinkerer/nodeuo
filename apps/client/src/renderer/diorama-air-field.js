@@ -22,6 +22,10 @@ export const atmosphereKinds = {
   wingShadow: 15,
   dripRing: 16,
   pane: 17,
+  // 18–20 are reserved for live footfall bursts.
+  sunDust: 21,
+  butterfly: 22,
+  cinder: 23,
 };
 const K = atmosphereKinds;
 const axis = 64;
@@ -79,7 +83,7 @@ export function airField(model, mesh = {}) {
   const ox = model.ox ?? 0,
     oz = model.oz ?? 0;
   const seed = (x, z, s = 0) => noise(x + ox + 73 * s, z + oz - 179 * s);
-  const buckets = Array.from({ length: 18 }, () => []);
+  const buckets = Array.from({ length: 24 }, () => []);
   const add = (kind, x, y, z, phase, extra = 0) => {
     if (
       !Number.isFinite(x + y + z + phase + extra) ||
@@ -192,6 +196,7 @@ export function airField(model, mesh = {}) {
     for (const [i, { x, y, z }] of stacks) {
       const top = Math.max(y, roofs.get(i)?.y ?? y);
       for (let j = 0; j < 6; j++) add(K.smoke, x, top + 0.112, z, seed(x, z) + j / 6);
+      if (seed(x, z, 38) > 0.37) add(K.cinder, x, top + 0.121, z, seed(x, z, 6));
     }
     for (const t of mesh.windows ?? windows) {
       const along = t.along ?? (t.axis === 'x' || (t.axis !== 'z' && field[cell(t.x + 1, t.z) + 1] > 0));
@@ -199,8 +204,28 @@ export function airField(model, mesh = {}) {
       const x = t.x + (mesh.windows || along ? 0 : 0.5),
         z = t.z + (mesh.windows || !along ? 0 : 0.5);
       const q = seed(x, z);
-      add(K.shafts, x, h, z, q, along ? 1 : 0);
-      add(K.pane, x, h, z, q, along ? 1 : 0);
+      let lighting = along ? 1 : 0;
+      // Only a covered storey receives interior motes. Check each side
+      // independently, including windows in two-sided custom houses.
+      for (const side of [-1, 1]) {
+        const u = Math.round(x + (along ? 0 : side * 0.97)),
+          v = Math.round(z + (along ? side * 0.97 : 0));
+        const cellId = cell(u, v);
+        const base = at(u, v, h - 1.6);
+        const lid = mesh.field?.[cellId + 2];
+        const ceiling = lid ? (lid - 128) / 7 : roofs.get(cellId)?.y;
+        if (!(ceiling > h + 0.12 && h > base + 0.28 && h < base + 2.7)) continue;
+        lighting |= side === 1 ? 2 : 4;
+        if (x * x + z * z >= 144) continue;
+        for (let i = 0; i < 6; i++) {
+          const a = seed(u, v, 17 + i),
+            b = seed(u, v, 25 + i);
+          const height = base + 0.23 + (Math.min(ceiling - 0.22, h + 0.26) - base - 0.23) * b;
+          add(K.sunDust, u + (a - 0.5) * 0.8, height, v + (b - 0.5) * 0.75, a);
+        }
+      }
+      add(K.shafts, x, h, z, q, lighting);
+      add(K.pane, x, h, z, q, lighting);
     }
     for (const l of lamps) if (seed(l.x, l.z, 16) < 0.51) add(K.moth, l.x, l.y, l.z, seed(l.x, l.z, 33));
   }
@@ -244,6 +269,8 @@ export function airField(model, mesh = {}) {
       }
       if (phase > 0.72 && phase < 0.754 && mood === 3) add(K.steam, x, base + 0.143, z, seed(x, z, 15));
     } else {
+      if (material === 12 && phase > 0.956 && !field[i + 1] && !roofs.has(i) && !mesh.field?.[i + 2])
+        add(K.butterfly, x, at(x, z, y) + 0.41, z, seed(x, z, 18));
       if (waterKind(material) && phase < 0.038) add(K.bubbles, x, at(x, z, y) + 0.088, z, phase * 26);
       if (phase < 0.258 && Math.abs(y) < 3.5 && !field[i + 1] && !roofs.has(i)) {
         const px = x + (seed(x, z, 8) - 0.5) * 0.63,

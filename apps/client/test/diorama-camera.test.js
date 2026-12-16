@@ -70,6 +70,15 @@ describe('Camera and construction', () => {
     expect(recover.eye.z).toBeLessThan(far.eye.z);
     expect(next(eye, 0, 0, 58, () => 10, true).eye.z).toBe(far.eye.z);
   });
+  it('centres the visible torso for photos, rechecking occlusion when H changes the framing', () => {
+    const next = shoulderRig();
+    const normal = next(eye, 0, 0, 50, () => 10, true);
+    const photo = next(eye, 0, 0, 65, () => 10, true, 0, true);
+    expect(normal.eye.x).not.toBeCloseTo(eye.x);
+    expect(photo.eye.x).toBeCloseTo(eye.x);
+    expect(photo.eye.y + (photo.eye.z - eye.z) * Math.tan(photo.pitch)).toBeCloseTo(eye.y - 0.67);
+    expect(next(eye, 0, 0, 80, () => 0.6, true).body).toBe(false);
+  });
   it('keeps a rider in front of a parapet when the head ray clears a gap', () => {
     const next = shoulderRig();
     const rider = { ...eye, y: 2.45, mounted: true };

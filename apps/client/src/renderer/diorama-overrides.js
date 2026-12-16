@@ -71,7 +71,13 @@ export function resolveVariant(slot, target, map) {
       (target.amount > 1 ? slot.get('stack') : null) ??
       slot.get('facet/' + map) ??
       slot.get('base') ??
-      resolveAnatomy(slot, target, resolveVariant(slot.get('stock'), target, map)))
+      // The director can articulate a close body in real time. Explicit
+      // shard models above still win, including a custom base or dye.
+      (target.liveBody && !target.previewSource
+        ? undefined
+        : target.preferNative && !target.previewSource
+          ? (resolveAnatomy(slot, target) ?? resolveVariant(slot.get('stock'), target, map))
+          : resolveAnatomy(slot, target, resolveVariant(slot.get('stock'), target, map))))
   );
 }
 

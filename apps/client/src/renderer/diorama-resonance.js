@@ -1,8 +1,46 @@
 // Short one-shots, generated once per type on first use. These are sound
 // effects only. The existing regional score owns rhythm and melody.
-const rate = 22050;
+const lowBand = new Set(['boards', 'parlour', 'eaves', 'roar', 'owl', 'pulse', 'breath']);
 const tau = Math.PI * 2;
 const clips = {
+  boards: [
+    0.52,
+    (tone, noise) => {
+      for (let i = 0; i < 5; i++) {
+        const start = 0.034 + i * 0.049;
+        tone(start, 0.143, 262 + i * 13, 251 + i * 18, 0.111, 0.022);
+        tone(start, 0.128, 545 + i * 22, 532 + i * 19, 0.047, 0.021);
+        noise(start, 0.082, 0.107, 0.38, 0.012);
+      }
+      tone(0, 0.35, 96, 59, 0.235, 0.019);
+    },
+  ],
+  parlour: [
+    0.93,
+    (tone, noise) => {
+      // Distant overlapping formants. No chat, samples or intelligible words.
+      for (const [at, f0] of [
+        [0, 127],
+        [0.17, 191],
+        [0.39, 138],
+        [0.64, 178],
+      ]) {
+        for (let h = 1; h <= 8; h++)
+          tone(at, 0.28, h * f0, h * f0 * 0.913, 0.127 / (1 + Math.abs(h - 3)), 0.068);
+        noise(at, 0.26, 0.18, 0.15, 0.043);
+      }
+    },
+  ],
+  eaves: [
+    0.74,
+    (tone, noise) => {
+      noise(0, 0.72, 0.24, 0.13, 0.14);
+      for (const [i, hz] of [2.4, 1.3, 1.8, 2.1, 1.7].entries()) {
+        noise(0.115 * i, 0.052, 0.164, 0.55);
+        tone(0.115 * i, 0.076, 760 * hz, 533 * hz, 0.091);
+      }
+    },
+  ],
   links: [
     0.205,
     (tone, noise) => {
@@ -175,6 +213,8 @@ export const accents = Object.keys(clips);
 
 export function buildAccent(ctx, name) {
   const [seconds, compose] = clips[name];
+  // The quiet room, bass and animal layers have no high partials.
+  const rate = lowBand.has(name) ? 15000 : 22050;
   const clip = ctx.createBuffer(1, Math.ceil(rate * seconds), rate);
   const samples = clip.getChannelData(0);
   let seed = 976413;

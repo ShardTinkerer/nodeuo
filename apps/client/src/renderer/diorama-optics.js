@@ -41,6 +41,7 @@ export function reflectedCamera({ eye, basis, lens }, height) {
 }
 
 export function waterMirror(gl, own, stats) {
+  let prior;
   let target = null,
     tiles = [],
     available = true;
@@ -69,11 +70,27 @@ export function waterMirror(gl, own, stats) {
   return {
     scene(model) {
       tiles = waterPlanes(model);
+      prior = null;
     },
-    draw(camera, groups, cutaway, width, height, wet, draw) {
+    draw(camera, groups, cutaway, width, height, wet, draw, time, interval = 0) {
       if (!available) return null;
       const plane = nearestWater(tiles, camera) ?? (wet && camera.eye[1] > 0 ? 0 : null);
       if (plane == null) return null;
+      // Only reuse a reflection from the exact same projection. An idle
+      // view can update its ripples in the main shader between passes.
+      if (
+        prior &&
+        prior.plane === plane &&
+        cutaway === prior.cutaway &&
+        time >= prior.at &&
+        time - prior.at < interval &&
+        camera.eye.every((v, i) => v === prior.eye[i]) &&
+        camera.basis.every((v, i) => v === prior.basis[i]) &&
+        camera.lens.every((v, i) => v === prior.lens[i])
+      ) {
+        stats.reusedReflections = (stats.reusedReflections || 0) + 1;
+        return plane;
+      }
       target ??= prepare();
       if (!available) return null;
       const cam = reflectedCamera(camera, plane);
@@ -89,6 +106,7 @@ export function waterMirror(gl, own, stats) {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
       gl.viewport(0, 0, width, height);
       stats.reflections = (stats.reflections ?? 0) + 1;
+      prior = { ...camera, at: time, plane, cutaway };
       return plane;
     },
   };

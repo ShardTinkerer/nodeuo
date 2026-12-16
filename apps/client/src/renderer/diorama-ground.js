@@ -55,14 +55,34 @@ function surface(o) {
 export function contactField(model, itemPoses) {
   const mask = new Uint8Array(256 * 256);
   const shade = contactPainter(mask);
+  function furniture(o) {
+    if (o.y > 1.3 || o.y < -1.3) return false;
+    if (/\b(table|chair|bench|throne|stool)$/.test(o.name)) {
+      const narrow = o.name.includes('stool');
+      const wide = narrow ? 0.19 : 0.341,
+        depth = narrow ? 0.19 : 0.238;
+      shade(o.x, o.z, 0.46, 131, wide * 0.82, depth * 0.84);
+      for (const a of [-wide, wide]) for (const b of [-depth, depth]) shade(o.x + a, o.z + b, 0.201, 250);
+      return true;
+    }
+    if (/\b(bed|desk|dresser|bookcase|cabinet|armoire|wardrobe|chest)$/.test(o.name)) {
+      shade(o.x, o.z, 0.358, 221, 0.38, 0.31);
+      return true;
+    }
+    return false;
+  }
   for (const h of model.houses)
-    if (!h.boat) shade(h.x, h.z, 1.4, 166, Math.max(0, h.w * 0.5 - 0.3), Math.max(0, h.d * 0.5 - 0.3));
+    if (!h.boat) {
+      shade(h.x, h.z, 1.4, 166, Math.max(0, h.w * 0.5 - 0.3), Math.max(0, h.d * 0.5 - 0.3));
+      for (const o of h.tiles ?? []) furniture(o);
+    }
   for (const o of model.objects) {
+    if (furniture(o)) continue;
     // Drop layout keeps forward interaction and serial ownership unaltered.
     // Follow the visible base for small items resting beside one another.
     const pose = o.serial && itemPoses?.get(o.serial);
     if (pose) {
-      if (pose.y > -1.3 && pose.y < 1.3) shade(pose.x, pose.z, .244, 216);
+      if (pose.y > -1.3 && pose.y < 1.3) shade(pose.x, pose.z, 0.244, 216);
       continue;
     }
     if (o.height < 2 || o.y > 1.3 || surface(o)) continue;
@@ -71,6 +91,27 @@ export function contactField(model, itemPoses) {
     shade(o.x, o.z, tree ? 1 : 0.66, 182);
   }
   return mask;
+}
+// Stamp stable local shadows into the existing terrain mask. The two
+// short sole contacts keep the lighter edges of a boot anchored on bright
+// planks. While walking use one soft footprint to avoid a sliding pair.
+export function actorContact(stamp, m) {
+  if (m.ghost || Math.abs(m.y) > 1.3) return;
+  const large = m.mounted || /dragon|giant|bear|troll|horse/.test(m.species);
+  if (large || !m.humanoid) {
+    stamp(m.x, m.z, large ? 1.14 : 0.71, 196);
+    return;
+  }
+  stamp(m.x, m.z, 0.79, 182);
+  if (m.stride || m.seat || m.seating != null) return;
+  const yaw = Math.PI - ((m.dir ?? 0) * Math.PI) / 4;
+  const ca = Math.cos(yaw),
+    sa = Math.sin(yaw);
+  for (const side of [-1, 1]) {
+    const x = side * 0.136,
+      z = 0.065 + side * 0.067;
+    stamp(m.x + ca * x + sa * z, m.z - sa * x + ca * z, 0.32, 255, 0.042, 0.042);
+  }
 }
 export function contactPainter(mask) {
   function shade(x, z, radius, amount, width = 0, depth = 0) {
@@ -128,10 +169,11 @@ export function terrainField(model, exposure = false) {
     if (exposure) {
       // One signed UO height per column. Rain is allowed ABOVE a roof,
       // bridge or upper storey and blocked below. Zero means open sky.
-      const floor = /floor|plank|boards|flagstone|paver|platform/.test(o.name) ||
+      const floor =
+        /floor|plank|boards|flagstone|paver|platform/.test(o.name) ||
         (o.flags & 0x200 && !o.layer && (o.height ?? 0) <= 1);
       if (roof || floor) {
-        const height = o.flags & 0x400 ? o.height >> 1 : (o.height || 0);
+        const height = o.flags & 0x400 ? o.height >> 1 : o.height || 0;
         const level = Math.round(y * 7) + (roof ? 0 : height) + 128;
         field[k + 2] = Math.max(field[k + 2], Math.min(255, Math.max(1, level)));
       }
@@ -163,6 +205,59 @@ function outcrop(g, x, y, z, n, scale) {
     g.face(b, d, [x + lean, y + 0.85 * scale, z], 0x978c78, 0.95, 21);
     a = c;
     b = d;
+  }
+}
+// Low, non-interactive grit sits in the water at natural edges. Read the
+// final field because many normal shores use water statics over dry land.
+export function drawShore(g, model, field) {
+  if (model.underground || !model.half || g.remaining < 5000) return;
+  const { ox = 0, oz = 0, half } = model;
+  const offset = (x, z) => ((z + 32) * 64 + x + 32) * 4;
+  const surfaces = new Map();
+  for (const t of model.objects)
+    if (t.name === 'water' || t.name === 'swamp') surfaces.set(offset(t.x, t.z), t.y);
+  const end = g.count + 2700;
+  for (const t of model.ground) {
+    const { x, z } = t;
+    if (x * x + z * z > 247 || Math.abs(x) >= half || Math.abs(z) >= half || g.count >= end) continue;
+    const index = offset(x, z);
+    if ((field[index] !== 2 && field[index] !== 23) || field[index + 2] || field[index + 3]) continue;
+    const y = surfaces.get(index) ?? t.y;
+    const n = noise(x + ox, z + oz);
+    for (let side = 0; side < 4; side++) {
+      const dx = [1, 0, -1, 0][side],
+        dz = [0, 1, 0, -1][side];
+      const ground = field[offset(x + dx, z + dz)];
+      if (ground !== 12 && ground !== 14 && ground !== 21 && ground !== 22) continue;
+      const count = ground === 21 ? 4 : ground === 22 ? 2 : 3;
+      for (let j = 0; j < count; j++) {
+        const k = noise(x + ox + j, z + oz + 11);
+        const distance = 0.26 + k * 0.16,
+          tangent = (j + 0.26 + n * 0.3) / count - 0.5;
+        const a = x + dx * distance + dz * tangent,
+          b = z + dz * distance - dx * tangent;
+        outcrop(g, a, y - 0.012, b, k, ground === 21 ? 0.137 + k * 0.16 : 0.068 + k * 0.094);
+      }
+      if (ground === 12 && n > 0.4) {
+        const a = x + dx * 0.38,
+          b = z + dz * 0.38;
+        for (let j = 0; j < 9; j++) {
+          const angle = n * 6 + j * 2.39,
+            u = Math.sin(angle),
+            v = Math.cos(angle);
+          const tip = y + 0.22 + 0.23 * Math.sin(angle * 5);
+          g.face(
+            [a + u * 0.121, y, b + v * 0.121],
+            [a + u * 0.153, y, b + v * 0.153],
+            [a + u * 0.27, tip, b + v * 0.27],
+            j % 2 ? 0x81843c : 0x9d9046,
+            0.93,
+            10,
+          );
+        }
+      }
+      break;
+    }
   }
 }
 export function drawTerrain(g, model) {
@@ -230,7 +325,7 @@ export function drawTerrain(g, model) {
       // after rebasing can pick the opposite crease on a saddle-shaped tile.
       const pr = Math.round(Math.abs(p[1] - r[1]) * 7) <= Math.round(Math.abs(q[1] - u[1]) * 7);
       const sum = Math.round((pr ? p[1] + r[1] : q[1] + u[1]) * 7);
-      if (m !== 2 && (sum & 1)) {
+      if (m !== 2 && sum & 1) {
         const centre = [x, Math.floor(sum / 2) / 7, z];
         if (soften) centre[5] = packNormal(t.y + u[1] - q[1] - r[1], 2, t.y + q[1] - u[1] - r[1]);
         g.face(p, q, centre, col, shade, m);

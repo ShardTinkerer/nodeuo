@@ -38,6 +38,7 @@ export class NpcDialogGump extends Gump {
     this._root.innerHTML = `
       <div class="uo-vn-vignette" aria-hidden="true"></div>
       <header class="uo-vn-top"><span>BRITANNIA <b>/</b> CONVERSATION</span>
+        <button type="button" data-vn-models aria-pressed="false">3D portraits</button>
         <button type="button" data-vn-close aria-label="End conversation">Close <kbd>Esc</kbd></button></header>
       <div class="uo-vn-actors" aria-hidden="true">
         <div class="uo-vn-actor uo-vn-actor--npc" data-vn-npc></div>
@@ -62,6 +63,8 @@ export class NpcDialogGump extends Gump {
     this._askInput = this._prompt.querySelector('input');
     this._askButton = this._prompt.querySelector('button');
     find('close').onclick = () => this.close();
+    this._modelsButton = find('models');
+    this._modelsButton.onclick = () => this._setModelPortraits(!this._showModels);
     this._history.onclick = () => {
       this._historyMode = !this._historyMode;
       this._history.textContent = this._historyMode ? 'Back to dialogue' : 'History';
@@ -187,6 +190,21 @@ export class NpcDialogGump extends Gump {
     this._prompt.hidden = !net.supportsNodeUO?.('npc.generative');
     this._renderDialogue();
     this._rebuildActions(payload.actions ?? [], !!payload.dialogue?.terminal);
+    this._portraits();
+  }
+
+  _setModelPortraits(active) {
+    this._showModels = active;
+    this._modelsButton.setAttribute('aria-pressed', String(active));
+    if (!active) {
+      this._models?.dispose();
+      this._models = null;
+    }
+    this._portraits();
+  }
+
+  _portraits() {
+    const payload = this._payload;
     const mobile = world.mobiles.get(this.npcSerial);
     const body = payload.portrait?.body ?? mobile?.body ?? 0x190;
     this._updatePortrait('npc', { body,
@@ -199,19 +217,42 @@ export class NpcDialogGump extends Gump {
   }
 
   async _updatePortrait(actor, appearance) {
-    const key = JSON.stringify(appearance);
+    const model = !!this._showModels;
+    const npc = actor === 'npc';
+    const mobile = npc ? world.mobiles.get(this.npcSerial) : world.player;
+    const identity = model ? {
+      serial: npc ? this.npcSerial : mobile?.serial, npc, name: npc ? this._payload.name : mobile?.name,
+      visualKey: appearance.definitionId ?? mobile?.visualKey, visualBody: mobile?.visualBody,
+    } : null;
+    const key = JSON.stringify([appearance, identity]);
     if (this[`_${actor}Appearance`] === key || !this.renderer) return;
     this[`_${actor}Appearance`] = key;
+    const request = this[`_${actor}Request`] = {};
     const generation = this.captureAsyncGeneration();
-    const valid = () => this.asyncGenerationValid(generation) && this[`_${actor}Appearance`] === key;
+    const valid = () => this.asyncGenerationValid(generation) && this[`_${actor}Request`] === request;
     try {
-      const canvas = await renderPaperdollPortrait(this.renderer, appearance, valid);
+      let canvas;
+      if (model) {
+        this._portraitLoader ??= import('../illustrated-portrait.js');
+        const { illustratedSession } = await this._portraitLoader;
+        if (!valid()) return;
+        this._models ??= illustratedSession();
+        canvas = this._models.render(actor, { ...appearance, ...identity },
+          { angle: npc ? 0.36 : -0.36, dialogue: true }).canvas;
+      } else canvas = await renderPaperdollPortrait(this.renderer, appearance, valid);
       if (!canvas || !valid()) return;
       canvas.setAttribute('aria-hidden', 'true');
       const actorNode = this._root.querySelector(`[data-vn-${actor}]`);
       actorNode.classList.toggle('uo-vn-actor--creature', canvas.classList.contains('uo-vn-portrait--creature'));
       actorNode.replaceChildren(canvas);
-    } catch (error) { if (valid()) console.warn('[npc-dialog] portrait:', error?.message ?? error); }
+    } catch (error) {
+      if (!valid()) return;
+      if (model) {
+        this._portraitLoader = null;
+        this._setModelPortraits(false);
+        this._status.textContent = '3D portraits unavailable. Showing 2D.';
+      } else console.warn('[npc-dialog] portrait:', error?.message ?? error);
+    }
   }
 
   _renderDialogue() {
@@ -310,6 +351,8 @@ export class NpcDialogGump extends Gump {
     super.close();
   }
   dispose() {
+    this._models?.dispose();
+    this._models = null;
     this._unsubGenerated?.();
     window.removeEventListener('keydown', this._onKey, true);
     window.removeEventListener('resize', this._onResize);

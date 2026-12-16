@@ -21,11 +21,27 @@ const sites = [
 ];
 
 export async function surveyTrammel({ page, openCamera, face, close, setClimate, out, originals }) {
-  const dir = path.join(out, originals ? 'trammel-originals' : 'trammel');
+  const horizon = process.argv.includes('--horizon');
+  const series = horizon ? 'horizon' : 'trammel';
+  const dir = path.join(out, originals ? series + '-originals' : series);
+  if (horizon)
+    await page.evaluate(async () => {
+      const { profile } = await import('/src/managers/profile-manager.js');
+      profile.set('ui.diorama', { quality: 'high' });
+    });
   await mkdir(dir, { recursive: true });
   const report = [];
   const view = page.locator('.uo-diorama');
-  for (const [name, x, y, z, yaw, tilt] of sites) {
+  const route = horizon
+    ? [
+        ['bank-window', 1434, 1694, 0, 0, -12],
+        ['old-roofs', 1479, 1696, 0, 26, -97],
+        ...sites.filter(([name]) =>
+          ['britain-docks', 'britain-bank', 'bank-interior', 'castle-bridge', 'yew', 'falls'].includes(name),
+        ),
+      ]
+    : sites;
+  for (const [name, x, y, z, yaw, tilt] of route) {
     if (process.argv.includes('--dragon')) break;
     if (process.argv.includes('--water') && !['marsh', 'falls'].includes(name)) continue;
     if (process.argv.includes('--bridge') && name !== 'castle-bridge') continue;
@@ -98,10 +114,27 @@ export async function surveyTrammel({ page, openCamera, face, close, setClimate,
     await face(yaw, tilt);
     await page.keyboard.press('KeyH');
     await page.mouse.move(2, 2);
+    if (horizon) {
+      await page.waitForFunction(
+        () => window.__uo.gc.scene.viewOverlay.diagnostics()?.graphics.vistaRadius > 0,
+        null,
+        { timeout: 25000 },
+      );
+      const stats = await page.evaluate(() => window.__uo.gc.scene.viewOverlay.diagnostics().graphics);
+      report.at(-1).horizon = Object.fromEntries(
+        Object.entries(stats).filter(([k]) => k.startsWith('vista')),
+      );
+      console.log(name, JSON.stringify(report.at(-1).horizon));
+      assert.equal(stats.vistaRadius, 64);
+      assert.ok(stats.vistaTriangles > 0 && stats.vistaBytes <= 1950000);
+    }
     await page.waitForTimeout(350);
     await shot('day');
     const climate = {
       'britain-bank': 'Storm',
+      'old-roofs': 'Sunset',
+      'bank-window': 'Rain',
+      ...(horizon ? { 'bank-interior': 'Rain' } : {}),
       'britain-docks': 'Sunset',
       'castle-bridge': 'Rain',
       'castle-court': 'Snow',
@@ -118,7 +151,7 @@ export async function surveyTrammel({ page, openCamera, face, close, setClimate,
     await page.waitForTimeout(350);
     await shot('night');
     await setClimate('Day');
-    if (name === 'castle-bridge') {
+    if (name === 'castle-bridge' && !horizon) {
       await page.keyboard.down('w');
       try {
         await page.waitForFunction(() => window.__uo.world.player.x <= 1393, null, { timeout: 12300 });
@@ -144,7 +177,7 @@ export async function surveyTrammel({ page, openCamera, face, close, setClimate,
   if (process.argv.includes('--water'))
     await writeFile(path.join(dir, 'water.json'), JSON.stringify(report, null, 2) + '\n');
   else if (!process.argv.includes('--bridge')) {
-    await castleEncounter({ page, openCamera, face, close, setClimate, dir });
+    if (!horizon) await castleEncounter({ page, openCamera, face, close, setClimate, dir });
     if (report.length) await writeFile(path.join(dir, 'report.json'), JSON.stringify(report, null, 2) + '\n');
   }
   for (const row of report) {

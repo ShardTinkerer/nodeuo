@@ -41,21 +41,50 @@ export function arrangeLabels(entries, bounds, healthLines) {
   }
 }
 
+// Give the existing high-resolution glyphs an integral screen-space font
+// size. At survey zoom they remain legible. At 4x they no longer cover the
+// entire actor. Never mutate the shared Pixi styles or rebuild a glyph atlas.
+export function labelScale(mode, zoom, fontSize) {
+  if (mode === 'world' || !(fontSize > 0) || !(zoom > 0)) return 1;
+  const scale = mode === 'large' ? 1.28 : 1;
+  const target = Math.max(13, fontSize) * scale * Math.min(1.3, Math.max(1, zoom));
+  return Math.round(target) / (zoom * fontSize);
+}
+
 export class FieldLabels {
   entries = [];
   restore() {
     for (const e of this.entries) {
       if (e.node.destroyed) continue;
       e.node.y = e.origin;
+      if (e.scaleX != null) e.node.scale.set(e.scaleX, e.scaleY);
       e.node.renderable = true;
     }
     this.entries.length = 0;
   }
-  layout(scene, camera, player, selected, photo, names, floating) {
+  layout(scene, camera, player, selected, photo, names, floating, mode = 'world') {
     const items = this.entries;
     const add = (node, x, y, priority, serial) => {
       if (!node?.visible || !node.renderable || !node.text || !node.parent) return;
-      items.push({ node, x, y, priority, serial, w: node.width, h: node.height, origin: node.y });
+      const factor = photo ? 1 : labelScale(mode, camera.zoom, node.style?.fontSize);
+      let scaleX, scaleY;
+      if (factor !== 1 && node.scale?.set) {
+        scaleX = node.scale.x;
+        scaleY = node.scale.y;
+        node.scale.set(scaleX * factor, scaleY * factor);
+      }
+      items.push({
+        node,
+        x,
+        y,
+        priority,
+        serial,
+        w: node.width,
+        h: node.height,
+        origin: node.y,
+        scaleX,
+        scaleY,
+      });
     };
     for (const [serial, vis] of scene._mobiles.sprites) {
       if (!vis.container?.visible || !vis._label) continue;
@@ -71,13 +100,40 @@ export class FieldLabels {
     for (const e of scene._worldText.entries) {
       add(e.node, e.node?.x, e.node?.y, e.kind === 'popup' ? 2 : 3, e.serial);
     }
-    if (!photo) {
+    if (!photo && items.length) {
       const w = camera.viewW / (2 * camera.zoom),
         h = camera.viewH / (2 * camera.zoom);
       arrangeLabels(
         items.filter((e) => !e.duplicate),
         { left: camera.cx - w, right: camera.cx + w, top: camera.cy - h, bottom: camera.cy + h },
-        scene._healthLines,
+        {
+          forEachVisibleBar(visit) {
+            scene._healthLines?.forEachVisibleBar?.(visit);
+            // Text in the world is rendered before the UI. Reserve the
+            // logical bounds of window surfaces to avoid clipped names.
+            const ui = scene._ui;
+            if (!ui?.gumps) return;
+            const ratio = ui.scale / camera.zoom;
+            const left = camera.cx - w - camera.viewX / camera.zoom;
+            const top = camera.cy - h - camera.viewY / camera.zoom;
+            for (const g of ui.gumps) {
+              if (!g.node?.visible || g.width < 72 || g.height < 20) continue;
+              const x = left + g.x * ratio,
+                y = top + g.y * ratio;
+              const scale = ratio * (g.contentScale || 1);
+              const width = g.width * scale,
+                height = g.height * scale;
+              if (
+                x > camera.cx + w ||
+                x + width < camera.cx - w ||
+                y > camera.cy + h ||
+                y + height < camera.cy - h
+              )
+                continue;
+              visit(x, y, width, height);
+            }
+          },
+        },
       );
     }
     for (const e of items) {
@@ -91,8 +147,20 @@ export class LensZoom {
   constructor(camera) {
     this.camera = camera;
   }
+  setPixelMode(enabled) {
+    if (enabled === this.pixel) return;
+    this.pixel = enabled;
+    if (enabled) {
+      this.camera.zoom = Math.max(1, Math.min(4, Math.round(this.target ?? this.camera.zoom)));
+      this.target = null;
+    }
+  }
   step(direction, animate, now) {
     const c = this.camera;
+    if (this.pixel) {
+      c.zoom = Math.min(4, Math.max(1, direction > 0 ? Math.floor(c.zoom) + 1 : Math.ceil(c.zoom) - 1));
+      return;
+    }
     const start = c.zoom;
     c.zoom = this.target ?? start;
     if (direction > 0) c.zoomIn();

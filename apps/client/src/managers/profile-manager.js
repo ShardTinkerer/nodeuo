@@ -366,6 +366,13 @@ const DEFAULTS = Object.freeze({
     enhanced2D: false,
     fieldFloors: 'smart',
     fieldHud: 'default',
+    fieldZoom: 'smooth',
+    fieldText: 'adaptive',
+    fieldWeather: 'full',
+    fieldMagic: 'full',
+    fieldWindows: 'manual',
+    fieldTheme: 'classic',
+    fieldDesks: [],
   },
   // Audit #46 P2 — graphics-specific toggles. Most renderers also read
   // some `ui.*` keys; the `graphics.*` block aggregates the strictly

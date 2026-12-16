@@ -22,38 +22,326 @@ body {
 [hidden] {
   display: none !important;
 }
-.atelier {
-  color:var(--text);width:min(1360px,96vw);max-width:96vw;
-  padding:16px;max-height:96dvh;border:1px solid #977749;
-  background:linear-gradient(128deg,#152729,#0b141a 75%);
-  box-shadow:0 12px 64px #000b;border-radius:12px;
+#review-open {
+  margin-top: 8px;
+  width: 100%;
+  border-color: #448c81;
+  color: #a6e6db;
 }
-.atelier::backdrop {background:#04090cd9;}
-.atelier-bar{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:4px 0 12px}
-.atelier-bar strong{font:600 23px Georgia,serif;color:#f8dfb5}
-.atelier-bar strong+span{color:var(--glow);font-size:11px;letter-spacing:2px;margin-right:auto}
-.atelier-bar input{flex:1}
-.atelier-bar select{width:auto;max-width:34%}
-.atelier-bar [data-save],#atelier-open{background:#21524c;border-color:#509886;color:#fff4db}
-.atelier-layout{display:grid;grid-template-columns:1fr 250px;gap:12px;margin-bottom:12px}
-.atelier-views{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
-.atelier-views>div{position:relative;background:radial-gradient(ellipse at 50% 20%,#2d4648,#0b1318 80%);min-height:clamp(340px,62vh,680px);border:1px solid #47524e;border-radius:6px;overflow:hidden}
-.atelier-views canvas{position:absolute;inset:0;width:100%;height:100%;background:transparent;touch-action:none}
-.atelier-views b{position:absolute;left:15px;top:15px;color:#ffdfaa;letter-spacing:1px;pointer-events:none}
-.atelier [data-overlay]{cursor:crosshair}
-.atelier aside{background:#0b1419;padding:14px;overflow:auto;max-height:69vh}
-.atelier label{display:flex;align-items:center;justify-content:space-between;margin:8px 0;text-transform:capitalize}
-.atelier label input{max-width:48%}
-.atelier aside small{display:block;color:var(--brass);letter-spacing:1.6px;margin:12px 0}
-.atelier aside select{width:100%;margin-bottom:6px}
-.atelier [data-tools] button{width:45%}
-.atelier p,.atelier output{color:var(--dim);line-height:1.5;font-size:13px}
-.atelier [data-cost]{color:var(--glow)}
-@media(max-width:850px){
-  .atelier-layout{display:flex;flex-direction:column}
-  .atelier-views>div{min-height:37vh}
-  .atelier aside{max-height:34vh}
-  .atelier-bar strong+span{display:none}
+dialog.model-review {
+  max-width: 96vw;
+}
+.model-review {
+  border: 1px solid #a48d5d;
+  background: #0b171c;
+  color: #e3e5e1;
+  border-radius: 10px;
+  width: min(1440px, 96vw);
+  max-height: 94vh;
+  padding: 18px;
+  box-shadow: 0 12px 64px #010507c4;
+  font-size: 14px;
+  overflow: auto;
+}
+.model-review::backdrop {
+  background: #010609da;
+}
+.model-review :is(.mr-head, .mr-tools, .mr-foot, .mr-art) {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.mr-head strong {
+  font:
+    25px Georgia,
+    serif;
+  color: #f3d9ae;
+}
+.mr-head span,
+.mr-foot span {
+  margin-right: auto;
+  color: #9ebbb9;
+}
+.model-review .mr-tools {
+  margin: 14px 0;
+  align-items: end;
+}
+.model-review .mr-tools label {
+  flex: 1;
+  min-width: 120px;
+}
+.model-review label {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  color: #c1d9d4;
+}
+.model-review :is(button, input, select) {
+  max-width: 100%;
+  width: auto;
+  min-width: 0;
+  margin: 0;
+}
+.model-review .mr-tools select {
+  width: 100%;
+}
+.model-review .mr-stage {
+  display: grid;
+  grid-template-columns: 1fr 1fr 230px;
+  gap: 10px;
+  min-height: 395px;
+}
+.model-review figure {
+  margin: 0;
+  position: relative;
+  min-width: 0;
+  border: 1px solid #3c5355;
+  border-radius: 6px;
+  overflow: hidden;
+  background: radial-gradient(#294349, #0e181d);
+}
+.model-review figure canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  cursor: grab;
+  touch-action: none;
+}
+.model-review figcaption {
+  position: absolute;
+  inset: auto 0 0;
+  padding: 24px 12px 10px;
+  background: linear-gradient(transparent, #071112ed);
+  pointer-events: none;
+  color: #fcf1d8;
+}
+.model-review section {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  background: #13242a;
+  border: 1px solid #3b5556;
+  border-radius: 6px;
+  padding: 12px;
+  min-width: 0;
+}
+.model-review .mr-art {
+  justify-content: center;
+  text-align: center;
+  padding: 5px;
+}
+.model-review .mr-art img {
+  height: 94px;
+  max-width: 100%;
+  object-fit: contain;
+  image-rendering: pixelated;
+}
+.model-review .mr-art small {
+  display: block;
+  color: #9cb7b3;
+}
+.model-review details {
+  display: grid;
+  gap: 6px;
+}
+.model-review summary {
+  margin-bottom: 10px;
+  color: #d9bd8a;
+}
+.model-review .mr-rows {
+  max-height: 98px;
+  overflow: auto;
+  font-size: 12px;
+  margin: 9px 0;
+}
+.model-review .mr-rows label {
+  display: flex;
+  align-items: center;
+  overflow-wrap: anywhere;
+  padding: 4px 0;
+}
+.model-review .mr-rows input {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+}
+.model-review .mr-foot {
+  margin-top: 12px;
+}
+.model-review output {
+  display: block;
+  margin: 10px 0;
+  color: #83d9cb;
+  overflow-wrap: anywhere;
+}
+.model-review .mr-error {
+  color: #ffb099;
+}
+.model-review .mr-report {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 8px;
+  max-height: 135px;
+  overflow: auto;
+}
+.model-review .mr-report div {
+  border: 1px solid #365053;
+  border-radius: 4px;
+  padding: 7px;
+  overflow-wrap: anywhere;
+  font-size: 13px;
+}
+@media (max-width: 900px) {
+  .model-review .mr-stage {
+    grid-template-columns: 1fr 1fr;
+  }
+  .model-review figure {
+    height: 340px;
+  }
+  .model-review section {
+    grid-column: span 2;
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+  }
+}
+.atelier {
+  color: var(--text);
+  width: min(1360px, 96vw);
+  max-width: 96vw;
+  padding: 16px;
+  max-height: 96dvh;
+  border: 1px solid #977749;
+  background: linear-gradient(128deg, #152729, #0b141a 75%);
+  box-shadow: 0 12px 64px #000b;
+  border-radius: 12px;
+}
+.atelier::backdrop {
+  background: #04090cd9;
+}
+.atelier-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 4px 0 12px;
+}
+.atelier-bar strong {
+  font:
+    600 23px Georgia,
+    serif;
+  color: #f8dfb5;
+}
+.atelier-bar strong + span {
+  color: var(--glow);
+  font-size: 11px;
+  letter-spacing: 2px;
+  margin-right: auto;
+}
+.atelier-bar input {
+  flex: 1;
+}
+.atelier-bar select {
+  width: auto;
+  max-width: 34%;
+}
+.atelier-bar [data-save],
+#atelier-open {
+  background: #21524c;
+  border-color: #509886;
+  color: #fff4db;
+}
+.atelier-layout {
+  display: grid;
+  grid-template-columns: 1fr 250px;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.atelier-views {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 4px;
+}
+.atelier-views > div {
+  position: relative;
+  background: radial-gradient(ellipse at 50% 20%, #2d4648, #0b1318 80%);
+  min-height: clamp(340px, 62vh, 680px);
+  border: 1px solid #47524e;
+  border-radius: 6px;
+  overflow: hidden;
+}
+.atelier-views canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  touch-action: none;
+}
+.atelier-views b {
+  position: absolute;
+  left: 15px;
+  top: 15px;
+  color: #ffdfaa;
+  letter-spacing: 1px;
+  pointer-events: none;
+}
+.atelier [data-overlay] {
+  cursor: crosshair;
+}
+.atelier aside {
+  background: #0b1419;
+  padding: 14px;
+  overflow: auto;
+  max-height: 69vh;
+}
+.atelier label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: 8px 0;
+  text-transform: capitalize;
+}
+.atelier label input {
+  max-width: 48%;
+}
+.atelier aside small {
+  display: block;
+  color: var(--brass);
+  letter-spacing: 1.6px;
+  margin: 12px 0;
+}
+.atelier aside select {
+  width: 100%;
+  margin-bottom: 6px;
+}
+.atelier [data-tools] button {
+  width: 45%;
+}
+.atelier p,
+.atelier output {
+  color: var(--dim);
+  line-height: 1.5;
+  font-size: 13px;
+}
+.atelier [data-cost] {
+  color: var(--glow);
+}
+@media (max-width: 850px) {
+  .atelier-layout {
+    display: flex;
+    flex-direction: column;
+  }
+  .atelier-views > div {
+    min-height: 37vh;
+  }
+  .atelier aside {
+    max-height: 34vh;
+  }
+  .atelier-bar strong + span {
+    display: none;
+  }
 }
 #bestiary {
   width: min(850px, 96vw);
@@ -708,6 +996,12 @@ aside button,
 .topbar,
 .foot {
   padding: 13px 15px;
+}
+.foot:has(#portrait:not([hidden])) > span {
+  display: none;
+}
+.foot:has(#portrait:not([hidden])) {
+  flex-wrap: wrap;
 }
 .fitting {
   padding: 0 15px 10px;

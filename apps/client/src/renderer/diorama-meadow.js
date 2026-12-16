@@ -19,7 +19,12 @@ export function meadowSeeds(model, field) {
     if (a < 0.055) result.push(x, y, z, 3);
   }
   for (const o of model.objects ?? []) {
-    if (o.x * o.x + o.z * o.z < 225 && /oak|trunk|willow|tree/.test(o.name)) result.push(o.x, o.y, o.z, 4);
+    if (
+      o.x * o.x + o.z * o.z < 225 &&
+      /oak|trunk|willow|tree/.test(o.name) &&
+      !/dead|bare|burnt|pine|potted|stump|blossom|sapling|leaves|needles/.test(o.name)
+    )
+      result.push(o.x, o.y, o.z, 4);
   }
   return result.slice(0, 3200);
 }
@@ -65,9 +70,11 @@ const vertex =
 layout(location=0) in vec4 seed;
 out vec3 rgb;
 out vec2 spot;
+flat out int leaf;
 void main(){
   spot=vec2(0.);
   int motif=int(seed.w),blade=gl_VertexID/6;
+  leaf=motif==4?1:0;
   int corner=int[6](0,1,2,2,1,3)[gl_VertexID%6];
   float b=float(blade);
   vec3 p=seed.xyz;
@@ -81,13 +88,15 @@ void main(){
   if(motif<=2||motif==7){
     float bent=pressure(p);
     vec2 dir=vec2(cos(a),sin(a));
-    float size=(.19+.23*n)*fade;
+    float meadowTone=noise2((p.xz+anchor.xz)*.287);
+    float size=(.14+.173*n+.176*meadowTone)*fade;
     float h=size*(1.-b*.054)*(1.-bent*.78);
-    float sway=sin(rate*2.+p.z*1.1+p.x*.72)*gust*.19;
+    float sway=sin(rate*2.+(p.z+anchor.z)*1.1+(p.x+anchor.x)*.72)*gust*.19;
     p.xz+=size*(dir*(height*(.18+.31*bent+b*.065))+vec2(dir.y,-dir.x)*side*mix(.14,.014,height));
     p.x+=sway*height*h;
     p.y+=height*h;
-    rgb=mix(vec3(.147,.184,.073),vec3(.497,.554,.207),height)*(.8+.34*n);
+    vec3 tip=mix(vec3(.386,.536,.251),vec3(.682,.592,.243),.7*meadowTone+.3*n);
+    rgb=mix(vec3(.119,.157,.066),tip,height)*(.8+.34*n);
     if((motif==2||motif==7)&&blade>=3){
       p=seed.xyz+vec3(sway*size,size,0.);
       p.xz+=size*(dir*height*.147+vec2(dir.y,-dir.x)*side*mix(.01,.136,height));
@@ -106,10 +115,14 @@ void main(){
       p+=vec3(sin(rate+a),.58+n+.26*sin(rate*1.32+a),cos(a-rate*.72));
       scale=.028*night*(.66+.34*cos(a+rate*5.));
     }else if(motif==4){
-      cycle=fract(rate*.22+n+b*.497);
-      p+=vec3(sin(cycle*6.+a)+cos(a),3.12*(1.-cycle),cos(a-cycle*3.1));
-      scale=.063*sin(cycle*3.14)*gust;
-      rgb=vec3(.65,.46,.17)*(1.-night*.8);
+      cycle=fract(rate*.219+n+b*.497);
+      float spin=a+rate*3.72;
+      p+=vec3(sin(cycle*6.+a)+cos(a)+cycle*.381*gust,3.54*(1.-cycle)+.096*sin(spin),cos(a-cycle*3.1));
+      vec2 turn=vec2(cos(spin),sin(spin));
+      vec2 off=turn*side*.619+vec2(-turn.y,turn.x)*(height-.5)*(1.+.47*sin(spin*.719));
+      p+=.109*fade*min(1.3,gust)*sin(cycle*3.14)*(basis[0]*off.x+basis[1]*off.y);
+      scale=0.;
+      rgb=mix(vec3(.518,.341,.129),vec3(.377,.413,.12),fract(n+b*.742))*(1.-night*.8);
     }else if(motif==5){
       float index=round(fract(seed.w)*64.);
       float arc=index*3.141593/44.;
@@ -144,11 +157,18 @@ void main(){
 }`;
 const fragment = `#version 300 es
 precision highp float;
+precision highp int;
 in vec3 rgb;
 in vec2 spot;
+flat in int leaf;
 out vec4 colour;
 void main(){
   float radius=dot(spot,spot);
+  if(leaf==1){
+    if(abs(spot.x)>.947*(1.-pow(abs(spot.y),1.46)))discard;
+    colour=vec4(rgb*(.85+.22*spot.x+.27*(1.-smoothstep(.0,.162,abs(spot.x)))),1.);
+    return;
+  }
   if(radius>1.)discard;
   colour=vec4(rgb*(1.-radius*.55),1.);
 }`;

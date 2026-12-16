@@ -18,6 +18,7 @@ const out = path.join(repo, 'artifacts', 'diorama');
 const prefix = process.argv.includes('--library') ? 'admin-library-standalone' : 'model-studio';
 const password = randomUUID();
 const rigs = process.argv.includes('--rig');
+const portraits = process.argv.includes('--portrait');
 const definitions = rigs ? loadBestiary() : [];
 const templates = (role) => ({
   templates: new Map(definitions.filter((row) => row.role === role).map((row) => [row.definitionId, row])),
@@ -90,7 +91,8 @@ try {
   const ready = async () => {
     await page.waitForFunction(
       () =>
-        document.querySelector('#triangles').textContent || !document.querySelector('#preview-error').hidden,
+        document.querySelector('#triangles').textContent ||
+        !document.querySelector('#preview-error').hidden,
     );
     assert.equal(
       await page.locator('#preview-error').isVisible(),
@@ -100,8 +102,46 @@ try {
     await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))));
   };
   await ready();
+  if (portraits) {
+    const captures = [];
+    for (const [body, race] of [
+      [400, 'human'],
+      [606, 'elf'],
+      [666, 'gargoyle'],
+    ]) {
+      await page.goto(base + '/model-studio?kind=body&id=' + body);
+      await ready();
+      await page.click('#stock');
+      await ready();
+      await page.selectOption('#light', '0');
+      const count = Number((await page.textContent('#triangles')).replace(/[^0-9]/g, ''));
+      assert(count > 2500);
+      await page.click('#portrait');
+      await ready();
+      assert.equal(await page.getAttribute('#portrait', 'aria-pressed'), 'true');
+      await page.screenshot({ path: path.join(out, 'admin-portrait-' + race + '.png') });
+      await page.click('#reset');
+      await ready();
+      assert.equal(await page.getAttribute('#portrait', 'aria-pressed'), 'false');
+      captures.push({ body, count });
+    }
+    await page.goto(base + '/model-studio?kind=art&id=0x1f03&variant=outfit');
+    await ready();
+    await page.selectOption('#wearer', '606');
+    await ready();
+    await page.click('#portrait');
+    await ready();
+    await page.screenshot({ path: path.join(out, 'admin-portrait-robe.png') });
+    await page.setViewportSize({ width: 390, height: 844 });
+    await ready();
+    assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);
+    console.log('3D Studio portrait cameras verified', captures);
+    await page.setViewportSize({ width: 1440, height: 940 });
+    await page.goto(base + '/model-studio');
+    await ready();
+  }
   if (rigs) await rigJourney(page, base, current);
-  if (!rigs || process.argv.includes('--library')) {
+  if ((!rigs && !portraits) || process.argv.includes('--library')) {
     await page.click('#stock');
     await ready();
     await page.click('#custom');
@@ -123,7 +163,9 @@ try {
     const publish = async () => {
       await page.click('#publish');
       await page.click('#accept');
-      await page.waitForFunction(() => document.querySelector('#state').textContent === 'Published mapping');
+      await page.waitForFunction(
+        () => document.querySelector('#state').textContent === 'Published mapping',
+      );
       await ready();
     };
     await page.click('#guides');
@@ -156,6 +198,26 @@ try {
     const variants = (await current()).entries;
     assert.equal(variants.length, 2);
     assert.equal(variants.find((e) => e.variant === 'hue').match, 21);
+    if (process.argv.includes('--review')) {
+      await page.click('#review-open');
+      const review = page.locator('dialog.model-review');
+      await review.locator('[data-finish]').selectOption('oak');
+      await review.locator('[data-group]').selectOption('shape');
+      assert.equal(await review.locator('.mr-rows input:checked').count(), 2);
+      await review.locator('[data-batch]').click();
+      page.once('dialog', (d) => d.accept());
+      await review.locator('[data-batch]').click();
+      await review.waitFor({ state: 'detached' });
+      assert.deepEqual(
+        (await current()).entries.map((e) => e.material),
+        ['oak', 'oak'],
+      );
+      await page.click('#review-open');
+      await review.locator('[data-before]').selectOption({ index: 2 });
+      await page.waitForTimeout(500);
+      await page.screenshot({ path: path.join(out, 'admin-checkpoint.png') });
+      await review.locator('[data-done]').click();
+    }
     await page.click('#restore');
     await page.click('#accept');
     await page.waitForFunction(() =>
@@ -208,7 +270,7 @@ try {
     if (process.argv.includes('--library')) await libraryJourney(page, base, current);
   }
   assert.deepEqual(errors, []);
-  if (!rigs || process.argv.includes('--library'))
+  if ((!rigs && !portraits) || process.argv.includes('--library'))
     console.log(
       '3D Studio pass · WebGL, GLB and credit, anchors, variants, draft discard, checkpoint, publish, reload, restore, mobile width',
     );
@@ -266,6 +328,30 @@ async function rigJourney(page, base, current) {
     await page.selectOption('#light', 'rain');
     await page.waitForTimeout(500);
     await screenshot('starter');
+    if (process.argv.includes('--review')) {
+      await page.click('#review-open');
+      const review = page.locator('dialog.model-review');
+      await review.locator('[data-site]').selectOption('1');
+      await review
+        .locator('output')
+        .filter({ hasText: /Trammel|unavailable|not installed|missing|undefined/i })
+        .waitFor();
+      console.log(await review.locator('output').textContent());
+      assert.match(await review.locator('output').textContent(), /Trammel/);
+      await review.locator('[data-light]').selectOption('rain');
+      await review.locator('[data-finish]').selectOption('iron');
+      await review.locator('[data-scan]').click();
+      await review.locator('.mr-report div').first().waitFor();
+      assert((await review.locator('figure canvas').first().boundingBox()).width > 360);
+      await page.waitForTimeout(400);
+      await screenshot('review');
+      await review.locator('[data-list]').click();
+      const download = page.waitForEvent('download');
+      await review.locator('[data-export]').click();
+      const result = JSON.parse(await readFile(await (await download).path()));
+      assert(result.report.length && result.clips.length);
+      await review.locator('[data-done]').click();
+    }
     await page.click('#atelier-open');
     const atelier = page.locator('dialog.atelier');
     await atelier.locator('[data-cost]').filter({ hasText: 'tris' }).waitFor();
@@ -462,7 +548,9 @@ async function libraryJourney(page, base, current) {
     await view.locator('#triangles').filter({ hasText: 'triangles' }).waitFor();
     await view
       .locator('canvas')
-      .evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      .evaluate(
+        () => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))),
+      );
   };
   const open = async () => {
     await page.click('[data-dimension="3d"]');

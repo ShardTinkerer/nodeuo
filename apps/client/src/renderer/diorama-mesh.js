@@ -6,7 +6,7 @@ import { indexMesh } from './diorama-index.js';
 import { lightField } from './diorama-light-field.js';
 import { drawObjectOverrides, drawActorOverride, collectRig, hasRigDeath } from './diorama-overrides.js';
 import { drawRig } from './diorama-rig.js';
-import { drawTerrain, drawPaths, contactField, terrainField } from './diorama-ground.js';
+import { drawTerrain, drawPaths, drawShore, contactField, terrainField } from './diorama-ground.js';
 import { drawBuildings } from './diorama-buildings.js';
 import { drawLife, drawFigures } from './diorama-life.js';
 import { workshopLamp } from './diorama-workshops.js';
@@ -76,8 +76,9 @@ export function buildDiorama(model, includePeople = true, cache) {
     drawFigures(g, model.people, undefined, render);
   }
   const lamps = sceneLamps(model.objects);
-  const result = g.finish();
   const field = terrainField(model, true);
+  drawShore(g, model, field);
+  const result = g.finish();
   return {
     ...result,
     itemPoses,

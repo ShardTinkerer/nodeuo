@@ -75,6 +75,63 @@ export function beltDetails(r, m, pose, hide, edge) {
     link(tip, [tip[0], tip[1] - 0.038, tip[2] - 0.033], 0.036, 0.013, edge, 16, 5);
   }
   const fitted = m.detailTier != null && !m.bindSkin;
+  if ((m.portrait || m.avatarLod === 2) && !m.bindSkin) {
+    const x = 0.178 + sway * 0.043;
+    const z = 0.11 + Math.abs(sway) * 0.229;
+    r.profile(
+      x,
+      0,
+      z,
+      [
+        [0.742, 0.044, 0.04],
+        [0.751, 0.068, 0.062],
+        [0.781, 0.072, 0.064],
+        [0.839, 0.068, 0.056],
+        [0.885, 0.061, 0.049],
+        [0.91, 0.055, 0.041],
+      ],
+      hide,
+      37,
+      m.portrait ? 18 : 10,
+      3,
+    );
+    r.profile(
+      x,
+      0,
+      z,
+      [
+        [0.818, 0.072, 0.066],
+        [0.839, 0.073, 0.064],
+        [0.891, 0.065, 0.054],
+        [0.91, 0.061, 0.044],
+      ],
+      0x68442d,
+      37,
+      m.portrait ? 18 : 10,
+      1,
+    );
+    const flap = (t, s) => [x + 0.057 * t, 0.811 + 0.026 * t * t + s, z + 0.067 - 0.028 * t * t];
+    if (m.portrait)
+      for (let i = 0; i < 14; i++) {
+        const a = i / 7 - 1,
+          b = (i + 0.68) / 7 - 1;
+        link(flap(a, 0.012), flap(b, 0.012), 0.0014, 0.0014, 0xc3a475, 40, 4);
+      }
+    r.oval(...flap(0, 0.01), 0.009, 0.01, 0.006, edge, 16, 10);
+    if (!m.gear?.[12]) {
+      r.block(0, 0.9, 0.188, 0.058, 0.035, 0.005, 0x513428, 37);
+      r.block(0.008, 0.918, 0.193, 0.05, 0.004, 0.005, edge, 16);
+      for (const s of [-1, 1]) {
+        r.block(s * 0.031, 0.895, 0.191, 0.006, 0.047, 0.005, edge, 16);
+        r.block(0, 0.916 + s * 0.02, 0.191, 0.068, 0.006, 0.005, edge, 16);
+        for (let i = 0; i < 3; i++) {
+          const a = 0.27 + i * 0.188;
+          r.oval(s * 0.211 * Math.sin(a), 0.92, 0.17 * Math.cos(a), 0.005, 0.005, 0.006, edge, 16, 6);
+        }
+      }
+    }
+    return;
+  }
   const flap = [0.178 + sway * 0.043, 0.806, (fitted ? 0.168 : 0.155) + Math.abs(sway) * 0.229];
   const a = [0.225, 0.832, fitted ? 0.161 : 0.145],
     b = [0.126, 0.849, fitted ? 0.162 : 0.148];

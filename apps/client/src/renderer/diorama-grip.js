@@ -6,7 +6,7 @@ import { tome, arcaneStaff } from './diorama-wardrobe.js';
 import { LEATHER } from './diorama-outfit.js';
 import { tint } from './diorama-craft.js';
 
-export function wield(r, p, item, side, reach = 0, scale = 1) {
+export function wield(r, p, item, side, reach = 0, scale = 1, portrait = false) {
   if (!item) return false;
   const o = {
     id: item.id ?? item.itemId ?? 0,
@@ -20,7 +20,7 @@ export function wield(r, p, item, side, reach = 0, scale = 1) {
   };
   const k = equipmentStyle(o);
   if (k === 'book') {
-    tome(r, [p[0] - side * 0.041, p[1] - 0.031, p[2] + 0.039], item.color, item);
+    tome(r, [p[0] - side * 0.041, p[1] - 0.031, p[2] + 0.039], item.color, item, false, portrait);
     return true;
   }
   if (!k || ['crescent', 'quiver'].includes(k)) return false;
@@ -38,6 +38,7 @@ export function wield(r, p, item, side, reach = 0, scale = 1) {
       o,
       (x, h) => [p[0] + x * scale + side * h * t * 0.061, p[1] + h * t * co, p[2] + h * t * si],
       scale,
+      portrait,
     );
     return true;
   }
@@ -72,10 +73,20 @@ export function wield(r, p, item, side, reach = 0, scale = 1) {
     // with an inset of dyed leather and a pair of rivets at each end.
     const size = k === 'kite' ? 1 : /buckler|small/.test(o.name) ? 0.73 : /large/.test(o.name) ? 1.133 : 1;
     const inner = k === 'kite' ? 0.017 : 0.022;
+    if (portrait && k === 'shield') {
+      const rim = (u, d) => local([0.261 * size * Math.sin(u), d, 0.282 * size * Math.cos(u)]);
+      const trim = o.color ?? 0xbf9759;
+      for (let i = 0; i < 40; i++) {
+        const a = (i * Math.PI) / 20,
+          b = ((i + 1) * Math.PI) / 20;
+        r.link(rim(a, 0.054), rim(b, 0.054), 0.011, 0.011, trim, 16, 6);
+        if (i % 2 === 0) r.oval(...rim(a, 0.066), 0.006, 0.006, 0.006, 0xeac88b, 16, 6);
+      }
+    }
     const stamp = (x, z, depth = 0) =>
       local([size * (x * cs + z * sn), inner - depth, size * (z * cs - x * sn)]);
     // Close the visible gap between the inside face and the palm.
-    const grasp = (s) => stamp(0, s * 0.087 / size, inner + 0.064);
+    const grasp = (s) => stamp(0, (s * 0.087) / size, inner + 0.064);
     r.link(grasp(-1), grasp(1), 0.021 * scale, 0.021 * scale, 0x613a28, LEATHER, 5);
     for (const sign of [-1, 1]) {
       r.link(grasp(sign), stamp(0, sign * 0.137), 0.02 * scale, 0.031 * scale, 0xa57b40, 16, 5);

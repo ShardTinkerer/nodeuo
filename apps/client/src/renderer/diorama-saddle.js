@@ -48,8 +48,13 @@ export function equinePose(m) {
     moving || !t || m.mounted || m.action || m.fall != null
       ? 0
       : Math.max(0, Math.sin(t * 0.56) * 3 - 2) ** 2;
-  const pitch = -1.39 * graze - (moving ? lift * (m.running ? 1.2 : 0.83) : 0.044 * Math.sin(t * 1.74));
-  const yaw = (moving ? -step * 0.117 : 0.085 * Math.sin(t * 0.75)) - (m.saddleRoll ?? 0) * 0.46;
+  const pitch =
+    -1.39 * graze -
+    (moving ? lift * (m.running ? 1.2 : 0.83) : 0.044 * Math.sin(t * 1.74)) -
+    (m.pitchForward ?? 0) * 0.53 +
+    (m.brace ?? 0) * 0.74;
+  const yaw =
+    (moving ? -step * 0.117 : 0.085 * Math.sin(t * 0.75)) - (m.saddleRoll ?? 0) * 0.46 + (m.bank ?? 0) * 1.69;
   const sp = Math.sin(pitch),
     cp = Math.cos(pitch),
     sy = Math.sin(yaw),
@@ -73,6 +78,12 @@ export function equinePose(m) {
 export function bendNeck(r, { point }) {
   return {
     link: (a, b, ...args) => r.link(point(a), point(b), ...args),
+    sweep: (rows, guide, ...args) =>
+      r.sweep(
+        rows.map(([p, ...shape]) => [point(p), ...shape]),
+        guide,
+        ...args,
+      ),
     quad: (a, b, c, d, ...args) => r.quad(point(a), point(b), point(c), point(d), ...args),
     tri: (a, b, c, ...args) => r.tri(point(a), point(b), point(c), ...args),
     oval: (x, y, z, ...args) => r.oval(...point([x, y, z]), ...args),

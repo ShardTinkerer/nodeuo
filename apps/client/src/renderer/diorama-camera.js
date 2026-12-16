@@ -26,21 +26,25 @@ export function shoulderRig() {
   let arm = 0,
     last = 0,
     prior;
-  return (pos, yaw, pitch, now, distance, still, revision = 0) => {
+  return (pos, yaw, pitch, now, distance, still, revision = 0, portrait = false) => {
     const ca = Math.cos(yaw),
       sa = Math.sin(yaw);
-    const tilt = Math.max(-1.22, Math.min(1.05, pitch - 0.26));
+    const tilt = Math.max(-1.22, Math.min(portrait ? (pos.mounted ? 0.22 : 0.18) : 1.05, pitch - 0.26));
     const radius = pos.mounted ? 4.65 : 3.65;
     const back = Math.cos(tilt) * radius;
-    const dx = -sa * back + ca * 0.72,
-      dz = ca * back + sa * 0.72;
-    const dy = -Math.sin(tilt) * radius + 0.3;
+    // Centre a photo on the torso. Both collision rays follow the new camera.
+    const side = portrait ? 0 : 0.72;
+    const dropToCentre = pos.mounted ? 1.13 : 0.67;
+    const dx = -sa * back + ca * side,
+      dz = ca * back + sa * side;
+    const dy = -Math.sin(tilt) * radius + (portrait ? -dropToCentre : 0.3);
     const length = Math.hypot(dx, dy, dz);
     // Do not raycast thousands of static triangles again on idle frames.
     // A changed leaf, boat, origin or camera always invalidates this result.
     if (
       !prior ||
       prior.revision !== revision ||
+      prior.portrait !== portrait ||
       prior.x !== pos.x ||
       prior.y !== pos.y ||
       prior.z !== pos.z ||
@@ -51,20 +55,23 @@ export function shoulderRig() {
       // The head ray alone can pass between two battlements while the
       // rider disappears. Trace from the torso to the SAME camera point.
       // A parallel ray would pass underneath the bridge's raised parapet.
-      const nx = dx / length, ny = dy / length, nz = dz / length;
+      const nx = dx / length,
+        ny = dy / length,
+        nz = dz / length;
       let hit = distance(pos, nx, ny, nz, length + 0.25);
       if (hit > 0.95) {
         const drop = pos.mounted ? 1.4 : 0.84;
         const lower = { x: pos.x, y: pos.y - drop, z: pos.z };
         const span = Math.hypot(dx, dy + drop, dz);
-        const clearance = distance(lower, dx / span, (dy + drop) / span, dz / span, hit * span / length);
-        hit = Math.min(hit, clearance * length / span);
+        const clearance = distance(lower, dx / span, (dy + drop) / span, dz / span, (hit * span) / length);
+        hit = Math.min(hit, (clearance * length) / span);
       }
       prior = {
         ...pos,
         yaw,
         pitch,
         revision,
+        portrait,
         hit,
       };
     }
@@ -78,7 +85,7 @@ export function shoulderRig() {
     const f = arm / length;
     return {
       eye: { x: pos.x + dx * f, y: pos.y + dy * f, z: pos.z + dz * f },
-      pitch: tilt - 0.055,
+      pitch: portrait ? Math.atan2(-dy * f - dropToCentre, back * f) : tilt - 0.055,
       body: true,
     };
   };
@@ -86,6 +93,33 @@ export function shoulderRig() {
 
 export function zoomForFov(degrees) {
   return 1 / (1.58 * Math.tan((degrees * Math.PI) / 360));
+}
+
+// Only widen for the visible, aimed-at mobile. Both picking and projection
+// consume the resulting lens, with no change to position or targeting range.
+export function closeCombatLens() {
+  let scale = 1,
+    last;
+  return (now, enabled, people, eye, yaw, focus) => {
+    const dt = Math.max(0, Math.min(80, now - (last ?? now)));
+    last = now;
+    if (!enabled) return (scale = 1);
+    const actor = focus && people?.find((m) => m.serial === focus && !m.hidden && !m.ghost);
+    let target = 1;
+    if (actor) {
+      const dx = actor.x - eye.x,
+        dz = actor.z - eye.z;
+      const facing = dx * Math.sin(yaw) - dz * Math.cos(yaw);
+      if (facing > 0 && Math.abs(actor.y - eye.y) < 3.8) {
+        const distance = Math.hypot(dx, dz);
+        const blend = Math.max(0, Math.min(1, (2.25 - distance) / 1.45));
+        target -= 0.24 * blend * blend * (3 - 2 * blend);
+      }
+    }
+    scale += (target - scale) * (1 - Math.exp(-dt / (target < scale ? 115 : 285)));
+    if (Math.abs(target - scale) < 0.0008) scale = target;
+    return scale;
+  };
 }
 
 // Only smooth a one-step server rewind if the segment stays unobstructed.

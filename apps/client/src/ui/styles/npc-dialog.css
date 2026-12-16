@@ -13,6 +13,10 @@ body.uo-vn-open #dom-ui > :not(.uo-vn) { visibility: hidden; }
 .uo-vn-top b { margin: 0 12px; font-weight: 400; opacity: .5; }
 .uo-vn-top button, .uo-vn-dialogue nav button, .uo-vn-show { color: #e2d2b7; background: transparent; border: 0; padding: 8px 12px; font-size: 12px; letter-spacing: .04em; }
 .uo-vn-top button:hover, .uo-vn-dialogue nav button:hover { color: #fff4df; }
+.uo-vn-top { z-index: 1; }
+.uo-vn-top button[data-vn-models] { margin-left: auto; margin-right: 12px; border: 1px solid #d5ab7366; border-radius: 20px; background: #10191dbf; }
+.uo-vn-top button[data-vn-models][aria-pressed=true] { border-color: #dfc395; color: #ffe8c8; background: #355952ee; }
+.uo-vn-top button[data-vn-models][aria-pressed=true]::before { content: '✓ '; }
 .uo-vn kbd { font: inherit; border: 1px solid #736345; border-radius: 3px; margin-left: 8px; padding: 2px 5px; }
 .uo-vn-actors { position: absolute; inset: 10% 0 0; pointer-events: none; }
 .uo-vn-actor { position: absolute; bottom: -8%; width: 33%; height: 100%; display: flex; justify-content: center; align-items: end; }
@@ -50,6 +54,37 @@ body.uo-vn-open #dom-ui > :not(.uo-vn) { visibility: hidden; }
   .uo-vn-choices { width: min(420px, 80%); top: 38%; } .uo-panel.uo-vn .uo-vn-choice { font-size: 13px; padding: 10px 12px; }
   .uo-vn-dialogue { left: 3%; right: 3%; bottom: 2%; padding: 18px 18px 8px; } .uo-vn-speaker { left: 12px; top: -39px; gap: 12px; padding: 8px 12px; }
   .uo-vn-speaker h2 { font-size: 19px; } .uo-vn-text { min-height: 70px; font-size: 15px; } .uo-vn-dialogue nav { gap: 0; }
+}
+@media (max-width: 520px) {
+  .uo-vn-top > span { display: none; }
+  .uo-vn-top button[data-vn-models] { margin-left: 0; }
+}
+/* On portrait phones, bottom-aligned actors would sit behind the speech
+   panel. Reserve a row for faces and let the action list scroll separately. */
+@media (max-width: 800px) and (orientation: portrait) {
+  .uo-panel.uo-vn:not(.uo-vn--hidden) {
+    display: grid; grid-template-rows: minmax(0, 1fr) minmax(0, 1fr) auto;
+    padding: 50px 3% 12px;
+  }
+  .uo-vn:not(.uo-vn--hidden) .uo-vn-actors {
+    position: relative; inset: auto; overflow: hidden;
+    mask-image: linear-gradient(black 74%, transparent 100%);
+  }
+  .uo-vn-actor { bottom: auto; top: 0; align-items: start; width: 49%; }
+  .uo-vn-actor--npc { left: 0; }
+  .uo-vn-actor--player { right: 0; }
+  .uo-vn-actor canvas { height: 155%; object-position: center top; }
+  .uo-vn-actor canvas.uo-vn-portrait--creature { height: 100%; }
+  .uo-vn:not(.uo-vn--hidden) .uo-vn-choices {
+    display: grid; grid-template-rows: auto minmax(0, 1fr);
+    position: relative; inset: auto; transform: none; width: min(460px, 100%); justify-self: center;
+  }
+  .uo-vn-choices > p { margin: 6px auto; }
+  .uo-vn-choices [data-vn-actions] { max-height: none; }
+  .uo-vn-dialogue { position: relative; inset: auto; margin-top: 42px; }
+  .uo-vn-text { min-height: 48px; max-height: 14dvh; }
+  .uo-vn-dialogue footer { gap: 5px; margin-top: 4px; }
+  .uo-vn-dialogue nav button { padding: 8px; }
 }
 @media (max-height: 600px) {
   .uo-vn-top { top: 6px; } .uo-vn-choices { top: 34%; } .uo-vn-choices > p { margin-bottom: 6px; }

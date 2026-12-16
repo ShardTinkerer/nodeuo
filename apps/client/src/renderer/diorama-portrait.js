@@ -1,12 +1,14 @@
 import { tint } from './diorama-craft.js';
 import { auricle, orbit, skull } from './diorama-portrait-sculpt.js';
+import { beardStyle, hairStyle } from './diorama-hair-styles.js';
+import { faceStudy } from './diorama-face-study.js';
 
 const irises = [0x395c63, 0x5c5131, 0x526755, 0x473326];
 
 // Serial selects a restrained variation of the same skull. Position, gear
 // and animation frames must never change identity or the fit of a helmet.
 export function portraitShape(m, feminine) {
-  const seed = Math.imul((m.serial ?? 0) ^ ((m.body ?? 0) << 16), 0x9e3779b1) >>> 0;
+  const seed = Math.imul((m.serial & 0xffff) ^ ((m.body ?? 0) << 16), 0x9e3779b1) >>> 0;
   const feature = (n) => ((seed >>> n) & 31) / 31 - 0.5;
   return {
     nose: (feminine ? 0.022 : 0.027) + 0.008 * feature(7),
@@ -85,6 +87,20 @@ function features(r, m, skin, shape) {
 export function face(r, m, skin, hair, elven, gargoyle, feminine, detail, premium = false, refine = false) {
   const { profile, link, tri, quad } = r;
   const shape = portraitShape(m, feminine);
+  if (m.avatarLod && premium && detail && faceStudy) {
+    const speech = jawDrop(m);
+    if (elven) {
+      shape.jaw *= 0.93;
+      shape.chin *= 0.9;
+      shape.nose *= 0.91;
+    } else if (gargoyle) {
+      shape.jaw *= 1.1;
+      shape.chin *= 1.08;
+      shape.nose *= 0.84;
+    }
+    faceStudy(r, m, shape, skin, hair, elven, gargoyle, feminine, speech);
+    return;
+  }
   const { chin, jaw } = shape;
   if (!detail) {
     profile(
@@ -250,8 +266,39 @@ export function face(r, m, skin, hair, elven, gargoyle, feminine, detail, premiu
 
 // A curved lock has a ridge that catches the key light. Reuse shared
 // endpoints at the roots so there is no visible gap at the hairline.
+export function templeLocks(r, hair, color, pose, fine) {
+  const long = ['long', 'flower', 'pony', 'braid', 'pigtails'].includes(hairStyle(hair));
+  const sway = pose.lockSway ?? 0;
+  for (const s of [-1, 1]) {
+    const n = fine ? 5 : 3;
+    for (let i = 0; i < n; i++) {
+      const f = i / (n - 1);
+      const a = [s * (0.092 - 0.017 * f), 1.661, 0.046 - 0.154 * f];
+      const b = [s * (0.094 - 0.019 * f), 1.602, 0.051 - 0.163 * f];
+      const c = [s * (0.093 - 0.014 * f) + sway * 0.108, 1.548 - 0.056 * f, 0.043 - 0.156 * f];
+      const d = [
+        s * 0.082 + sway * 0.409,
+        long && i > 1 ? 1.371 : 1.552 - 0.117 * f,
+        0.034 - 0.158 * f - (pose.drag ?? 0) * 0.043,
+      ];
+      r.sweep(
+        [
+          [a, 0.018, 0.019],
+          [b, 0.013, 0.019],
+          [c, 0.009, 0.014],
+          [d, 0],
+        ],
+        [1, 0, 0],
+        tint(color, 0.864 + 0.091 * (i % 3)),
+        0,
+        5,
+      );
+    }
+  }
+}
+
 export function locks(r, hair, color, pose, detail, premium = false, refine = false) {
-  const long = /long/.test(hair.name) || hair.id === 0x203c;
+  const long = ['long', 'flower', 'mullet', 'medium'].includes(hairStyle(hair));
   const { profile, link, tri, quad } = r;
   profile(
     0,
@@ -393,12 +440,13 @@ export function locks(r, hair, color, pose, detail, premium = false, refine = fa
 }
 
 export function facialHair(r, beard, color, stone, detail) {
-  const long = stone || /long|full/.test(beard?.name) || beard?.id === 0x203e;
-  const moustache = /moustache|mustache/.test(beard?.name) || beard?.id === 0x2041;
-  const goatee = /goatee/.test(beard?.name) || beard?.id === 0x2040;
+  const style = beardStyle(beard);
+  const long = stone || style === 'long' || style === 'full';
+  const moustache = style === 'moustache';
+  const goatee = style === 'goatee' || style === 'vandyke';
   const c = beard?.color ?? color;
   for (const s of [-1, 1]) {
-    if (!goatee) {
+    if (stone || moustache || ['trimmed', 'full', 'vandyke'].includes(style)) {
       r.sweep(
         [
           [[s * 0.002, 1.54, 0.121], 0.005],

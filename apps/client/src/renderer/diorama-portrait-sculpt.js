@@ -37,6 +37,22 @@ function complexion(r, skin, shape, rings) {
       b = along(rings[i + 1], 12 + s * u);
     return a.map((x, k) => x + (b[k] - x) * (v - i) + (k === 2 ? 0.0007 : 0));
   };
+  // Two short, tapered creases follow the skin instead of floating above
+  // the nasolabial fold on a jaw opening or when the head turns.
+  for (const s of [-1, 1]) {
+    const aged = ((tone >>> 10) & 7) > 4;
+    const line = aged ? 0.839 : 0.922;
+    const ridge = onCheek(s, 3.8, 4.41);
+    const lower = onCheek(s, 4.24, 3.71);
+    const inner = onCheek(s, 3.68, 4.38);
+    const top = onCheek(s, 2.52, 5.46);
+    r.tri(top, ridge, inner, tint(skin, line), 17);
+    r.tri(lower, inner, ridge, tint(skin, line + 0.026), 17);
+    if (aged) {
+      const crease = onCheek(s, 6.42, 7.44);
+      r.tri(crease, onCheek(s, 8.52, 7.69), onCheek(s, 6.94, 7.592), tint(skin, 0.87), 17);
+    }
+  }
   if ((tone & 7) < 3) {
     for (const s of [-1, 1])
       for (let j = 0; j < 5; j++) {
@@ -94,7 +110,16 @@ export function skull(r, skin, shape, feminine, refine = false, speech = 0) {
     [1.727, 0.041, -0.064, 0.039, 0.038, 0.034, 0.029, 0.02, 0.005, -0.012],
     [1.736, 0.011, -0.027, 0.001, 0, -0.001, -0.003, -0.006, -0.01, -0.014],
   ];
+  const breadth = refine ? (((shape.pigment >>> 14) & 15) - 7.5) * 0.00052 : 0;
+  const depth = refine ? (((shape.pigment >>> 22) & 7) - 3.5) * 0.0014 : 0;
   const rings = contours.map(([y, w, nape, ...z]) => {
+    if (refine && y > 1.514 && y < 1.589) {
+      const swell = Math.max(0, 1 - Math.abs(y - 1.566) / 0.044);
+      w += breadth * swell;
+      z[3] += depth * swell * 0.57;
+      z[4] += depth * swell;
+      z[5] += depth * swell * 0.69;
+    }
     const row = [];
     for (let i = -6; i <= 6; i++) row.push([Math.sign(i) * meridians[Math.abs(i)] * w, y, z[Math.abs(i)]]);
     for (const [x, v] of back) row.push([x * w, y, z[6] + v * (nape - z[6])]);
@@ -116,7 +141,8 @@ export function skull(r, skin, shape, feminine, refine = false, speech = 0) {
 // The lids wrap the cornea. Scale the iris and its reflection into the lash
 // line on a blink so the vertex stream remains stable for skinned poses.
 export function orbit(r, m, s, skin, hair, iris, glint, arch, feminine) {
-  const amount = m.blink ? 0.035 : 1 - (m.eyelid ?? 0) * 0.96;
+  const engaged = m.refine && (m.warMode || m.action === 'attack' || m.action === 'cast');
+  const amount = m.blink ? 0.035 : (1 - (m.eyelid ?? 0) * 0.96) * (engaged ? 0.771 : 1);
   const upper = [],
     lower = [],
     rim = [],
@@ -184,6 +210,14 @@ export function orbit(r, m, s, skin, hair, iris, glint, arch, feminine) {
     z + 0.0006,
   ]);
   sheet([brow, crest], tint(hair, 0.77), 0);
+  if (m.refine) {
+    for (let i = 0; i < 4; i++) {
+      const tip = crest[i + 1].slice();
+      tip[1] += 0.0018;
+      tip[2] += 0.0004;
+      r.tri(brow[i], crest[i], tip, tint(hair, 0.94), 0);
+    }
+  }
 }
 
 export function auricle(r, s, skin, elven) {

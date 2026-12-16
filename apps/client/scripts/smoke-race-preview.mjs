@@ -54,6 +54,11 @@ frame.dispose();
 const gump = new RaceChangeGump({ allowed: ['human', 'gargoyle'] });
 assert.equal(gump._preview instanceof AnimatedCharacterFrame, true);
 assert.equal(gump._preview.body, 0x190);
+gump._comboHair.onChange(0x203c);
+gump._comboBeard.onChange(0x204b);
+gump._comboBeardHue.onChange(1135);
+gump._comboHairHue.onChange(1110);
+assert.deepEqual(gump._preview._equipment.map(({ layer, hue }) => [layer, hue]), [[11, 1110], [16, 1135]]);
 const controlsAfterFirstBuild = gump._comboControls.length;
 
 gump._sel.race = 'gargoyle';

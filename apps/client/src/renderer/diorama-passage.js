@@ -3,7 +3,7 @@
 import { TILE_HALF_W } from './iso.js';
 
 const ISO_YAW = -Math.PI / 4;
-const ISO_PITCH = -0.81;
+const ISO_PITCH = -Math.PI / 4;
 const clamp = (t) => Math.max(0, Math.min(1, t));
 function smooth(a, b, t) {
   const u = clamp((t - a) / (b - a));
@@ -35,12 +35,21 @@ export function approach(t, first, zoom2d = 1, still = false, height = 768) {
   const depth = (height * 0.79 * 1.18) / pixels;
   // Bound the starting rig inside the streamed neighbourhood. Compensate
   // with the lens on very small screens and at the extremes of map zoom.
-  const distance = Math.min(21, Math.max(3.9, depth));
-  const lens = Math.min(2.45, Math.max(0.84, (1.18 * distance) / depth));
+  const settle = smooth(0.4, 0.69, t);
+  const arrival = smooth(0.7, 1, t);
+  // Use a long lens over the map, then truck down behind the shoulder.
+  // Changing focal length together with the arm preserves the tile scale.
+  const distance = Math.min(39, Math.max(6, depth * 2.45));
+  const lens = (1.18 * distance) / depth;
+  const arm = (distance * (1 - settle) + 3.22 * settle) * (1 - arrival);
   return {
-    lift: distance * (1 - smooth(0.39, 1, t)) ** 1.35,
-    turn: smooth(0.375, 0.97, t),
-    look: smooth(0.424, 0.735, t),
+    lift: arm,
+    turn: smooth(0.4, 0.69, t),
+    arrival,
+    look: settle,
+    phase: t < 0.23 ? 'map' : t < 0.53 ? 'isometric' : t < 0.87 ? 'shoulder' : 'eyes',
+    shoulder: 0.67 * settle * (1 - smooth(0.7, 0.95, t)),
+    sink: smooth(0.71, 0.92, t),
     lens,
     scale,
     opacity: smooth(0.22, 0.465, t),
@@ -57,17 +66,18 @@ export function flightCamera({ eye, yaw, pitch, zoom }, flight) {
   // Let the gaze rise ahead of the descending camera. The avatar passes
   // below the lens before the renderer switches to the hands or saddle.
   // Keep the eye above ground even when leaving while looking straight up.
-  const slope = -ISO_PITCH + 0.28 * look;
-  const radius = lift * Math.cos(slope);
-  const aim = ISO_PITCH * (1 - look) + pitch * look * (1 - smooth(0, 0.94, lift));
+  const { shoulder = 0, sink = 1 } = flight;
+  const rise = Math.min(0.85 * lift, lift * (Math.SQRT1_2 - 0.27 * look) + Math.max(0, 3.22 - lift) * 0.39);
+  const radius = Math.sqrt(Math.max(0, lift * lift - rise * rise));
+  const aim = ISO_PITCH * (1 - look) - 0.36 * look * (1 - sink) + pitch * look * (1 - smooth(0, 0.94, lift));
   return {
     yaw: heading,
     pitch: aim,
     zoom: lens * (1 - turn) + zoom * turn,
     eye: {
-      x: eye.x - Math.sin(heading) * radius,
-      z: eye.z + Math.cos(heading) * radius,
-      y: eye.y + Math.sin(slope) * lift - 0.14 * smooth(0, 4, lift),
+      x: eye.x - Math.sin(heading) * radius + Math.cos(heading) * shoulder,
+      z: eye.z + Math.cos(heading) * radius + Math.sin(heading) * shoulder,
+      y: eye.y + rise,
     },
   };
 }
@@ -91,21 +101,25 @@ export function passage(root, stage, camera) {
     root.style.removeProperty('--d-ui');
     root.classList.remove('d-passage');
     delete root.dataset.passage;
+    delete root.dataset.flightPhase;
     active = false;
   }
   function frame(now, first, still, eye, yaw = ISO_YAW) {
     if (!active) return;
     // Start on the first drawable frame, never at the start of asset loading.
     // A cold shader compile or a suspended tab must not skip the whole arc.
-    const elapsed = Math.min(64, Math.max(0, now - (previous ?? now)));
+    // A reduced-motion fade can complete in one slow frame. It should
+    // never keep a software renderer active for several extra seconds.
+    const elapsed = Math.min(still ? 132 : 64, Math.max(0, now - (previous ?? now)));
     previous = now;
-    duration ??= !first ? 340 : (reverse ? 880 : 1080) + (230 * Math.abs(turnFromMap(yaw))) / Math.PI;
+    duration ??= !first ? 340 : (reverse ? 1180 : 1390) + (225 * Math.abs(turnFromMap(yaw))) / Math.PI;
     t = clamp(t + ((reverse ? -1 : 1) * elapsed) / (still ? 132 : duration));
     if ((!reverse && t === 1) || (reverse && t === 0)) {
       restore();
       return;
     }
     const p = approach(t, first, camera.zoom, still, window.innerHeight);
+    if (p.phase && root.dataset.flightPhase !== p.phase) root.dataset.flightPhase = p.phase;
     if (still) Object.assign(stage.style, saved);
     else {
       // The rider sits higher in both renderers. Include the 2D camera's

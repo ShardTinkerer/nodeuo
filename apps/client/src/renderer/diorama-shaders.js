@@ -1,4 +1,6 @@
 import { surfaceLight } from './diorama-surface-light.js';
+import { hairShader } from './diorama-hair-shader.js';
+import { garmentShader } from './diorama-garment-shader.js';
 // Both cameras use the same right/up/forward basis. The shadow camera has
 // a stable world direction and travels with the loaded patch, not the mouse.
 export const head = `#version 300 es
@@ -31,6 +33,7 @@ uniform vec4 trailCentre;
 uniform vec4 air; // dungeon mood, ground wetness, snow cover, FX flash
 uniform highp sampler2D cells;
 uniform int cavern;
+uniform float vistaRange;
 uniform int economy;
 uniform vec4 climate; // precipitation, snow, ground fog and sunset
 uniform float gust;
@@ -58,8 +61,13 @@ vec3 mistColour(){
  daylight=mix(daylight,vec3(.454,.535,.581),climate.z);
  return mix(daylight,vec3(.07,.122,.177),night)+vec3(.69,.85,1.)*bolt;
 }
+float distanceFog(float d){
+ float fog=.31*smoothstep(3.,34.,d)+.69*smoothstep(max(25.,vistaRange*.53),vistaRange*.975,d);
+ return min(1.,fog+.154*climate.x*smoothstep(8.,44.,d));
+}
 float noise2(vec2 uv);
 vec3 hills(vec3 v){
+ if(vistaRange>0.)return mistColour();
  vec2 s=normalize(v.xz+vec2(.0001));
  float h=v.y;
  vec3 fog=mistColour();
@@ -82,6 +90,29 @@ vec4 project(vec3 p){
  return vec4(v.xy*lens.xy+vec2(0.,lens.z*v.z),v.z*1.0008-.105,v.z);
 }
 float noise2(vec2 uv) {return textureLod(sheets,vec3(uv/256.,0.),0.).r;}
+vec3 distantWater(vec3 wp,vec3 ray){
+ float a=noise2(wp.xz*vec2(2.1,8.5)+vec2(.13,.41)*time)-.5;
+ float b=noise2(wp.zx*vec2(3.1,11.3)-vec2(.57,.11)*time)-.5;
+ vec3 n=normalize(vec3(a*.21,1.,b*.32));
+ vec3 sky=mistColour()*(.61+.28*a+.16*b);
+ vec3 tint=mix(vec3(.045,.209,.231),vec3(.014,.071,.089),night);
+ float rim=1.-clamp(-dot(ray,n),0.,1.);
+ vec3 water=mix(tint,sky,.31+.37*rim);
+ float glimmer=pow(max(0.,dot(reflect(ray,n),normalize(sun-vec3(0.,.32*climate.w,0.)))),98.);
+ return water+vec3(.76,.64,.41)*glimmer*(1.-night);
+}
+// Cliff strata follow the measured gradient on both sides of the
+// streamed boundary. Preserve the land tile and its exact collision Z.
+vec3 exposedRock(vec3 albedo,vec3 wp,float slope,float wear){
+ vec2 rock=vec2(wp.x+wp.z*.82,wp.y);
+ float wash=noise2(rock*vec2(.774,1.43));
+ float vein=noise2(rock*vec2(1.11,7.23)+vec2(.61*wash,1.44*wear));
+ float breakage=.29*wash+.47*vein+.24*noise2(rock*21.31);
+ vec3 stone=mix(vec3(.147,.130,.112),vec3(.704,.658,.551),breakage);
+ float seam=sin(.273*rock.x+wp.y*12.32+wash*4.77);
+ stone*=.74+.28*smoothstep(-.92,-.47,seam);
+ return mix(albedo,stone,(1.-smoothstep(.41,.84,slope+.18*(wear-.5)))*.91);
+}
 float hedge(vec3 pos){
  vec2 uv=vec2(pos.x+pos.z*.745,pos.y+.4*pos.z);
  return .52*noise2(uv*13.)+.30*noise2(uv*34.)+.18*noise2(uv*4.6);
@@ -132,7 +163,7 @@ void main(){
  if(riding==2) p=eye+basis*vec3((position.xy+grip.xy)*grip.z,position.z);
  kind=int(material.z+.5);
  skin=material.xy;
- bool skinned=kind==26||kind==27;
+ bool skinned=kind==26||kind==27||kind==38||kind==39||kind==41;
  tint=skinned?base:base*material.x;
  // Negative blue on a skinned mesh holds 8b colour above 16b direction.
  // Rigid meshes have a free material.y channel. Unmarked vertices use
@@ -258,6 +289,8 @@ vec3 soilTint(int id){
 // silhouettes outside the camera, without a second world pass. The field
 // deliberately omits characters, mobile lights and small objects.
 ${surfaceLight}
+${garmentShader}
+${hairShader}
 vec3 reflectedWorld(vec3 ray,float range){
  if(cavern==1)return caveLight()*.58;
  vec3 sky=mistColour()*(.83+.18*max(0.,ray.y));
@@ -298,6 +331,9 @@ void main(){
  // Ground near the bottom of the screen can be closer than the avatar.
  // Never cut below the player's gaze when the camera rises above them.
  float lift=approach.x;
+ // Projected camera travel is not atmosphere between the avatar and
+ // the street. Preserve the true eye distance for occlusion and specular.
+ float fogRange=max(0.,range-lift);
  if(lift>.55 && p.y>approach.y && range<lift-.48){
    vec2 axis=gl_FragCoord.xy/lens.w-vec2(lens.y/lens.x,1.)*.5;
    float tunnel=smoothstep(.55,2.2,lift)*(.58+.16*smoothstep(.3,1.8,lift-range));
@@ -341,6 +377,9 @@ void main(){
  vec2 uv=floorFace?wp.xz:vec2(absn.x>absn.z?wp.z:wp.x,-wp.y);
  vec2 raw=uv;
  if(riding!=0)raw=uv=(p-eye).xy+(p-eye).z*vec2(.737,.319);
+ bool armour=kind==38||kind==39;
+ if(armour||kind==41)raw=uv=skin;
+ if(kind==41&&economy==0&&range<5.)albedo*=hairPigment(skin);
 #ifdef RIG_PASS
  // Grain follows the bind pose, including through turns and world rebases.
  raw=uv=skin+vec2(.082*localPoint.y,.13*localPoint.z-.081*localPoint.x);
@@ -403,6 +442,25 @@ void main(){
    albedo*=.94+.09*noise2(uv*40.)+.035*noise2(uv*3.);
  }
  float damp=1.-smoothstep(.20,.62,wear);
+ if((kind==6||kind==7)&&economy==0&&range<19.){
+   // Follow the fall line of each real roof pitch. Stagger the joints
+   // across courses and roll the underside edge into a narrow shadow.
+   vec2 axis=absn.x>absn.z?wp.zx:wp.xz;
+   vec2 course=axis*vec2(4.2,3.8);
+   course.x+=.5*mod(floor(course.y),2.);
+   float joint=fract(course.y);
+   float lip=1.-smoothstep(.0,.137,joint);
+   float clay=noise2(floor(course)+vec2(.17,.61));
+   float curl=sin(fract(course.x)*6.2832);
+   if(kind==7){
+     float straw=noise2(axis*vec2(46.,2.8));
+     albedo*=.693+.59*straw+.092*wear;
+   }else{
+     float cover=1.-smoothstep(10.,19.,range);
+     albedo*=1.+cover*(.256*(clay-.5)-.166*lip-.071*curl);
+     n=normalize(n+vec3(curl,0.,lip-.47)*(.076*cover));
+   }
+ }
  if(kind==3){
    float grain=noise2(raw*vec2(2.4,49.)+vec2(.3,noise2(raw*2.1)*.86));
    float sunwash=smoothstep(.55,.88,coast*.55+.45*wear);
@@ -460,7 +518,9 @@ void main(){
     if(!floorFace)albedo*=.66+.34*smoothstep(-.05,.77,p.y+wear*.33);
   }
  }
- if(kind==15||kind==16||kind==17)albedo*=.835+.245*grit;
+ if(economy==0&&(kind==12||kind==14||kind==22)&&absn.y<.94)
+    albedo=exposedRock(albedo,wp,absn.y,wear);
+ if(kind==15||kind==16||kind==17||kind==43||kind==44)albedo*=.835+.245*grit;
  // Close-range spun fibre and hammered metal. Fade the tangent relief
  // with pixel footprint rather than shimmering over distant clothing.
  if((kind==15||kind==16)&&economy==0&&fine>.01){
@@ -469,10 +529,19 @@ void main(){
    float patina=smoothstep(.57,.98,wear*.52+grit*.48);
    float bump=kind==16?.036:.094;
    n=normalize(n+(tangent*weave.x+bitan*weave.y)*bump*fine);
-   albedo*=1.+fine*(weave.x*.054-patina*(kind==16?.185:.103));
+   albedo*=1.+fine*(weave.x*(kind==16?.019:.054)-patina*(kind==16?.135:.103));
    if(kind==16)albedo=mix(albedo,albedo*vec3(1.09,.73,.49),patina*fine*.38);
  }
  if(kind==15||kind==27)albedo*=1.-wet*.224;
+ if(armour){
+   vec3 engraving=economy==0?garmentRelief(kind,raw,max(footprint.x,footprint.y)):vec3(.87,0.,0.);
+   albedo*=engraving.x;
+   n=normalize(n+tangent*engraving.y+bitan*engraving.z);
+ }
+ if(kind==40){
+   float cord=sin((raw.x+raw.y*.34)*469.)*sin(raw.y*298.);
+   albedo*=1.+.179*cord*(1.-smoothstep(.003,.011,max(footprint.x,footprint.y)));
+ }
  if(kind==37){
    // Grained hide. Keep the dye, darken pores and catch wet edges.
    float pore=smoothstep(.57,.93,grit);
@@ -511,12 +580,16 @@ void main(){
    albedo*=1.+.47*fibre+.26*tuft*curl+.16*(coatNoise(localPoint*6.)-.5)*fine;
    if(economy==0)n=normalize(n+fibre*tangent*(.28+.18*wet));
 #else
-   vec2 flow=skin+vec2(.31*skin.y+.015*noise2(skin*5.),0.);
-   float clump=noise2(flow*vec2(26.,9.));
-   float coat=noise2(flow*vec2(124.,17.)+vec2(1.7*clump,0.));
-   float thread=1.-smoothstep(.003,.016,max(footprint.x,footprint.y));
+   // Follow the transported coat UV. Fade tight grain first wherever
+   // the barrel, muzzle or a flexing hock compresses across a pixel.
+   vec2 flow=skin+vec2(.16*skin.y+.009*noise2(skin*5.),0.);
+   float texel=max(length(dFdx(skin)),length(dFdy(skin)));
+   float clump=noise2(flow*vec2(34.,18.));
+   float coat=noise2(flow*vec2(153.,31.)+vec2(1.21*clump,0.));
+   float thread=1.-smoothstep(.0024,.011,texel);
    float fibre=(coat-.5)*thread;
-   albedo*=1.+.62*fibre+fine*(.35*(clump-.5)+.28*(noise2(skin*5.)-.5));
+   float tuft=1.-smoothstep(.011,.036,texel);
+   albedo*=1.+.49*fibre+tuft*.221*(clump-.5)+fine*.154*(noise2(skin*5.)-.5);
    if(economy==0)n=normalize(n+fibre*tangent*(.26+.2*wet));
 #endif
  }
@@ -564,6 +637,24 @@ void main(){
        float spray=noise2(sprayUv)+noise2(wp.zx*16.23-phase*.62)*.56;
        albedo=mix(albedo,vec3(.86,.95,.93),smoothstep(.77,1.56,spray+ground.a*.66)*.87);
      }
+     if(economy==0&&ground.a<.01&&range<23.){
+       // A wet shoreline is determined by the four real neighbours of
+       // this water cell. Exclude covered decks and open ocean centres.
+       vec2 delta=fract(p.xz+.5)-.5;
+       vec2 edge=.5-abs(delta);
+       int across=int(cell(p.xz+vec2(sign(delta.x),0.)).r*255.+.5);
+       int along=int(cell(p.xz+vec2(0.,sign(delta.y))).r*255.+.5);
+       if(across==0||across==2||across==23)edge.x=1.;
+       if(along==0||along==2||along==23)edge.y=1.;
+       float shore=min(edge.x,edge.y);
+       if(shore<.47){
+         float wave=.115+.068*sin(phase*2.7+coast*4.4)+.139*wet;
+         float line=abs(shore-wave+.07*ripple.x);
+         float froth=(1.-smoothstep(.018,.083,line))*(.36+.56*grit);
+         float wash=(1.-smoothstep(.012,.35,shore))*(.12+.72*wear);
+         albedo=mix(albedo,vec3(.81,.914,.881),clamp(.687*froth+wash*.641,0.,1.));
+       }
+     }
      float reflected=max(0.,dot(reflect(-view,n),normalize(sun-vec3(0.,.32*climate.w,0.))));
      albedo+=vec3(.9,.54,.24)*pow(reflected,110.)*(1.-night);
      albedo+=smoothstep(.99,1.32,w)*vec3(.113,.184,.17);
@@ -575,11 +666,15 @@ void main(){
  float ndl=max(0.,dot(n,sun));
  if(kind==28||kind==29){
    vec2 flow=kind==28?wp.zx:wp.xz;
-   float crossRiver=flow.x+.089*noise2(flow*2.3)+.09*sin(wp.y*1.7+flow.x*2.);
-   float fall=-wp.y-time*2.7;
-   float froth=noise2(flow*4.8+vec2(0.,-time*2.))+noise2(flow*10.5+time*.8);
-   float w=.42*noise2(vec2(crossRiver*3.,fall*.62))+.31*noise2(vec2(crossRiver*19.,fall*2.3))+.27*noise2(vec2(crossRiver*61.,fall*7.));
-   float foam=mix(w,.5*froth,smoothstep(.71,.99,absn.y));
+   // Follow the same current down the lip and into the pool. Smoothed
+   // slopes spread the transition from streaming water to rolling spray.
+   float crossRiver=flow.x+.071*noise2(flow*2.3)+.047*sin(wp.y*1.7+flow.x*2.);
+   float fall=(skin.x>.75?flow.y:-flow.y)-wp.y-time*2.7;
+   vec2 stream=vec2(crossRiver,fall);
+   float w=.42*noise2(stream*vec2(3.,.62))+.31*noise2(stream*vec2(19.,2.3))+.27*noise2(stream*vec2(61.,7.));
+   vec2 curl=stream+vec2(.11*w,.08*sin(crossRiver*7.+time));
+   float froth=.38*noise2(curl*vec2(5.,3.))+.38*noise2(curl*16.1)+.24*noise2(curl*43.+time*.8);
+   float foam=mix(w,.71*froth+.29*w+.061,smoothstep(.57,.98,absn.y));
    albedo=mix(vec3(.057,.235,.252),vec3(.819,.91,.906),smoothstep(.26,.762,foam));
    albedo+=vec3(.104,.129,.143)*smoothstep(.59,.83,w)*(.87+.53*grit);
    ndl=.38+.39*foam;
@@ -599,14 +694,14 @@ void main(){
  if(cavern==0)radiance*=mix(vec3(1.),vec3(.79,.76,.72),sheltered);
  radiance+=vec3(.66,.84,1.)*bolt*(1.-.84*sheltered);
  if(cavern==1){
-   float pool=immersed==1?1./(1.+range*range*.115):.45;
+   float pool=immersed==1?1./(1.+fogRange*fogRange*.115):.45;
    float shadow=1.;
    if(economy==0&&range<13.)shadow=.83+.24*noise2(raw*vec2(.736,.979)+vec2(.173,-.137)*time);
    radiance=(caveLight()*(.81+.22*n.y)+vec3(.826,.566,.287)*pool*(.52+.48*max(0.,dot(n,view)))*(1.-.38*night))*shadow;
  }
  float spec=pow(max(0.,dot(normalize(view+sun),n)),24.);
  vec3 lamp=vec3(0.);
-  bool metal=kind==16;
+  bool metal=kind==16||armour;
   float polishLevel=metal?.32:kind==26?.42:kind==37?.53:kind==3?.68:kind==2?.25:kind==27||kind==15?.94:.76;
   float conductor=metal?.76:0.;
   #ifdef RIG_PASS
@@ -649,14 +744,15 @@ void main(){
   vec3 d=flash.xyz-p;
   radiance+=(flash.w<0.?vec3(.29,.64,1.):vec3(1.,.51,.18))*abs(flash.w)/(1.+dot(d,d)*2.);
  }
- if(floorFace&&kind!=2&&kind!=6&&kind!=7&&kind!=10&&kind<15){
+ bool floorCloth=kind==15&&abs(p.y-coverHeight(terrainAt(p.xz).r))<.192;
+ if(floorFace&&kind!=2&&kind!=6&&kind!=7&&kind!=10&&(kind<15||floorCloth)){
    vec2 atFoot=p.xz/42.+.5;
     float contactShade=texture(contact,atFoot).r;
     if(economy==0&&range<10.){
       vec2 spread=vec2(.0038,0.);
       contactShade=.56*contactShade+.11*(texture(contact,atFoot+spread).r+texture(contact,atFoot-spread).r+texture(contact,atFoot+spread.yx).r+texture(contact,atFoot-spread.yx).r);
     }
-   radiance*=1.-contactShade*.78*(1.-smoothstep(.28,1.32,p.y));
+   radiance*=1.-contactShade*.78*(1.-smoothstep(.28,1.32,p.y))*(1.-smoothstep(20.,21.,max(abs(p.x),abs(p.z))));
  }
  float puddle=0.;
  if(walking&&wet>.01&&kind!=12&&kind!=13&&kind!=22&&kind!=23){
@@ -692,14 +788,27 @@ void main(){
    vec3 reflected=vec3(.84,.80,.71)*vis*(1.-night)+min(vec3(.9),lamp);
    result+=reflected*(.11+.14*wet)*(.49*wax+spec*(.77+.22*grit));
  }
- if(kind==16||kind==26||kind==27||kind==15){
+ if(kind==41||kind==42){
+   // Rough keratin and a wet cornea have very different highlights.
+   vec3 glint=vec3(.81,.8,.71)*vis*(1.-night)+min(vec3(.86),lamp);
+   if(kind==41){
+     float rim=pow(1.-clamp(dot(view,n),0.,1.),3.);
+     result+=glint*(.27+albedo)*(.096*rim+(.085+.12*wet)*spec);
+   }else {
+     // Subpixel corneas glint through the eyelid. Keep the sclera in
+     // shadow and let the small catchlight on the iris carry the shine.
+     if(albedo.r<.93)result*=vec3(.69,.66,.63);
+     result+=glint*.085*spec;
+   }
+ }
+ if(kind==16||kind==26||kind==27||kind==15||kind==40||armour){
    float grazing=pow(1.-clamp(dot(n,view),0.,1.),3.);
    float fibre=kind==15||kind==27?1.:0.;
-   float polish=kind==16?.83:kind==26?.42:.06;
+   float polish=kind==16?.83:armour?.62:kind==26?.42:kind==40?.31:.06;
    vec3 glint=vec3(.74,.84,.96)*vis*(1.-night)+min(lamp,vec3(1.))*.69;
    float gloss=spec*(polish+.37*wet);
    result+=glint*(gloss+grazing*(.06+.094*wet+.08*fibre));
-   if(kind==16&&economy==0){
+   if((kind==16||armour)&&economy==0){
      vec3 metalSky=mix(vec3(.24,.17,.104),vec3(.43,.58,.68),smoothstep(-.16,.52,reflect(-view,n).y));
      result+=metalSky*(.06+.24*grazing)*(1.-night)*(.37+.63*vis);
    }
@@ -714,8 +823,45 @@ void main(){
    result+=lamp*.37*(.35+rim)+albedo*.115;
  }
  if(kind==9){
-   float warmth=.98+.032*sin(time*4.63+floor(wp.x)*2.1+floor(wp.z)*4.1);
-   result=mix(result*.65+vec3(.128,.194,.236),vec3(1.478,.832,.259)*warmth,night)*(.719+.356*wear);
+   vec2 glass=vec2(absn.x>absn.z?wp.z:wp.x,wp.y);
+   float phase=dot(floor(wp.xz+.5),vec2(2.07,4.152));
+   float warmth=.96+.025*sin(time*4.63+phase)+.022*sin(time*8.46+phase*.634);
+   vec2 pane=floor(vec2(glass.x+glass.y,glass.x-glass.y)*2.814);
+   float shade=.74+.152*noise2(pane+vec2(.5))+.17*wear;
+   vec3 ray=reflect(-view,n);
+   vec3 through=mix(vec3(.089,.114,.122),vec3(.441,.591,.712),smoothstep(-.29,.71,ray.y));
+   if(economy==0&&range<12.){
+     vec2 skyUv=vec2(dot(ray.xz,vec2(.385,.69)),ray.y)*8.+vec2(.37*wear,.041*time);
+     float cloud=.61*noise2(skyUv)+.39*noise2(skyUv*2.7);
+     through+=vec3(.29,.284,.272)*smoothstep(.413,.766,cloud)*smoothstep(-.35,.17,ray.y);
+     float grime=1.-smoothstep(.177,.421,wear+.121*grit);
+     through*=1.-.33*grime;
+   }
+   float shimmer=pow(1.-clamp(dot(n,view),0.,1.),3.);
+   result=mix(result*.281+through*(.84+.37*shimmer),vec3(1.35,.719,.229)*warmth,night)*shade;
+   // Exterior rain runs down the vertical glazing. Use the exposed
+   // half-space, so rain remains visible when looking from indoors.
+   if(economy==0&&range<11.&&climate.x>.005&&cavern==0){
+     vec2 offset=n.xz*.694;
+     float coverA=coverHeight(cell(p.xz+offset).b);
+     float coverB=coverHeight(cell(p.xz-offset).b);
+     if(min(coverA,coverB)<p.y+.031){
+       float lane=floor(glass.x*41.);
+       float seed=fract(noise2(vec2(lane+.381,phase))*31.427);
+       float rate=.139+.71*seed*seed;
+       vec2 grid=glass*vec2(41.,3.2)+vec2(0.,rate*time+seed*3.713);
+       float grain=noise2(floor(grid)+vec2(.5));
+       grid.x+=.143*sin(7.*glass.y+lane*3.4)+.48*(grain-.5);
+       grid.y+=.21*(grain-.5);
+       vec2 distanceToDrop=fract(grid)-.5;
+       float size=length(distanceToDrop*vec2(1.,8.77));
+       float bead=1.-smoothstep(.052,.109+.193*seed,size);
+       float trail=(1.-smoothstep(.012,.091,abs(distanceToDrop.x)))*smoothstep(.007,.082,distanceToDrop.y)*(1.-smoothstep(.117,.44,distanceToDrop.y));
+       float fall=smoothstep(.346,.769,grain)*climate.x*(1.-smoothstep(5.,11.,range));
+       result*=1.-fall*(.222*bead+.189*trail);
+       result+=vec3(.91,.952,1.)*fall*(bead*smoothstep(-.009,.025,distanceToDrop.y)*.56+.109*trail);
+     }
+   }
  }
  if(kind==1) result=albedo*1.27+vec3(.16,.09,.04);
  if(kind==32||kind==33){
@@ -731,17 +877,33 @@ void main(){
    result=albedo*heat+vec3(.32,.08,.008)*heat*heat;
  }
  if(kind==18) result=albedo*(.86+.25*sin(2.4*time+wp.y*4.+noise2(raw*4.)*2.))+vec3(.06,.09,.08);
-#ifdef RIG_PASS
+#ifndef RIG_PASS
+ // Procedural skin goes through the solid pass, including the eyelids.
+ // Keep shaded cheeks readable under a brim without brightening caves.
+ if((kind==17||kind==43||kind==44)&&range<8.&&cavern==0){
+   float fill=(1.-smoothstep(3.,8.,range))*(1.-.84*sheltered)*(1.-night);
+   float facing=max(0.,dot(n,view));
+   float shade=1.-vis*clamp(ndl*2.7,0.,1.);
+   result+=albedo*fill*(vec3(.12,.06,.044)*(1.-facing)+vec3(.26,.223,.201)*shade*(.64+.36*facing));
+ }
+#else
  float rough=clamp(finishParams.x,.055,1.);
  float metalness=clamp(finishParams.y,0.,1.);
- if(kind==16){metalness=max(metalness,.45);rough=min(rough,.39);}
+ if(kind==16||armour){metalness=max(metalness,.45);rough=min(rough,.39);}
  if(kind==27||kind==15)rough=max(rough,.83);
  // A soft sky bounce around silhouettes keeps detail readable in shade.
  float horizon=1.-clamp(dot(view,n),0.,1.);
  float skyFill=(cavern==1?.06:1.-.8*sheltered)*(1.-.68*night);
  float edgeLight=horizon*horizon*(.25+.75*max(n.y,0.));
  result+=skyFill*(albedo*(.104+.083*max(0.,dot(n,view)))+vec3(.32,.43,.5)*edgeLight*(kind==27?.55:.31));
- if(kind==17)result+=vec3(.14,.055,.028)*albedo*skyFill*(.25+.75*horizon);
+ // A shaded face receives diffuse light reflected from the street.
+ // Fade with distance and cover. Do not lift sunlit plate highlights.
+ bool flesh=kind==17||kind==43||kind==44;
+ if(flesh)result+=vec3(.14,.055,.028)*albedo*skyFill*(.25+.75*horizon);
+ if(range<8.&&(flesh||kind==15||kind==37||kind==41||kind==16||armour)){
+    float bounce=(1.-smoothstep(3.,8.,range))*skyFill*(1.-vis*clamp(ndl*2.7,0.,1.))*(1.-.78*night);
+    result+=bounce*albedo*(flesh?vec3(.192,.162,.148):vec3(.10,.106,.12))*(1.-.4*horizon);
+ }
  vec3 f0=mix(vec3(.047),albedo,metalness);
  float atEdge=pow(1.-clamp(dot(view,n),0.,1.),5.);
  vec3 fresnel=mix(f0,vec3(1.-.55*rough),atEdge);
@@ -757,21 +919,26 @@ void main(){
       result+=albedo*vec3(1.,.82,.47)*scatter*(1.-night)*(1.-sheltered);
     }
     result*=optics.z;
-    result+=vec3(1.,.77,.45)*shafts(-view,range);
-    float heightFog=climate.z*(1.-smoothstep(-2.,4.,p.y-eye.y+wear*1.4));
-  float fog=.18*smoothstep(4.,22.,range)+.82*smoothstep(18.,31.,range);
+    result+=vec3(1.,.77,.45)*shafts(-view,fogRange);
+    if(kind==2&&vistaRange>0.){
+      float edge=max(abs(p.x),abs(p.z));
+      result=mix(result,distantWater(wp,-view),smoothstep(17.,25.,edge));
+    }
+    float heightFog=climate.z*(1.-smoothstep(-2.,4.,p.y-(lift>0.?approach.y:eye.y)+wear*1.4));
+  float fog=.18*smoothstep(4.,22.,fogRange)+.82*smoothstep(18.,31.,fogRange);
   fog=max(fog,smoothstep(21.,25.4,max(abs(p.x),abs(p.z))));
-  fog+=heightFog*(1.-fog)*smoothstep(1.,17.,range)*.86*(1.-.82*sheltered);
-  if(cavern==0&&economy==0&&range>1.37&&sheltered<.3){
+  if(vistaRange>0.)fog=distanceFog(fogRange);
+  fog+=heightFog*(1.-fog)*smoothstep(1.,17.,fogRange)*.86*(1.-.82*sheltered);
+  if(cavern==0&&economy==0&&fogRange>1.37&&sheltered<.3){
     vec4 veil=terrainAt(p.xz);
     if(veil.a>.01){
       float above=p.y-coverHeight(veil.r);
       float wisps=noise2(wp.xz*1.1+vec2(time*.083,.08));
       float lowFog=1.-smoothstep(.14,1.42,above-.341*wisps);
-      fog+=(1.-fog)*lowFog*veil.a*(.113+.229*climate.z+.07*night)*smoothstep(1.37,7.19,range);
+      fog+=(1.-fog)*lowFog*veil.a*(.113+.229*climate.z+.07*night)*smoothstep(1.37,7.19,fogRange);
     }
   }
-  if(cavern==1)result=mix(result,caveLight()*.113,smoothstep(5.,20.,range));
+  if(cavern==1)result=mix(result,caveLight()*.113,smoothstep(5.,20.,fogRange));
   else result=mix(result,fog>.37?mix(mistColour(),hills(-view),smoothstep(.37,1.,fog)):mistColour(),fog);
   vec2 q=gl_FragCoord.xy/lens.w;
   result*=1.-.265*pow(clamp(length(q-vec2(lens.y/lens.x,.99)*.5),0.,1.),2.);
@@ -959,10 +1126,28 @@ void main(){
    f=(drop?.78:.29)*(1.-age);
  }else if(effect==1){
    float q=sin(age*3.14159);
-   p+=vec3(age*age*(1.55+gust*.55),age*2.7,.157*sin(time*1.61-age*8.6));
-   size=vec2(.189,.229)+age*.627;
-   c=mix(vec3(.31,.291,.272),vec3(.157,.176,.21),night);
-   f=(.174+.33*q)*(1.-age);
+   float spiral=1.62*time-11.2*age+dot(p.xz+anchor.xz,vec2(.51,.32));
+   p+=vec3(age*age*(.41+gust*1.51)+.23*q*sin(spiral),age*(3.46-.49*gust),.217*q*cos(spiral));
+   size=vec2(.159,.212)+age*.713;
+   c=mix(vec3(.267,.244,.218),vec3(.141,.163,.21),night)+vec3(.346,.36,.369)*age;
+   f=(.316+.516*q)*(1.-age);
+ }else if(effect==21){
+   p+=vec3(sin(t*.583),sin(t*.411),cos(t*.72))*.156;
+   size=vec2(.004+.008*phase);
+   c=mix(vec3(1.,.87,.59),vec3(.63,.403,.141),night);
+   f=(.45+.32*sin(t*3.16))*(1.-.64*climate.z);
+ }else if(effect==22){
+   vec2 road=vec2(sin(t*1.21+sin(.94*t)),cos(t*.787));
+   p+=vec3(road.x*.604,.113+.198*sin(.91*t)+.079*sin(3.14*t),road.y*.671);
+   size=vec2(.061,.048)*(.77+.21*sin(a));
+   c=phase>.61?vec3(.607,.843,1.):phase>.33?vec3(1.,.521,.142):vec3(1.,.94,.584);
+   f=(1.-night)*(1.-climate.z)*(1.-clamp(climate.x+climate.y,0.,1.));
+ }else if(effect==23){
+   age=fract(time*.407+phase);
+   p+=vec3(age*age*gust+.096*sin(a+age*7.),age*1.69,.13*cos(a+age*6.));
+   size=vec2(.017,.041)*(1.-.79*age);
+   c=vec3(1.46,.464,.11);
+   f=(1.-age)*night*(1.-.83*climate.x);
  }else if(effect==2){
    float span=aux/16.;
    float height=.5*span;
@@ -977,9 +1162,12 @@ void main(){
    c=vec3(.75,.89,.94);
    f=sin(age*3.14159)*.48;
  }else if(effect==4||effect==17){
-   vec3 tangent=aux>.5?vec3(1.,0.,0.):vec3(0.,0.,1.);
-   vec3 normal=aux>.5?vec3(0.,0.,1.):vec3(1.,0.,0.);
+   bool along=(int(aux)&1)==1;
+   vec3 tangent=along?vec3(1.,0.,0.):vec3(0.,0.,1.);
+   vec3 normal=along?vec3(0.,0.,1.):vec3(1.,0.,0.);
    vec3 dir=dot(eye-p,normal)<0.?-normal:normal;
+   bool sheltered=(int(aux)&(dot(dir,normal)>.5?2:4))!=0;
+   if(!sheltered)fade*=night*.728;
    float v=.5-.5*uv.y;
    float extent=mix(2.87,1.77,night);
    float travel=effect==17?extent*(.743+.662*v):extent*v;
@@ -1084,6 +1272,18 @@ void main(){
    float rim=max(glass.x,glass.y);
    float bar=min(glass.x,abs(uv.y-.16));
    alpha*=smoothstep(.045,.127,bar)*(1.-smoothstep(.613,.963,rim));
+ }else if(effect==22){
+   float flap=.23+.77*abs(sin(time*16.36+a));
+   vec2 v=vec2(abs(uv.x)/flap,uv.y);
+   float fore=length((v-vec2(.477,.237))*vec2(2.03,1.53));
+   float hind=length((v-vec2(.317,-.316))*vec2(3.08,2.14));
+   float wing=min(fore,hind);
+   float body=length(uv*vec2(11.,1.73));
+   alpha*=1.-smoothstep(.89,1.,min(body,wing));
+   float spot=length((v-vec2(.619,.399))*vec2(8.,7.));
+   vec3 tint=mix(vec3(.19,.132,.092),light.rgb,(1.-smoothstep(.71,.91,wing))*smoothstep(.61,.92,spot)*smoothstep(.36,.86,body));
+   colour=vec4(grade(tint)*alpha,alpha);
+   return;
  }else if(effect==4){
    vec2 q=uv*vec2(8.,3.)+vec2(a,.052*time);
    float streak=.48+.52*noise2(q);

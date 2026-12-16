@@ -1,6 +1,8 @@
-// Use the world renderer's equipped model for the wardrobe. This tiny,
-// orthographic pass draws only when clothing or the viewing angle changes.
-// It shares the existing Pixi context, even when the 3D camera is running.
+// Use the equipped world model in a shared orthographic studio. Only
+// rebuild the mesh for a changed appearance. Pixi receives a colour plate.
+import { PortraitStage } from '../portrait-stage.js';
+import { portraitCamera } from '../../renderer/portrait-camera.js';
+import { renderPortrait } from '../../renderer/portrait-gl.js';
 import { Sprite, Texture } from 'pixi.js';
 import { assets } from '../../assets/asset-manager.js';
 import { dragDrop } from '../../managers/drag-drop.js';
@@ -12,28 +14,58 @@ import { Control } from '../control.js';
 import { FolioButton } from './folio-controls.js';
 
 export function portraitFigure(mobile, catalog = assets) {
-  const { body, hue, equipment, serial, name, dead } = mobile;
-  const pose = { x: 0, y: 0, z: 0, direction: 4, body, hue, equipment, serial, name, dead };
-  const actor = sampleFigure(pose, { player: pose }, catalog, { ox: 0, oz: 0, height: 0 });
+  const { body, hue, equipment, serial, name, dead, visualBody, definitionId } = mobile;
+  const visualKey = mobile.visualKey ?? definitionId;
+  const pose = {
+    x: 0,
+    y: 0,
+    z: 0,
+    direction: 4,
+    body,
+    hue,
+    equipment,
+    serial,
+    name,
+    dead,
+    visualBody,
+    visualKey,
+    definitionId,
+  };
+  const actor = sampleFigure(pose, mobile.npc ? {} : { player: pose }, catalog, { ox: 0, oz: 0, height: 0 });
   delete actor.gear[25];
   actor.mounted = false;
+  actor.detailTier = 3;
+  actor.refine = true;
+  actor.portrait = true;
   return actor;
 }
 
 export function portraitMesh(actor) {
-  const geometry = createGeometry(10000);
+  const geometry = createGeometry(80000);
   drawFigures(geometry, [actor]);
   const { data } = geometry.finish();
   if (!data.length || geometry.full) throw Error('This outfit cannot be previewed.');
   let low = Infinity,
     high = -Infinity,
     radius = 0.01;
+  let eyeX = 0,
+    eyeZ = 0,
+    samples = 0;
   for (let i = 0; i < data.length; i += STRIDE) {
     low = Math.min(low, data[i + 1]);
     high = Math.max(high, data[i + 1]);
     radius = Math.max(radius, Math.hypot(data[i], data[i + 2]));
+    if (data[i + 8] === 42) {
+      eyeX += data[i];
+      eyeZ += data[i + 2];
+      samples++;
+    }
   }
-  return { data, low, high, radius };
+  // The actual eye vertices track the weight shift and head turn of the
+  // current pose. Ignore unrelated creature materials in a humanoid close-up.
+  const humanoid = actor.humanoid && !actor.ghost;
+  const eyes = humanoid && samples ? { x: eyeX / samples, z: eyeZ / samples } : null;
+  return { data, low, high, radius, humanoid, eyes };
 }
 
 // Decode the same optional octahedral direction as the WebGL renderer.
@@ -52,9 +84,11 @@ function cornerLight(value, ca, sa, fallback) {
 
 // Keep a fixed framing throughout the turn. Resolve crossing triangles per
 // pixel so a cloak or shield occludes the right limb from either side.
-export function drawPortrait({ data, low, high, radius }, angle, image, depth) {
+export function drawPortrait(mesh, angle, image, depth, options = {}) {
+  const { data } = mesh;
+  const painted = !!options.illustrated;
   const { width, height, data: pixels } = image;
-  const scale = Math.min((width * 0.48) / radius, (height * 0.94) / (high - low + radius * 0.22));
+  const { scale, centre, pan } = portraitCamera(mesh, width, height, options, angle);
   const ca = Math.cos(angle),
     sa = Math.sin(angle),
     vertices = new Float32Array(9);
@@ -63,10 +97,10 @@ export function drawPortrait({ data, low, high, radius }, angle, image, depth) {
   for (let i = 0; i < data.length; i += TRIANGLE_SIZE) {
     for (let v = 0, j = i; v < 9; v += 3, j += STRIDE) {
       const z = data[j + 2] * ca - data[j] * sa;
-      const y = data[j + 1] - (high + low) / 2;
-      vertices[v] = width / 2 + scale * (data[j] * ca + data[j + 2] * sa);
-      vertices[v + 1] = height / 2 + scale * (z * 0.11 - y);
-      vertices[v + 2] = scale * (z + y * 0.11);
+      const y = data[j + 1] - centre;
+      vertices[v] = width / 2 + scale * (data[j] * ca + data[j + 2] * sa - pan);
+      vertices[v + 1] = height / 2 + scale * (z * 0.045 - y);
+      vertices[v + 2] = scale * (z + y * 0.045);
     }
     const [ax, ay, az, bx, by, bz, cx, cy, cz] = vertices;
     const ux = bx - ax,
@@ -86,7 +120,8 @@ export function drawPortrait({ data, low, high, radius }, angle, image, depth) {
     const norm = Math.hypot(nx, ny, nz);
     const light = ((0.66 * nz - 0.46 * nx - 0.59 * ny) * Math.sign(nz)) / norm;
     const rim = (1 - Math.abs(nz) / norm) ** 3;
-    const skinned = data[i + 8] === 26 || data[i + 8] === 27;
+    const mat = data[i + 8];
+    const skinned = mat === 26 || mat === 27 || mat === 38 || mat === 39 || mat === 41;
     const shade = 255 * (skinned ? 1 : data[i + 6]);
     const j = i + (skinned ? 5 : 7);
     const flat = Math.max(0, light);
@@ -106,7 +141,11 @@ export function drawPortrait({ data, low, high, radius }, angle, image, depth) {
         const p = y * width + x;
         if (z <= depth[p]) continue;
         depth[p] = z;
-        const f = shade * (0.76 + 0.56 * (l0 + u * dl1 + v * dl2));
+        const lambert = l0 + u * dl1 + v * dl2;
+        const luster = mat === 16 || mat === 38 || mat === 39 || mat === 40;
+        const highlight = luster ? Math.max(0, lambert - 0.65) ** 2 * 2.3 : 0;
+        const fibre = painted && (mat === 37 || mat === 15) ? Math.sin((x + y * 1.6) * 0.79) * 0.035 : 0;
+        const f = shade * (0.64 + 0.65 * lambert + highlight + fibre);
         pixels[4 * p] = r * f + 26 * rim;
         pixels[4 * p + 1] = g * f + 54 * rim;
         pixels[4 * p + 2] = b * f + 62 * rim;
@@ -116,52 +155,90 @@ export function drawPortrait({ data, low, high, radius }, angle, image, depth) {
   }
 }
 
+const fallback = new WeakMap();
+export function paintPortrait(ctx, mesh, angle, options = {}) {
+  const { width, height } = ctx.canvas;
+  const source = renderPortrait(mesh, angle, width, height, options);
+  if (source) {
+    ctx.clearRect(0, 0, width, height);
+    ctx.drawImage(source, 0, 0, width, height);
+    return 'webgl2';
+  }
+  let store = fallback.get(ctx);
+  if (!store || store.image.width !== width || store.image.height !== height) {
+    store = { image: ctx.createImageData(width, height), depth: new Float32Array(width * height) };
+    fallback.set(ctx, store);
+  }
+  drawPortrait(mesh, angle, store.image, store.depth, options);
+  ctx.putImageData(store.image, 0, 0);
+  return 'canvas';
+}
+
 export class PaperdollPortrait extends Control {
-  constructor({ x, y, w, h }, equip) {
+  constructor({ x, y, w, h }, equip, illustrated = false) {
     super();
     this.setLayoutId('portrait-model');
     this.setPosition(x, y);
     this.setSize(w, h);
     this.onDrop = this.onClick = equip;
-    this.angle = -0.33;
     this.models = loadDioramaOverrides(() => {
       this.key = null;
       this.update(this.mobile);
     });
     const canvas = document.createElement('canvas');
-    const width = (canvas.width = 2 * w),
-      height = (canvas.height = 2 * h);
-    this.ctx = canvas.getContext('2d');
-    const light = this.ctx.createRadialGradient(w, 0.7 * h, 0, w, h, h + 18);
-    light.addColorStop(0, '#385454');
-    light.addColorStop(0.7, '#132528');
-    light.addColorStop(1, '#091214');
-    this.ctx.fillStyle = light;
-    this.ctx.fillRect(0, 0, width, height);
-    this.image = this.ctx.createImageData(width, height - 46);
-    this.depth = new Float32Array(width * this.image.height);
-    this.figure = document.createElement('canvas');
-    this.figure.width = width;
-    this.figure.height = this.image.height;
-    this.texture = Texture.from(canvas, true);
+    canvas.width = w * 3;
+    canvas.height = (h - 25) * 3;
+    // Resolve each 2x2 group before sending the plate to Pixi. Classic can
+    // otherwise skip a whole seam or eye glint when reducing the 3x image.
+    // This also quarters the per-frame upload without blurring the 2D layers.
+    const plate = document.createElement('canvas');
+    plate.width = Math.ceil(canvas.width / 2);
+    plate.height = Math.ceil(canvas.height / 2);
+    const output = plate.getContext('2d', { alpha: false });
+    this.texture = Texture.from(plate, true);
+    this.texture.source.scaleMode = 'linear';
+    this.texture.source.autoGenerateMipmaps = false;
     const picture = this.node.addChild(new Sprite(this.texture));
-    picture.scale.set(0.5);
-    const hint = this.add(new FolioButton('Inspect', Math.min(87, w-83), async () => {
-      const { openGlass } = await import('../field-glass.js');
-      if (this.mobile && !this.node.destroyed) openGlass(this.mobile.serial);
-    }, {height:21,size:12}));
+    picture.scale.set(w / plate.width, (h - 25) / plate.height);
+    this.stage = new PortraitStage(
+      canvas,
+      paintPortrait,
+      () => {
+        output.drawImage(canvas, 0, 0, plate.width, plate.height);
+        this.texture.source.update();
+      },
+      () => !!this.node.parent && this.node.visible && !document.querySelector('.uo-fit[open]'),
+    );
+    this.stage.illustrated = illustrated;
+    this.stage.canvas.dataset.portrait = illustrated ? 'illustrated' : '3d';
+    const zoom = this.add(new FolioButton('Zoom', 47, () => this.zoom(1), { height: 21, size: 11 }));
+    zoom.setLayoutId('action-portrait-zoom').setPosition(38, h - 24);
+    zoom._lbl.setLayoutId('label-portrait-zoom');
+    this.zoomButton = zoom;
+    zoom.tooltip = 'Switch between full body, gear and face. Scroll to zoom.';
+    const hint = this.add(
+      new FolioButton(
+        'Inspect',
+        56,
+        async () => {
+          const { openGlass } = await import('../field-glass.js');
+          if (this.mobile && !this.node.destroyed) openGlass(this.mobile.serial);
+        },
+        { height: 21, size: 12 },
+      ),
+    );
     hint.setLayoutId('label-portrait-turn');
     hint.tooltip = 'Inspect the full model. Drag the portrait to turn.';
-    hint.setPosition((w - hint.width) / 2, h - 24);
+    hint.setPosition(90, h - 24);
     for (const dir of [-1, 1]) {
       const direction = dir < 0 ? 'left' : 'right';
       const button = this.add(
-        new FolioButton(dir < 0 ? '‹' : '›', 30, () => this.turn((dir * Math.PI) / 4), {
+        new FolioButton(dir < 0 ? '‹' : '›', 27, () => this.turn((dir * Math.PI) / 6), {
           height: 21,
-          size: 18,
+          size: 17,
         }),
       );
-      button.setLayoutId('action-portrait-' + direction).setPosition(dir < 0 ? 8 : w - 38, h - 24);
+      button.setLayoutId('action-portrait-' + direction).setPosition(dir < 0 ? 6 : w - 34, h - 24);
       button._lbl.setLayoutId('label-portrait-' + direction);
     }
   }
@@ -172,41 +249,40 @@ export class PaperdollPortrait extends Control {
     const actor = portraitFigure(mobile);
     bindEquipment(actor, this.models?.value);
     const key = JSON.stringify(actor);
-    if (key === this.key) return;
+    if (key === this.key) {
+      this.stage.location();
+      return;
+    }
     this.model = portraitMesh(actor);
     this.key = key;
-    this.turn(0);
+    this.stage.set(this.model);
   }
 
+  get frame() {
+    return this.stage.frame;
+  }
+  get angle() {
+    return this.stage.angle;
+  }
+  setStyle(illustrated) {
+    this.stage.illustrated = illustrated;
+    this.stage.canvas.dataset.portrait = illustrated ? 'illustrated' : '3d';
+    this.stage.draw();
+  }
   turn(delta) {
-    this.angle = (this.angle + delta) % (2 * Math.PI);
-    if (this.frame || !this.model) return;
-    this.frame = requestAnimationFrame(() => {
-      this.frame = 0;
-      drawPortrait(this.model, this.angle, this.image, this.depth);
-      this.figure.getContext('2d').putImageData(this.image, 0, 0);
-      const { width, height } = this.image;
-      const ctx = this.ctx;
-      ctx.fillRect(0, 0, width, height);
-      ctx.save();
-      for (const r of [0.32, 0.29, 0.22]) {
-        ctx.beginPath();
-        ctx.ellipse(width / 2, height * 0.948, width * r, height * r * 0.12, 0, 0, 2 * Math.PI);
-        ctx.strokeStyle = '#937651';
-        ctx.fillStyle = '#101719';
-        ctx.fill();
-        ctx.stroke();
-      }
-      ctx.shadowColor = '#040b0d';
-      ctx.shadowBlur = 12;
-      ctx.drawImage(this.figure, 0, 0);
-      ctx.restore();
-      this.texture.source.update();
-    });
+    this.stage.turn(delta);
+  }
+  zoom(delta, loop = true) {
+    const steps = ['full', 'detail', 'face'];
+    const index = steps.indexOf(this.stage.focus) + delta;
+    this.stage.focus = steps[loop ? (index + 3) % 3 : Math.min(2, Math.max(0, index))];
+    this.stage.layer = 13;
+    this.zoomButton.setLabel({ full: 'Zoom', detail: 'Face', face: 'Full' }[this.stage.focus]);
+    this.stage.draw();
   }
 
   onWheel(delta) {
-    this.turn((Math.sign(delta) * Math.PI) / 8);
+    this.zoom(-Math.sign(delta), false);
   }
 
   onMouseDown(button, _x, _y, event) {
@@ -230,7 +306,8 @@ export class PaperdollPortrait extends Control {
     this.models?.destroy();
     this.mobile = null;
     this.drag?.abort();
-    if (this.frame) cancelAnimationFrame(this.frame);
+    this.stage.dispose();
+    this.model = null;
     super.dispose();
     this.texture.destroy(true);
   }

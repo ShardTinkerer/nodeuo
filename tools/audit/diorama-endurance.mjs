@@ -28,10 +28,22 @@ export async function runEndurance({ page, visit, face, frame, setClimate, out }
   await frame('mounted-patrol');
   await page.waitForTimeout(2100);
   await page.evaluate(() => {
-    const probe = (window.patrol = { frames: [], t: performance.now(), running: true });
+    const probe = (window.patrol = { frames: [], t: performance.now(), running: true, memory: [], next: 0 });
     const measure = (t) => {
       if (t > probe.t) probe.frames.push(t - probe.t);
       probe.t = t;
+      if (t >= probe.next) {
+        const { graphics, terrain } = window.__uo.gc.scene.viewOverlay.diagnostics();
+        probe.memory.push({
+          at: t,
+          tracked: graphics.trackedBytes,
+          heap: performance.memory?.usedJSHeapSize,
+          gaps: terrain.gaps,
+          builds: terrain.builds,
+          workerFallbacks: terrain.workerFallbacks,
+        });
+        probe.next = t + 3000;
+      }
       if (probe.running) requestAnimationFrame(measure);
     };
     requestAnimationFrame(measure);
@@ -75,6 +87,7 @@ export async function runEndurance({ page, visit, face, frame, setClimate, out }
       y: world.player.y,
       z: world.player.z,
       samples: a.length,
+      memory: p.memory,
       p50: a[Math.floor(a.length * 0.5)],
       p95: a[Math.floor(a.length * 0.95)],
       worst: a.at(-1),
@@ -83,10 +96,31 @@ export async function runEndurance({ page, visit, face, frame, setClimate, out }
     };
   });
   Object.assign(metrics, { crossings, elapsedMs: Date.now() - start });
-  console.log('Patrol', JSON.stringify({ ...metrics, coverage: undefined }));
+  console.log('Patrol', JSON.stringify({ ...metrics, coverage: undefined, memory: undefined }));
   const report = process.argv.includes('--short') ? 'patrol-short.json' : 'patrol.json';
   await writeFile(path.join(out, report), JSON.stringify(metrics, null, 2) + '\n');
   assert.equal(metrics.y, 1626);
+  assert(
+    metrics.memory.every((m) => m.tracked > 0 && m.tracked < 256 * 1048576 && !m.gaps && !m.workerFallbacks),
+  );
+  // Compare minima to avoid mistaking GC peaks or a temporary close-up for
+  // retained data. Allow the renderer to populate its bounded caches.
+  if (metrics.memory.length >= 40) {
+    const afterWarmup = metrics.memory.slice(10, 25),
+      end = metrics.memory.slice(-15);
+    for (const [field, tolerance] of [
+      ['tracked', 24],
+      ['heap', 96],
+    ]) {
+      const floor = (range) => Math.min(...range.map((m) => m[field] ?? Infinity));
+      const base = floor(afterWarmup);
+      if (Number.isFinite(base))
+        assert(
+          floor(end) - base < tolerance * 1048576,
+          'Growing ' + field + ' floor during repeated patrols',
+        );
+    }
+  }
   assert.ok(crossings >= 2 && metrics.samples > 0);
   await press('F8');
   await page.locator('.uo-diorama').waitFor({ state: 'detached' });

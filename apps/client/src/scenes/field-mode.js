@@ -9,7 +9,9 @@ import { worldTextManager } from '../managers/world-text-manager.js';
 import { FieldTargets } from '../renderer/field-targets.js';
 import { FieldLabels, LensZoom } from '../renderer/field-layout.js';
 import { FieldLight } from '../renderer/field-light.js';
+import { FieldSpells } from '../renderer/field-spells.js';
 import { FieldKit } from '../ui/field-kit.js';
+import { FieldWindows } from '../ui/field-windows.js';
 import { installFieldStyle } from '../ui/field-style.js';
 
 export class FieldMode {
@@ -20,7 +22,9 @@ export class FieldMode {
     this.labels = new FieldLabels();
     this.lens = new LensZoom(camera);
     this.lights = new FieldLight();
+    this.magic = new FieldSpells(this, world);
     this.kit = new FieldKit(this);
+    this.windows = new FieldWindows(this);
     this.hidden = new Set();
     this.photo = false;
     this.reduced = globalThis.matchMedia?.('(prefers-reduced-motion: reduce)');
@@ -38,6 +42,8 @@ export class FieldMode {
       scene._sub(topic, () => {
         this.kit.queue.cancel();
         this.targets.reset();
+        scene._terrainAtmosphere?.tracks?.clear();
+        scene._terrainAtmosphere?.veil?.clear();
         this.endPhoto();
       });
     }
@@ -57,7 +63,13 @@ export class FieldMode {
     }
   }
   sync() {
+    this.windows.sync();
     this.enhanced = profile.get('video.enhanced2D') === true;
+    this.camera.pixelMotion = this.enhanced;
+    this.lens.setPixelMode(this.enhanced && profile.get('video.fieldZoom') === 'pixel');
+    this.scene.gc.setPixelRendering?.(this.lens.pixel && !this.suspended);
+    this.textMode = profile.get('video.fieldText');
+    this.magicMode = profile.get('video.fieldMagic');
     const mode = profile.get('video.fieldHud');
     this.hud = mode === 'minimal' || mode === 'travel' ? mode : 'default';
     if (!this.enhanced) this.targets.reset();
@@ -77,6 +89,31 @@ export class FieldMode {
   }
   pick(kind, x, y) {
     return this.targets.pick(kind, x, y, targetManager.active);
+  }
+  async fit() {
+    const scene = this.scene;
+    const blocked = () =>
+      scene._field !== this ||
+      this.photo ||
+      scene.viewOverlay ||
+      scene.opaqueView?.isConnected ||
+      targetManager.active ||
+      dragDrop.held ||
+      this.kit.queue.active;
+    if (blocked()) return;
+    try {
+      const { openFittingRoom } = await import('../ui/fitting-room.js');
+      if (blocked()) return;
+      scene.releaseWorldInput();
+      this.kit.close();
+      this.closeFit = openFittingRoom(this.kit.queue, () => {
+        this.closeFit = null;
+      });
+    } catch (error) {
+      console.warn('[Wardrobe]', error);
+      this.show();
+      this.kit.message('Could not open the fitting room. Use Pack instead.');
+    }
   }
   show() {
     if (!this.scene.viewOverlay && !this.photo && !this.scene.opaqueView?.isConnected) {
@@ -239,6 +276,7 @@ export class FieldMode {
     const suspended = !!(scene.viewOverlay || scene.opaqueView?.isConnected);
     if (suspended !== this.suspended) {
       this.suspended = suspended;
+      this.scene.gc.setPixelRendering?.(this.lens.pixel && !suspended);
       this.chromeDirty = true;
       if (suspended) {
         this.kit.close();
@@ -247,6 +285,8 @@ export class FieldMode {
       }
     }
     if (this.chromeDirty) this.chrome(suspended);
+    this.windows.tick(suspended || this.photo);
+    this.magic.update(now);
     if (this.enhanced || this.activeLights) {
       this.activeLights = this.enhanced && !suspended;
       this.lights.update(scene, world, assets, now, this.activeLights);
@@ -260,6 +300,7 @@ export class FieldMode {
         this.photo,
         nameOverheadManager._labels,
         worldTextManager._entries,
+        this.textMode,
       );
     }
     if (this.photo) {
@@ -275,11 +316,15 @@ export class FieldMode {
     this.kit.update(now, suspended || this.photo, targetManager.active);
   }
   destroy() {
+    this.closeFit?.();
     this.endPhoto();
     this.before(performance.now());
     this.lens.tick(performance.now(), false);
+    this.camera.pixelMotion = false;
+    this.scene.gc.setPixelRendering?.(false);
     this.targets.reset();
     this.lights.destroy();
+    this.magic.destroy();
     this.kit.destroy();
     this.chrome(true);
   }

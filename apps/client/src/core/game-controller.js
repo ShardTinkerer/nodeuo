@@ -318,12 +318,25 @@ export class GameController {
     this._resizeRenderer();
   }
 
+  // The explicit integer-zoom setting protects the backing grid from
+  // fractional downsampling. Other quality controls keep adapting. Keep
+  // observing pressure so leaving this mode restores the current scale.
+  setPixelRendering(enabled) {
+    if (!!this._pixelRendering === enabled) return;
+    this._pixelRendering = enabled;
+    this._resizeRenderer();
+    const scale = enabled ? 1 : this._renderScale.scale;
+    clientPerfStats.renderScale = scale;
+    bus.emit('performance:render-scale-changed', { scale, level: clientPerformanceGovernor.level });
+  }
+
   _resizeRenderer(width = this.mountPoint.clientWidth || innerWidth, height = this.mountPoint.clientHeight || innerHeight) {
     const renderer = this.app?.renderer;
     if (!renderer || this._contextLost || width <= 0 || height <= 0) return;
     this._renderDpr = Number(globalThis.devicePixelRatio) || 1;
     const resolution = clientRenderResolution({ originals: this._originalsRendering,
-      scale: this._renderScale.scale, dpr: this._renderDpr, width, height, tier: clientRuntimeProfile.tier });
+      scale: this._pixelRendering ? 1 : this._renderScale.scale,
+      dpr: this._renderDpr, width, height, tier: clientRuntimeProfile.tier });
     if (renderer.resolution === resolution && this.app.canvas.width === Math.round(width * resolution)
         && this.app.canvas.height === Math.round(height * resolution)) return;
     renderer.resize(width, height, resolution);
@@ -429,10 +442,10 @@ export class GameController {
             ? this._renderScale.observe('nominal', now)
             : this._renderScale.observe(quality.level, now);
           const dprChanged = this._originalsRendering && this._renderDpr !== (Number(globalThis.devicePixelRatio) || 1);
-          if ((renderScale || dprChanged) && this.app?.renderer) {
+          if (((renderScale && !this._pixelRendering) || dprChanged) && this.app?.renderer) {
             try {
               this._resizeRenderer();
-              if (renderScale) {
+              if (renderScale && !this._pixelRendering) {
                 clientPerfStats.renderScale = renderScale.scale;
                 bus.emit('performance:render-scale-changed', renderScale);
               }

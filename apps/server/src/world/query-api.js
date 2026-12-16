@@ -14,6 +14,10 @@ function ensureCenter(center) {
     y: center?.y | 0,
     z: center?.z | 0,
     map: center?.map ?? 1,
+    // Keep the visibility phase when a script supplies a live mobile.
+    // Dropping it would query the base world even inside a private scene.
+    nodeUOWorldLayer: center?.nodeUOWorldLayer,
+    _annals: center?._annals,
   };
 }
 

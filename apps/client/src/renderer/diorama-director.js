@@ -2,7 +2,7 @@ import { townActivity } from './diorama-town.js';
 import { mountingPose } from './diorama-saddle.js';
 import { landingSlope } from './diorama-fall.js';
 import { footprint } from './diorama-footing.js';
-import { impact, planActors, secondaryMotion, speechBeat } from './diorama-performance.js';
+import { impact, planActors, secondaryMotion, speechBeat, weightTransfer } from './diorama-performance.js';
 // Temporal state belongs to this viewport. Only packets for actors present
 // in the previous visibility sample can start a reaction or a death pose.
 // Do not look up hidden mobiles, move world entities or retain chat text.
@@ -156,7 +156,7 @@ export function actorDirector(world, bus) {
       const grounded =
         person ||
         m.mounted ||
-        /^(horse|unicorn|nightmare|goat|deer|cat|bear|wolf|bull|dog|sheep|boar|llama|ratman|orc|skeleton|troll|goblin|ogre|ettin|minotaur)$/.test(
+        /^(horse|unicorn|nightmare|goat|deer|cat|bear|wolf|bull|dog|sheep|boar|llama|ratman|orc|skeleton|troll|goblin|zombie|ogre|ettin|minotaur)$/.test(
           m.species,
         );
       if (still) {
@@ -188,10 +188,18 @@ export function actorDirector(world, bus) {
       if (old && old.last.dir !== m.dir && nearby) {
         state.turn = shortest(heading(old.last) + (old.last.turn ?? 0) - heading(m));
         state.turnAt = now;
+        // A running sidestep must settle before the next tile update. A
+        // large creature turning in place carries noticeably more weight.
+        const mass = m.mounted || m.species === 'dragon' || m.species === 'troll' ? 37 : 0;
+        const arc = Math.min(1, Math.abs(state.turn) / Math.PI);
+        state.turnDuration = (moving ? (m.running ? 93 : 125) : 139) + mass + arc * 86;
       }
-      if (state.turn && now - state.turnAt < 175) {
-        m.turn = state.turn * (1 - smooth((now - state.turnAt) / 175));
+      if (state.turn && now - state.turnAt < state.turnDuration) {
+        m.turn = state.turn * (1 - smooth((now - state.turnAt) / state.turnDuration));
         active = true;
+      }
+      if (nearby && !m.ghost && !m.sitting && (m.detailTier >= 2 || m.study || (m.mounted && m.self))) {
+        if (weightTransfer(m, state, dt)) active = true;
       }
       if (person && !m.ghost && nearby) {
         if (mountingPose(state, m, old?.last, now)) active = true;

@@ -7,6 +7,7 @@ import path from 'node:path';
 import { chromium } from '../../apps/client/node_modules/playwright/index.mjs';
 import { createServer } from '../../apps/client/node_modules/vite/dist/node/index.js';
 import { LabSupervisor } from '../../apps/server/src/lab/supervisor.js';
+import { checkWorkspace, checkSchool, checkTrails, checkLiveCast } from './field-controls.mjs';
 
 const repo = path.resolve(import.meta.dirname, '../..');
 const root = path.join(repo, 'apps/client');
@@ -307,11 +308,18 @@ async function checkMaterials(label) {
     // normal-budget draw explicitly, then restore adaptive governor behavior.
     try {
       governor.level = 'nominal';
+      const air = gc.scene._terrainAtmosphere;
+      air.nextFrame = 0;
+      air.nextSun = 0;
+      air.tick(performance.now(), gc.scene._weather?.precipitation);
       light.next = 0;
       light.update(gc.scene, world, assets, performance.now(), true);
       gc.app.renderer.render({ container: gc.app.stage });
       return {
         layers: light.count,
+        mist: air.veil.mists,
+        clouds: air.veil.clouds,
+        sun: air.veil.beams,
         contacts: light.contacts.filter((g) => g.parent).length,
         before,
         previousError,
@@ -372,6 +380,12 @@ async function checkLiving() {
       )
     ).jsonValue();
   const tab = await point('Magic');
+  await page.waitForFunction(() => {
+    const d = window.__uo.gc.scene._tiles.diagnosticsSnapshot();
+    return !d.queuedChunks && !d.activePopulates && !d.queuedItems;
+  });
+  await page.waitForTimeout(600);
+  await shot('shard-theme');
   await page.mouse.click(tab.x, tab.y);
   const bloom = await point('Try', 2);
   await page.mouse.click(bloom.x, bloom.y);
@@ -409,9 +423,17 @@ async function checkPhoto() {
 try {
   await mkdir(out, { recursive: true });
   await login();
+  await lab.request('climate', { hour: 13, weather: 254, intensity: 0 });
   await checkKit();
+  report.windows = await checkWorkspace(page, shot);
   await checkAim();
-  await checkMaterials('market-light');
+  report.cast = await checkLiveCast(page);
+  await page.waitForTimeout(950);
+  report.spells = await checkSchool(page, out);
+  report.trails = await checkTrails(page, out);
+  await page.waitForTimeout(650);
+  const market = await checkMaterials('market-light');
+  assert(market.clouds > 0 && market.sun > 0);
   await checkLiving();
   await visit('britain-bank', 1444, 1698, 0);
   await visit('interior', 1439, 1691, 0);
@@ -422,6 +444,7 @@ try {
   });
   const rain = await checkMaterials('bridge-rain');
   assert.equal(rain.cover, 1);
+  assert(rain.mist > 0);
   await checkPhoto();
   await page.evaluate(async () => {
     const { profile } = await import('/src/managers/profile-manager.js');

@@ -20,6 +20,7 @@ const NAME_PLATE_STYLE = new TextStyle({
   stroke: { color: 0x000000, width: 2, join: 'round' },
 });
 import { worldToScreenX, worldToScreenY, depthKey, LAYER_MOBILE } from './iso.js';
+import { camera } from './camera.js';
 import { world } from '../world/world.js';
 import { assets } from '../assets/asset-manager.js';
 import { applyHueTo, applyMountHueTo } from './hue-filter.js';
@@ -353,9 +354,13 @@ class MobileSprite {
       // Decaying sinusoid; 3 cycles total across 280ms feels like a hit.
       shakeX = Math.round(Math.sin((1 - t) * Math.PI * 6) * 3 * t);
     }
+    // At 3x a whole world-pixel step translates to a visible three-pixel
+    // jump. Quantize once at the final render resolution, before gear offsets.
+    const grid = camera.pixelMotion ? camera.zoom : 1;
+    const lift = 3 + mob.offsetZ + (mob.sitPoseOffsetY | 0);
     this.container.position.set(
-      Math.round(projX + mob.offsetX + shakeX),
-      Math.round(projY + mob.offsetY - 3 - mob.offsetZ - (mob.sitPoseOffsetY | 0)),
+      Math.round((projX + mob.offsetX + shakeX) * grid) / grid,
+      grid === 1 ? Math.round(projY + mob.offsetY - lift) : Math.round((projY + mob.offsetY) * grid) / grid - lift,
     );
 
     // Animation state. Audit #33 P3.3 — CUO `Mobile.CheckGraphicChange`

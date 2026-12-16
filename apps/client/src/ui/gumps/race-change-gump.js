@@ -72,10 +72,9 @@ const BEARD = {
     { id: 0x203F, label: 'Short' },
     { id: 0x2040, label: 'Goatee' },
     { id: 0x2041, label: 'Mustache' },
-    { id: 0x2042, label: 'Vandyke' },
     { id: 0x204B, label: 'Mustache & Beard' },
-    { id: 0x204C, label: 'Bushy' },
-    { id: 0x204D, label: 'Full' },
+    { id: 0x204C, label: 'Full' },
+    { id: 0x204D, label: 'Vandyke' },
   ],
   elf: [
     { id: 0,      label: 'None' },
@@ -98,7 +97,7 @@ const SKIN_HUE_ELF      = [
   0x53F, 0x381, 0x382, 0x383, 0x76B, 0x3E5, 0x51D, 0x3E6,
 ].map((h) => h | 0x8000);
 const SKIN_HUE_GARGOYLE = Array.from({ length: 25 }, (_, i) => (1755 + i) | 0x8000);
-const HAIR_HUES         = [0x44E, 0x453, 0x457, 0x45D, 0x462, 0x466, 0x46B, 0x470, 0x475, 0x47A];
+const HAIR_HUES         = Array.from({ length: 48 }, (_, index) => 1102 + index);
 const GARGOYLE_HORN_HUES = [
   0x709, 0x70B, 0x70D, 0x70F, 0x711, 0x763,
   0x765, 0x768, 0x76B, 0x6F3, 0x6F1, 0x6EF,
@@ -244,6 +243,7 @@ export class RaceChangeGump extends WindowGump {
     this._comboBeard = null;
     this._comboSkin = null;
     this._comboHairHue = null;
+    this._comboBeardHue = null;
 
     const race = this._sel.race;
     const hairList  = hairListFor(race, this._sel.sex);
@@ -254,10 +254,9 @@ export class RaceChangeGump extends WindowGump {
     if (!hairList.find(h => h.id === this._sel.hairId))   this._sel.hairId  = hairList[0].id;
     if (!beardList.find(h => h.id === this._sel.beardId)) this._sel.beardId = beardList[0].id;
     if (!skinPool.includes(this._sel.skinHue)) this._sel.skinHue = skinPool[0];
-    if (!hairHueList.includes(this._sel.hairHue)) {
-      this._sel.hairHue = hairHueList[0];
-      this._sel.beardHue = hairHueList[0];
-    }
+    if (!hairHueList.includes(this._sel.hairHue)) this._sel.hairHue = hairHueList[0];
+    if (!hairHueList.includes(this._sel.beardHue)) this._sel.beardHue = this._sel.hairHue;
+    const tones = hairHueList.map((h) => ({ id: h, label: 'Hue ' + h }));
 
     let row = 124;
     const make = (label, items, value, onChange) => {
@@ -272,10 +271,11 @@ export class RaceChangeGump extends WindowGump {
       return c;
     };
     this._comboHair = make(race === 'gargoyle' ? 'Horns:' : 'Hair:', hairList.map(h => ({ id: h.id, label: h.label })), this._sel.hairId,  (v) => { this._sel.hairId  = +v; });
-    this._comboHairHue = make(race === 'gargoyle' ? 'Horn hue:' : 'Hair hue:', hairHueList.map((h, i) => ({ id: h, label: `Tone ${i + 1}` })), this._sel.hairHue, (v) => { this._sel.hairHue = +v; this._sel.beardHue = +v; });
+    this._comboHairHue = make(race === 'gargoyle' ? 'Horn hue:' : 'Hair hue:', tones, this._sel.hairHue, (v) => { this._sel.hairHue = +v; });
     if (beardList.length > 1) {
       const beardLabel = race === 'gargoyle' ? 'Facial horns:' : 'Beard:';
       this._comboBeard = make(beardLabel, beardList.map(h => ({ id: h.id, label: h.label })), this._sel.beardId, (v) => { this._sel.beardId = +v; });
+      this._comboBeardHue = make(race === 'gargoyle' ? 'Jaw hue:' : 'Beard hue:', tones, this._sel.beardHue, (v) => { this._sel.beardHue = +v; });
     }
     this._comboSkin = make('Skin:', skinPool.map((h, i) => ({ id: h, label: `Shade ${i + 1}` })), this._sel.skinHue, (v) => { this._sel.skinHue = +v; });
   }

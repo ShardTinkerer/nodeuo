@@ -8,6 +8,7 @@ import { profile } from '../managers/profile-manager.js';
 import { decorateSilverglass } from './silverglass.js';
 import { decorateArcaneStage } from './arcane-stage-frame.js';
 import { decorateWorkbench, fitWorkbench, workbenchPage } from './gm-land-frame.js';
+import { decorateSalon, isSalon } from './salon-frame.js';
 
 // Only our standard chronicles use this skin. A shard override with a
 // different background or size keeps its authored layout and appearance.
@@ -71,7 +72,8 @@ export function decorateChronicle(gump, info) {
   if (info.gumpSerial === 0x41524353) return decorateArcaneStage(gump, info);
   const workbench = info.gumpSerial === 0x474d4c42 && gump.children[0]?.width === 610 &&
     info.textLines?.[0]?.startsWith('GM Land   /   ') && workbenchPage(gump.children);
-  const volume = workbench ? [610, 500, 82, workbench.art] : volumes.get(info.gumpSerial);
+  const salon = info.gumpSerial === 0x48414952 && isSalon(gump.children, info);
+  const volume = salon ? [560, 452, 90, 'drawing-room'] : workbench ? [610, 500, 82, workbench.art] : volumes.get(info.gumpSerial);
   if (!volume) return decorateSilverglass(gump, info);
   const [w, h, header, art] = volume;
   const [back, checker] = gump.children;
@@ -85,7 +87,7 @@ export function decorateChronicle(gump, info) {
     !(checker instanceof CheckerTrans)
   )
     return;
-  if (workbench) fitWorkbench(gump);
+  if (workbench || salon) fitWorkbench(gump);
   if (profile.get('ui.illustratedGumps') === false) return;
   const [ink, brass, accent, panel] = themeFor(profile.get('ui.theme'));
   const layer = new Container();
@@ -133,6 +135,7 @@ export function decorateChronicle(gump, info) {
     else label.setHue(child.y >= h - 60 ? 0xf2d6a5 : 0xe9edec);
   }
   if (!workbench && art === 'astral-archive') decorateArchive(gump.children, base, brass, accent);
+  if (salon) decorateSalon(gump.children, layer.addChild(new Graphics()), brass, accent, panel);
   let field;
   if (workbench) {
     // Reuse the header texture at low opacity behind the right-hand page.

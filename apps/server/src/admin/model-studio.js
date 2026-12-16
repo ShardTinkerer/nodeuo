@@ -21,7 +21,8 @@ import {
 } from '../../../client/src/shared/model-catalogue.js';
 import { importGlb, MAX_GLB_BYTES } from './model-glb.js';
 import { createPreview, fittingLayer } from './model-preview.js';
-import {openAtelier} from './model-atelier.js';
+import { openAtelier } from './model-atelier.js';
+import { openFieldReview } from './model-review.js';
 import { VISUAL_KEY, normalizeRigMesh, matchesRigReference } from '../../../client/src/shared/model-rig.js';
 import { family } from '../../../client/src/renderer/diorama-species.js';
 import { indexModels, resolveVariant } from '../../../client/src/renderer/diorama-overrides.js';
@@ -50,7 +51,9 @@ const defaults = {
   tower: ['masonry', '#9c9587'],
   sentinel: ['iron', '#60958e'],
   glb: ['plain', '#ffffff'],
-  ...Object.fromEntries(Object.entries(MODEL_CREATURES).map(([key, [, , color]]) => [key, ['plain', color]])),
+  ...Object.fromEntries(
+    Object.entries(MODEL_CREATURES).map(([key, [, , color]]) => [key, ['plain', color]]),
+  ),
 };
 const samples = {
   cloth: 'repeating-linear-gradient(45deg,#62667f,#9288ab 2px,#7b7290 3px)',
@@ -281,7 +284,9 @@ function renderList() {
     const label = shapeLabels[entry.shape] + (entry.variant ? ' · ' + variantLabel(entry) : '');
     const text = entry.kind + ' ' + hex(entry.id) + ' ' + entry.id + ' ' + label;
     if (!text.toLowerCase().includes(filter)) continue;
-    const button = row($('list'), label, hex(entry.id), () => open(entry.kind, entry.id, null, false, entry));
+    const button = row($('list'), label, hex(entry.id), () =>
+      open(entry.kind, entry.id, null, false, entry),
+    );
     button.title = MODEL_KINDS[entry.kind] + ' · ' + hex(entry.id);
     button.setAttribute('aria-current', key(entry) === key(model));
   }
@@ -323,7 +328,9 @@ async function draw() {
     ? model.variant === 'equipped'
       ? 'Ground reference'
       : 'Automatic geometry'
-    : model.nativeSkin && model.mesh?.rig ? 'Native skinned model' : shapeLabels[model.shape];
+    : model.nativeSkin && model.mesh?.rig
+      ? 'Native skinned model'
+      : shapeLabels[model.shape];
   $('triangles').textContent = '';
   $('extent').textContent = '';
   updateButtons();
@@ -338,7 +345,11 @@ async function draw() {
       'Choose a wearable garment, such as a robe, armor, gloves, boots or cloak. Use Equipped for hands and hats.',
     );
   }
-  $('fitting').hidden = outfit ? false : stock ? !naturalLayer : model.variant !== 'equipped' || !model.mesh;
+  $('fitting').hidden = outfit
+    ? false
+    : stock
+      ? !naturalLayer
+      : model.variant !== 'equipped' || !model.mesh;
   $('fit-label').htmlFor = stock ? 'try-on' : 'layer';
   $('try-on').hidden = outfit || !stock;
   $('layer').hidden = outfit || stock;
@@ -351,6 +362,13 @@ async function draw() {
         ? naturalLayer * Number($('try-on').value)
         : Number($('layer').value);
   const fitting = layer ? { layer, body: Number($('wearer').value) } : null;
+  const canInspect =
+    fitting || (stock && model.kind === 'body' && [400, 401, 605, 606, 666, 667].includes(model.id));
+  $('portrait').hidden = !canInspect;
+  if (!canInspect && $('portrait').getAttribute('aria-pressed') === 'true') {
+    $('portrait').setAttribute('aria-pressed', 'false');
+    preview.portrait(false);
+  }
   $('wearer').hidden = !fitting;
   $('guides').hidden = !!fitting;
   $('pose').hidden =
@@ -390,7 +408,8 @@ function sync() {
     button.hidden =
       model.variant === 'outfit'
         ? !OUTFIT_SURFACES.includes(button.dataset.material)
-        : ['fur', 'scales'].includes(button.dataset.material) && !(model.shape === 'glb' && model.mesh?.rig);
+        : ['fur', 'scales'].includes(button.dataset.material) &&
+          !(model.shape === 'glb' && model.mesh?.rig);
     button.setAttribute('aria-pressed', model.material === button.dataset.material);
   }
   for (const name of Object.keys(controls)) {
@@ -487,6 +506,7 @@ function open(kind, id, shape, force = false, selector = {}) {
   if (equipped) guides = true;
   $('guides').setAttribute('aria-pressed', guides);
   preview?.reset();
+  $('portrait').setAttribute('aria-pressed', 'false');
   renderList();
   sync();
   if (awaitingRig()) {
@@ -573,7 +593,8 @@ function confirmPublish(restore) {
       descriptor +
       '? The public catalogue is shared with every user.';
   if (!restore && model.shape === 'glb') {
-    $('detail').textContent += ' Confirm you can distribute this mesh and have included all required credit.';
+    $('detail').textContent +=
+      ' Confirm you can distribute this mesh and have included all required credit.';
   }
   $('accept').textContent = restore ? 'Restore' : 'Publish';
   dialog.returnValue = 'cancel';
@@ -597,7 +618,7 @@ async function request(method = 'GET', body, suffix = '') {
   if (!res.ok || payload.error) throw Error(payload.error || 'Could not load catalogue.');
   return payload;
 }
-async function publish(restore, packUpdate) {
+async function publish(restore, packUpdate, familyUpdate = false) {
   if (!data || busy || readOnly || (!packUpdate && !(await confirmPublish(restore)))) return;
   busy = true;
   uploadTicket++;
@@ -612,6 +633,11 @@ async function publish(restore, packUpdate) {
     if (embedded) window.frameElement.dispatchEvent(new Event('model-published'));
     busy = false;
     historyList(result.history);
+    if (familyUpdate) {
+      open(model.kind, model.id, null, true, model);
+      feedback('Material changes published. A checkpoint is available for comparison.');
+      return true;
+    }
     if (packUpdate) {
       feedback('Pack selection published. Refresh the 3D view to apply it.');
       budget();
@@ -649,7 +675,8 @@ function sourceClips(buffer) {
   const { all, selected } = availableRigClips(buffer);
   if (!all.length) return;
   $('source-picker').hidden = false;
-  const checked = () => [...$('source-clips').querySelectorAll('input:checked')].map((e) => Number(e.value));
+  const checked = () =>
+    [...$('source-clips').querySelectorAll('input:checked')].map((e) => Number(e.value));
   function count() {
     const n = checked().length;
     $('picked').textContent = `${n} of ${all.length}`;
@@ -727,10 +754,10 @@ async function importFile(file) {
   }
 }
 function bind() {
-  $('atelier-open').onclick=()=>{
-    if(!isSkinned())return;
+  $('atelier-open').onclick = () => {
+    if (!isSkinned()) return;
     timeline.stop();
-    openAtelier(model,edit);
+    openAtelier(model, edit);
   };
   creature = attachBrowser({
     request,
@@ -754,6 +781,43 @@ function bind() {
     },
   });
   timeline = attachTimeline({ edit, redraw: draw, live: animate, reset: () => preview?.reset() });
+  $('review-open').onclick = () => {
+    if (!model || busy || needsMesh() || awaitingRig()) return feedback('Choose a loaded model first.');
+    const snapshot = revision;
+    const fit = model.variant === 'outfit' || model.variant === 'equipped';
+    timeline.stop();
+    openFieldReview({
+      record: model,
+      data,
+      builtins,
+      dirty,
+      readOnly,
+      reference: baseline,
+      hydrate,
+      art: $('art').src,
+      checkpoints: [...$('checkpoint').options].filter((o) => o.value),
+      fit: fit
+        ? {
+            body: Number($('wearer').value),
+            layer: model.variant === 'outfit' ? null : Number($('layer').value) || 1,
+          }
+        : null,
+      pose: context(),
+      checkpoint: async (id) => {
+        const response = await request('GET', undefined, '?checkpoint=' + encodeURIComponent(id));
+        const row = normalizeCatalogue(response.data).entries.find((entry) => key(entry) === key(model));
+        if (!row) throw Error('This checkpoint has no matching variant.');
+        return hydrate(row);
+      },
+      apply: (material) => edit({ material }),
+      publish: async (next) => {
+        if (snapshot !== revision || dirty || readOnly || busy)
+          throw Error('Reopen the review on a clean, current mapping.');
+        if (!(await publish(false, next, true)))
+          throw Error($('feedback').textContent || 'Publication was cancelled.');
+      },
+    }).catch((error) => feedback(error.message, true));
+  };
   $('face-meter').max = MAX_CATALOGUE_FACES;
   $('size-meter').max = MAX_MODEL_BYTES;
   for (const [code, name] of Object.entries(MODEL_KINDS)) $('kind').add(new window.Option(name, code));
@@ -840,7 +904,13 @@ function bind() {
   $('try-on').onchange = $('layer').onchange = $('wearer').onchange = () => void draw();
   $('reset').onclick = () => {
     preview?.reset();
+    $('portrait').setAttribute('aria-pressed', 'false');
     void draw();
+  };
+  $('portrait').onclick = () => {
+    const on = $('portrait').getAttribute('aria-pressed') !== 'true';
+    $('portrait').setAttribute('aria-pressed', String(on));
+    preview?.portrait(on);
   };
   $('stock').onclick = () => {
     stock = true;

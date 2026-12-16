@@ -1,4 +1,7 @@
+import { hairStyle } from './diorama-hair-styles.js';
 import { tint } from './diorama-craft.js';
+import { chain, forgedChest, setStone } from './diorama-filigree.js';
+import { flowingCape } from './diorama-couture.js';
 import { LEATHER, wearSurface } from './diorama-outfit.js';
 export { fabric, neckWear, wristWear, shoulderWear, headWear } from './diorama-outfit.js';
 
@@ -38,7 +41,7 @@ export function litLantern(item) {
   return item?.lit ?? (item?.id >= 0xa22 && item?.id <= 0xa24);
 }
 
-export function lantern(r, p, item) {
+export function lantern(r, p, item, portrait = false) {
   const [x, y, z] = p;
   const frame = item?.color ?? 0x855536;
   const lit = litLantern(item);
@@ -86,6 +89,73 @@ export function lantern(r, p, item) {
     return;
   }
   const glass = lit ? 0xffcb72 : 0x8c9697;
+  if (portrait) {
+    const pane = lit ? 18 : 31;
+    for (const s of [-1, 1]) {
+      for (let i = 0; i < 8; i++) {
+        const t = (i * Math.PI) / 16;
+        const hook = (a) => [x + s * 0.069 * Math.sin(a), y - 0.092 * (1 - Math.cos(a)), z];
+        r.link(hook(t), hook(t + Math.PI / 16), 0.006, 0.006, frame, 16, 6);
+      }
+    }
+    r.profile(
+      x,
+      y,
+      z,
+      [
+        [-0.356, 0.052, 0.052],
+        [-0.346, 0.093, 0.093],
+        [-0.331, 0.105, 0.105],
+        [-0.319, 0.105, 0.105],
+        [-0.301, 0.084, 0.084],
+      ],
+      frame,
+      16,
+      18,
+      3,
+    );
+    r.profile(
+      x,
+      y,
+      z,
+      [
+        [-0.318, 0.078, 0.078],
+        [-0.267, 0.089, 0.089],
+        [-0.191, 0.089, 0.089],
+        [-0.146, 0.079, 0.079],
+      ],
+      glass,
+      pane,
+      16,
+    );
+    r.profile(
+      x,
+      y,
+      z,
+      [
+        [-0.154, 0.1, 0.1],
+        [-0.141, 0.107, 0.107],
+        [-0.138, 0.102, 0.102],
+        [-0.133, 0.084, 0.084],
+        [-0.111, 0.055, 0.055],
+        [-0.079, 0.054, 0.054],
+        [-0.072, 0.022, 0.022],
+      ],
+      frame,
+      16,
+      18,
+      3,
+    );
+    for (let i = 0; i < 8; i++) {
+      const t = (i * Math.PI) / 4;
+      const hoop = (u, v) => [x + 0.093 * Math.cos(u), y + v, z + 0.093 * Math.sin(u)];
+      r.link(hoop(t, -0.142), hoop(t, -0.317), 0.005, 0.005, brass, 16, 6);
+      r.link(hoop(t, -0.169), hoop(t + 0.3927, -0.217), 0.003, 0.003, frame, 16, 4);
+      r.link(hoop(t + 0.3927, -0.217), hoop(t + 0.7854, -0.169), 0.003, 0.003, frame, 16, 4);
+      r.oval(...hoop(t, -0.144), 0.008, 0.008, 0.008, trim, 16, 6);
+    }
+    return;
+  }
   for (const s of [-1, 1]) {
     r.link([x, y, z], [x + s * 0.07, y - 0.09, z], 0.009, 0.008, frame, 16, 5);
     for (const d of [-1, 1]) {
@@ -189,6 +259,22 @@ export function mantle(r, m, pose, c, stone) {
     return;
   }
   const mat = stone ? 4 : (back?.surface ?? 15);
+  if (!stone && back && flowingCape(r, m, pose, c, mat)) {
+    const stones = back?.id === 0x1515 ? 0x4a9b91 : 0x813634;
+    for (const s of [-1, 1]) {
+      const buckle = [s * 0.142, 1.352, 0.142];
+      setStone(r, buckle, 0.028, brass, stones, m.portrait);
+      if (!m.gear?.[10])
+        chain(
+          r,
+          (t) => [s * 0.142 * t, 1.292 + t * t * 0.06, 0.199 - 0.057 * t * t],
+          brass,
+          m.portrait ? 13 : 5,
+          m.portrait,
+        );
+    }
+    return;
+  }
   const stitched = back && !m.bindSkin && !m.mounted && !m.compact && m.x * m.x + m.z * m.z < 16;
   const lining = tint(c, 1.38);
   const speed = m.drag ?? Math.min(1, Math.abs(pose.step) * 3.215);
@@ -204,7 +290,7 @@ export function mantle(r, m, pose, c, stone) {
       const u = (i / pleats) * 2 - 1;
       const edge = Math.abs(u),
         fold = i % 2 ? 0.041 : -0.014;
-      const ripple = (m.drape ?? 0) * Math.sin(4.87 * t + 1.41 * u) * t * t;
+      const ripple = (m.drape ?? 0) * Math.sin(4.87 * t + 1.41 * u) * t * t + (m.pleat ?? 0) * t * t * t;
       const lift = speed * t * t * 0.146 + (m.mounted ? 0.172 * t : 0) + ripple * 0.129;
       row.push([
         u * (0.214 + t * 0.154) + crest * t * t,
@@ -305,6 +391,7 @@ export function baldric(r, shoulder, hide, edge, refine) {
 // A faceted front panel over the chest, with overlapping lames around
 // the waist. Extend adjoining facets slightly to mask seams during turns.
 export function cuirass(r, base, metal, m) {
+  if (forgedChest(r, m, base, metal)) return;
   // No placket or lacing on the default undershirt.
   if (!m.gear?.[13] && !m.gear?.[5] && !m.gear?.[17]) return;
   const { quad, tri, taper, link } = r;
@@ -447,15 +534,14 @@ export function cuirass(r, base, metal, m) {
     }
   }
 }
-export function coiffure(r, hair, color, pose) {
+export function coiffure(r, hair, color, pose, style = hairStyle(hair)) {
   const { link, oval, tri } = r;
-  const id = hair.id;
-  const tie = /pony|braid|tail/.test(hair.name) || [0x203d, 0x2049].includes(id);
-  const knot = /bun|topknot/.test(hair.name) || id === 0x204a;
-  const crest = /mohawk/.test(hair.name) || id === 0x2044;
+  const tie = ['pony', 'braid', 'pigtails'].includes(style);
+  const knot = ['bun', 'buns', 'topknot', 'knot'].includes(style);
+  const crest = style === 'mohawk';
   if (crest) {
     for (let j = 0; j < 9; j++) {
-      const a = j * 0.313;
+      const a = 0.41 + j * 0.287;
       const p = [0, 1.614 + Math.sin(a) * 0.1, 0.107 * Math.cos(a)];
       link(
         p,
@@ -522,9 +608,9 @@ export function coiffure(r, hair, color, pose) {
 }
 // Shared silhouette on the world actor and first-person gesture.
 // A luminous crescent marks the release frame, purely a visual cue.
-export function moonArc(r, grip, scale, tension, c, hand = null) {
+export function moonArc(r, grip, scale, tension, c, hand = null, portrait = false) {
   const { link, tri } = r;
-  const n = 6;
+  const n = portrait ? 18 : 6;
   const at = (x, y, z) => shift(grip, x * scale, y * scale, z * scale);
   const glint = 0xf2da9b,
     wood = c ?? 0x693e23;
@@ -533,17 +619,22 @@ export function moonArc(r, grip, scale, tension, c, hand = null) {
     for (let i = 1; i <= n; i++) {
       const t = i / n;
       const v = at(s * 0.076 * t, s * t * (0.583 - 0.039 * tension), 0.11 * Math.sin(t * 3.89) - 0.109 * t);
+      const band = i === 1 || i === (portrait ? 15 : 5);
       link(
         q,
         v,
-        0.022,
-        0.021 - i * 0.0021,
-        i === 1 || i === 5 ? brass : wood,
-        i === 1 || i === 5 ? 16 : 3,
-        5,
+        portrait ? 0.022 - (0.013 * (i - 1)) / n : 0.022,
+        0.021 - 0.0126 * t,
+        band ? brass : wood,
+        band ? 16 : 3,
+        portrait ? 10 : 5,
       );
-      if (i === 2 || i === 5)
+      if (i === (portrait ? 6 : 2) || i === (portrait ? 15 : 5))
         tri(q, v, shift(v, s * 0.036 * scale, -s * 0.048 * scale, 0.04 * scale), trim, 16);
+      if (portrait) {
+        const strand = (p, h) => shift(p, -s * 0.005, 0, 0.022 - 0.013 * h);
+        link(strand(q, (i - 1) / n), strand(v, t), 0.002, 0.002, trim, 16, 5);
+      }
       q = v;
     }
     const knot = hand ?? at(0.029, -0.021, -0.205 - 0.256 * tension);
@@ -578,7 +669,7 @@ export function staffType(name = '') {
 }
 // Use the same carving on the ground, at the caster's palm, and in
 // first-person view. Only the local rig changes between these passes.
-export function arcaneStaff(r, item, at, scale = 1) {
+export function arcaneStaff(r, item, at, scale = 1, portrait = false) {
   const kind = staffType(item.name?.toLowerCase());
   const short = kind === 'wand' || kind === 'scepter';
   const wood =
@@ -589,6 +680,21 @@ export function arcaneStaff(r, item, at, scale = 1) {
   const mat = kind === 'glass' ? 31 : 3;
   const link = (a, b, u, v, c, m = mat, n = 6) => r.link(at(...a), at(...b), u * scale, v * scale, c, m, n);
   const bent = kind === 'gnarl' || kind === 'serpent';
+  if (portrait) {
+    const band = (u, v) => shift(at(0, v), 0.023 * scale * Math.sin(u), 0, 0.023 * scale * Math.cos(u));
+    for (let j = 0; j < 52; j++) {
+      const p = (i) => band(i * 0.684, -0.049 + i * 0.00214);
+      r.link(
+        p(j),
+        p(j + 1),
+        0.0036 * scale,
+        0.0036 * scale,
+        j % 8 < 2 ? brass : hide,
+        j % 8 < 2 ? 16 : 37,
+        5,
+      );
+    }
+  }
   link([0, base], [0, h * 0.52], 0.017, 0.023, wood, mat, 8);
   link([0, base], [0, base + 0.034], 0.022, 0.021, brass, 16);
   link([0, base - 0.007], [0, base], 0.001, 0.022, trim, 16);
@@ -617,7 +723,18 @@ export function arcaneStaff(r, item, at, scale = 1) {
   const peak = h + 0.066;
   const orb =
     item.color ?? (kind === 'scepter' ? 0xc64844 : kind === 'wand' ? 0x8464ac : bent ? 0x84b453 : 0x61b6ba);
-  r.oval(...at(0, peak), 0.042 * scale, 0.042 * scale, 0.042 * scale, orb, 31, 8);
+  r.oval(...at(0, peak), 0.042 * scale, 0.042 * scale, 0.042 * scale, orb, 31, portrait ? 18 : 8);
+  if (portrait) {
+    const centre = at(0, peak);
+    for (const s of [-1, 1]) {
+      const halo = (u) =>
+        shift(centre, s * Math.cos(u) * 0.054, Math.sin(u) * 0.054, s * Math.sin(u) * 0.018);
+      for (let j = -5; j < 6; j++) {
+        r.link(halo(j * 0.284), halo((j + 1) * 0.284), 0.0028, 0.0028, brass, 16, 5);
+        if (j % 3 === 0) r.oval(...halo(j * 0.284), 0.005, 0.005, 0.005, trim, 16, 6);
+      }
+    }
+  }
   for (const s of [-1, 1]) {
     const side = [s * (short ? 0.052 : 0.065), peak - 0.018];
     link([0, h], side, 0.023, 0.014, bent ? wood : brass, 16);
@@ -636,13 +753,24 @@ const bindings = {
   mastery: 0x784880,
   chivalry: 0x784a2a,
 };
-export function tome(r, p, color, item, flat = false) {
+export function tome(r, p, color, item, flat = false, portrait = false) {
   const { block, link, tri } = r;
   const kind = bookType(item?.name?.toLowerCase());
   const c = color ?? item?.color ?? bindings[kind] ?? 0x73352d;
   const binding = !flat && item?.id != null ? LEATHER : 15;
   const [x, y, z] = p;
   block(x, y, z, 0.158, 0.205, 0.059, ivoryColor, 15);
+  if (portrait) {
+    for (let j = -4; j <= 4; j++) {
+      block(x + 0.079, y + 0.006, z + 0.006 * j, 0.001, 0.192, 0.001, tint(ivoryColor, 0.74), 15);
+      block(x, y + 0.205, z + 0.006 * j, 0.151, 0.001, 0.001, tint(ivoryColor, 0.81), 15);
+    }
+    for (const s of [-1, 1]) {
+      block(x + s * 0.068, y + 0.015, z + 0.042, 0.002, 0.186, 0.002, brass, 16);
+      block(x, y + 0.108 + s * 0.093, z + 0.042, 0.138, 0.002, 0.002, brass, 16);
+    }
+    setStone(r, [x, y + 0.108, z + 0.059], 0.017, brass, kind === 'necro' ? 0xb84939 : 0x468d95, true);
+  }
   block(x - 0.078, y, z, 0.026, 0.217, 0.078, tint(c, 0.74), binding);
   for (const h of [0.038, 0.168]) block(x - 0.079, y + h, z, 0.029, 0.01, 0.085, brass, 16);
   const arcane = kind === 'arcane' || kind === 'paladin' || kind === 'chivalry';

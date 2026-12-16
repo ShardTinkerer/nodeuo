@@ -19,8 +19,8 @@ export function createGeometry(budget = 170000, reuse = null) {
     data[end++] = p[0];
     data[end++] = p[1];
     data[end++] = p[2];
-    if (m === 26 || m === 27) {
-      // Animated skins carry local UVs in the two scalar channels.
+    if (m === 26 || m === 27 || m === 38 || m === 39 || m === 41) {
+      // Animated skins, hair and linked armour carry local UVs in the scalar channels.
       // Bake brightness into RGB so the stride stays at nine floats.
       data[end++] = (((c >>> 16) & 255) * s) / 255;
       data[end++] = (((c >>> 8) & 255) * s) / 255;
@@ -42,7 +42,7 @@ export function createGeometry(budget = 170000, reuse = null) {
     data[end++] = p[5] == null ? 1 : -(p[5] + 1);
     data[end++] = m;
   }
-  function face(a, b, c, color, s = 1, m = 0) {
+  function face(a, b, c, color, s = 1, m = 0, colorB = color, colorC = color) {
     if (end + TRIANGLE_SIZE > cap) {
       limited = true;
       return;
@@ -61,8 +61,8 @@ export function createGeometry(budget = 170000, reuse = null) {
       animated = true;
     if (end + TRIANGLE_SIZE > data.length) grow(end + TRIANGLE_SIZE);
     point(a, color, s, m);
-    point(b, color, s, m);
-    point(c, color, s, m);
+    point(b, colorB, s, m);
+    point(c, colorC, s, m);
   }
   function quad(a, b, c, d, col, s = 1, m = 0) {
     face(a, b, c, col, s, m);

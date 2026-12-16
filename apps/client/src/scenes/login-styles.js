@@ -208,6 +208,38 @@ export function ensureLoginStyles() {
     .uo-preview-caption {position:relative;text-align:center;padding:11px 8px;flex:none;background:linear-gradient(transparent,#070f14 82%)}
     .uo-preview-caption strong {display:block;font:24px var(--uo-title);text-shadow:0 3px 4px #000;overflow-wrap:anywhere}
     .uo-preview-caption small {display:block;margin-top:3px;font-size:10px;letter-spacing:3px;color:var(--uo-gold);text-transform:uppercase}
+    .uo-portrait-bar,.uo-portrait-nav {display:flex;align-items:center;justify-content:center;gap:3px}
+    .uo-portrait-nav[hidden] {display:none}
+    .uo-portrait-bar {position:absolute;z-index:1;top:15px;left:50%;transform:translateX(-50%);background:#071418eb;
+      border:1px solid #bc9c60a1;border-radius:20px;padding:2px;box-shadow:0 3px 14px #000b}
+    .uo-login-surface button[data-portrait] {border-radius:16px;border:1px solid transparent;letter-spacing:.03em;
+      font:600 12px/1 "Segoe UI",sans-serif;background:transparent;color:#ebd39b;min-height:25px;padding:3px 10px}
+    .uo-login-surface button[data-portrait]:hover,.uo-login-surface button[data-portrait][aria-pressed=true]
+      {background:linear-gradient(#25504e,#122d2d);border-color:#9cbe91a1;color:#ffefc9}
+    .uo-login-surface button[data-portrait]:focus-visible {outline:2px solid #f5d490;outline-offset:2px}
+    .uo-character-preview.has-model {background-color:#0a1e22}
+    .uo-character-preview.has-model .uo-preview-frame {background:radial-gradient(ellipse at 50% 48%,#44665d8a,#0c2123bb 60%,transparent 80%)}
+    .uo-character-preview.has-model .uo-preview-halo {display:none}
+    .uo-character-preview.has-model .uo-preview-canvas {touch-action:none;cursor:grab;height:calc(100% - 38px);
+      width:94%;left:3%;bottom:-1%;filter:drop-shadow(0 5px 7px #040707bb)}
+    .uo-character-preview.has-model .uo-preview-canvas:active {cursor:grabbing}
+    .uo-character-preview.has-model .uo-preview-caption {padding-block:3px;background:linear-gradient(transparent,#070f14 68%)}
+    .uo-character-preview.has-crop .uo-preview-canvas {mask-image:linear-gradient(black 80%,transparent)}
+    .uo-portrait-nav {padding:2px 6px 6px;background:#070f14}
+    .uo-login-surface .uo-portrait-nav button {width:39px;background:#132427;border-color:#ad905c80;font:16px/1 Georgia,serif}
+    .uo-login-surface .uo-portrait-nav button[data-portrait=zoom] {width:86px;font:12px "Segoe UI",sans-serif}
+    .uo-portrait-note:not(:empty) {position:absolute;top:47%;left:6%;right:6%;text-align:center;background:#081114e6;
+      color:#ffda8d;font-size:12px;padding:8px;pointer-events:none}
+    #cs-portrait {float:right;margin:9px 0 0 8px;min-height:32px;font-size:15px;padding:5px 15px}
+    #cs-inspect {margin:auto;padding:16px;border:1px solid #ad8e5e;color:#ffe8bc;background:#0a1519;
+      box-shadow:inset 0 0 0 4px #172324,0 14px 40px #000d;width:min(350px,92vw);text-align:center}
+    #cs-inspect::backdrop {background:#020b0edb}
+    #cs-inspect .uo-character-preview {height:min(505px,calc(100dvh - 124px));min-height:250px}
+    #cs-inspect > button {margin:14px auto 0}
+    @media (max-width:820px) {
+      .uo-portrait-bar {top:8px}
+      .uo-character-preview.has-model .uo-preview-caption strong {font-size:19px}
+    }
 
     .uo-choice-grid,.uo-city-grid {display:grid;grid-template-columns:repeat(4,1fr);gap:14px;height:100%;grid-auto-rows:minmax(208px,1fr)}
     .uo-prof-row,.uo-city-row {display:flex;flex-direction:column;align-items:stretch;gap:0;overflow:hidden;padding:0;text-align:center;border-color:#9982528f}

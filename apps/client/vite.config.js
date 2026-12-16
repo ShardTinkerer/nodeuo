@@ -409,6 +409,19 @@ export default defineConfig(({ mode }) => ({
       }],
     },
   },
+  // The scenery worker builds static objects and stone statues using the
+  // compact face. Only the main thread builds live actors and portraits.
+  // Exclude the close-up mesh from the worker's independent output graph.
+  worker: {
+    plugins: () => [{
+      name: 'nodeuo-static-scenery',
+      load(id) {
+        if (normalizePath(id) === normalizePath(path.join(HERE, 'src/renderer/diorama-face-study.js'))) {
+          return 'export const faceStudy = null;';
+        }
+      },
+    }],
+  },
   build: {
     outDir: 'dist',
     emptyOutDir: false,

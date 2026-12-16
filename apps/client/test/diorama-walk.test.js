@@ -42,6 +42,29 @@ afterEach(() => {
 });
 
 describe('First person eye position', () => {
+  it('carries a held world direction through F8 until release without a camera-relative step', () => {
+    const move = vi.spyOn(scene, '_sendMove').mockImplementation(() => {});
+    walk.inherit({ dirs: new Set([2]), direction: 2, run: true });
+    walk.tick(1234, Math.PI, origin);
+    expect(move).toHaveBeenCalledWith(2, true, 1234);
+    walk.key('KeyD', false);
+    walk.tick(1934, Math.PI, origin);
+    expect(move).toHaveBeenCalledTimes(1);
+  });
+  it('continues a diagonal handoff along the remaining world key', () => {
+    const move = vi.spyOn(scene, '_sendMove').mockImplementation(() => {});
+    walk.inherit({ dirs: new Set([0, 2]), direction: 1, run: false });
+    walk.tick(1000, Math.PI, origin);
+    walk.key('ArrowRight', false);
+    walk.tick(1500, Math.PI, origin);
+    walk.key('ArrowUp', false);
+    walk.tick(2000, Math.PI, origin);
+    expect(move.mock.calls).toEqual([
+      [1, false, 1000],
+      [0, false, 1500],
+    ]);
+  });
+
   it('inverts diagonal and stair offsets without advancing the isometric animation', () => {
     for (const [dx, dy, dz] of [
       [1, -1, 5],

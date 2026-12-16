@@ -1,12 +1,14 @@
 import { meadow } from './diorama-meadow.js';
+import { createVista } from './diorama-vista.js';
 import { waterMirror, adaptEyes } from './diorama-optics.js';
 import { depthCells } from './diorama-depth-cells.js';
 import { bindMaterials, upgradeMaterials } from './diorama-materials.js';
 import * as shader from './diorama-shaders.js';
 import { STRIDE } from './diorama-geometry.js';
 import { changedRange, visibleGroups } from './diorama-visibility.js';
-import { contactPainter } from './diorama-ground.js';
+import { actorContact, contactPainter } from './diorama-ground.js';
 import { flightCamera } from './diorama-passage.js';
+import { gpuEnvelope } from './diorama-residency.js';
 import { createAtmosphere } from './diorama-atmosphere.js';
 import { createSkinPass } from './diorama-skin-pass.js';
 import { carriedShadows, MAX_CARRIED, STATIC_SLICES } from './diorama-light-field.js';
@@ -48,7 +50,7 @@ export function qualityProfile(quality, limit) {
     : { ...(limit < 1400 ? profiles.low : limit <= 1440 ? profiles.medium : profiles.high), pixels: limit };
 }
 
-export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
+export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSource) {
   const gl = canvas.getContext('webgl2', {
     alpha: true,
     antialias: true,
@@ -59,6 +61,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
   const resources = [];
   const multiDraw = gl.getExtension('WEBGL_multi_draw');
   const stats = {
+    vertexCapacity: 0,
+    reusedPoses: 0,
     frames: 0,
     draws: 0,
     triangles: 0,
@@ -115,6 +119,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
       'flash',
       'cells',
       'cavern',
+      'vistaRange',
       'climate',
       'gust',
       'bolt',
@@ -167,14 +172,17 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
         count = data.length / STRIDE;
         if (!count) return;
         gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-        if (data.byteLength > size) {
+        if (data.byteLength > size || (stats.pressure && size > 2097152 && data.byteLength < size * 0.35)) {
+          stats.vertexCapacity -= size;
           if (!dynamic) {
             gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
             stats.uploadBytes += data.byteLength;
             size = data.byteLength;
+            stats.vertexCapacity += size;
             return;
           }
-          size = data.byteLength * 2;
+          size = Math.ceil((data.byteLength * (data.byteLength > 1048576 ? 1.25 : 1.75)) / 4096) * 4096;
+          stats.vertexCapacity += size;
           gl.bufferData(gl.ARRAY_BUFFER, size, gl.DYNAMIC_DRAW);
           start = 0;
           end = data.length;
@@ -233,6 +241,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
     const particles = program(shader.particleVertex, shader.particleFragment);
     const weather = program(shader.weatherVertex, shader.weatherFragment);
     const herbs = meadow(gl, { own, program, stats });
+    const vista = createVista(gl, { own, program, stats, signal: lifetime.signal }, vistaSource);
     const mirror = waterMirror(gl, own, stats);
     const depthTest = depthCells(gl, { own, program, stats });
     const adaptation = { value: 1, time: 0 };
@@ -327,6 +336,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
     function setScene(model, mesh) {
       atmosphere.setScene(model, mesh);
       herbs.scene(model, mesh);
+      vista?.scene(model);
       mirror.scene(model);
       depthTest.reset();
       shelter = mesh.field;
@@ -381,15 +391,17 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
       skins.set(mesh);
       actors.upload(mesh.data, mesh.dirtyStart, mesh.dirtyEnd, mesh.ranges);
       if (baseContact && people) {
-        const key = people.map((m) => [m.x, m.y, m.z, m.mounted, m.ghost, m.body].join('/')).join('|');
+        const key = people
+          .map((m) =>
+            [m.x, m.y, m.z, m.mounted, m.ghost, m.body, m.dir, !!m.stride, !!m.seat, m.seating != null].join(
+              '/',
+            ),
+          )
+          .join('|');
         if (key !== footprintKey) {
           footprintKey = key;
           contactData.set(baseContact);
-          for (const m of people) {
-            if (m.ghost || Math.abs(m.y) > 1.3) continue;
-            const large = m.mounted || /dragon|giant|bear|troll|horse/.test(m.species);
-            stampFoot(m.x, m.z, large ? 1.14 : m.humanoid ? 0.609 : 0.71, 196);
-          }
+          for (const m of people) actorContact(stampFoot, m);
           gl.activeTexture(gl.TEXTURE2);
           gl.bindTexture(gl.TEXTURE_2D, contact);
           gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 256, 256, gl.RED, gl.UNSIGNED_BYTE, contactData);
@@ -431,7 +443,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
       );
       gl.enable(gl.DEPTH_TEST);
       const { rain = 0, snow = 0, haze = 0, sunset = 0, storm = 0 } = view.climate ?? {};
-      const low = quality.pixels < 1400;
+      const pressure = gpuEnvelope(stats, globalThis.navigator?.deviceMemory);
+      const low = quality.pixels < 1400 || (pressure && stats.quality === 'auto');
       const bolt =
         view.flashes && !view.still
           ? Math.max(
@@ -453,7 +466,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
         actors.draw();
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         stats.shadowPasses++;
-        shadowDue = time + quality.shadowMs;
+        shadowDue = time + Math.max(quality.shadowMs, pressure ? 150 : 0);
         shadowChanged = false;
         dirty = false;
       }
@@ -497,6 +510,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
         plane = null;
       const exposure = adaptEyes(adaptation, view, shelter, underground);
       stats.exposure = exposure;
+      const vistaRange = vista?.frame(view, low || view.horizon === false ? 0 : quality.pixels) ?? 0;
       function usePass(pass) {
         const camera = reflected ?? cam;
         gl.useProgram(pass.handle);
@@ -522,6 +536,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
         gl.uniform1i(pass.occlusion, 4);
         gl.uniform1fv(pass['slices[0]'], slices);
         gl.uniform1i(pass.cavern, +underground);
+        gl.uniform1f(pass.vistaRange, reflected ? 0 : vistaRange);
         gl.uniform1i(pass.economy, +low);
         gl.uniform4fv(pass.climate, values);
         gl.uniform1f(pass.gust, view.still ? 0 : 0.45 + rain + storm);
@@ -543,6 +558,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
         stats.draws++;
         stats.triangles++;
         gl.enable(gl.DEPTH_TEST);
+        if (vistaRange) vista.draw(usePass);
       }
       if (first && !low && !view.flight?.lift) {
         plane = mirror.draw(
@@ -561,6 +577,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
             skins.draw(usePass, actors, solid);
             reflected = null;
           },
+          time,
+          quality.shadowMs,
         );
       }
       usePass(solid);
@@ -668,6 +686,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack) {
         skins.clear();
         depthTest.reset();
         herbs.scene(null);
+        vista?.scene(null);
         mirror.scene({});
         shelter = null;
         previewActive = false;

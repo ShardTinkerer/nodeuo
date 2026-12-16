@@ -13,6 +13,7 @@ import { actorStream } from '../renderer/diorama-mesh.js';
 import { doorStream } from '../renderer/diorama-doors.js';
 import { camera } from '../renderer/camera.js';
 import { passage } from '../renderer/diorama-passage.js';
+import { idlePoseCache } from '../renderer/diorama-residency.js';
 import { prepareReliefs } from '../renderer/diorama-relief.js';
 import { createSceneStream, needsOrigin } from '../renderer/diorama-stream.js';
 import { createEyeWalk, playerYaw } from '../renderer/diorama-walk.js';
@@ -22,7 +23,7 @@ import { createGeometry } from '../renderer/diorama-geometry.js';
 import { drawHorseView } from '../renderer/diorama-figures.js';
 import { drawGesture, drawHeld } from '../renderer/diorama-gesture.js';
 import { createDioramaEffects } from '../renderer/diorama-effects.js';
-import { shoulderRig, zoomForFov, cameraCorrection } from '../renderer/diorama-camera.js';
+import { shoulderRig, zoomForFov, cameraCorrection, closeCombatLens } from '../renderer/diorama-camera.js';
 import { createHousingPreview } from '../renderer/diorama-housing.js';
 import { createGait, gaitEye } from '../renderer/diorama-gait.js';
 import { createDioramaAudio } from '../renderer/diorama-audio.js';
@@ -55,6 +56,14 @@ export function openDiorama(scene, eyes = false) {
   if (!world.player) return;
   if (current?.scene === scene && current.switchView(eyes)) return;
   current?.close();
+  const carry =
+    eyes && scene._heldDirs?.size && scene._resolveHeldDirection?.() >= 0
+      ? {
+          dirs: new Set(scene._heldDirs),
+          direction: scene._resolveHeldDirection(),
+          run: !!scene._heldDirsRun,
+        }
+      : null;
   scene.releaseWorldInput?.();
   const root = document.createElement('section');
   root.className = 'uo-diorama';
@@ -101,6 +110,7 @@ export function openDiorama(scene, eyes = false) {
   const coverage = createCoverage();
   const acoustics = createDioramaAudio();
   const figures = actorStream();
+  const idlePoses = idlePoseCache();
   const leaves = doorStream(assets);
   const journey = passage(root, scene.gc.app.canvas, camera);
   let flight,
@@ -163,6 +173,7 @@ export function openDiorama(scene, eyes = false) {
     kit,
     previewDue = 0;
   let rig = shoulderRig();
+  const framing = closeCombatLens();
   let revision = 0,
     rewind = false,
     easing;
@@ -307,6 +318,8 @@ export function openDiorama(scene, eyes = false) {
       ' ms sample · ' +
       Math.round(a.meshMs) +
       ' ms mesh · ' +
+      Math.round((g.trackedBytes || 0) / 1048576) +
+      ' MiB tracked · ' +
       coverage.label()
     );
   }
@@ -346,7 +359,8 @@ export function openDiorama(scene, eyes = false) {
     scene._cancelAutowalk?.();
     chat.dismiss();
     unlock();
-    walk.stop();
+    // Let a held movement finish through the reverse flight. Key-up and
+    // blur continue to cancel immediately through the ordinary walker.
     grab = null;
     loot.dismiss();
     if (scene.opaqueView === root) scene.opaqueView = null;
@@ -561,7 +575,13 @@ export function openDiorama(scene, eyes = false) {
     }
     // The player is the first entry. Moving the first-person camera must
     // not rebuild the crowd or its shadow map on every step.
-    const visible = first && !bodyVisible ? travellers : people;
+    const visible = idlePoses(
+      first && !bodyVisible ? travellers : people,
+      now,
+      model,
+      first && !journey.active && !replay.recording ? rendered : null,
+      gpu.stats,
+    );
     const key = (model.overrides?.rigRevision ?? 0) + '/' + JSON.stringify(visible);
     if (key !== actorKey) {
       coverage.actors(people, model.overrides);
@@ -629,7 +649,7 @@ export function openDiorama(scene, eyes = false) {
         }
         wait.hidden = false;
         delete root.dataset.ready;
-        walk.stop();
+        if (!journey.active) walk.stop();
         frame = requestAnimationFrame(loop);
         return;
       }
@@ -659,11 +679,6 @@ export function openDiorama(scene, eyes = false) {
       if (journey.active) {
         flight = journey.frame(now, first, still, pos, yaw);
         if (journey.exiting && !flight) return close();
-        const show = !!(first && flight?.lift > (pos.mounted ? 1.54 : 0.92));
-        if (show !== bodyVisible) {
-          bodyVisible = show;
-          actorsDue = 0;
-        }
         changed = true;
       }
       const leafMesh = leaves.frame(world, now, still, loot.check(), loot.preview);
@@ -675,10 +690,12 @@ export function openDiorama(scene, eyes = false) {
         deck.api.setDoors(leafMesh);
         changed = true;
       }
-      const shoulderView =
-        third && !journey.active ? rig(pos, yaw, pitch, now, deck.api.distance, still, revision) : null;
-      if (!journey.active && bodyVisible !== !!shoulderView?.body) {
-        bodyVisible = !!shoulderView?.body;
+      const shoulderView = third ? rig(pos, yaw, pitch, now, deck.api.distance, still, revision, clean && options.frameHero) : null;
+      // Carry the actual collision-limited shoulder through the reverse arc.
+      // Otherwise the first frame of F8 would jump from behind the rider to their eyes.
+      const showBody = !!shoulderView?.body || !!(first && flight?.lift > (pos.mounted ? 1.54 : 0.92));
+      if (showBody !== bodyVisible) {
+        bodyVisible = showBody;
         actorsDue = 0;
         changed = true;
       }
@@ -690,13 +707,32 @@ export function openDiorama(scene, eyes = false) {
         world.player,
         first && !still && !journey.active && !easing ? options.gait / 100 : 0,
       );
-      const lensEye = gaitEye(shoulderView?.eye ?? pos, step, !!shoulderView);
+      let lensEye = gaitEye(shoulderView?.eye ?? pos, step, !!shoulderView);
+      if (shoulderView?.body && flight?.arrival != null) {
+        const a = flight.arrival;
+        lensEye = {
+          ...pos,
+          x: pos.x + (lensEye.x - pos.x) * a,
+          y: pos.y + (lensEye.y - pos.y) * a,
+          z: pos.z + (lensEye.z - pos.z) * a,
+        };
+      }
       if (
         first &&
         (lensEye.x !== rendered?.eye.x || lensEye.y !== rendered?.eye.y || lensEye.z !== rendered?.eye.z)
       )
         changed = true;
       const plot = !first && housing.editing ? housing.plot(model, scene._ui, canvas.clientWidth) : null;
+      const closeScale = framing(
+        now,
+        first && options.closeFocus && !third && !still && !journey.active && world.player.warMode,
+        travellers,
+        lensEye,
+        yaw,
+        Number(root.dataset.aim),
+      );
+      const lensZoom = first ? zoom * zoomForFov(options.fov) * closeScale : plot ? zoom * 2.6 : zoom;
+      if (rendered?.zoom !== lensZoom) changed = true;
       if (plot?.offset !== rendered?.plot?.offset || plot?.y !== rendered?.plot?.y) changed = true;
       rendered = {
         first,
@@ -705,7 +741,7 @@ export function openDiorama(scene, eyes = false) {
         yaw,
         plot,
         pitch: shoulderView?.pitch ?? pitch,
-        zoom: first ? zoom * zoomForFov(options.fov) : plot ? zoom * 2.6 : zoom,
+        zoom: lensZoom,
       };
       if (now >= actorsDue || poseRevision !== effects.revision) {
         poseRevision = effects.revision;
@@ -799,6 +835,7 @@ export function openDiorama(scene, eyes = false) {
           cutawayY: housing.cutawayY,
           night,
           climate,
+          horizon: options.horizon,
           still,
           flashes: options.flashes && !still && flashAllowed(),
           flight,
@@ -866,6 +903,8 @@ export function openDiorama(scene, eyes = false) {
       return leave();
     }
     if (journey.active) {
+      // A modifier held during key-up must not strand a movement key.
+      if (first && (!down || (!e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat))) walk.key(e.code, down);
       if (down && !e.repeat && e.key === 'Escape') leave();
       e.preventDefault();
       return;
@@ -1063,6 +1102,7 @@ export function openDiorama(scene, eyes = false) {
     error(Error('WebGL context lost. Use Refresh to restore the view.')),
   );
   reset();
+  if (carry) walk.inherit(carry);
   daylight();
   try {
     gpu = mountMesh(
@@ -1073,6 +1113,12 @@ export function openDiorama(scene, eyes = false) {
       },
       assets.texmapAtlas,
       pack,
+      {
+        assets,
+        changed: () => {
+          changed = true;
+        },
+      },
     );
     gpu.setQuality(options.quality);
     stream = createSceneStream({

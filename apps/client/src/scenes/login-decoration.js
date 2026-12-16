@@ -61,8 +61,9 @@ export function cityMark(name) {
 // reflects the extracted hue table including race-specific skin and hair.
 export function updateSwatches(panel, palette) {
   if (!palette) return;
-  for (const id of ['cc-skin', 'cc-hair-hue', 'cc-shirt-hue', 'cc-pants-hue']) {
+  for (const id of ['cc-skin', 'cc-hair-hue', 'cc-beard-hue', 'cc-shirt-hue', 'cc-pants-hue']) {
     const select = panel.querySelector('#' + id);
+    if (!select) continue;
     const sample = palette[Number(select.value) & 0x3fff];
     if (sample == null) continue;
     select.parentElement.classList.add('uo-swatch');

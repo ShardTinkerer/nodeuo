@@ -60,6 +60,7 @@ const hasMovementKey = (held) => held.has('KeyW') || held.has('KeyA') || held.ha
 
 export function createEyeWalk(scene, world) {
   const held = new Set();
+  let inherited;
   const running = () => held.has('ShiftLeft') || held.has('ShiftRight');
   const doc = globalThis.document;
   let tap = null;
@@ -69,6 +70,7 @@ export function createEyeWalk(scene, world) {
   let map = world.mapId;
   function stop() {
     held.clear();
+    inherited = null;
     tap = null;
   }
   function onBlur() {
@@ -116,6 +118,30 @@ export function createEyeWalk(scene, world) {
   doc?.addEventListener('pointerlockchange', onPointerLockChange);
 
   function key(code, down) {
+    if (inherited) {
+      if (code.startsWith('Shift')) inherited.run = down;
+      const direction = {
+        KeyW: 0,
+        ArrowUp: 0,
+        KeyD: 2,
+        ArrowRight: 2,
+        KeyS: 4,
+        ArrowDown: 4,
+        KeyA: 6,
+        ArrowLeft: 6,
+      }[code];
+      if (direction != null) {
+        if (down && inherited.dirs.has(direction)) return true;
+        // Never reinterpret a world-space key as a second camera-space step.
+        if (!down) {
+          inherited.dirs.delete(direction);
+          if (!inherited.dirs.size) inherited = null;
+          else inherited.direction = scene._resolveHeldDirection(inherited.dirs);
+          return true;
+        }
+        inherited = null;
+      }
+    }
     if (disposed || !CONTROLS.has(code)) return false;
     if (!down) held.delete(code);
     else if (!held.has(code) && acceptsInput()) {
@@ -137,7 +163,9 @@ export function createEyeWalk(scene, world) {
       map = world.mapId;
     }
     if (!player) return { x: 0, y: 1.6, z: 0, moving: false, dead: false, mounted: false };
-    if ((tap || held.size) && !acceptsInput()) stop();
+    if ((tap || held.size || inherited) && !acceptsInput()) stop();
+    if (inherited && !disposed && !player.frozen && walker.canStep(now))
+      scene._sendMove(inherited.direction, inherited.run, now);
     const liveHeading = heading(held);
     const quick = tap && !hasMovementKey(held) && performance.now() - tap.at <= TAP_LIMIT_MS ? tap : null;
     tap = null;
@@ -172,5 +200,13 @@ export function createEyeWalk(scene, world) {
     doc?.removeEventListener('focusin', onFocusIn);
     doc?.removeEventListener('pointerlockchange', onPointerLockChange);
   }
-  return { key, tick, stop, dispose };
+  return {
+    key,
+    tick,
+    stop,
+    dispose,
+    inherit(value) {
+      inherited = value;
+    },
+  };
 }

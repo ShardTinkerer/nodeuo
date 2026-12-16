@@ -28,6 +28,7 @@ const controls = process.argv.includes('--controls');
 const adventure = process.argv.includes('--adventure');
 const endurance = process.argv.includes('--endurance');
 const originals = process.argv.includes('--originals');
+const hair = process.argv.includes('--hair-portraits') ? await import('./hair-portraits.mjs') : null;
 
 // Drive the disposable shard's clock and UO weather packets, including
 // the negotiated timeline used for sunset. No local scene overrides.
@@ -95,7 +96,8 @@ async function join(page, name = 'Alwen') {
     trammel ||
     props ||
     endurance ||
-    ['--stride', '--house', '--field', '--fitting','--legends'].some((opt) => process.argv.includes(opt))
+    hair ||
+    ['--stride', '--house', '--field', '--fitting','--legends', '--runway', '--portraits', '--atelier-portraits'].some((opt) => process.argv.includes(opt))
       ? 'Admin'
       : 'GM';
   const { adminPort, ticket } = await lab.launch(session, () => role, 'game');
@@ -108,6 +110,7 @@ async function join(page, name = 'Alwen') {
   assert.equal(new URL(page.url()).searchParams.get('gmLand'), String(lab.ports.ws));
   await page.click('#cs-new');
   await page.fill('#cc-name', name);
+  if (hair) await hair.styleHair(page);
   await page.click('#cc-next');
   await page.click('#cc-next');
   await page.click('#cc-finish');
@@ -471,7 +474,7 @@ async function frame(name) {
 }
 async function close() {
   await page.locator('.uo-diorama [data-close]').click();
-  await page.locator('.uo-diorama').waitFor({ state: 'detached', timeout: 5000 });
+  await page.locator('.uo-diorama').waitFor({ state: 'detached', timeout: process.argv.includes('--software') ? 45000 : 5000 });
   assert.equal(await page.locator('.uo-diorama canvas').count(), 0);
 }
 try {
@@ -488,7 +491,7 @@ try {
   await vite.listen();
   browser = gecko
     ? await firefox.launch()
-    : await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge' });
+    : await chromium.launch({ channel: process.env.BROWSER_CHANNEL || 'msedge', args: process.argv.includes('--software') ? ['--use-angle=swiftshader'] : [] });
   page = await browser.newPage({
     viewport: { width: 1440, height: 940 },
     deviceScaleFactor: 1,
@@ -540,6 +543,17 @@ try {
     const { stride } = await import('./diorama-stride.mjs');
     await stride({ page, visit, face, frame, originals, setClimate, out });
     assert.deepEqual(errors, []);
+  } else if (hair) {
+    await hair.hairPortraits({ page, visit, face, originals, setClimate, out, openCamera, close });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes('--atelier-portraits')) {
+    const { atelierPortraits } = await import('./atelier-portraits.mjs');
+    await atelierPortraits({ page,visit,face,originals,setClimate,out,openCamera,close });
+    assert.deepEqual(errors, []);
+  } else if (process.argv.includes('--portraits')) {
+    const { portraits } = await import('./diorama-portraits.mjs');
+    await portraits({ page, visit, face, originals, setClimate, out, openCamera, close });
+    assert.deepEqual(errors, []);
   } else if (process.argv.includes('--actors')) {
     const { actors } = await import('./diorama-actors.mjs');
     await actors({ page, visit, face, originals, setClimate, out, openCamera, close });
@@ -575,6 +589,10 @@ try {
     const { runEndurance } = await import('./diorama-endurance.mjs');
     await runEndurance({ page, visit, face, frame, setClimate, out });
     assert.deepEqual(errors, []);
+  } else if (process.argv.includes('--runway')) {
+    const { runway } = await import('./diorama-runway.mjs');
+    await runway({ page,visit,face,originals,setClimate,out,close });
+    assert.deepEqual(errors,[]);
   } else if (process.argv.includes('--evolution')) {
     const { evolution } = await import('./diorama-evolution.mjs');
     await evolution({page,visit,face,originals,setClimate,out,close});

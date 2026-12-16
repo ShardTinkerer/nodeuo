@@ -281,10 +281,19 @@ export class Camera {
     // vertices, but the container offset is applied BEFORE that and
     // sets the rounding axis — snapping it here keeps every child on
     // the same integer grid.
-    worldContainer.position.set(
-      Math.round(this.viewX + this.viewW / 2 - this.cx * this.zoom),
-      Math.round(this.viewY + this.viewH / 2 - this.cy * this.zoom),
-    );
+    if (this.pixelMotion) {
+      // Round the centre and the moving anchor independently, in the same
+      // order as the actor. Odd viewport sizes otherwise jitter by one pixel.
+      worldContainer.position.set(
+        this.viewX + Math.round(this.viewW / 2) - Math.round(this.cx * this.zoom),
+        this.viewY + Math.round(this.viewH / 2) - Math.round(this.cy * this.zoom),
+      );
+    } else {
+      worldContainer.position.set(
+        Math.round(this.viewX + this.viewW / 2 - this.cx * this.zoom),
+        Math.round(this.viewY + this.viewH / 2 - this.cy * this.zoom),
+      );
+    }
   }
 
   setViewport(browserW, browserH) {

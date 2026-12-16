@@ -46,6 +46,7 @@
           </form>
           <p id="grip-note" hidden></p>
           <a id="library-link" hidden>Open 2D artwork ↗</a>
+          <button type="button" id="review-open">Field review &amp; materials</button>
         </section>
         <section>
           <h2>Examples</h2>
@@ -100,6 +101,10 @@
           <select id="wearer" aria-label="Fitting mannequin" hidden>
             <option value="400">Human · Male</option>
             <option value="401">Human · Female</option>
+            <option value="605">Elf · Male</option>
+            <option value="606">Elf · Female</option>
+            <option value="666">Gargoyle · Male</option>
+            <option value="667">Gargoyle · Female</option>
           </select>
         </div>
         <div class="stage">
@@ -140,6 +145,7 @@
         </div>
         <div class="foot">
           <span>Drag to orbit · Scroll to zoom</span>
+          <button type="button" id="portrait" hidden aria-pressed="false" title="Inspect the face, hair and upper outfit">Portrait</button>
           <select id="pose" hidden aria-label="Preview pose">
             <option value="idle">Idle pose</option>
             <option value="walk">Walking</option>
