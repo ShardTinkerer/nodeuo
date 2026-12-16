@@ -13,6 +13,39 @@ const clamp = (t) => Math.max(0, Math.min(1, t));
 const ease = (t) => t * t * (3 - 2 * t);
 const state = (w) => (w.nodeUORegional ??= { view: { front: null, scars: [], emitters: none } });
 
+function polar(w, p) {
+  if (
+    !point(p) ||
+    p.map !== w.mapId ||
+    !integer(p.radius, 4, 96) ||
+    !integer(p.seed, 1, 65535) ||
+    !integer(p.phase, 0, 3) ||
+    !integer(p.note, -1, 2) ||
+    !Array.isArray(p.stones) ||
+    p.stones.length !== 3
+  )
+    return null;
+  const stones = [];
+  for (const a of p.stones) {
+    if (
+      !point(a) ||
+      !integer(a.serial, 1, 0x7fffffff) ||
+      Math.max(Math.abs(p.x - a.x), Math.abs(p.y - a.y), Math.abs(p.z - a.z)) > 4 ||
+      stones.some((b) => a.serial === b.serial)
+    )
+      return null;
+    const { serial, x, y, z } = a;
+    stones.push({ serial, x, y, z });
+  }
+  const { map, x, y, z, phase, seed, radius, note } = p;
+  return { map, x, y, z, phase, seed, radius, note, stones, intensity: 0 };
+}
+function samplePolar(w) {
+  const a = w.aurora;
+  if (!a) return;
+  const d = Math.hypot(w.player.x - a.x, w.player.y - a.y);
+  a.intensity = ease(clamp((a.radius - d) / 16));
+}
 function signals(w, watch) {
   if (!watch || watch.map !== w.mapId || !Array.isArray(watch.lights) || watch.lights.length !== 3)
     return null;
@@ -70,6 +103,8 @@ export function acceptRegionalScene(w, p, now = Date.now()) {
   const skew = p.at - now;
   const sync = w.nodeUOClock?.offsetMs;
   const offset = Number.isFinite(sync) && Math.abs(sync - skew) < 5000 ? sync : skew;
+  w.aurora = polar(w, p.aurora);
+  samplePolar(w);
   w.signalWatch = signals(w, p.signalWatch);
   const ship = p.ghostShip;
   w.maritime =
@@ -134,10 +169,12 @@ export function regionalScene(w, now = Date.now()) {
   view.front = null;
   view.scars.length = 0;
   if (!valid(w, weather) || weather.until <= now) {
+    if (w.aurora) w.aurora = null;
     if (w.signalWatch) w.signalWatch = null;
     if (w.maritime) w.maritime = null;
     return view;
   }
+  samplePolar(w);
   const at = Math.max(weather.at, now + weather.offset);
   for (const entry of weather.fronts) {
     const p = entry.view;

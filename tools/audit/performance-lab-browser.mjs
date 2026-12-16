@@ -89,6 +89,10 @@ try {
   assert.match(await entry.innerText(),/WebSocket/);
   assert.match(await entry.innerText(),/Account check · 0xA8\s+72/);
   assert.match(await entry.innerText(),/Oldest queued job/);
+  const outbound=page.locator('[data-outbound]');
+  await outbound.locator('summary').click();
+  assert.match(await outbound.innerText(),/Peak NodeUO frames per turn/);
+  assert.match(await outbound.innerText(),/Clear/);
   assert.match(await entry.innerText(),/No pending game logins/);
   const clips=page.locator('[data-pl=incidents] select[aria-label="Inspect a captured incident"]');
   await clips.selectOption({index:1});

@@ -60,6 +60,75 @@ describe('Sustained 3D travel', () => {
     expect(build(model).reuse.props).toBe(0);
   });
 
+  it.each([true, false])(
+    'does not publish late terrain or stall another rebuild (recovery %s)',
+    async (recover) => {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+      const post = vi.fn(),
+        terminate = vi.fn();
+      let worker;
+      vi.stubGlobal(
+        'Worker',
+        class {
+          constructor() {
+            worker = this;
+          }
+          postMessage = post;
+          terminate = terminate;
+        },
+      );
+      const { world, assets } = setup();
+      const seen = [];
+      const stream = createSceneStream({
+        scene: {},
+        world,
+        assets,
+        apply: (next, mesh) => seen.push([next.ox, mesh.threaded]),
+        onError: (e) => {
+          throw e;
+        },
+      });
+      try {
+        stream.tick(0);
+        await settle();
+        expect(post).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(6000);
+        expect(seen).toEqual([[80, false]]);
+        world.player.x = 85;
+        stream.tick(6100);
+        await settle();
+        expect(post).toHaveBeenCalledTimes(1);
+        if (recover) worker.onmessage({ data: { stale: true } });
+        await vi.advanceTimersByTimeAsync(6000);
+        expect(seen).toEqual([
+          [80, false],
+          [85, false],
+        ]);
+        world.player.x = 90;
+        stream.tick(12500);
+        await settle();
+        if (recover) {
+          expect(post).toHaveBeenCalledTimes(2);
+          worker.onmessage({ data: { ms: 1, reuse: { terrain: 0, props: 0, triangles: 0 } } });
+          await settle();
+        } else {
+          expect(terminate).toHaveBeenCalledTimes(1);
+          expect(post).toHaveBeenCalledTimes(1);
+        }
+        expect(seen.at(-1)).toEqual([90, recover]);
+        expect(stream.stats).toMatchObject({
+          workerTimeouts: 1,
+          workerRecoveries: recover ? 1 : 0,
+          workerFallbacks: recover ? 0 : 1,
+        });
+      } finally {
+        stream.destroy();
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      }
+    },
+  );
+
   it('recovers missing chunks without item traffic and resamples edited land', async () => {
     const { world, assets } = setup();
     let missing = true;

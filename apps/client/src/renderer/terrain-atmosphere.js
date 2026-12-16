@@ -22,6 +22,7 @@ import { wearWeather } from '../world/garment-weather.js';
 import { Landscape } from './realm-landscape.js';
 import { harbourLight } from './tide-atmosphere.js';
 import { coveredWater, signalTarget, signalRune, traceSignal, harbourFallback } from './quay-light.js';
+import { PolarSea } from './polar-sea.js';
 import { FieldVeil } from './field-veil.js';
 
 export function surfaceKind(id, meta) {
@@ -95,6 +96,15 @@ export class TerrainAtmosphere {
       && !isWeatherSheltered(world.playerIndoors && !field?.roofs.size,world.lastRegionKind);
     // Keep the objective readable in classic mode and reduced motion.
     // It is attached to a real fixture and released with the world layer.
+    const polar = world.aurora;
+    if (p && polar?.intensity && polar.map === world.mapId && !world.playerIndoors &&
+        this.tiles?.parent && !document.hidden && Math.hypot(p.x-polar.x,p.y-polar.y)<30) {
+      this.polar ??= new PolarSea(this.tiles);
+      this.polar.tick(world,now,field,this.reduced?.matches,profile.get('video.enhanced2D'));
+    } else if (this.polar) {
+      this.polar.destroy();
+      this.polar = null;
+    }
     const target = !document.hidden && signalTarget(world,this.tiles,field);
     if (target) {
       this.cue ??= this.tiles.parent.addChild(new Graphics());
@@ -246,6 +256,7 @@ export class TerrainAtmosphere {
     }
   }
   destroy() {
+    this.polar?.destroy();
     this.cue?.destroy();
     this.landscape?.destroy();
     this.veil?.destroy();

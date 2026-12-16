@@ -120,6 +120,15 @@ try{
   assert.equal(await page.locator('[data-signals]').count(),1);
   assert.match(await page.innerText('[data-cost]'),/3 actors .* 9 route tiles/);
   await page.locator('.score').screenshot({path:join(out,'lantern-watch.png')});
+  await page.selectOption('[data-template]','6');
+  await click('[data-load]');
+  assert.equal(await page.locator('[data-crystals]').count(),1);
+  assert.equal(await page.locator('[data-key=seed]').inputValue(),'317');
+  await page.fill('[data-key=seed]','801');
+  await click('[data-check]');
+  await page.waitForFunction(()=>document.querySelector('.score [data-status]')?.textContent.includes('2 cues'));
+  assert.match(await page.innerText('[data-cost]'),/3 props/);
+  await page.locator('.score').screenshot({path:join(out,'northern-lights.png')});
   await page.setViewportSize(originalViewport);
   await click('[data-tool=calendar]');
   await click('[data-add-zone]');

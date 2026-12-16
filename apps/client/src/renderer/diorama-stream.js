@@ -26,7 +26,7 @@ async function warm(assets, { ox: x, oz: y, map }, radius) {
 export function createSceneStream({ scene, world, assets, custom, apply, onError, getLocalCatalogue }) {
   const stats = {
     prefetched: 0, prefetchErrors: 0,
-    builds: 0, discarded: 0, invalidations: 0, skipped: 0, retries: 0, workerFallbacks: 0,
+    builds: 0, discarded: 0, invalidations: 0, skipped: 0, retries: 0, workerFallbacks: 0, workerTimeouts: 0, workerRecoveries: 0,
     landHits: 0, landReads: 0, terrainHits: 0, propHits: 0, reusedTriangles: 0,
     sampleMs: 0, meshMs: 0, totalMs: 0, peakMs: 0, gaps: 0,
   };
@@ -42,6 +42,7 @@ export function createSceneStream({ scene, world, assets, custom, apply, onError
     previous = [],
     origin = null,
     waiter = null,
+    lateTimer = null,
     retryAt = Infinity,
     retryDelay = 400;
   const invalidateGround = (event) => {
@@ -68,6 +69,8 @@ export function createSceneStream({ scene, world, assets, custom, apply, onError
     }
   }
   function stopWorker(disable = true) {
+    clearTimeout(lateTimer);
+    lateTimer = null;
     if (disable && threaded && !closed) {
       threaded = false;
       stats.workerFallbacks++;
@@ -79,16 +82,29 @@ export function createSceneStream({ scene, world, assets, custom, apply, onError
     worker = null;
     finish(null);
   }
+  // A slow first module load can exceed the mesh deadline under load.
+  // Build locally without queueing behind the late job. If it does finish,
+  // discard its stale geometry and reuse the worker for later requests.
+  function missedDeadline() {
+    stats.workerTimeouts++;
+    lateTimer = setTimeout(stopWorker, 6000);
+    finish(null);
+  }
   function background(model) {
-    if (!threaded) return null;
+    if (!threaded || lateTimer !== null) return null;
     try {
       if (!worker) {
         worker = new Worker(new URL('./diorama-worker.js', import.meta.url), { type: 'module' });
-        worker.onmessage = (e) => finish(e.data);
+        worker.onmessage = (e) => {
+          if (lateTimer === null) return finish(e.data);
+          clearTimeout(lateTimer);
+          lateTimer = null;
+          stats.workerRecoveries++;
+        };
         worker.onerror = worker.onmessageerror = () => stopWorker();
       }
       return new Promise((resolve) => {
-        waiter = { resolve, timer: setTimeout(stopWorker, 6000) };
+        waiter = { resolve, timer: setTimeout(missedDeadline, 6000) };
         try {
           worker.postMessage(workerModels(model));
         } catch {

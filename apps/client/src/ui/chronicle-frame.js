@@ -17,6 +17,7 @@ const volumes = new Map([
   [0x41535452, [592, 468, 94, 'astral-archive']],
   [0x474d4c42, [530, 480, 88, 'green-acres']],
   [0x54494445, [558, 390, 58, 'vesper-night']],
+  [0x534b5953, [558, 390, 58, 'astral-archive']],
   [0x57415443, [558, 390, 58, 'seven-ports']],
   [0x59415244, [590, 428, 71, 'vesper-night']],
   [0x56455350, [520, 434, 74, 'vesper-night']],
@@ -152,7 +153,7 @@ export function decorateChronicle(gump, info) {
   });
   trim.roundRect(9, 9, w - 18, header - 10, 4).fill(shade);
   const watch = info.gumpSerial === 0x57415443;
-  const tide = watch || info.gumpSerial === 0x54494445;
+  const tide = watch || info.gumpSerial === 0x534b5953 || info.gumpSerial === 0x54494445;
   if (watch && info.textLines?.[0]?.endsWith('The Amber Tern') && !gump.children.some((c) => c.y >= 300))
     watchFrieze(base, info.textLines, brass, accent);
   if (tide) {
@@ -199,7 +200,7 @@ export function decorateChronicle(gump, info) {
     } else if (child.y < header) label.setHue(accent);
     else label.setHue(child.y >= h - 60 ? 0xf2d6a5 : 0xe9edec);
   }
-  if (!workbench && art === 'astral-archive') decorateArchive(gump.children, base, brass, accent);
+  if (info.gumpSerial === 0x41535452 && art === 'astral-archive') decorateArchive(gump.children, base, brass, accent);
   if (salon) decorateSalon(gump.children, layer.addChild(new Graphics()), brass, accent, panel);
   let field;
   if (workbench) {

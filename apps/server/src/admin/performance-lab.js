@@ -107,6 +107,34 @@ function loginView(login) {
     </details>
   </section>`;
 }
+function outboundView(q) {
+  if (!q) return '';
+  const size = (n) => format(n / 1024) + ' KiB';
+  const status = q.slow ? 'Slow sockets' : q.waiting ? 'Queued' : 'Clear';
+  const health = q.slow ? 'degraded' : q.waiting ? 'warming' : 'healthy';
+  return `<section data-outbound>
+    <div class="pl-line"><strong>Outbound queues</strong><span class="pl-label" data-health="${health}">${status}</span></div>
+    <div class="pl-pairs">
+      <span>Waiting / connected</span><b>${q.waiting} / ${q.connections}</b>
+      <span>Above socket soft limit</span><b>${q.slow}</b>
+      <span>Buffered by sockets</span><b>${size(q.socketBytes)}</b>
+      <span>Oldest queued frame</span><b>${format(q.oldestMs)} ms</b>
+      <span>Classic updates</span><b>${format(q.classic)}</b>
+      <span>NodeUO reliable</span><b>${format(q.reliable)} · ${size(q.reliableBytes)}</b>
+      <span>NodeUO replaceable</span><b>${format(q.latest)} · ${size(q.latestBytes)}</b>
+    </div>
+    <details><summary>Delivery totals · current sessions</summary>
+      <div class="pl-pairs">
+        <span>Removed or out of view</span><b>${format(q.invalidated)}</b>
+        <span>Replaced by fresh data</span><b>${format(q.superseded)}</b>
+        <span>Expired / replaceable evictions</span><b>${format(q.expired)} / ${format(q.evicted)}</b>
+        <span>Drain turns yielding</span><b>${format(q.yields)}</b>
+        <span>Peak NodeUO frames per turn</span><b>${format(q.peakFrames)}</b>
+      </div>
+      <small>Age covers application queues. Socket byte counts include data already handed to the transport. Check position recovery separately.</small>
+    </details>
+  </section>`;
+}
 function liveView(live, esc) {
   const rows = (entries) =>
     entries
@@ -157,6 +185,7 @@ function liveView(live, esc) {
       : ''
   }
   ${loginView(live.login)}
+  ${outboundView(live.outbound)}
   <div class="pl-line"><strong>Slowest systems</strong><small>p99</small></div>
   <div class="pl-pairs">${live.systems.map((s) => `<span>${esc(s.name)}</span><b>${format(s.p99)} ms</b>`).join('') || '<span>No system samples yet</span>'}</div>
   <div class="pl-line"><strong>Script callbacks & AI</strong><small>${live.scripts?.count ?? 0} sampled · total time</small></div>
@@ -382,10 +411,11 @@ export async function mountPerformanceLab({ root, signal, api, esc }) {
     state = next;
     controls();
     if (rendered !== next.live.at) {
-      const expanded = get('live').querySelector('[data-login-flow] details')?.open;
+      const expanded = ['[data-login-flow] details', '[data-outbound] details'].filter(
+        (selector) => get('live').querySelector(selector)?.open,
+      );
       get('live').innerHTML = liveView(next.live, esc);
-      if (expanded && get('live').querySelector('[data-login-flow] details'))
-        get('live').querySelector('[data-login-flow] details').open = true;
+      for (const selector of expanded) get('live').querySelector(selector)?.setAttribute('open', '');
       if (!get('incidents').contains(document.activeElement))
         showIncidentPlot(get('incidents'), next.live.incidents, esc);
       rendered = next.live.at;

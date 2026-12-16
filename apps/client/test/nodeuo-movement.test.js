@@ -352,3 +352,12 @@ describe('NodeUO position updates preserve locomotion semantics', () => {
     expect(mobile.hasActiveMoveStep()).toBe(false);
   });
 });
+
+it('clears derived world effects before a different shard or viewer takes over', () => {
+  for (const key of ['nodeUORegional', 'aurora', 'signalWatch', 'maritime']) world[key] = { map: 1 };
+  resetNodeUOModernState();
+  expect(world.nodeUORegional).toBeUndefined();
+  expect(world.aurora).toBeUndefined();
+  expect(world.signalWatch).toBeUndefined();
+  expect(world.maritime).toBeUndefined();
+});

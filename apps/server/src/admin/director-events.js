@@ -1,4 +1,4 @@
-import { chartMarkup, chartPath, courseEditor, travelling, lanternWatch } from './director-course.js';
+import { chartMarkup, chartPath, courseEditor, travelling, lanternWatch, northernLights } from './director-course.js';
 const names = {
   herald: 'Herald',
   bell: 'Bell',
@@ -24,6 +24,7 @@ const names = {
   ferry: 'Ferry',
   caravan: 'Caravan',
   watch: 'Lantern watch',
+  aurora: 'Northern lights',
 };
 const palette = [
   '#edc07c',
@@ -98,6 +99,7 @@ const examples = [
     ],
   ],
   [lanternWatch().title, lanternWatch],
+  [northernLights().title, northernLights],
 ];
 export const preset = (i) => typeof examples[i][1] === 'function' ? examples[i][1]() : ({
   title: examples[i][0],
@@ -351,6 +353,7 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
         s.test ??= 'defended';
         s.minimum ??= 2;
       }
+      if(s.kind==='aurora'&&s.duration<60)s.duration=420;
       if (!instant(s.kind) && s.duration === 1) s.duration = 20;
       dirty();
       render();
@@ -453,6 +456,7 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
         ? `${r.last.title} · ${r.last.reason}`
         : 'Idle';
     const result = running ? r : r.last;
+    if(r.aurora)$('[data-progress]').textContent+=' · '+r.aurora.phase+'/3 phrases · '+r.aurora.performers+' performers';
     if (r.watch) $('[data-progress]').textContent += ' · ' + r.watch.lit + '/3 lights · ' + r.watch.phase;
     if (result?.branch)
       $('[data-progress]').textContent +=

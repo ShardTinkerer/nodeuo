@@ -90,8 +90,11 @@ function _sectorCandidates(world, kind, center, range) {
   const candidateRange = (range | 0) + 4;
   // All changes to grounded item membership also update the collision
   // revision. Walking past a display should not rebuild its item snapshot.
-  const revision = (kind === 'item'
-    ? world.sectors.collisionRevisionForRange?.(center.map | 0, anchorX, anchorY, candidateRange) : undefined)
+  // NPC movement and dropped cargo cannot change player membership.
+  const revision = (kind === 'client'
+    ? world.sectors.viewerRevisionForRange?.(center.map | 0, anchorX, anchorY, candidateRange) : undefined)
+    ?? (kind === 'item'
+      ? world.sectors.collisionRevisionForRange?.(center.map | 0, anchorX, anchorY, candidateRange) : undefined)
     ?? world.sectors.revisionForRange?.(center.map | 0, anchorX, anchorY, candidateRange)
     ?? world.sectors.revision ?? 0;
   // The governor cache is process-wide, therefore the world identity must be
@@ -116,13 +119,49 @@ export function* nearbyClients(world, center, self = null, range = UPDATE_RANGE)
     const kind = world._onlineMobilesAuthoritative && world.sectors.candidateSerialsNear ? 'client' : 'mobile';
     for (const serial of _sectorCandidates(world, kind, center, range)) {
       const m = world.mobiles.get(serial);
-      if (!m || m === self || !m.client || !inWorldLayer(center, m)) continue;
-      if (inRange(center, m, range)) yield m;
+      if (!m || m === self || !m.client || !inRange(center, m, range)) continue;
+      if (inWorldLayer(center, m)) yield m;
     }
     return;
   }
   for (const mobile of legacyNearbyClients(world, center, self, range, inRange)) {
     if (inWorldLayer(center, mobile)) yield mobile;
+  }
+}
+
+// A one-tile step has a one-tile trailing edge. Walk the union once rather
+// than allocating and joining two complete viewer lists for every NPC.
+// Teleports, facet changes and different audience rules keep separate windows.
+export function visitMovementViewers(world, mob, previous, present, departed) {
+  const visible = !mob.hidden && !mob.mounted && mob.visible !== false;
+  const singleWindow = previous && inRange(mob, previous, 1)
+    && mob.nodeUOWorldLayer === previous.nodeUOWorldLayer
+    && mob._annals?.order?.id === previous._annals?.order?.id;
+  const serial = mob.serial >>> 0;
+  if (singleWindow && world._onlineMobilesAuthoritative
+      && _mobilesSectorsUsable(world) && world.sectors.candidateSerialsNear) {
+    // Resolve each candidate once. Testing the exact requested window here
+    // also avoids yielding observers for whom neither position was visible.
+    for (const id of _sectorCandidates(world, 'client', mob, MAX_UPDATE_RANGE + 1)) {
+      const viewer = world.mobiles.get(id);
+      if (!viewer?.client || viewer === mob || !inWorldLayer(mob, viewer)) continue;
+      const range = clientUpdateRange(viewer.client);
+      if (visible && inRange(viewer, mob, range)) present(viewer);
+      else if (inRange(viewer, previous, MAX_UPDATE_RANGE)
+        && (inRange(viewer, previous, range) || viewer.client._visibleMobiles?.has(serial))) departed(viewer);
+    }
+    return;
+  }
+  if (previous) {
+    for (const viewer of nearbyClients(world, previous, mob, MAX_UPDATE_RANGE)) {
+      const range = clientUpdateRange(viewer.client);
+      if (visible && inRange(viewer, mob, range) && inWorldLayer(mob, viewer)) continue;
+      if (inRange(viewer, previous, range) || viewer.client._visibleMobiles?.has(serial)) departed(viewer);
+    }
+  }
+  if (!visible) return;
+  for (const viewer of nearbyClients(world, mob, mob, MAX_UPDATE_RANGE)) {
+    if (inRange(viewer, mob, clientUpdateRange(viewer.client))) present(viewer);
   }
 }
 

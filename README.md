@@ -469,6 +469,10 @@ the Amber Tern home. Read `[watch`, light three posts on Britain south pier
 and face southeast. [The Lantern Watch](docs/game-systems/lantern-watch.md)
 covers the group activity, Director controls and the 2D and 3D comparison.
 
+For [The Northern Lights](docs/game-systems/northern-lights.md), enter
+`[gmland aurora`, then `[aurora`. Play three phrases on the crystals, collect
+a shard and press **F8** to look north over the water at midnight.
+
 See [AI pulse measurements](docs/ai-pressure.md) for a crowded shard and
 [login waves](tools/audit/mixed-entry.md) for **Performance lab → World entry**,
 queue settings and a repeatable local test.
@@ -489,6 +493,9 @@ Browser audits need local game data and the browser specified by the audit.
 | --- | --- |
 | [Login and world saves](docs/architecture/login-and-save.md) | `node tools/audit/auth-save-budget.mjs` |
 | [Siege and position recovery](docs/architecture/server-pressure.md) | `node tools/audit/mixed-shard.mjs --siege --groups 3 --save` |
+| [Movement visibility in a crowd](docs/movement-visibility.md) | `node tools/audit/movement-visibility.mjs` |
+| [Outbound queues and slow receivers](tools/audit/outbound-pressure.md) | `node tools/audit/outbound-pressure.mjs` |
+| [The Northern Lights over native TCP](docs/game-systems/northern-lights.md) | `node tools/audit/gm-land.mjs --aurora` |
 | [First arrival and movement](docs/architecture/arrival-streaming.md) | `pnpm --dir apps/client exec vitest run arrival-streaming` |
 | [Local release checks and recovery](docs/operations/field-release.md) | `pnpm release:check` |
 | [Mixed client pressure test](docs/architecture/server-pressure.md) | `node tools/audit/mixed-shard.mjs --groups 2 --save` |

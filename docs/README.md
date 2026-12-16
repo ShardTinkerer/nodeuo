@@ -43,8 +43,11 @@ This directory keeps documentation that is larger than the root quickstart.
 | [admin/green-acres-vault.md](admin/green-acres-vault.md) | generating and completing a six-room physical dungeon in GM Land |
 | [game-systems/astral-archive.md](game-systems/astral-archive.md) | player-designed mazes, dreams and guild voyages |
 | [The Lantern Watch](game-systems/lantern-watch.md) | Britain harbour signals, a shared ship arrival, payment and a visual comparison |
+| [The Northern Lights](game-systems/northern-lights.md) | play a shared crystal melody, run a Director rehearsal and compare the night sky in both art sets |
 | [AI pulses](ai-pressure.md) | active NPC coverage, latency percentiles and a repeatable crowd test |
 | [Login waves](../tools/audit/mixed-entry.md) | world entry, transport timings and queue capacity |
+| [Movement visibility in a crowd](movement-visibility.md) | NPC broadcasts, player movement and recipient checks across sector boundaries |
+| [Outbound queues and slow receivers](../tools/audit/outbound-pressure.md) | deferred movement, ordered delivery, queue diagnostics and local pressure checks |
 | [game-systems/living-towns.md](game-systems/living-towns.md) | merchant routines, supplies, public works, collective history and festivals |
 | [../apps/client/ATMOSPHERE.md](../apps/client/ATMOSPHERE.md) | rendering profiles, music, Silverglass photos and the Folio |
 | [architecture/performance-lab.md](architecture/performance-lab.md) | deterministic performance replays and their measurement limits |

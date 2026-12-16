@@ -59,7 +59,7 @@ export function connectionUpdated(state) {
     features: state.nodeUOFeatures?.size ? Object.fromEntries(state.nodeUOFeatures) : undefined,
     nodeUOJson: state.nodeUOJsonStats ? { ...state.nodeUOJsonStats,
       pendingAcks: state._nodeUOPendingAcks?.size ?? 0,
-      reliableQueue: state._nodeUOJsonReliableQueue?.length ?? 0,
+      reliableQueue: Math.max(0, (state._nodeUOJsonReliableQueue?.length ?? 0) - (state._nodeUOJsonReliableHead ?? 0)),
       reliableQueueBytes: state._nodeUOJsonReliableBytes ?? 0,
       rpcInFlight: state._nodeUORpcTasks?.size ?? 0,
       bandwidth: state.nodeUOBandwidth ? {

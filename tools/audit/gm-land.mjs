@@ -164,6 +164,103 @@ async function checkClassicWatch(client, game) {
     speech('[gmland gate');
   }
 }
+// Native TCP only. Read the changing button IDs from the visible score
+// and check the sound, effect and backpack packets sent by the shard.
+async function checkClassicAurora(client, game) {
+  const tones = [1181, 1186, 1190], hues = [0x48d, 0x48e, 0x489];
+  const voices = ['Tide', 'Star', 'Dawn'];
+  const motif317 = [2, 1, 0, 2, 0];
+  const crystals = new Map(), gumps = [], sounds = [], flashes = [], shards = [];
+  const wait = (ms) => new Promise(resolve => setTimeout(resolve, ms));
+  client.on(0xf3, bytes => {
+    const p = Buffer.from(bytes);
+    if (p.readUInt16BE(8) !== 0x2fe6) return;
+    const xy = p.readUInt16BE(15) + ',' + p.readUInt16BE(17);
+    crystals.set(xy, p.readUInt32BE(4));
+  });
+  client.on(0x54, bytes => {
+    const id = Buffer.from(bytes).readUInt16BE(2);
+    if (tones.includes(id)) sounds.push(id);
+  });
+  client.on(0xc0, bytes => {
+    const p = Buffer.from(bytes);
+    if (p.readUInt16BE(10) === 0x375a && hues.includes(p.readUInt32BE(28))) flashes.push(p.readUInt32BE(28));
+  });
+  client.on(0x25, bytes => {
+    const item = decodeContainerContentUpdate(bytes);
+    if (item.itemId === 0x1f19) shards.push(item);
+  });
+  for (const id of [0xb0, 0xdd]) client.on(id, p => gumps.push(p.slice()));
+  async function response(packet) {
+    gumps.length = 0;
+    game.write(packet);
+    for (let i = 0; i < 180 && !game.destroyed; i++) {
+      while (gumps.length) {
+        const p = gumps.shift();
+        const doc = await (p[0] === 0xb0 ? decodeOpenGump : decodeCompressedGump)(p);
+        if (doc.gumpSerial === 0x534b5953) return doc;
+      }
+      await wait(35);
+    }
+    throw Error('Missing Northern Lights gump over TCP');
+  }
+  const read = () => response(buildUnicodeSpeech('[aurora'));
+  let page;
+  const has = (text) => assert(page.textLines.some(line => line.includes(text)), text + ': ' + page.textLines.join(' | '));
+  function reply(label) {
+    const buttons = page.layout.matchAll(/\{\s*button\s+\d+\s+\d+\s+4005 4007 1 0 (\d+)\s*\}\s*\{\s*croppedtext\s+(?:\d+\s+){5}(\d+)\s*\}/g);
+    for (const [, id, index] of buttons) {
+      if (page.textLines[+index] === label) return buildGumpResponse({ ...page, buttonId: +id });
+    }
+    throw Error('Missing Northern Lights action ' + label + ': ' + page.textLines.join(' | '));
+  }
+  assert(!client.nodeUONegotiated);
+  game.write(buildUnicodeSpeech('[gmland aurora'));
+  try {
+    page = await read();
+    has('Phrase 1 of 3');
+    const serials = ['3992,179', '3994,177', '3996,179'].map(xy => crystals.get(xy));
+    assert(serials.every(Boolean) && new Set(serials).size === 3, 'Missing the three crystals on TCP');
+    const played = [];
+    for (let length = 3; length <= 5; length++) {
+      has('Phrase ' + (length - 2) + ' of 3');
+      if (page.textLines.includes('Show score')) page = await response(reply('Show score'));
+      const score = motif317.slice(0, length);
+      has(score.map(note => voices[note]).join('   ·   '));
+      for (const [step, note] of score.entries()) {
+        if (played.length) await wait(260);
+        // The opening three notes are distinct. Double-click a different
+        // physical crystal each phrase and use visible controls for the rest.
+        if (step === length - 3) {
+          game.write(buildUseReq(serials[note]));
+          page = await read();
+        } else page = await response(reply('Play ' + voices[note]));
+        played.push(note);
+        if (step + 1 < length) has('Notes played    ' + (step + 1) + ' / ' + length);
+      }
+    }
+    has('Coda');
+    assert.deepEqual(sounds, played.map(n => tones[n]));
+    assert.deepEqual(flashes, played.map(n => hues[n]));
+    const claim = reply('Collect shard');
+    page = await response(claim);
+    has('A shard of the northern lights is in your pack.');
+    assert(!page.textLines.includes('Collect shard'));
+    game.write(claim);
+    page = await read();
+    assert(!page.textLines.includes('Collect shard'));
+    assert.equal(shards.length, 1);
+    assert.equal(shards[0].amount, 1);
+    assert.equal(shards[0].hue, hues[2]);
+    assert(shards[0].parent > 0);
+    assert(!client.nodeUONegotiated);
+    console.log('Northern Lights over native TCP: motif 317, three phrases, 12 sounds and effects, one shard OK');
+  } finally {
+    await lab.request('direction', { op: 'stop' });
+    game.write(buildUnicodeSpeech('[gmland gate'));
+  }
+}
+
 // Exercise the actual UO layout, including the text entries a client sends
 // back with each click. Resolve actions by visible caption, not list index.
 function workbenchReply(gump, caption, edits = {}) {
@@ -454,7 +551,10 @@ try {
   const staffPass = await staffLogin();
   assert.match(staffPass.username, /^staff_[a-f0-9]{20}$/);
   const staffSerial = await checkClassicRelay(
-    staffPass, true, 'Edwin', process.argv.includes('--watch') ? checkClassicWatch : null,
+    staffPass, true, 'Edwin', async (client, game) => {
+      if (process.argv.includes('--watch')) await checkClassicWatch(client, game);
+      if (process.argv.includes('--aurora')) await checkClassicAurora(client, game);
+    },
   );
   assert.notEqual(staffSerial, guestSerial);
   lab.revokeSession('gm-test');
@@ -551,7 +651,7 @@ try {
     current.close();
     const { renderLab } = await import('../../apps/client/scripts/smoke-live-green-acres.mjs');
     const { compareRender, imageOptions } = await import('./gm-land-images.mjs');
-    await compareRender(() => renderLab(lab), imageOptions(process.argv.slice(2).filter(arg => arg !== '--walk')));
+    await compareRender(() => renderLab(lab), imageOptions(process.argv.slice(2).filter(arg => !['--walk', '--watch', '--aurora'].includes(arg))));
   }
   const marker = JSON.parse(
     await readFile(path.join(lab.root, lab.index.world, 'save/green-acres.json'), 'utf8'),

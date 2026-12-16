@@ -9,7 +9,7 @@
 // them. Behaviors can mutate `mob.x/y/direction` and broadcast through
 // `ctx.broadcastMove(mob)` / `ctx.broadcastSpeech(mob, text)`.
 
-import { clientUpdateRange, inRange, MAX_UPDATE_RANGE, nearbyClients } from './visibility.js';
+import { nearbyClients, visitMovementViewers } from './visibility.js';
 import { resolveStep } from './movement.js';
 import { PathfindingGovernor } from './pathfind.js';
 import { playerBand, playerCells } from './ai-proximity.js';
@@ -663,31 +663,9 @@ export class AIScheduler {
     const mobSerial = mob.serial >>> 0;
     const seedIncoming = this.deps.mobileIncomingPacketFor;
     const seedHealth   = this.deps.healthUpdatePacket;
-    const removePacket = this.deps.removeEntityPacket?.(mobSerial);
+    let removePacket, sharedMove, health;
     const previous = mob._lastAiMoveFrom ?? this._lastBroadcastPositions.get(mobSerial);
     mob._lastAiMoveFrom = null;
-    const currentViewers = [];
-    if (!mob.hidden && !mob.mounted && mob.visible !== false) {
-      for (const viewer of nearbyClients(this.world, mob, mob, MAX_UPDATE_RANGE)) {
-        if (inRange(viewer, mob, clientUpdateRange(viewer.client))) currentViewers.push(viewer);
-      }
-    }
-    const currentViewerSerials = new Set(currentViewers.map((viewer) => viewer.serial >>> 0));
-    if (previous) {
-      for (const oldViewer of nearbyClients(this.world, previous, mob, MAX_UPDATE_RANGE)) {
-        if (currentViewerSerials.has(oldViewer.serial >>> 0)) continue;
-        const state = oldViewer.client;
-        if (!inRange(oldViewer, previous, clientUpdateRange(state)) && !state?._visibleMobiles?.has(mobSerial)) continue;
-        if (removePacket) {
-          try { state?.send?.(removePacket); } catch { /* ignore */ }
-        }
-        // Keep the server-side visibility baseline in sync with the remove.
-        // Otherwise a mob that left and later re-entered was considered
-        // already known, so only 0x77 was sent and the client rebuilt a naked
-        // stub without equipment/HP.
-        state?._visibleMobiles?.delete?.(mobSerial);
-      }
-    }
     this._lastBroadcastPositions.set(mobSerial, {
       nodeUOWorldLayer: mob.nodeUOWorldLayer,
       x: mob.x | 0,
@@ -695,35 +673,29 @@ export class AIScheduler {
       z: mob.z | 0,
       map: mob.map ?? 1,
     });
-    if (this.deps.mobileMovingPacketFor) {
-      for (const other of currentViewers) {
-        const state = other.client;
-        if (seedIncoming && state?._visibleMobiles && !state._visibleMobiles.has(mobSerial)) {
-          try { state.send(seedIncoming(mob, other)); } catch { /* ignore */ }
-          if (seedHealth) {
-            try { state.send(seedHealth(mob)); } catch { /* ignore */ }
-          }
-          state._visibleMobiles.add(mobSerial);
-        }
-        const packet = this.deps.mobileMovingPacketFor(mob, other);
-        if (typeof state?.sendEntityDelta === 'function') state.sendEntityDelta(mobSerial, 1, packet);
-        else other.client.send(packet);
-      }
-      return;
-    }
-    const pkt = this.deps.mobileMovingPacket(mob);
-    for (const other of currentViewers) {
+    visitMovementViewers(this.world, mob, previous, (other) => {
       const state = other.client;
-      if (seedIncoming && state?._visibleMobiles && !state._visibleMobiles.has(mobSerial)) {
-        try { state.send(seedIncoming(mob, other)); } catch { /* ignore */ }
+      if (seedIncoming && state._visibleMobiles && !state._visibleMobiles.has(mobSerial)) {
+        try { state.send(seedIncoming(mob, other)); } catch { /* disconnected viewer */ }
         if (seedHealth) {
-          try { state.send(seedHealth(mob)); } catch { /* ignore */ }
+          try { state.send(health ??= seedHealth(mob)); } catch { /* disconnected viewer */ }
         }
         state._visibleMobiles.add(mobSerial);
       }
-      if (typeof state?.sendEntityDelta === 'function') state.sendEntityDelta(mobSerial, 1, pkt);
-      else other.client.send(pkt);
-    }
+      const packet = this.deps.mobileMovingPacketFor
+        ? this.deps.mobileMovingPacketFor(mob, other)
+        : (sharedMove ??= this.deps.mobileMovingPacket(mob));
+      if (typeof state.sendEntityDelta === 'function') state.sendEntityDelta(mobSerial, 1, packet);
+      else state.send(packet);
+    }, (other) => {
+      const state = other.client;
+      removePacket ??= this.deps.removeEntityPacket?.(mobSerial);
+      if (removePacket) {
+        try { state.send(removePacket); } catch { /* disconnected viewer */ }
+      }
+      // The next entry must seed equipment and health again.
+      state._visibleMobiles?.delete(mobSerial);
+    });
   }
 
   _broadcastSpeech(mob, text, hue) {

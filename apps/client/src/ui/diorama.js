@@ -4,6 +4,7 @@ import { frameGovernor } from './diorama-benchmark.js';
 import { regionalScene } from '../world/regional-scene.js';
 import { ghostWaters, movingKeels } from '../renderer/diorama-harbour.js';
 import { watchLight } from '../renderer/diorama-signal.js';
+import { northernSky, activeCrystal } from '../renderer/diorama-aurora.js';
 import { regionalMarks } from '../renderer/diorama-regional-marks.js';
 import { livingScene } from '../world/living-scene.js';
 import { world } from '../world/world.js';
@@ -112,6 +113,7 @@ export function openDiorama(scene, eyes = false) {
     bind = (target, type, fn, capture = false) =>
       target.addEventListener(type, fn, { capture, signal: ui.signal });
   const walk = createEyeWalk(scene, world);
+  const polar = northernSky();
   const coverage = createCoverage();
   const acoustics = createDioramaAudio();
   const figures = actorStream();
@@ -762,8 +764,19 @@ export function openDiorama(scene, eyes = false) {
       if (rendered?.zoom !== lensZoom) changed = true;
       if (plot?.offset !== rendered?.plot?.offset || plot?.y !== rendered?.plot?.y) changed = true;
       const signal = watchLight(world, model);
+      const aurora = polar(world, model, now, night, climate, still, first && !eye.dead);
+      const lodestar = aurora && activeCrystal(world, aurora);
+      if (
+        !!aurora !== !!rendered?.aurora ||
+        lodestar?.[0] !== rendered?.lodestar?.[0] ||
+        lodestar?.[2] !== rendered?.lodestar?.[2] ||
+        (still && aurora?.[0] !== rendered?.aurora?.[0])
+      )
+        changed = true;
       if (signal !== rendered?.watchLight) changed = true;
       rendered = {
+        aurora,
+        lodestar,
         watchLight: signal,
         first,
         eye: lensEye,
@@ -807,6 +820,7 @@ export function openDiorama(scene, eyes = false) {
         (first &&
           (metric.animated ||
             gpu.stats.atmosphereActive ||
+            aurora ||
             model.underground ||
             climate.rain ||
             climate.snow ||
@@ -837,7 +851,12 @@ export function openDiorama(scene, eyes = false) {
         }
         effectsDue = now + (still ? 100 : limited ? 32 : 15);
         animationDue =
-          now + (limited ? 132 : climate.rain || climate.snow || (signal && night > 0.24) ? 33 : 84);
+          now +
+          (limited
+            ? 132
+            : climate.rain || climate.snow || aurora?.[2] > 0 || (signal && night > 0.24)
+              ? 33
+              : 84);
         const fx =
           effects.active || dragonFire ? effects.frame(model, now, still, travellers, playerFigure) : null;
         const gestureMotion = fx?.motion ?? (!still && director.gesture(now));

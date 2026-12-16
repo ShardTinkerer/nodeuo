@@ -1013,7 +1013,8 @@ export function installNodeUOJsonProtocol(net) {
 export function resetNodeUOModernState() {
   for (const timers of cinematicTimers.values()) for (const timer of timers) clearTimeout(timer);
   cinematicTimers.clear();
-  for (const key of ['nodeUOModern', 'nodeUOLiving', 'nodeUORegional', 'timeline', 'vendorSearch', 'questJournal',
+  for (const key of ['nodeUOModern', 'nodeUOLiving', 'nodeUORegional', 'aurora', 'signalWatch', 'maritime',
+    'timeline', 'vendorSearch', 'questJournal',
     'assetManifest', 'partyState', 'partyMarkers', 'partyPings', 'nodeUOWorldEvents',
     'nodeUOEditorTransaction', 'nodeUOEditorCollaboration', 'houseCollaboration', 'spectatorReplay',
     'instanceHandoff', 'voiceAuthorization', 'structuredUi', 'nodeUOLocalization',

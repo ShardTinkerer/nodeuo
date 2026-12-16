@@ -13,6 +13,10 @@
 //   5 "inWorld"         logged in, accepting gameplay opcodes
 
 import { channel } from 'node:diagnostics_channel';
+import {
+  MAX_FLUSH_FRAMES, MAX_FLUSH_BYTES, LatestQueue, replacementKey,
+  rememberDelta, discardCosmetic, releaseCosmetic, clearActor, classicBoundary, outsideView,
+} from './outbound-queues.js';
 import { startEntry, entryReceived, entrySent, entryClosed } from './login-phases.js';
 import {
   extHouseRevision,
@@ -206,7 +210,7 @@ export class NetState {
     this._lastEntityDelta = new Map();
     /** Last advertised classic custom-house revision by foundation serial. */
     this._houseRevisions = new Map();
-    this._nodeUOJsonDeferred = new Map();
+    this._nodeUOJsonDeferred = new LatestQueue();
     this._nodeUOJsonReliableQueue = [];
     this._nodeUOJsonReliableHead = 0;
     this._nodeUOJsonReliableBytes = 0;
@@ -214,7 +218,7 @@ export class NetState {
     this.nodeUOJsonStats = { sent: 0, received: 0, bytesSent: 0, bytesReceived: 0,
       deferred: 0, coalesced: 0, dropped: 0, expired: 0, rejected: 0,
       framesSent: 0, framesReceived: 0, batchedMessages: 0, reliableQueued: 0 };
-    this.backpressureStats = { deferred: 0, coalesced: 0, flushed: 0, dropped: 0,
+    this.backpressureStats = { invalidated: 0, superseded: 0, jsonYields: 0, peakFlushFrames: 0, deferred: 0, coalesced: 0, flushed: 0, dropped: 0,
       staleDropped: 0, cappedTurns: 0, totalWaitMs: 0, maxWaitMs: 0, duplicateDeltas: 0 };
     this._admissionAcquired = ctx.admission?.acquire?.(this.id) ?? true;
     startEntry(this);
@@ -464,7 +468,7 @@ export class NetState {
    *
    * @param {Uint8Array} packet
    */
-  send(packet, { priority = 'normal', coalesceKey = null } = {}) {
+  send(packet, { priority = 'normal', coalesceKey = null, draining = false } = {}) {
     if (this._closed || this.ws.readyState !== 1 /* OPEN */) return;
     const pending = Number(this.ws.bufferedAmount) || 0;
     if (pending > this.backpressureLimits.hard) {
@@ -472,23 +476,28 @@ export class NetState {
       this.close('send queue overflow');
       return;
     }
+    const cosmeticKey = priority === 'cosmetic' ? String(coalesceKey ?? `opcode:${packet[0]}`) : null;
     if (priority === 'cosmetic'
         && this.ctx.admission?.shouldDropCosmetic?.(pending, this.backpressureLimits.soft)) {
+      discardCosmetic(this, cosmeticKey);
       this.backpressureStats.dropped++;
       return;
     }
     if (priority === 'cosmetic' && pending > this.backpressureLimits.soft) {
-      const key = String(coalesceKey ?? `opcode:${packet[0]}`);
-      if (this._deferredCosmetic.has(key)) this.backpressureStats.coalesced++;
+      const key = cosmeticKey;
+      if (this._deferredCosmetic.delete(key)) this.backpressureStats.coalesced++;
       else this.backpressureStats.deferred++;
       this._deferredCosmetic.set(key, { packet: packet.slice(), queuedAt: performance.now() });
       while (this._deferredCosmetic.size > MAX_DEFERRED_COSMETIC_PACKETS) {
-        this._deferredCosmetic.delete(this._deferredCosmetic.keys().next().value);
+        discardCosmetic(this, this._deferredCosmetic.keys().next().value);
         this.backpressureStats.dropped++;
       }
       this._scheduleCosmeticFlush();
       return;
     }
+    if (cosmeticKey != null && this._deferredCosmetic.delete(cosmeticKey)) this.backpressureStats.superseded++;
+    if (packet[0] === 0x1d || packet[0] === 0x78
+        || (packet[0] === 0x77 && cosmeticKey == null && !draining)) classicBoundary(this, packet);
     packet = classicPacketForClient(this, packet);
     if (this.ctx.config.logPackets) {
       console.log(`[net#${this.id}] >> 0x${packet[0].toString(16).padStart(2, '0')} (${packet.length} bytes) stage=${this.stage}`);
@@ -510,7 +519,7 @@ export class NetState {
 
   /** Send one NodeUO v2 text envelope. This never writes to raw TCP and never
    * puts private bytes inside the UO opcode stream. */
-  sendNodeUOMessage(message, { allowBeforeNegotiation = false } = {}) {
+  sendNodeUOMessage(message, { allowBeforeNegotiation = false, deferredSince } = {}) {
     if (!this.nodeUOJsonTransport || this._closed || this.ws.readyState !== 1) return false;
     if (!allowBeforeNegotiation && !this.nodeUOProtocol) return false;
     if (!allowBeforeNegotiation && message?.feature !== 'protocol.session'
@@ -558,10 +567,10 @@ export class NetState {
     }
     if ((pending > this.backpressureLimits.soft || budgetDecision === 'defer')
         && delivery === NodeUODelivery.Latest) {
-      const key = String(message.replace ?? `${message.feature}:${message.payload?.serial ?? message.payload?.target ?? ''}`);
+      const key = replacementKey(message);
       if (this._nodeUOJsonDeferred.has(key)) this.nodeUOJsonStats.coalesced++;
       else this.nodeUOJsonStats.deferred++;
-      this._nodeUOJsonDeferred.set(key, { message, queuedAt: Date.now() });
+      this._nodeUOJsonDeferred.put(key, message, textBytes, this.backpressureLimits.hard, deferredSince);
       this._scheduleNodeUOJsonFlush();
       return this._recordNodeUOCost(message.feature, textBytes, costStarted, 'deferred', true);
     }
@@ -569,6 +578,8 @@ export class NetState {
       const queued = this._queueNodeUOReliable({ text, bytes: textBytes, count: 1, trafficClass });
       return this._recordNodeUOCost(message.feature, textBytes, costStarted, queued ? 'deferred' : 'dropped', queued);
     }
+    if (delivery === NodeUODelivery.Latest && this._nodeUOJsonDeferred.size
+        && this._nodeUOJsonDeferred.delete(replacementKey(message))) this.backpressureStats.superseded++;
     const sent = this._writeNodeUOText(text, textBytes, 1);
     return this._recordNodeUOCost(message.feature, textBytes, costStarted, sent ? 'handled' : 'dropped', sent);
   }
@@ -617,6 +628,11 @@ export class NetState {
       return this._recordNodeUOBatchCost(active, bytes, costStarted, queued ? 'deferred' : 'dropped', queued);
     }
     if (decision !== 'allow') return this._recordNodeUOBatchCost(active, bytes, costStarted, 'dropped', false);
+    if (this._nodeUOJsonDeferred.size) for (const message of active) {
+      if (message.delivery === NodeUODelivery.Latest && this._nodeUOJsonDeferred.delete(replacementKey(message))) {
+        this.backpressureStats.superseded++;
+      }
+    }
     const sent = this._writeNodeUOText(text, bytes, active.length);
     return this._recordNodeUOBatchCost(active, bytes, costStarted, sent ? 'handled' : 'dropped', sent);
   }
@@ -660,6 +676,7 @@ export class NetState {
         .slice(this._nodeUOJsonReliableHead);
       this._nodeUOJsonReliableHead = 0;
     }
+    row.queuedAt = performance.now();
     this._nodeUOJsonReliableQueue.push(row);
     this._nodeUOJsonReliableBytes += row.bytes;
     this.nodeUOJsonStats.deferred += row.count;
@@ -677,37 +694,61 @@ export class NetState {
         this._scheduleNodeUOJsonFlush();
         return;
       }
-      while (this._nodeUOJsonReliableHead < this._nodeUOJsonReliableQueue.length) {
-        const row = this._nodeUOJsonReliableQueue[this._nodeUOJsonReliableHead];
+      // A refilled bucket is not permission for one viewer to consume
+      // an entire event loop turn. Keep FIFO order and yield between slices.
+      let used = 0, bytes = 0;
+      const stats = this.backpressureStats;
+      const initialFrames = this.nodeUOJsonStats.framesSent;
+      const pause = (size) => (used >= MAX_FLUSH_FRAMES
+        || (used > 0 && bytes + size > MAX_FLUSH_BYTES)
+        || (Number(this.ws.bufferedAmount) || 0) > this.backpressureLimits.soft);
+      const fifo = this._nodeUOJsonReliableQueue;
+      while (this._nodeUOJsonReliableHead < fifo.length) {
+        const row = fifo[this._nodeUOJsonReliableHead];
+        if (pause(row.bytes)) {
+          stats.jsonYields++;
+          break;
+        }
         let decision = this.nodeUOBandwidth.admit(row.bytes, {
           trafficClass: row.trafficClass ?? 'state', delivery: NodeUODelivery.Reliable,
         });
         if (decision === 'allow') decision = this.ctx.globalTrafficGovernor?.admit?.(this.id, row.bytes, {
           trafficClass: row.trafficClass ?? 'state', delivery: NodeUODelivery.Reliable,
         }) ?? 'allow';
-        if (decision !== 'allow') {
-          this._scheduleNodeUOJsonFlush();
-          return;
-        }
-        this._nodeUOJsonReliableHead++;
+        if (decision !== 'allow') break;
+        fifo[this._nodeUOJsonReliableHead++] = undefined;
         this._nodeUOJsonReliableBytes -= row.bytes;
         if (!this._writeNodeUOText(row.text, row.bytes, row.count)) return;
+        bytes += row.bytes;
+        used++;
       }
-      this._nodeUOJsonReliableQueue.length = 0;
-      this._nodeUOJsonReliableHead = 0;
-      const queued = [...this._nodeUOJsonDeferred.values()];
-      this._nodeUOJsonDeferred.clear();
-      const active = [];
-      for (const row of queued) {
-        if (isNodeUOMessageExpired(row.message)) { this.nodeUOJsonStats.expired++; continue; }
-        active.push(row.message);
-      }
-      for (let offset = 0; offset < active.length; offset += 32) {
-        const group = active.slice(offset, offset + 32);
-        if (group.length < 2 || !this.sendNodeUOBatch(group)) {
-          for (const message of group) this.sendNodeUOMessage(message);
+      const latest = this._nodeUOJsonDeferred;
+      if (this._nodeUOJsonReliableHead === fifo.length) {
+        fifo.length = 0;
+        this._nodeUOJsonReliableHead = 0;
+        // Only visit the prefix selected this turn. A token-limited retry
+        // may reinsert itself at the back and must not run twice here.
+        const active = [];
+        for (const [key, row] of latest) {
+          if (pause(row.bytes)) {
+            stats.jsonYields++;
+            break;
+          }
+          latest.delete(key);
+          used++;
+          if (isNodeUOMessageExpired(row.message)) { this.nodeUOJsonStats.expired++; continue; }
+          bytes += row.bytes;
+          active.push(row);
+        }
+        for (let offset = 0; offset < active.length; offset += 32) {
+          const group = active.slice(offset, offset + 32);
+          if (group.length < 2 || !this.sendNodeUOBatch(group.map(row => row.message))) {
+            for (const row of group) this.sendNodeUOMessage(row.message, { deferredSince: row.queuedAt });
+          }
         }
       }
+      stats.peakFlushFrames = Math.max(stats.peakFlushFrames, this.nodeUOJsonStats.framesSent - initialFrames);
+      if (latest.size || this._nodeUOJsonReliableHead < fifo.length) this._scheduleNodeUOJsonFlush();
     };
     this._nodeUOJsonFlushTimer = this.ctx.scheduler?.once
       ? this.ctx.scheduler.once(`nodeuo-json:${this.id}`, 25, flush)
@@ -717,10 +758,10 @@ export class NetState {
 
   /** Encode several already-built UO packets into one transport write. Packet
    * boundaries remain in the UO byte stream; only WS/syscall overhead changes. */
-  sendBatch(packets) {
+  sendBatch(packets, draining = false) {
     let rows = (packets ?? []).filter((packet) => packet?.length);
     if (rows.length === 0) return false;
-    if (rows.length === 1) { this.send(rows[0]); return true; }
+    if (rows.length === 1) { this.send(rows[0], { draining }); return true; }
     if (this._closed || this.ws.readyState !== 1) return false;
     rows = rows.map((packet) => classicPacketForClient(this, packet));
     const pending = Number(this.ws.bufferedAmount) || 0;
@@ -743,6 +784,7 @@ export class NetState {
       this.ws.send(payload, { binary: true, compress: false });
     }
     for (const packet of rows) {
+      if (packet[0] === 0x1d || packet[0] === 0x78 || (packet[0] === 0x77 && !draining)) classicBoundary(this, packet);
       diagnostics.recordPacketReplay('tx', packet, this);
       diagnostics.packet('tx', packet[0], packet.length, 0, false, this);
     }
@@ -764,13 +806,11 @@ export class NetState {
     }
     signature >>>= 0;
     const key = `${serial}:${Number(fieldMask) >>> 0}`;
-    if (this._lastEntityDelta.get(key) === signature) {
+    if (this._lastEntityDelta.get(key) === signature && !this._deferredCosmetic.has(`entity:${key}`)) {
       this.backpressureStats.duplicateDeltas++;
       return false;
     }
-    this._lastEntityDelta.delete(key);
-    this._lastEntityDelta.set(key, signature);
-    while (this._lastEntityDelta.size > 4096) this._lastEntityDelta.delete(this._lastEntityDelta.keys().next().value);
+    rememberDelta(this, serial, Number(fieldMask) >>> 0, key, signature);
     this.sendCosmetic(packet, `entity:${key}`);
     return true;
   }
@@ -785,29 +825,30 @@ export class NetState {
         return;
       }
       const now = performance.now();
-      const pending = [...this._deferredCosmetic.entries()];
+      const pending = this._deferredCosmetic;
       let sent = 0;
       const batch = [];
       for (const [key, row] of pending) {
         const wait = now - row.queuedAt;
-        if (wait > COSMETIC_MAX_AGE_MS) {
-          this._deferredCosmetic.delete(key);
+        if (wait > COSMETIC_MAX_AGE_MS || outsideView(this, row.packet)) {
+          discardCosmetic(this, key);
           this.backpressureStats.dropped++;
-          this.backpressureStats.staleDropped++;
+          if (wait > COSMETIC_MAX_AGE_MS) this.backpressureStats.staleDropped++;
+          else this.backpressureStats.invalidated++;
           continue;
         }
         if (sent >= MAX_COSMETIC_SENDS_PER_TURN) {
           this.backpressureStats.cappedTurns++;
           break;
         }
-        this._deferredCosmetic.delete(key);
+        releaseCosmetic(this, key);
         this.backpressureStats.totalWaitMs += wait;
         this.backpressureStats.maxWaitMs = Math.max(this.backpressureStats.maxWaitMs, wait);
         this.backpressureStats.flushed++;
         batch.push(row.packet);
         sent++;
       }
-      if (batch.length) this.sendBatch(batch);
+      if (batch.length) this.sendBatch(batch, true);
       if (this._deferredCosmetic.size) this._scheduleCosmeticFlush();
     };
     this._cosmeticFlushTimer = this.ctx.scheduler?.once
@@ -982,11 +1023,10 @@ export class NetState {
 
   /** Convenience: emit 0x1D RemoveEntity for a serial. */
   sendRemove(serial) {
-    const prefix = `${Number(serial) >>> 0}:`;
-    for (const key of this._lastEntityDelta.keys()) if (key.startsWith(prefix)) this._lastEntityDelta.delete(key);
     const normalized = Number(serial) >>> 0;
     this._houseRevisions.delete(normalized);
-    if (!trySendNodeUOEntityRemoved(this, normalized)) {
+    if (trySendNodeUOEntityRemoved(this, normalized)) clearActor(this, normalized);
+    else {
       this.send(sharedPacketTemplates.get(`remove:${normalized}`, () => removeEntity(normalized)));
     }
   }
@@ -1033,6 +1073,7 @@ export class NetState {
     this.backpressureStats.dropped += this._deferredCosmetic.size;
     this._deferredCosmetic.clear();
     this._lastEntityDelta.clear();
+    this._extraDeltaKeys?.clear();
     this._closed = true;
     diagnostics.connectionClosed(this, 'socket closed');
     // A delayed close on a replaced socket must not detach the new owner.

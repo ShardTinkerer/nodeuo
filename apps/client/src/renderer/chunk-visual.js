@@ -1,5 +1,7 @@
 import { Container, Sprite, Graphics, TextStyle } from 'pixi.js';
 import { ChunkTextureBatch } from './chunk-texture-batch.js';
+import { bus } from '../core/event-bus.js';
+import { camera } from './camera.js';
 import { CHUNK_SIZE } from '../world/map.js';
 import {
   TILE_W, TILE_HALF_W, TILE_HALF_H, Z_STEP, worldToScreenX, worldToScreenY,
@@ -29,6 +31,7 @@ import {
 
 export function releaseRenderObject(displayObject) {
   if (!displayObject) return;
+  if (displayObject._uoKind === 'land') classicDiamonds.delete(displayObject);
   // The light follows the sprite's lease, including cancelled chunk loads,
   // changes to an unlit graphic and individual components of multis.
   if (displayObject._lightId) {
@@ -71,12 +74,30 @@ export const CHUNK_REVEAL_STAGGER_MS = 18;
 // the land-art look on gentle slopes; authored cliffs still use texmaps so a
 // 20-35 Z face never exposes the scene background.
 export const GENTLE_ART_SLOPE_DELTA = 8;
-// The 4× land diamonds have only a quarter logical pixel of overscan.
-// At fractional camera scales Pixi rounds each sprite's corners separately,
-// exposing the map clear colour between neighbouring diamonds. Extend each
-// edge by one logical pixel, just like the untextured diamond fallback.
-export function flatLandScale(tex) {
-  return tex?._uoGfxV2 && tex.width === TILE_W && tex.height === TILE_W ? (TILE_W + 2) / TILE_W : 1;
+// At fractional backbuffer scales Pixi snaps adjacent sprite bounds
+// independently. A classic 44px diamond can then lose its shared row of
+// edge texels. Keep exact native sampling whenever the grid permits it.
+const LAND_OVERLAP = (TILE_W + 2) / TILE_W;
+const classicDiamonds = new Set();
+const nativeDiamond = tex => tex?.width === TILE_W && tex.height === TILE_W
+  && !tex._uoGfxV2 && tex._uoAtlasPageKey?.startsWith('land:');
+let backingScale = 1;
+let classicScale = 1;
+function refreshDiamondScale() {
+  const scale = backingScale < 1 || camera.zoom <= 0.5 ? LAND_OVERLAP : 1;
+  if (scale === classicScale) return;
+  classicScale = scale;
+  for (const sprite of classicDiamonds) sprite.scale.set(scale);
+}
+bus.on('performance:render-scale-changed', ({ scale }) => {
+  backingScale = scale;
+  refreshDiamondScale();
+});
+bus.on('frame:tick', refreshDiamondScale);
+
+export function flatLandScale(tex, dryFlat = true) {
+  if (tex?._uoGfxV2 && tex.width === TILE_W && tex.height === TILE_W) return LAND_OVERLAP;
+  return dryFlat && nativeDiamond(tex) ? classicScale : 1;
 }
 // A four-corner quad has a visible hard diagonal on saddle-shaped terrain.
 // A 4x4 grid is still tiny (25 vertices) but approximates the bilinear UO
@@ -883,7 +904,9 @@ export class ChunkVisual {
       if (tex) {
         const sp = acquireSprite(tex);
         sp.anchor.set(0.5, 0.5);
-        sp.scale.set(flatLandScale(tex));
+        const dryFlat = !cornersDiffer && !((landInfo?.flags ?? 0) & FLAG_WET);
+        if (dryFlat && nativeDiamond(tex)) classicDiamonds.add(sp);
+        sp.scale.set(flatLandScale(tex, dryFlat));
         sp.position.set(centerX, centerY - z * Z_STEP);
         // Coastline seam fix: water tiles (UO ocean range 0xA8..0xCC)
         // get a -1 zIndex bias so when they sit at the same iso row

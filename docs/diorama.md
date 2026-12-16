@@ -116,7 +116,7 @@ Run `node tools/audit/diorama-browser.mjs --fitting` to test both a headpiece an
 
 - `diorama-model` samples a 51 × 51 tile area and an extra row of corner heights. The centre moves every four tiles. `diorama-stream` reuses the client's block cache, responds to changes in items and houses, and discards late results after a long teleport. The network update range stays the same.
 - `diorama-buildings` and `diorama-roofs` assemble walls, openings, floors, stairs, roofs and ships from map components, multis and house designs supplied by the server. Doors sent as separate objects take priority. One tile equals one horizontal unit. Seven UO Z units equal one vertical unit.
-- `diorama-worker` builds the scenery mesh off the main thread and passes the buffer to WebGL 2. If the browser blocks the worker, the client builds the geometry on the main thread. A separate buffer for moving characters lets the client animate them without rebuilding the town.
+- `diorama-worker` builds the scenery mesh off the main thread and passes the buffer to WebGL 2. If the browser blocks the worker, the client builds the geometry on the main thread. A job that misses its six-second deadline falls back locally. The client discards the delayed result but can reuse the worker if it responds within the next six seconds. Otherwise the worker stops. A separate buffer for moving characters lets the client animate them without rebuilding the town.
 - `diorama-gl` draws the scene with materials generated in the browser, a shadow map and up to twelve nearby light sources at once. Auto adjusts distant detail or reflection cost before it reduces the rendering resolution. Closing the view releases GPU resources and stops the worker.
 - `diorama-walk` uses the client's regular movement system, including prediction, server acknowledgements and corrections. The camera follows changes in elevation, interpolated steps, mounts and ghost state. The UO protocol and exported artwork stay unchanged.
 - `diorama-local-art` builds materials for wood, masonry, brick, roofing, paving, grass, rock, soil and sand in memory. When you select Originals, it reads the corresponding files from the private library. It fills any gaps from one page of the local Classic atlas and uses procedural patterns if that data is unavailable. It never modifies the source images.
@@ -144,6 +144,16 @@ Use the travel table below on a shard that allows GM travel. Try the same route 
 - **Bridge and docks.** Look down at the transition from paths to grass and from wet banks to moving foam. Where the map gives no bed height, distance from shore suggests depth. Water motion and wakes are visual. A raised bridge keeps the water beneath it separate from steps on the deck.
 - **Yew.** Use Medium or higher. Approach a stand of trees on foot. Ferns, litter and mushrooms favour exposed ground below the canopy. Look for shafts between branches and a brief flight of birds. The flock is decorative, cannot be targeted and rests between flights.
 - **Arena.** Press **T** and compare a practice partner in plate with one in leather. Watch the arms and shoulders at impact. A swing alone produces no hit reaction. Visible gear and body type guide the brief sparks, chips or soft flecks. These cues cannot tell you the server's damage type or the exact piece of equipment struck.
+
+### The Northern Lights
+
+Visit Dagger Isle on Trammel at night while the event is active. From the snow at `3994, 180, 0`, look north across the water. In first person, tilt the camera up by about twelve degrees to frame the curtains and both moons. Step closer to the shore to see the reflected light break into small ripples. The active crystal brightens while its matching item remains on the correct tile.
+
+The three crystals have distinct cuts and colours. Tide is turquoise, Star is violet and Dawn is amber. Each cluster belongs to one real item. The shader follows the growth planes inside each crystal and picks up the shifting sky on its sloping faces.
+
+The four phases build from a faint glow to a folded green and violet curtain. Watch the northwestern sky as the last phase begins. A meteor crosses towards the moons, with long gaps between trails. Reduced motion holds the sky still and omits the meteor. The light recedes in poor weather, with distance and at dawn. It stays off in underground scenes, in the overhead view and on other facets.
+
+In the graphics report, `aurora` is the current sky strength from zero to one. `meteor` is the progress of the visible trail, or `-1` between passes. These effects reuse the sky and opaque surface passes. The lighter profile samples one curtain instead of two. Crystal notes change a shader parameter without rebuilding the terrain.
 
 ### Britain harbour at night
 

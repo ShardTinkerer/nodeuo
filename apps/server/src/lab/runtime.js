@@ -1,5 +1,5 @@
 import { calendarRequest } from '../systems/realm-calendar.js';
-import { lanternWatch } from '../admin/director-course.js';
+import { lanternWatch, northernLights } from '../admin/director-course.js';
 import { hauntedPlan } from '../systems/haunted-tide.js';
 import { directEvent } from '../systems/event-direction.js';
 import path from 'node:path';
@@ -506,6 +506,22 @@ export function createLabRuntime(ctx) {
           });
         }
         if (tab === 'gate' || tab === 'legends' || tab === 'living') stopIsland(state);
+        if (tab === 'aurora') {
+          let song = ctx.world._livingWorld?.aurora;
+          if (!song && !directEvent(ctx, { op: 'status' }).active) {
+            directEvent(ctx, { op: 'start', plan: northernLights() });
+            song = ctx.world._livingWorld.aurora;
+          }
+          if (!song) return state.sendSystemMessage('Finish the active event first.');
+          stopIsland(state);
+          stopLegends(state);
+          const {x,y,z,map} = song;
+          teleport(ctx, sender, {x,y,z,map});
+          leaveHarbor(ctx, sender);
+          state.sendSystemMessage('Northern Lights / Use [aurora to play. Look north after dark.');
+          state.sendSystemMessage('For a clear view, choose Weather > Midnight in [gmland. This changes time for everyone here.');
+          return;
+        }
         if (tab === 'watch') {
           const tide = ctx.world._livingWorld?.tide;
           if (!tide && !directEvent(ctx, { op: 'status' }).active)

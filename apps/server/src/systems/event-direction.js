@@ -1,3 +1,4 @@
+import { startSong, endSong, currentSong, crystalSites } from './aurora.js';
 import { watchPier, approachStart, approachPath } from './harbour-watch.js';
 import { course, darkWater, launch, retire, tideLedger } from './tide-route.js';
 import { districtOutcome, retireDistrict } from './realm-recovery.js';
@@ -28,6 +29,7 @@ const cues = [
   'outcome',
   'haunt',
   'watch',
+  'aurora',
   'ferry',
   'caravan',
 ];
@@ -91,6 +93,12 @@ export function eventPlan(data) {
         throw Error('Unknown condition.');
       const minimum = test === 'crowd' ? number(s.minimum ?? 2, 1, 100) : 1;
       const cue = { kind, at, duration, dx, dy, text, drift, when, test, minimum };
+      if (kind === 'aurora') {
+        if (++routes > 1) throw Error('Use one passage or crystal circle per score.');
+        if (duration < 60 || x + dx < 2 || y + dy < 3 || x + dx > 7165)
+          throw Error('Allow 60 seconds and space for three crystals.');
+        cue.seed = number(s.seed ?? 317, 1, 65535);
+      }
       if (kind === 'watch') {
         if (++routes > 1) throw Error('Use one travelling party per score.');
         if (
@@ -167,6 +175,10 @@ function stage(ctx) {
       ctx.handlers?.refreshSurroundings?.(m.client);
   }
   function release(r) {
+    if (r.song) {
+      run.song = null;
+      return endSong(world, r.song);
+    }
     if (r.route) return retire(ctx, r.route);
     if (r.effect) return ctx.regionalScenes?.remove(r.effect);
     const { entity: e } = r;
@@ -192,6 +204,12 @@ function stage(ctx) {
     const { x, y, z, map } = run.plan.origin,
       p = { x: x + s.dx, y: y + s.dy, z, map };
     const { kind } = s;
+    if (kind === 'aurora') {
+      const song = startSong(ctx, p, s.seed, expires);
+      run.song = song;
+      run.owned.add({ kind, song, expires });
+      return;
+    }
     if (s.path || kind === 'watch') {
       const route =
         kind === 'watch'
@@ -297,13 +315,37 @@ function stage(ctx) {
     }
     run.owned.add({ kind, effect: effect.id, expires });
   }
+  function disturbed(now) {
+    if (!run?.song || currentSong(world)?.id === run.song) return false;
+    for (const entry of run.owned) if (entry.song === run.song) return now < entry.expires;
+    return false;
+  }
+  // A late final note may extend its own crystal cue. Other cues and
+  // explicit operator stops keep their original deadlines.
+  function endAt() {
+    const song = currentSong(world);
+    return Math.max(run.started + run.plan.length * 1000, song && song.id === run.song ? song.expires : 0);
+  }
   function status() {
     const tide = tideLedger(world);
+    const song = currentSong(world);
+    const aurora = song && { phase: song.phase, step: song.step, performers: song.players.length };
     const watch = tide?.watch && {
       lit: tide.watch.lights.filter((l) => l.lit).length,
       phase: tide.arrived ? 'At anchor' : tide.watch.complete ? 'Approaching' : 'Waiting',
     };
     if (!run) {
+      if (song)
+        return {
+          active: true,
+          title: 'The Northern Lights (resumed)',
+          started: song.started,
+          index: 1,
+          total: 1,
+          seconds: Math.floor((Date.now() - song.started) / 1000),
+          length: Math.ceil((song.expires - song.started) / 1000),
+          aurora,
+        };
       if (!watch) return { active: false, last };
       const { started } = tide.watch;
       return {
@@ -320,6 +362,7 @@ function stage(ctx) {
     const { plan, started, index } = run;
     return {
       active: true,
+      aurora,
       watch,
       title: plan.title,
       started,
@@ -329,11 +372,12 @@ function stage(ctx) {
       skipped: run.skipped,
       total: plan.steps.length,
       seconds: Math.floor((Date.now() - started) / 1000),
-      length: plan.length,
+      length: Math.ceil((endAt() - started) / 1000),
     };
   }
   function stop(reason) {
     clearTimeout(timer);
+    if (!run && currentSong(world)) endSong(world, currentSong(world).id);
     if (!run && tideLedger(world)?.watch) retire(ctx, tideLedger(world).id);
     if (run) {
       last = { ...status(), reason };
@@ -347,6 +391,11 @@ function stage(ctx) {
     try {
       const now = Date.now(),
         { plan, started } = run;
+      const song = currentSong(world);
+      if (disturbed(now)) return stop('The crystal circle was disturbed.');
+      if (song && song.id === run.song) {
+        for (const r of run.owned) if (r.song === song.id) r.expires = song.expires;
+      }
       clear((r) => r.expires <= now);
       while (run.index < plan.steps.length && started + plan.steps[run.index].at * 1000 <= now) {
         const cue = plan.steps[run.index++],
@@ -364,8 +413,9 @@ function stage(ctx) {
         )
           play(cue, expires);
       }
-      if (now >= started + plan.length * 1000) return stop('complete');
-      let due = started + (plan.steps[run.index]?.at ?? plan.length) * 1000;
+      const end = endAt();
+      if (now >= end) return stop('complete');
+      let due = run.index < plan.steps.length ? started + plan.steps[run.index].at * 1000 : end;
       for (const r of run.owned) due = Math.min(due, r.expires);
       timer = setTimeout(tick, Math.max(1, due - Date.now()));
       timer.unref?.();
@@ -374,14 +424,19 @@ function stage(ctx) {
     }
   }
   return (input) => {
+    // A disturbed circle can disappear between scheduled cues.
+    if (disturbed(Date.now())) stop('The crystal circle was disturbed.');
     if (input === suspend) {
       clearTimeout(timer);
       if (!run) return;
       // Preserve the saved ship and its matching fog, but release all other
       // transient actors. A graceful restart must not act like Stop & clear.
       const tide = tideLedger(world);
-      if (!tide?.watch || run.route !== tide.id) return stop('stopped');
-      clear((r) => r.route !== tide.id && !(r.effect && r.effect === tide.watch.fogId));
+      if (run.song && currentSong(world)?.id === run.song) clear((r) => r.song !== run.song);
+      else {
+        if (!tide?.watch || run.route !== tide.id) return stop('stopped');
+        clear((r) => r.route !== tide.id && !(r.effect && r.effect === tide.watch.fogId));
+      }
       if (run.district) retireDistrict(ctx, run.district);
       run = null;
       return;
@@ -390,8 +445,13 @@ function stage(ctx) {
     if (input.op === 'stop') return stop('stopped');
     if (!['preview', 'start'].includes(input.op)) throw Error('Unknown event action.');
     const plan = eventPlan(input.plan);
-    if (input.op === 'preview') return { plan };
-    if (run || tideLedger(world)?.watch) throw Error('Stop the current event first.');
+    if (input.op === 'preview') {
+      const song = plan.steps.find((s) => s.kind === 'aurora');
+      if (song)
+        crystalSites(ctx, { ...plan.origin, x: plan.origin.x + song.dx, y: plan.origin.y + song.dy }, true);
+      return { plan };
+    }
+    if (run || currentSong(world) || tideLedger(world)?.watch) throw Error('Stop the current event first.');
     if (plan.requires === 'weather' && !darkWater(ctx, plan.origin, Date.now()))
       throw Error('Wait for a storm or a fog bank.');
     if (plan.requires === 'night') {

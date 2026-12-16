@@ -68,6 +68,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
     vertexCapacity: 0,
     reusedPoses: 0,
     frames: 0,
+    aurora: 0,
+    meteor: -1,
     draws: 0,
     triangles: 0,
     shadowPasses: 0,
@@ -115,6 +117,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       'lamps[0]',
       'lampPower[0]',
       'signalRay',
+      'aurora',
+      'lodestar',
       'lightCount',
       'anchor',
       'immersed',
@@ -477,6 +481,9 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
     function drawFrame(view, actorWorld) {
       const { first, night, eye, time = 0, dead } = view;
       stats.frames++;
+      const polar = first && !underground && !dead && night > 0.2 ? view.aurora : null;
+      stats.aurora = polar?.[0] ?? 0;
+      stats.meteor = polar?.[2] ?? -1;
       const cutaway = Number.isFinite(view.cutawayY) ? view.cutawayY : 10000;
       if (cutaway !== lastCutaway) dirty = true;
       lastCutaway = cutaway;
@@ -601,6 +608,14 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         gl.uniform4fv(pass['lamps[0]'], lampData);
         if (pass['lampPower[0]']) gl.uniform1fv(pass['lampPower[0]'], lampPower);
         if (pass.signalRay) gl.uniform4fv(pass.signalRay, signalRay);
+        if (pass.aurora) {
+          if (polar) gl.uniform4fv(pass.aurora, polar);
+          else gl.uniform4f(pass.aurora, 0, 0, -1, 0);
+        }
+        if (pass.lodestar && polar) {
+          if (view.lodestar) gl.uniform4fv(pass.lodestar, view.lodestar);
+          else gl.uniform4f(pass.lodestar, 0, 0, 0, 0);
+        }
         gl.uniform1i(pass.lightCount, count);
         gl.uniform1i(pass.sheets, 0);
         gl.uniform1i(pass.contact, 2);
@@ -641,16 +656,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
           gl.uniform3fv(pass['burstTint[0]'], burstTints);
         }
       }
-      if (first) {
-        gl.disable(gl.DEPTH_TEST);
-        gl.bindVertexArray(null);
-        usePass(sky);
-        gl.drawArrays(gl.TRIANGLES, 0, 3);
-        stats.draws++;
-        stats.triangles++;
-        gl.enable(gl.DEPTH_TEST);
-        if (vistaRange) vista.draw(usePass);
-      }
+      if (first && vistaRange) vista.draw(usePass);
       if (first && !low && !stats.easeMirrors && !view.flight?.lift) {
         plane = mirror.draw(
           cam,
@@ -713,6 +719,17 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
           previousHands = view.gesture;
         }
         hands.draw();
+      }
+      // The sky triangle is at depth 1. Opaque land, roofs and actors
+      // can reject its fragments before cloud or aurora evaluation.
+      if (first) {
+        gl.depthFunc(gl.LEQUAL);
+        gl.bindVertexArray(null);
+        usePass(sky);
+        gl.drawArrays(gl.TRIANGLES, 0, 3);
+        stats.draws++;
+        stats.triangles++;
+        gl.depthFunc(gl.LESS);
       }
       if (previewActive) {
         // Opaque world geometry still occludes the draft. The draft must
@@ -800,6 +817,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         markMesh = null;
         for (const layer of [terrain, actors, doors, preview, marks]) layer.upload([]);
         stats.visibleCells = stats.totalCells = 0;
+        stats.aurora = 0;
+        stats.meteor = -1;
         dirty = true;
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);

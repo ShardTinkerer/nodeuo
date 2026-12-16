@@ -4110,6 +4110,7 @@ function handleUseSerial(state, serial) {
   //                    distinguishes self vs. other via the flags byte)
   const mob = state.ctx.world.mobiles.get(serial);
   if (state.ctx.laboratory?.useStation?.(state, serial)) return;
+  if (state.ctx.aurora?.use(state, serial)) return;
   if (state.ctx.tides?.use?.(state, serial)) return;
   if (!mob && serial < 0x40000000 && state.ctx.wards?.useGuardian?.(state, serial, gumps)) return;
   if (serial >= 0x40000000 && state.ctx.wards?.usePainting?.(state, serial, gumps)) return;

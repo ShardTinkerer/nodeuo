@@ -252,6 +252,78 @@ function tomb(r, o, near) {
     if (section === 1) link([0, h * 1.172, -0.315], [0, h * 1.172, 0.306], 0.042, 0.042, brass, 16, 4);
   }
 }
+// The three resonant hues are nearly white at the centre of their UO
+// ramps. Use the colour of the longer path through each mineral here.
+const minerals = new Map([
+  [0x48d, 0x15c9b8],
+  [0x48e, 0x785adf],
+  [0x489, 0xff9348],
+]);
+
+function tallCrystal(g, o, near) {
+  const { x, y, z } = o;
+  const hue = (o.hue ?? 0) & 0x3fff;
+  const colour = minerals.get(hue) ?? o.color ?? 0x539ac8;
+  const height = Math.min(2.16, (o.height || 12) / 7);
+  const twist = (hue % 17) * 0.537;
+  const drift = 0.054 * Math.cos(twist);
+  // An irregular growth ring and a broken termination give adjacent
+  // faces different sky reflections. Store axial height in material.y.
+  function prism(offsetX, offsetZ, width, h, leanX, leanZ, angle, sides) {
+    function at(t, u, v) {
+      return [
+        x + offsetX + t * leanX + u * width,
+        y - 0.028 + t * (h + 0.028),
+        z + offsetZ + t * leanZ + v * width,
+        0,
+        0,
+        null,
+        0,
+        t,
+      ];
+    }
+    const tip = at(1, 0.17, -0.21);
+    const points = [];
+    for (let i = 0; i < sides; i++) {
+      const a = (i * tau) / sides + angle,
+        u = Math.sin(a),
+        v = Math.cos(a);
+      const r = 0.93 + 0.078 * Math.sin(i * 18.31 + twist);
+      const high = 0.74 + 0.086 * Math.sin(i * 2.39 + angle);
+      points.push([
+        at(0, 0.52 * u, 0.56 * v),
+        at(0.234 + 0.113 * Math.cos(i * 1.67 + angle), r * u, r * v),
+        at(high, 0.89 * r * u + 0.114 * v, 0.89 * r * v - 0.114 * u),
+        at(
+          0.881 + 0.039 * Math.cos(i * 1.25),
+          0.61 * r * u + 0.258 * v + 0.091,
+          0.61 * r * v - 0.258 * u - 0.022,
+        ),
+      ]);
+    }
+    for (let i = 0; i < sides; i++) {
+      const [a, b, c, d] = points[i],
+        [e, f, k, l] = points[(i + 1) % sides];
+      const glint = 0.85 + 0.19 * Math.cos(angle + 13.8 * i);
+      const facet = (p, q, r, s) => g.face(p, q, r, colour, s * glint, 48);
+      facet(a, e, f, 0.56);
+      facet(f, b, a, 0.74);
+      facet(b, f, k, 0.81);
+      facet(k, c, b, 1.05);
+      facet(c, k, d, 1.24);
+      facet(d, k, l, 0.91);
+      facet(d, l, tip, 1.36);
+    }
+  }
+  prism(0, 0, 0.235, height, drift, 0.036, twist, near ? 8 : 6);
+  if (!near) return;
+  prism(-0.171, 0.094, 0.141, height * 0.586, -0.219, 0.071, 0.32 + twist, 6);
+  prism(0.18, 0.074, 0.157, height * 0.714, 0.165, 0.118, 0.854 + twist, 6);
+  prism(-0.051, 0.2, 0.128, height * 0.369, 0.131, 0.193, 0.582 + twist, 5);
+  prism(0.08, -0.166, 0.136, height * 0.474, 0.131, -0.214, twist - 0.613, 5);
+  prism(-0.18, -0.055, 0.084, height * 0.271, -0.172, -0.164, twist + 0.192, 5);
+}
+
 function formations(r, o, near) {
   const { taper, oval } = r,
     n = o.name;
@@ -396,6 +468,10 @@ function undercroft(r, o, near) {
 }
 export function drawRitual(g, o, near) {
   const { x, y, z, id, name = '' } = o;
+  if (id === 0x2fe6) {
+    tallCrystal(g, o, near);
+    return true;
+  }
   if (!rites.test(name)) return false;
   const west =
     id === 2 ||

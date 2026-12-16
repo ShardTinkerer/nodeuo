@@ -24,6 +24,10 @@
 const SECTOR_BITS = 3;            // 1 << 3 = 8
 const SECTOR_SIZE = 1 << SECTOR_BITS;
 const SECTOR_MASK = SECTOR_SIZE - 1;
+// Viewer lists change only when connected players enter or leave sectors.
+// Group 4x4 sectors to bound the revision probes for each 18-25 tile query.
+const VIEWER_BLOCK = 4;
+const VIEWER_BLOCK_MASK = ~(((VIEWER_BLOCK - 1) << 11) | (VIEWER_BLOCK - 1));
 
 function key(map, sx, sy) {
   // Pack into a single number — keeps the outer Map small + GC-light.
@@ -53,6 +57,8 @@ export class SectorIndex {
     /** Connected mobiles only. Kept separate from `_mobAt` so AI/spawners
      * can answer presence queries without resolving every NPC candidate. */
     this._onlineAt = new Map();
+    this._viewerRevisions = new Map();
+    this._viewerClock = 0;
     this._tileItems = new Map();
     this._itTile = new Map();
     this._revisions = new Map();
@@ -71,6 +77,10 @@ export class SectorIndex {
     if (k === undefined) return;
     this._globalRevision = (this._globalRevision + 1) >>> 0 || 1;
     this._revisions.set(k, this._globalRevision);
+  }
+
+  _bumpViewers(k) {
+    this._viewerRevisions.set(k & VIEWER_BLOCK_MASK, ++this._viewerClock);
   }
 
   _bumpCollision(k) {
@@ -146,7 +156,7 @@ export class SectorIndex {
       const ob = this._buckets.get(old);
       if (ob) {
         this._removeMobileSerial(ob, mob.serial);
-        ob.players.delete(mob.serial);
+        if (ob.players.delete(mob.serial)) this._bumpViewers(old);
         this._bump(old);
         this._dropBucketIfEmpty(old, ob);
       }
@@ -156,6 +166,7 @@ export class SectorIndex {
     this._mobAt.set(mob.serial, k);
     if (this._onlineAt.has(mob.serial) || mob.client) {
       b.players.add(mob.serial);
+      this._bumpViewers(k);
       this._onlineAt.set(mob.serial, k);
     }
     this._bump(k);
@@ -176,7 +187,7 @@ export class SectorIndex {
     const b = this._buckets.get(k);
     if (b) {
       this._removeMobileSerial(b, serial);
-      b.players.delete(serial);
+      if (b.players.delete(serial)) this._bumpViewers(k);
       this._bump(k);
       this._dropBucketIfEmpty(k, b);
     }
@@ -194,7 +205,10 @@ export class SectorIndex {
     const changed = !bucket.players.has(serial) || this._onlineAt.get(serial) !== k;
     bucket.players.add(serial);
     this._onlineAt.set(serial, k);
-    if (changed) this._bump(k);
+    if (changed) {
+      this._bump(k);
+      this._bumpViewers(k);
+    }
     return changed;
   }
 
@@ -204,6 +218,7 @@ export class SectorIndex {
     if (k === undefined) return false;
     const bucket = this._buckets.get(k);
     bucket?.players.delete(serial);
+    this._bumpViewers(k);
     this._onlineAt.delete(serial);
     this._bump(k);
     this._dropBucketIfEmpty(k, bucket);
@@ -285,6 +300,9 @@ export class SectorIndex {
     this._mobAt.clear();
     this._itAt.clear();
     this._onlineAt.clear();
+    // Never rewind the clock on a rebuild. A cached non-empty list always
+    // has a positive revision, and new occupants must supersede that list.
+    this._viewerRevisions.clear();
     this._tileItems.clear();
     this._itTile.clear();
     this._revisions.clear();
@@ -505,6 +523,21 @@ export class SectorIndex {
     for (let sx = sx0; sx <= sx1; sx++) {
       for (let sy = sy0; sy <= sy1; sy++) {
         const changed = revisions.get(key(map, sx, sy));
+        if (changed > revision) revision = changed;
+      }
+    }
+    return revision;
+  }
+
+  viewerRevisionForRange(map, x, y, range) {
+    const sx0 = (Math.max(0, x - range) >> SECTOR_BITS) & -VIEWER_BLOCK;
+    const sy0 = (Math.max(0, y - range) >> SECTOR_BITS) & -VIEWER_BLOCK;
+    const sx1 = Math.min(7167, x + range) >> SECTOR_BITS;
+    const sy1 = Math.min(4095, y + range) >> SECTOR_BITS;
+    let revision = 0;
+    for (let sx = sx0; sx <= sx1; sx += VIEWER_BLOCK) {
+      for (let sy = sy0; sy <= sy1; sy += VIEWER_BLOCK) {
+        const changed = this._viewerRevisions.get(key(map, sx, sy));
         if (changed > revision) revision = changed;
       }
     }

@@ -4,7 +4,7 @@ import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { CommandRegistry } from '../src/net/commands.js';
 import {
-  auditSnapshot, compatibilityNotice, compatibilitySnapshot, connectionClosed, connectionOpened, packet, protocolSnapshot, recordTick, runtimeSnapshot,
+  auditSnapshot, compatibilityNotice, compatibilitySnapshot, connectionClosed, connectionOpened, connectionUpdated, packet, protocolSnapshot, recordTick, runtimeSnapshot,
   serviceLevelSnapshot,
   scanWorldIntegrity, structuredEvent, structuredSnapshot, verifySaveDirectory,
 } from '../src/systems/operational-diagnostics.js';
@@ -21,6 +21,21 @@ describe('operational diagnostics', () => {
     expect(after.txPackets).toBe(before.txPackets + 1);
     expect(after.rxOpcodes.find((entry) => entry.opcode === 0x02)).toMatchObject({ bytes: 7 });
     expect(JSON.stringify(after)).not.toContain('payload');
+  });
+
+  it('counts only unsent frames after a partial reliable drain', () => {
+    const state = {
+      id: 987655, nodeUOJsonStats: {}, _nodeUOJsonReliableQueue: [undefined, undefined, { bytes: 42 }],
+      _nodeUOJsonReliableHead: 2, _nodeUOJsonReliableBytes: 42,
+    };
+    connectionOpened(state);
+    try {
+      connectionUpdated(state);
+      const entry = compatibilitySnapshot().sessions.find((s) => s.id === state.id);
+      expect(entry.nodeUOJson).toMatchObject({ reliableQueue: 1, reliableQueueBytes: 42 });
+    } finally {
+      connectionClosed(state, 'test complete');
+    }
   });
 
   it('keeps a bounded metadata-only packet ring for an inspected session', () => {

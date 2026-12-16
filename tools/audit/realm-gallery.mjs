@@ -2,8 +2,12 @@ import { access, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
 const tide = process.argv.includes('--tide');
-const watch=process.argv.includes('--watch');
-const out = resolve(watch?'artifacts/watch':tide ? 'artifacts/tide' : 'artifacts/realm');
+const watch = process.argv.includes('--watch');
+const aurora = process.argv.includes('--aurora');
+const event = watch || aurora;
+const out = resolve(
+  aurora ? 'artifacts/aurora' : watch ? 'artifacts/watch' : tide ? 'artifacts/tide' : 'artifacts/realm',
+);
 await mkdir(out, { recursive: true });
 const seasons = ['spring', 'summer', 'autumn', 'winter'];
 const scenes = [
@@ -134,6 +138,49 @@ if (watch) {
     ['paid', 'Safe at anchor', '2D', port, 'The server confirms the payment for this keeper.'],
   );
 }
+if (aurora) {
+  const cape = 'Trammel · Dagger Isle / 3994, 180';
+  const sea = 'Trammel · Dagger Isle / 3994, 175';
+  const bank = 'Trammel · Dagger Isle / 3991, 179';
+  const south = 'Trammel · Dagger Isle / 3994, 183';
+  scenes.splice(
+    0,
+    scenes.length,
+    [
+      'song-3d',
+      'The last note',
+      '3D',
+      south,
+      'Face north and drag the slider to compare the sky before the first phrase and after the third.',
+    ],
+    [
+      'song-2d',
+      'Three lights on the snow',
+      '2D',
+      cape,
+      'The crystals stand on the headland. Look for the change in the water around them.',
+    ],
+    ['circle-3d', 'Tide, Star and Dawn', '3D', south, 'A closer look at the colours of the three voices.'],
+    ['sky-3d', 'Beyond the cape', '3D', sea, 'Two moons and a shooting star over the open sea.'],
+    [
+      'coast-3d',
+      'The western approach',
+      '3D',
+      bank,
+      'The stones against the northern sky from the west bank.',
+    ],
+    ['coast-2d', 'Waterline', '2D', bank, 'A wider view of the headland, with the player beside Tide.'],
+    ['still-2d', 'A quiet night', '2D', cape, 'Reduced motion keeps the colours and the crystal markers.'],
+    [
+      'score',
+      'The first phrase',
+      '2D',
+      cape,
+      'Open [aurora and choose Show score for a visual guide to the melody.',
+    ],
+    ['shard', 'A keepsake', '2D', cape, 'The server confirms delivery of the shard to the performer.'],
+  );
+}
 const packs = [
   ['classic', 'Classic'],
   ['originals', 'NodeUO Originals'],
@@ -147,11 +194,19 @@ const html = [];
 for (const [i, [file, title, mode, location, detail]] of scenes.entries()) {
   const figures = [];
   for (const [folder, pack] of packs) {
-    const src = (watch?'':'after/') + folder + '/' + file + '.png',
-      before = watch ? folder+'/'+file.replace('lit-','dark-')+'.png' : 'before/' + folder + '/' + file + '.png';
+    const src = (event ? '' : 'after/') + folder + '/' + file + '.png',
+      before = aurora
+        ? folder + '/' + file.replace('song-', 'quiet-') + '.png'
+        : watch
+          ? folder + '/' + file.replace('lit-', 'dark-') + '.png'
+          : 'before/' + folder + '/' + file + '.png';
     await access(resolve(out, src));
-    const compare = watch ? file.startsWith('lit-') : (tide || i < original) && (await present(before));
-    if(watch&&compare)await access(resolve(out,before));
+    const compare = aurora
+      ? file.startsWith('song-')
+      : watch
+        ? file.startsWith('lit-')
+        : (tide || i < original) && (await present(before));
+    if (event && compare) await access(resolve(out, before));
     figures.push(`<figure><figcaption><span>${pack}</span><a href="${src}" target="_blank" rel="noopener">Full size ↗</a></figcaption>
     <div class="frame"><img src="${src}" alt="${pack}, ${title}" width="1440" height="940" loading="${i === 0 ? 'eager' : 'lazy'}">
     ${
@@ -167,7 +222,8 @@ for (const [i, [file, title, mode, location, detail]] of scenes.entries()) {
 }
 const admin = [];
 for (const [file, title] of [
-  ...(watch ? [['lantern-watch','Watch editor']] : []),
+  ...(aurora ? [['northern-lights', 'Melody editor']] : []),
+  ...(watch ? [['lantern-watch', 'Watch editor']] : []),
   ...(tide ? [['haunted-tide', 'Route editor']] : []),
   ['event-score', 'World events'],
   ['seasons', 'Seasons & wildlife'],
@@ -187,7 +243,7 @@ await writeFile(
   resolve(out, 'index.html'),
   `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NodeUO • ${watch?'The Lantern Watch':tide ? 'The Haunted Tide' : 'A year in Trammel'}</title>
+<title>NodeUO • ${aurora ? 'The Northern Lights' : watch ? 'The Lantern Watch' : tide ? 'The Haunted Tide' : 'A year in Trammel'}</title>
 <style>
 *{box-sizing:border-box}body{max-width:2100px;margin:auto;background:radial-gradient(ellipse at 75% -5%,#1b3938,transparent 58vh),#0b1214;color:#f5e7cc;font:16px/1.45 system-ui,sans-serif;padding:42px 3.2vw}
 header{margin-bottom:20px}h1,h2{font:normal clamp(38px,5vw,81px)/1.1 Georgia,serif;margin:7px 0 16px}
@@ -207,10 +263,10 @@ input{position:absolute;inset:0;width:100%;height:100%;cursor:ew-resize;opacity:
 .frame:focus-within{outline:2px solid #76ccbd}i{position:absolute;left:var(--split);top:0;bottom:0;border-left:2px solid #ffe4a9;transform:translateX(-2px)}
 @media(max-width:850px){.pair{grid-template-columns:1fr}nav{gap:7px;position:static}body{padding-top:25px}}
 </style>
-<header><div class="meta">NodeUO &nbsp; / &nbsp; Field journal</div><h1>${watch?'The Lantern Watch':tide ? 'The Haunted Tide' : 'A year in Trammel'}</h1>
-<p>${watch?'Britain at night, captured on a rehearsal shard with both art sets. Drag the sliders to follow the ship from its offshore position to the pier. The light moves independently in each recording.':'Two art sets, one journey. Drag across a comparable image to reveal the earlier build on the left. Weather, animation timing and passers-by vary between runs.'}</p></header>
+<header><div class="meta">NodeUO &nbsp; / &nbsp; Field journal</div><h1>${aurora ? 'The Northern Lights' : watch ? 'The Lantern Watch' : tide ? 'The Haunted Tide' : 'A year in Trammel'}</h1>
+<p>${aurora ? 'Three crystal voices on a snowy cape. These captures follow the same melody on both art sets. Drag the sliders to reveal the quiet sky before the music.' : watch ? 'Britain at night, captured on a rehearsal shard with both art sets. Drag the sliders to follow the ship from its offshore position to the pier. The light moves independently in each recording.' : 'Two art sets, one journey. Drag across a comparable image to reveal the earlier build on the left. Weather, animation timing and passers-by vary between runs.'}</p></header>
 <nav><button data-filter="All" aria-pressed="true">All</button><button data-filter="2D">2D</button><button data-filter="3D">3D</button>
-<a href="#${watch?'lit':'spring'}-3d" data-seasons>${watch?'Compare signals':'Four seasons'} ↓</a>${admin.join(' ')}</nav>
+<a href="#${aurora ? 'song' : watch ? 'lit' : 'spring'}-3d" data-seasons>${aurora ? 'Compare the sky' : watch ? 'Compare signals' : 'Four seasons'} ↓</a>${admin.join(' ')}</nav>
 <main>${html.join('')}</main>
 <script>
 for(const f of document.querySelectorAll('figure')){
@@ -222,7 +278,7 @@ for(const btn of document.querySelectorAll('[data-filter]'))btn.onclick=()=>{
  const mode=btn.dataset.filter;
  for(const b of document.querySelectorAll('[data-filter]'))b.setAttribute('aria-pressed',String(btn===b));
  for(const section of document.querySelectorAll('section'))section.hidden=mode!=='All'&&section.dataset.mode!==mode;
- document.querySelector('[data-seasons]').href='#${watch?'lit':'spring'}-'+(mode==='2D'?'2d':'3d');scrollTo(0,0);
+ document.querySelector('[data-seasons]').href='#${aurora ? 'song' : watch ? 'lit' : 'spring'}-'+(mode==='2D'?'2d':'3d');scrollTo(0,0);
 };
 </script></html>`,
 );

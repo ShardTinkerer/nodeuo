@@ -22,6 +22,8 @@ uniform int ghost;
 uniform vec4 lamps[12];
 uniform float lampPower[12];
 uniform vec4 signalRay;
+uniform vec4 aurora; // sky gain, seed, meteor age (-1 when absent), eased time
+uniform vec4 lodestar; // active crystal, world x / y / z and brightness
 uniform int lightCount;
 uniform int riding;
 uniform vec3 grip;
@@ -110,6 +112,31 @@ vec4 project(vec3 p){
  return vec4(v.xy*lens.xy+vec2(0.,lens.z*v.z),v.z*1.0008-.105,v.z);
 }
 float noise2(vec2 uv) {return textureLod(sheets,vec3(uv/256.,0.),0.).r;}
+// Project the curtain onto a distant, folded sheet. The lower edge and
+// drift are shared with the water reflection. No extra framebuffer.
+vec3 polarBand(vec3 v, float layer, bool detail) {
+ float h=v.y;
+ vec2 az=v.xz*inversesqrt(dot(v.xz,v.xz)+.001);
+ float north=smoothstep(-.23,.73,-az.y);
+ float t=aurora.w*.087+layer*7.9;
+ float s=az.x*(1.12-.14*layer)+.052*az.y+aurora.y*.43+.12*h;
+ float fold=noise2(vec2(s*5.2+t*.27,31.8+t*.21));
+ float w=s+.072*fold+.028*sin(14.*s+t*1.6)+.049*(h-.3)*sin(3.*s+t);
+ float detailFold=noise2(vec2(w*21.6-t*.41,17.4+t*.29));
+ float base=.246+.124*layer+.084*sin(w*5.3+t)+.052*sin(w*13.2-t)
+          +.118*(fold-.5)+.058*(detailFold-.5);
+ float rise=h-base;
+ float fine=detail?noise2(vec2(w*197.+detailFold*2.7-t,12.76+t*.293)):.5;
+ float beam=detail?noise2(vec2(w*84.+detailFold*2.1+t*.91,7.53+t*.39)):.5;
+ float ribbon=.33+.52*detailFold+.89*beam*fine;
+ float front=smoothstep(-.041,.013,rise)*exp2(-max(0.,rise)*(8.3-3.85*beam));
+ float hem=exp2(-abs(rise)*46.);
+ vec3 colour=mix(vec3(.048,.89,.451),vec3(.028,.581,.666),smoothstep(.0,.148,rise+layer*.061));
+ colour=mix(colour,vec3(.526,.175,.84),smoothstep(.094,.289,rise+.047*layer));
+ float contrast=.48+.31*sin(s*9.1+t)+.26*fold;
+ float fade=north*smoothstep(.058,.186,h)*(1.-smoothstep(.54,.91,h));
+ return fade*contrast*(colour*front*ribbon+vec3(.159,.66,.42)*hem*.34);
+}
 vec3 distantWater(vec3 wp,vec3 ray){
  float a=noise2(wp.xz*vec2(2.1,8.5)+vec2(.13,.41)*time)-.5;
  float b=noise2(wp.zx*vec2(3.1,11.3)-vec2(.57,.11)*time)-.5;
@@ -1137,6 +1164,46 @@ void main(){
    float bead=pow(max(0.,sin(wp.x*17.+wp.y*12.+wp.z*9.+time*1.1)),16.);
    result+=vec3(.086,.119,.131)+(.09+.37*lamp)*bead;
  }
+ if(aurora.x>.0 && sheltered<.67){
+   if(kind==2 && ground.a<.99){
+     vec3 reflected=reflect(-view,n);
+     result+=polarBand(reflected,0.,false)*(.26+.21*(1.-abs(view.y)))*aurora.x;
+   }else if(kind==13||snow>.03){
+     float frost=kind==13?1.:snow;
+     float facing=smoothstep(-.43,.93,dot(n,vec3(.08,.75,-.66)));
+     result+=vec3(.021,.094,.084)*frost*aurora.x*facing*(.68+.54*wear)*(1.-sheltered);
+   }
+   if(lodestar.w>0. && (kind==13||kind==48)){
+     vec3 delta=wp-lodestar.xyz;
+     float glow=exp2(-2.51*dot(delta.xz,delta.xz)-abs(delta.y)*.65)*lodestar.w;
+     result+=(kind==48?albedo*1.29+vec3(.181,.312,.411):vec3(.031,.28,.211))*glow;
+   }
+ }
+ if(kind==48){
+   // A narrow refraction seam, tilted growth planes and a cool sky
+   // reflection break up the rigid silhouette without blended faces.
+   float t=skin.y;
+   vec3 ray=reflect(-view,n);
+   float grazing=pow(1.-clamp(dot(n,view),0.,1.),2.);
+   float sky=smoothstep(-.43,.73,ray.y);
+   vec2 cut=vec2(dot(wp.xz,vec2(1.41,.84)),wp.y);
+   cut+=vec2(dot(n.xz,vec2(.144,.083)),.045*ray.y);
+   float vein=noise2(cut*vec2(19.,5.)+wear*1.3);
+   float strata=noise2(cut*vec2(4.63,2.77)+vec2(3.28*vein,1.26));
+   float fault=fract(cut.y*2.16+cut.x*1.69+vein*.47+strata*1.15);
+   float frost=(1.-smoothstep(.013,.074,abs(fault-.5)))*vein*strata;
+   float heart=exp2(-18.*(t-.55)*(t-.55))*(.36+.63*vein);
+   float flash=smoothstep(.71,.96,dot(ray,normalize(vec3(.32,.68,-.75))));
+   float pulse=.89+.11*sin(wp.x*.37+wp.z*1.13+time*.913+6.6*t);
+   float lit=1.-sheltered;
+   float core=(.29+.48*aurora.x)*lit;
+   result+=albedo*(.08+.41*sky+heart*pulse*(.38+core)+.14*frost);
+   vec3 reflection=vec3(.147,.276,.419)*(.18+.82*sky);
+   if(aurora.x>0.&&lit>.1)reflection+=polarBand(ray,0.,false)*aurora.x;
+   result+=reflection*(.143+.57*grazing+.32*frost)*lit;
+   result+=vec3(.73,.944,1.)*(.38*grazing+.23*flash+.37*frost+.35*smoothstep(.79,1.,t))*lit;
+   result*=.58+.42*smoothstep(.0,.21,t);
+ }
  if(kind==31){
    float rim=pow(1.-clamp(dot(n,view),0.,1.),3.);
    result+=vec3(.78,.89,.97)*(rim*.27+.74*spec*vis)*(1.-.85*night);
@@ -1308,10 +1375,25 @@ out vec4 colour;
 float cloud(vec2 q){
  return .52*noise2(q)+.26*noise2(q*2.22)+.15*noise2(q*4.64)+.07*noise2(q*9.41);
 }
+vec3 meteor(vec3 v) {
+ if(aurora.z<0. || v.z>-.24)return vec3(0.);
+ // In angular space the wake tapers behind its head and dissolves
+ // independently of the camera's pitch and aspect ratio.
+ vec2 at=v.xy/-v.z;
+ vec2 path=vec2(.807,-.414);
+ vec2 rel=at-vec2(-.73,.708+aurora.y*.09)-path*aurora.z;
+ vec2 axis=normalize(path);
+ float u=-dot(rel,axis), d=abs(dot(rel,vec2(axis.y,-axis.x)));
+ float tail=exp2(-max(u,0.)*14.)*smoothstep(-.003,.003,u);
+ float burn=smoothstep(.0,.12,aurora.z)*(1.-smoothstep(.59,.98,aurora.z));
+ float head=exp2(-length(rel)*221.);
+ return burn*(vec3(.91,.97,1.)*head*3.1+vec3(.49,.81,1.)*tail*(exp2(-d*581.)*1.78+exp2(-d*69.)*.28));
+}
 void main(){
  vec3 v=normalize(ray);
  if(cavern==1){colour=vec4(grade(caveLight()*.113),1.);return;}
  float h=max(v.y,0.);
+ if(h<=.058){colour=vec4(grade(hills(v)),1.);return;}
  vec3 noon=mix(mistColour(),vec3(.124,.264,.378),1.-exp(-h*4.2));
  vec3 dusk=mix(vec3(.129,.177,.247),vec3(.009,.026,.067),1.-exp(-h*4.9));
  vec3 sky=mix(noon,dusk,night);
@@ -1327,6 +1409,18 @@ void main(){
  vec2 f=fract(starUv)-.5;
  float stars=step(.987,noise2(floor(starUv)+.5))*(1.-smoothstep(.02,.23,length(f)));
  sky+=night*stars*smoothstep(.045,.31,h)*.82;
+ if(aurora.x>0.){
+   float north=smoothstep(-.22,.75,-v.z);
+   c*=1.-.84*aurora.x*north;
+   vec2 atlas=v.xz/(1.+h)*104.;
+   float seed=fract(52.982*fract(dot(floor(atlas),vec2(.06711056,.00583715))));
+   float dist=length(fract(atlas)-.5);
+   float spark=step(.956,seed)*(1.-smoothstep(.012,.172,dist));
+   sky+=vec3(.68,.81,1.)*spark*smoothstep(.12,.34,h)*aurora.x;
+   vec3 veil=polarBand(v,0.,economy==0);
+   if(economy==0)veil+=polarBand(v,1.,true)*vec3(.98,.379,.66);
+   sky+=aurora.x*(veil+meteor(v));
+ }
  sky+=mix(vec3(.76,.49,.21),vec3(.07,.14,.23),night)*exp(-9.*d);
  sky+=vec3(1.,.452,.092)*exp(-6.3*d)*climate.w;
  float maria=noise2(v.xy*88.)*.24+noise2(v.xz*237.)*.12;

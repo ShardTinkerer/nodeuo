@@ -16,18 +16,19 @@ export async function captureEdition({
   const pack = originals ? 'originals' : 'classic';
   const realm = process.argv.includes('--realm');
   const tide = process.argv.includes('--tide') || process.argv.includes('--sea-only');
+  const polar = process.argv.includes('--aurora');
   const lanterns = process.argv.includes('--watch');
   const dir = path.join(
     out,
     '..',
-    lanterns ? 'watch' : tide ? 'tide/after' : realm ? 'realm/after' : 'edition',
+    polar ? 'aurora' : lanterns ? 'watch' : tide ? 'tide/after' : realm ? 'realm/after' : 'edition',
     pack,
   );
   await mkdir(dir, { recursive: true });
   const direct = (op, plan) => lab.request('direction', { op, plan });
   const shot = async (label) => {
     await page.mouse.move(2, 2);
-    await page.waitForTimeout(1050);
+    await page.waitForTimeout(polar && label.endsWith('-3d') ? 65 : 1050);
     if (realm && label.endsWith('2d')) await page.waitForTimeout(1400);
     const info = await page.evaluate(async () => {
       const { world, gc } = window.__uo,
@@ -39,6 +40,8 @@ export async function captureEdition({
         { profile } = await import('/src/managers/profile-manager.js');
       return {
         pack: assets.graphicsVersion,
+        waterTiles: scene._terrainAtmosphere?.polar?.water,
+        crystalLights: scene._terrainAtmosphere?.polar?.posts?.filter(Boolean).length,
         ice: scene._terrainAtmosphere?.landscape?.frost?.pixels,
         caps: [...(scene._terrainAtmosphere?.landscape?.layers?.values() ?? [])].reduce(
           (n, b) => n + (b.snow?.length ?? 0),
@@ -75,6 +78,11 @@ export async function captureEdition({
     });
     console.log(label, info);
     assert.equal(info.pack, pack);
+    if (polar && ['song-2d', 'still-2d'].includes(label))
+      assert.ok(
+        info.waterTiles > 0 && info.crystalLights === 3,
+        'Expected open water and three real crystal lights',
+      );
     if (lanterns && label === 'lit-2d')
       assert.ok(info.reflections > 0 && info.illuminated > 0, 'Expected lamps and a signal on open water');
     if (realm && label === 'britain-2d')
@@ -124,6 +132,12 @@ export async function captureEdition({
       if (label === 'dark-3d') assert.ok(!fx.signalRange);
       else assert.ok(fx.signalRange > 0);
     }
+    if (polar) {
+      const fx = await page.evaluate(() => window.__uo.gc.scene.viewOverlay.diagnostics().graphics);
+      console.log('sky', label, fx.aurora, fx.meteor);
+      assert.ok(fx.aurora > 0);
+      if (label === 'song-3d') assert.equal(fx.aurora, 1);
+    }
     await shot(label);
     await page.keyboard.press('KeyH');
     await close();
@@ -139,6 +153,12 @@ export async function captureEdition({
     profile.set('video.enhanced2D', true);
     profile.set('video.fieldWeather', 'full');
   });
+  if (polar) {
+    const { auroraScenes } = await import('./aurora-scenes.mjs');
+    await auroraScenes({ page, visit, lab, shot, go, view, direct, dir });
+    assert.deepEqual(errors, []);
+    return;
+  }
   if (lanterns) {
     await visit('gate', null);
     const command = async (s) => {
@@ -177,7 +197,7 @@ export async function captureEdition({
         await page.mouse.click(96, 446);
         await waitLit(i + 1);
         await page.waitForTimeout(550);
-        if(i===1)await shot('second-post');
+        if (i === 1) await shot('second-post');
         await page.mouse.click(240, 253, { button: 'right' });
       }
       await go(1482, 1769, -2);
