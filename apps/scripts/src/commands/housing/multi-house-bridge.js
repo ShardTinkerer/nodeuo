@@ -1,7 +1,7 @@
 import { allItems, nearbyClients } from '../../_spatial.js';
 import { mobileBySerial } from '../../_entities.js';
 import {
-  applyAclToTiles, getAcl, newAclFor,
+  getAcl, newAclFor,
 } from '../../items/behaviors/house-acl.js';
 import {
   foundationForMulti, isCustomHouseMulti, isHouseMulti, nameForMulti,
@@ -29,7 +29,11 @@ function multiParts(api, reference) {
   const instanceId = instanceOf(reference);
   const multiId = reference?._multi | 0;
   const map = reference?.map ?? 1;
-  return [...allItems(api)].filter((item) => sameInstance(item, instanceId, multiId, map));
+  const matches = (item) => sameInstance(item, instanceId, multiId, map);
+  const parts = [];
+  // Legacy query providers can ignore the optional predicate.
+  for (const item of allItems(api, matches)) if (matches(item)) parts.push(item);
+  return parts;
 }
 
 /**
@@ -41,14 +45,14 @@ function multiParts(api, reference) {
  * repaired; without it every persisted house multi is migrated in one pass.
  * Boats and non-house multis are deliberately left untouched.
  */
-export function neutralizeHouseMultiHues(api, reference = null, { notify = true } = {}) {
+export function neutralizeHouseMultiHues(api, reference = null, { notify = true, parts = null } = {}) {
   const referenceMultiId = reference?._multi ?? reference?.multiId;
   if (reference && !isHouseMulti(referenceMultiId)) return 0;
   const referenceInstance = reference ? instanceOf(reference) : null;
   const referenceMap = reference?.map ?? 1;
   let changed = 0;
 
-  for (const item of allItems(api)) {
+  for (const item of parts ?? allItems(api)) {
     const multiId = item?._multi ?? item?.multiId;
     if (!isHouseMulti(multiId)) continue;
     if (reference && !sameInstance(item, referenceInstance, referenceMultiId, referenceMap)) continue;
@@ -107,10 +111,12 @@ function refFor(api, serial, fallbackName = null) {
 /** Keep the legacy per-multi ACL synchronized with the HouseRegistry. */
 export function syncRegistryHouseToMulti(api, house) {
   if (!api?.houses || !house || house.multiInstance == null) return null;
-  const anchor = [...allItems(api)].find((item) =>
-    instanceOf(item) === (house.multiInstance >>> 0) && item._multiAnchor === true);
+  // One filtered pass for all pieces. Never materialize the full shard or
+  // scan it again for the hue repair, the ACL and the ownership metadata.
+  const parts = multiParts(api, { _multiInstance: house.multiInstance, map: house.map });
+  const anchor = parts.find((item) => item._multiAnchor === true);
   if (!anchor) return null;
-  neutralizeHouseMultiHues(api, anchor);
+  neutralizeHouseMultiHues(api, anchor, { parts });
   const prior = getAcl(anchor);
   const acl = prior ?? newAclFor(refFor(api, house.ownerSerial, house.ownerName));
   acl.owner = refFor(api, house.ownerSerial, house.ownerName);
@@ -120,11 +126,12 @@ export function syncRegistryHouseToMulti(api, house) {
   acl.lockedDown = [...(house.lockdowns ?? [])];
   acl.lockdownCap = house.lockdownCap ?? acl.lockdownCap;
   acl.isPublic = house.isPublic === true;
-  applyAclToTiles(api.world, house.multiId, house.map, acl, house.multiInstance);
-  for (const item of multiParts(api, anchor)) {
+  for (const item of parts) {
+    item._multiAcl = acl;
     item._multiHouseId = house.id;
     item._multiOwner = acl.owner;
     item._multiName = house.sign?.title ?? item._multiName;
+    api.world?.markEntityProperties?.(item, 'item');
   }
   api.houses?.markChanged?.();
   return acl;

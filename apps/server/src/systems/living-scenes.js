@@ -7,6 +7,7 @@ import { sceneEmitters } from './regional-audio.js';
 import { visibleRegion } from './regional-scenes.js';
 import { partItem } from './living-yards.js';
 
+import { vessel } from './tide-route.js';
 import { calendarAt } from './realm-calendar.js';
 export const negotiated = (state) => !!state?.nodeUOJsonTransport && !!state.supportsNodeUO?.('world.living');
 
@@ -181,6 +182,7 @@ const sameSound = (a, b) =>
 const sameAudio = (a, b) => sameList(a.emitters, b.emitters, sameSound);
 const sameId = (a, b) => a.id === b.id;
 const sameRegion = (a, b) =>
+  a.ghostShip?.serial === b.ghostShip?.serial && a.ghostShip?.x===b.ghostShip?.x && a.ghostShip?.y===b.ghostShip?.y &&
   a.calendar?.index === b.calendar?.index &&
   a.calendar?.at === b.calendar?.at &&
   a.calendar?.span === b.calendar?.span &&
@@ -257,11 +259,15 @@ export function createSceneSender(ctx) {
       let calendar = calendarAt(ctx.world, actor, now);
       // Authored UO regions retain their own season (including Desolation).
       if (calendar && ctx.regions?.at?.(actor.map, actor.x, actor.y)?.at(-1)?.season != null) calendar = undefined;
+      const tide=ctx.world._livingWorld?.tide;
+      const ship=tide?.kind==='haunt'&&!tide.retiring&&vessel(ctx.world,tide);
+      const ghostShip=ship&&distance(actor,ship)<=clientUpdateRange(state)?{serial:ship.serial,x:ship.x,y:ship.y,z:ship.z,map,intensity:1}:null;
       weather.publish(
         state,
         now,
         {
           regional: true,
+          ...(ghostShip&&{ghostShip}),
           ...(calendar && {calendar}),
           viewer,
           map,
@@ -269,7 +275,7 @@ export function createSceneSender(ctx) {
           fronts: region?.fronts.map(publicEffect) ?? [],
           scars: region?.scars.map(publicEffect) ?? [],
         },
-        !!(region||calendar),
+        !!(region||calendar||ghostShip),
       );
     } else weather.forget(state);
     if (state.supportsNodeUO?.('world.audio-scene')) {

@@ -1,3 +1,4 @@
+import { course, darkWater, launch, retire, tideLedger } from './tide-route.js';
 import { districtOutcome, retireDistrict } from './realm-recovery.js';
 import { playSound, removeEntity } from '@uo/protocol';
 import { nearbyMobiles, nearbyClients, MAX_UPDATE_RANGE } from '../world/visibility.js';
@@ -24,6 +25,9 @@ const cues = [
   'clear',
   'decision',
   'outcome',
+  'haunt',
+  'ferry',
+  'caravan',
 ];
 const managers = new WeakMap();
 function number(n, lo, hi) {
@@ -42,6 +46,10 @@ export function eventPlan(data) {
   let length = 0,
     actors = 0,
     gates = 0;
+  const requires = data.requires ?? 'always';
+  if (!['always', 'crowd', 'night', 'weather'].includes(requires)) throw Error('Unknown start requirement.');
+  const minimumPlayers = requires === 'crowd' ? number(data.minimumPlayers ?? 1, 1, 100) : 1;
+  let routes = 0;
   const timeline = steps
     .map((s) => {
       if (!cues.includes(s?.kind)) throw Error('Unknown cue.');
@@ -69,10 +77,20 @@ export function eventPlan(data) {
       length = Math.max(length, at + duration);
       const when = s.when ?? 'always',
         test = kind === 'decision' ? (s.test ?? 'defended') : 'defended';
-      if (!['always', 'win', 'loss'].includes(when) || !['defended', 'crowd', 'night'].includes(test))
+      if (
+        !['always', 'win', 'loss'].includes(when) ||
+        !['defended', 'crowd', 'night', 'weather', 'freed'].includes(test)
+      )
         throw Error('Unknown condition.');
       const minimum = test === 'crowd' ? number(s.minimum ?? 2, 1, 100) : 1;
-      return { kind, at, duration, dx, dy, text, drift, when, test, minimum };
+      const cue = { kind, at, duration, dx, dy, text, drift, when, test, minimum };
+      if (['haunt', 'ferry', 'caravan'].includes(kind)) {
+        if (++routes > 1) throw Error('Use one travelling party per score.');
+        if (kind !== 'caravan' && z !== -5) throw Error('Set sea level to Z -5.');
+        cue.path = course(s.path, x + dx, y + dy);
+        actors += 2;
+      }
+      return cue;
     })
     .sort((a, b) => a.at - b.at);
   let decision = false,
@@ -93,7 +111,8 @@ export function eventPlan(data) {
       outcome = true;
     }
   }
-  return { title: title.trim(), origin: { x, y, map, z }, steps: timeline, length };
+  if (actors > 8) throw Error('Too many actors. Remove some teams.');
+  return { title: title.trim(), origin: { x, y, map, z }, steps: timeline, length, requires, minimumPlayers };
 }
 
 function vacant(ctx, p) {
@@ -127,6 +146,7 @@ function stage(ctx) {
       ctx.handlers?.refreshSurroundings?.(m.client);
   }
   function release(r) {
+    if (r.route) return retire(ctx, r.route);
     if (r.effect) return ctx.regionalScenes?.remove(r.effect);
     const { entity: e } = r;
     if (r.kind === 'gate') {
@@ -151,11 +171,23 @@ function stage(ctx) {
     const { x, y, z, map } = run.plan.origin,
       p = { x: x + s.dx, y: y + s.dy, z, map };
     const { kind } = s;
+    if (s.path) {
+      const route = launch(ctx, p, kind, s.path, expires);
+      run.route = route;
+      run.owned.add({ kind, route, expires });
+      return;
+    }
     if (kind === 'decision') {
       const now = Date.now();
       let count = 0,
         total = 0;
-      if (s.test === 'defended') {
+      if (s.test === 'freed')
+        run.result =
+          !!run.route &&
+          ((tideLedger(world)?.id === run.route && tideLedger(world).ending === 'freed') ||
+            world._livingWorld?.lastReleased === run.route);
+      else if (s.test === 'weather') run.result = darkWater(ctx, p, now);
+      else if (s.test === 'defended') {
         for (const entry of run.owned)
           if (entry.kind === 'raid') {
             total++;
@@ -293,6 +325,19 @@ function stage(ctx) {
     const plan = eventPlan(input.plan);
     if (input.op === 'preview') return { plan };
     if (run) throw Error('Stop the current event first.');
+    if (plan.requires === 'weather' && !darkWater(ctx, plan.origin, Date.now()))
+      throw Error('Wait for a storm or a fog bank.');
+    if (plan.requires === 'night') {
+      const h = ctx.dayNight?.hourOfDay?.(Date.now()) ?? 12;
+      if (h >= 6 && h < 20) throw Error('Wait until dusk.');
+    }
+    if (plan.requires === 'crowd') {
+      let present = 0;
+      for (const m of nearbyClients(world, plan.origin, null, 18))
+        if (m.isPlayer && !m.hidden && !m.ghost && m.hp > 0 && !(m.flags & 0x80) && !m.client?._closed)
+          present++;
+      if (present < plan.minimumPlayers) throw Error('Gather more players at the origin.');
+    }
     run = { plan, index: 0, started: Date.now(), owned: new Set(), skipped: 0 };
     tick();
     if (!run) throw Error(last.reason);

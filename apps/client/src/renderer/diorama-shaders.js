@@ -1,4 +1,5 @@
 import { surfaceLight } from './diorama-surface-light.js';
+import { surfaceFinishes } from './diorama-surface-finishes.js';
 import { hairShader } from './diorama-hair-shader.js';
 import { garmentShader } from './diorama-garment-shader.js';
 // Both cameras use the same right/up/forward basis. The shadow camera has
@@ -43,6 +44,7 @@ uniform vec2 uSeason;
 uniform vec4 coats[8];
 uniform int coatCount;
 uniform float dayArc;
+uniform vec4 ghostShip;
 uniform float bolt;
 vec4 cell(vec2 at){return textureLod(cells,(at+32.5)/64.,0.);}
 vec4 terrainAt(vec2 at){return textureLod(terrainDetail,(at+32.5)/64.,0.);}
@@ -155,7 +157,7 @@ export const depthFragment =
   `
 in vec3 local;
 flat in int kind;
-void main(){if(local.y>cutawayY || (kind==19 && hedge(local+anchor)<.455))discard;}`;
+void main(){if(local.y>cutawayY || ((kind==19||kind==45) && hedge(local+anchor)<.455))discard;}`;
 export const solidVertex =
   head +
   `
@@ -181,6 +183,12 @@ void main(){
  skin=material.xy;
  bool skinned=kind==26||kind==27||kind==38||kind==39||kind==41;
  tint=skinned?base:base*material.x;
+ bool canvas=kind==46||kind==47;
+ if(canvas){
+   skin.y+=kind==47?64.:44.;
+   tint=base;
+   kind=15;
+ }
  // Negative blue on a skinned mesh holds 8b colour above 16b direction.
  // Rigid meshes have a free material.y channel. Unmarked vertices use
  // the original flat face normal, including hard edges on architecture.
@@ -212,10 +220,37 @@ void main(){
    if(riding==2)d=basis*d;
    smoothDirection=d;
  }
+ if(!skinned && material.y>=30. && material.y<=33. && gust>0.){
+   bool alongZ=material.y>=32.;
+   float chain=material.y-(alongZ?32.:30.);
+   vec2 pivot=round(p.xz+anchor.xz+(alongZ?vec2(0.,.312):vec2(-.312,0.)));
+   float phase=time*2.91+dot(pivot,vec2(.818,.471));
+   float swing=(.064*sin(phase)+.027*sin(.59*phase))*min(gust,1.87)*chain;
+   p.xz+=(alongZ?vec2(1.,0.):vec2(0.,1.))*swing;
+   p.y+=swing*swing*.48;
+ }
+ bool wreck=material.y>=60.&&material.y<=62.;
+ if(!skinned && (canvas||wreck||material.y>=20.&&material.y<=22.) && gust>0.){
+   // The live hull stream stays immutable. Follow the same long water
+   // swell on every fitting and give only free sail edges a short gust.
+   vec2 sea=p.xz+anchor.xz;
+   float lift=sin(time*1.38+dot(sea,vec2(.124,.096)))+.41*cos(time*1.82+dot(sea,vec2(-.274,.208)));
+   p.y+=lift*(.017+.017*min(gust,2.));
+   float line=wreck?material.y-40.:material.y;
+   if(line>21.||canvas){
+     float loose=canvas?sin(material.y*3.141593)*(.88-.38*material.x*material.x):line-21.;
+     p.xz+=breeze*(.113+.059*sin(time*2.35+p.y*.92))*loose*min(gust,1.7);
+     p.y+=loose*.047*sin(time*3.63+p.y*.54+sea.x)*gust;
+   }
+ }
+ if(kind==45){kind=19;skin.x=-1.;}
  if(kind==19 || kind==10&&material.z<11.){
    vec3 wp=p+anchor;
    float wind=sin(time*1.72+wp.x*.74+wp.z*.43)+.55*sin(time*2.7+wp.y*2.+wp.z*1.37);
-   p.xz+=breeze*gust*exposure(p)*(breezePulse(wp)+.38*wind)*(kind==19?.076:.022);
+   float rise=clamp((p.y-coverHeight(terrainAt(p.xz).r))*.19,0.,1.);
+   float giving=mix(.16,1.32,rise)*(kind==19?.081:.034);
+   p.xz+=breeze*gust*exposure(p)*(breezePulse(wp)+.38*wind)*giving;
+   if(kind==19)p.y+=giving*.197*gust*wind;
  }
  if(kind==2&&gust>0.&&economy==0){
    vec2 wave=(p+anchor).xz;
@@ -248,6 +283,7 @@ void main() {
 }`;
 export const solidFragment =
   head +
+  surfaceFinishes +
   `
 uniform sampler2DShadow shadowMap;
 uniform sampler2DArray occlusion;
@@ -372,6 +408,33 @@ void main(){
  }
  vec3 wp=p+anchor;
  vec3 albedo=tint;
+ float phantom=0., crestGlow=0.;
+ #ifndef RIG_PASS
+ if(ghostShip.w>0. && skin.y>59.5 && skin.y<66. && (kind==3||kind==15||kind==16)){
+   phantom=ghostShip.w;
+   if(skin.y>63.5){
+     vec2 uv=vec2(skin.x,skin.y-64.);
+     float fray=noise2(vec2(uv.x*27.,.23));
+     if(uv.y<.164*pow(fray,3.) || (fray>.66 && noise2(uv*vec2(12.,8.))>.774))discard;
+     vec2 q=vec2(uv.x*.67,uv.y-.548);
+     float dist=length(q);
+     float ray=pow(abs(cos(4.*atan(q.y,q.x+.00001))),7.);
+     float edge=abs(dist-.25);
+     float star=1.-smoothstep(.059+.148*ray,.074+.149*ray,dist);
+     float ring=1.-smoothstep(.004,.016,edge);
+     float hem=1.-smoothstep(.011,.026,1.-abs(uv.x));
+     float fold=cos(.644*sin(13.*uv.y)+uv.x*27.);
+     float weathering=noise2(uv*vec2(27.,5.));
+     float sail=.65+.346*weathering+.204*fold+.19*noise2(uv*99.);
+     float seam=1.-smoothstep(.007,.03,abs(fract(uv.x*4.+.5)-.5));
+     crestGlow=max(max(ring,star*.83),hem*.49)*sail*(.68+.26*weathering);
+     albedo=mix(albedo,vec3(.033,.171,.172)*sail*(1.-.39*seam),phantom);
+   }else if(kind==15 && skin.y>60.5){
+     float nap=noise2(wp.zy*vec2(15.,2.));
+     albedo=mix(albedo,vec3(.126,.28,.234)*(.53+.58*nap),phantom);
+   }
+ }
+ #endif
 #ifdef RIG_PASS
  if(all(greaterThanEqual(rigUV,vec2(0.)))){
    vec4 texel=texture(skinMap,rigUV);
@@ -391,7 +454,13 @@ void main(){
    albedo=clamp(mix(albedo,paint,mask),0.,1.);
  }
 #endif
- if(kind==19 && hedge(wp)<.455)discard;
+ if(kind==19){
+   float threshold=.455;
+   #ifndef RIG_PASS
+   if(skin.x<0.)threshold+=.56*smoothstep(4.5,8.35,range);
+   #endif
+   if(hedge(wp)<threshold)discard;
+ }
  if(optics.y==2.){
     vec3 c=albedo*(.48+.38*abs(dot(n,sun)))*(1.-night*.78);
     if(kind==1||kind==18)c=albedo*1.35;
@@ -427,10 +496,18 @@ void main(){
  int layer=0;
  float rise=.66;
  float finish=1.;
+ float runoff=-1.;
 #ifndef RIG_PASS
- if(kind==3||kind==4)finish=skin.y;
+ if((kind==3||kind==4)&&skin.y>=1.&&skin.y<=7.)finish=skin.y;
+ if(skin.y>107.999 && skin.y<148. && (kind==3||kind==4||kind==5||kind==8)) {
+   finish=floor((skin.y-99.99)*.125);
+   runoff=max(0.,skin.y-100.-8.*finish);
+ }
 #endif
- if(kind==3){layer=1;uv*=vec2(.185,.39);if(finish>3.5)uv*=vec2(.71,1.03);}
+ if(kind==3){
+   layer=1;
+   uv*=finish>5.5?vec2(.081,.426):finish>3.5?vec2(.131,.402):vec2(.185,.39);
+ }
  if(kind==20){
    // The bark follows the trunk through bends. Cross-fade projections
    // around the circumference instead of swapping planes at 45 degrees.
@@ -442,9 +519,9 @@ void main(){
  }
  if(kind==4){
    layer=2;
-   uv*=finish>2.5?vec2(.329,.468):finish>1.5?vec2(.28,.317):vec2(.46);
+   uv*=vec2(finish>2.5?.329:finish>1.5?.28:.46, floorFace?.46:.46666667);
  }
- if(kind==8){layer=3;uv*=vec2(.48,.44);}
+ if(kind==8){layer=3;uv*=vec2(.48,floorFace?.44:.46666667);}
  if(kind==6||kind==7){layer=4;uv*=vec2(.42,.38);}
  if(kind==11){layer=5;uv=uv*vec2(.45,.475)+vec2(coast-.5,wear-.5)*.022;}
  if(kind==12){layer=6;uv=uv*.39+vec2(coast,wear)*.053;}
@@ -461,7 +538,7 @@ void main(){
     vec4 tex=texture(sheets,vec3(uv,layer));
    rise=tex.g;
    if(economy==0){
-     vec2 stepUv=vec2(1./256.,0.);
+     vec2 stepUv=vec2(1./float(textureSize(sheets,0).x),0.);
      vec2 slope=vec2(texture(sheets,vec3(uv+stepUv,layer)).g,texture(sheets,vec3(uv+stepUv.yx,layer)).g)-tex.gg;
      float strength=kind==21?1.98:kind==12?1.04:kind==4||kind==11?2.45:1.65;
      n=normalize(n-(tangent*slope.x+bitan*slope.y)*strength);
@@ -481,7 +558,10 @@ void main(){
      float grain=layer==1?.038*sin(raw.x*3.1+raw.y*91.+coast*7.):0.;
      albedo*=1.+fine*body*(tone*vec3(.39,.306,.19)+grain);
    }
-   if(economy==0&&finish>1.5&&fine>.02){
+   if(economy==0&&finish>5.5){
+     // Keep the installed timber grain while replacing its short end joints.
+     albedo=mix(albedo,tint*(.4+.71*tex.r),.56)*dockBoards(raw,fine,grit);
+   }else if(economy==0&&finish>1.5&&fine>.02){
      if(finish<2.5){
        // Marble seams follow a slowly warped diagonal through each slab.
        float vein=noise2(raw*vec2(.83,1.24)+wear*.425);
@@ -539,6 +619,14 @@ void main(){
  float cover=coverHeight(ground.b);
  float sheltered=cover<=cutawayY?smoothstep(.04,.31,cover-p.y):0.;
  float wet=air.y*(1.-sheltered);
+ if(runoff>=0. && !floorFace && economy==0 && range<15.) {
+   float below=mod(runoff,4.);
+   float spill=noise2(raw*vec2(16.7,.76)+vec2(.06,.172));
+   float drip=smoothstep(.35,.8,spill+.114*grit)*(1.-smoothstep(.045,.79,below));
+   float sill=runoff<4.?1.-smoothstep(.03,.155,abs(abs(fract(raw.x+.5)-.5)-.35)):0.;
+   float streak=(.72*drip+.28*sill)*(1.-smoothstep(10.,15.,range));
+   albedo*=1.-streak*(.17+.28*air.y)*vec3(1.,.87,.94);
+ }
  float bed=coverHeight(terrainAt(p.xz).r);
  float aboveBed=p.y-bed;
  bool walking=floorFace&&n.y>.65&&(kind==3||kind==4||kind==8||kind==11||kind==12||kind==13||kind==14||kind==21||kind==22||kind==23);
@@ -654,6 +742,20 @@ void main(){
    albedo=mix(albedo,vec3(.85,.89,.92),ice*.87);
  }
  if(kind==15||kind==27)albedo*=1.-wet*.224;
+ if(kind==3) {
+   float soak=wet*(.75+.25*coast);
+   albedo*=1.-soak*vec3(.216,.255,.249);
+   if(finish>5.5)albedo*=mix(vec3(.85,.862,.84),vec3(1.),smoothstep(.21,.56,wear));
+ }
+ if(economy==0 && range<15. && (kind==3||kind==4||kind==8||kind==11||kind==14)){
+   float frost=max(air.z,uSeason.y*max(0.,1.-abs(uSeason.x-3.))*.61)*(1.-sheltered);
+   float edge=smoothstep(.57,.91,grit*.33+.67*rise)*smoothstep(.02,.77,n.y);
+   albedo=mix(albedo,vec3(.69,.777,.837),frost*edge*.73);
+   if(kind==14 && wet>.03){
+     float mud=smoothstep(.16,.71,wet*(1.15-.54*rise+.34*(coast-.5)));
+     albedo=mix(albedo,vec3(.244,.146,.086)*(.76+.26*wear),mud*.621);
+   }
+ }
  if(armour){
    vec3 engraving=economy==0?garmentRelief(kind,raw,max(footprint.x,footprint.y)):vec3(.87,0.,0.);
    albedo*=engraving.x;
@@ -876,7 +978,9 @@ void main(){
     float fade=max(0.,1.-d2/40.);
     float transmission=.045+.955*textureLod(occlusion,vec3(.5-delta.xz/13.,slices[i]),0.).r;
     float flicker=1.+.048*sin(8.7*time+lamps[i].x)+.027*sin(17.2*time+lamps[i].z);
-    vec3 torch=mix(vec3(1.,.49,.136),vec3(.15,.80,1.),lamps[i].w)*transmission*flicker*fade*fade/(1.+.23*d2);
+     bool hearth=lamps[i].w==.125;
+     if(hearth)flicker*=1.24+.124*sin(4.93*time+lamps[i].x)+.054*sin(13.71*time+lamps[i].z);
+     vec3 torch=(hearth?vec3(1.,.376,.086):mix(vec3(1.,.49,.136),vec3(.15,.80,1.),lamps[i].w))*transmission*flicker*fade*fade/(1.+.23*d2);
       lamp+=torch*(.16+.84*facing);
       if(detailed&&facing>0.)highlight+=torch*glint(n,view,normalize(delta),reflectance,surfaceRough)*(1.+night*2.);
   }
@@ -929,11 +1033,19 @@ void main(){
    result+=lamp*sheen*(.078+.233*spec)*(.19+.81*rise);
    if(cavern==1&&air.x==2.)result+=vec3(.072,.197,.089)*smoothstep(.694,.958,.64*damp+.24*grit+.12*rise);
  }
+ if(detailed && wet>.02 && (kind==11||kind==4||kind==3||kind==8||kind==14))
+   result+=ironGlaze(damp,wet,rise,dot(n,view))*(1.-.73*night)+lamp*wet*.073;
+ if(detailed && metal && lamp.r>lamp.b)
+   result+=lamp*vec3(.283,.144,.082)*(.16+pow(1.-clamp(dot(n,view),0.,1.),2.))*(.79+.24*grit);
  if(kind==11||kind==4||kind==3||kind==8)
   result+=vec3(.23,.207,.185)*spec*vis*(1.-night)*(.24+.87*damp+.36*wet);
  if(kind==10||kind==19){
    float through=pow(max(0.,dot(-view,sun)),3.);
-   result+=albedo*vec3(.65,.62,.22)*(.085+.83*through)*(1.-night)*(1.-.75*sheltered);
+    result+=albedo*vec3(.65,.62,.22)*(.085+.83*through)*(1.-night)*(1.-.75*sheltered);
+    if(detailed && kind==19){
+      float glow=through*(.37+.63*abs(dot(n,sun)))*(1.-night)*(1.-climate.z);
+      result+=vec3(.961,.902,.273)*(.04+.37*albedo.g)*glow*(.59+.47*wear);
+    }
  }
  if(kind==2)result+=vec3(.51,.54,.59)*spec*vis*(1.-night);
  if(kind==37){
@@ -1099,7 +1211,33 @@ void main(){
   }
   if(cavern==1)result=mix(result,caveLight()*.113,smoothstep(5.,20.,fogRange));
   else result=mix(result,fog>.37?mix(mistColour(),hills(-view),smoothstep(.37,1.,fog)):mistColour(),fog);
-  vec2 q=gl_FragCoord.xy/lens.w;
+ if(ghostShip.w>0. && cavern==0 && sheltered<.5){
+   vec3 drift=p-ghostShip.xyz;
+   float spread=1.-smoothstep(2.,11.,length(drift.xz));
+   if(spread>0.){
+     float veil=1.-smoothstep(.4,2.74,abs(drift.y-.31));
+     float eddy=.41+.59*noise2((drift.xz+breeze*time*.136)*.71);
+     float fade=ghostShip.w*spread*(1.-.77*fog);
+     vec3 cold=vec3(.037,.493,.364)*(.39+.61*eddy);
+     result=mix(result,cold,fade*veil*(kind==2?.376:.107));
+     if(kind==2){
+       float gleam=.61*noise2(drift.xz*vec2(4.21,11.51)+vec2(.31,-.52)*time)+.39*noise2(drift.xz*27.+.23*time);
+       float ring=sin(7.43*length(drift.xz)-2.4*time+gleam*3.41);
+       float foam=smoothstep(.71,.96,gleam+.18*ring);
+       result+=vec3(.053,.624,.431)*veil*fade*fade*(foam*.53+.108*eddy);
+     }
+     if(phantom>0.){
+       float rim=1.-abs(dot(n,view));
+       float band=1.-smoothstep(.02,.21,abs(drift.y-.24+.036*sin(2.27*time+drift.x)));
+       bool sail=kind==15 && skin.y>60.5;
+       float aura=sail?.006+.052*rim:kind==15?.204:.029+.089*rim;
+       float form=.42+.35*wear+.23*grit;
+       result=mix(result,vec3(.021,.048,.067),.26*fade);
+       result+=vec3(.094,.954,.652)*fade*(crestGlow*.66+(band*.349+.064*eddy+aura)*form);
+     }
+   }
+ }
+ vec2 q=gl_FragCoord.xy/lens.w;
   result*=1.-.265*pow(clamp(length(q-vec2(lens.y/lens.x,.99)*.5),0.,1.),2.);
  }else if(cavern==0) result=mix(result,mix(vec3(.64,.79,.84),vec3(.09,.15,.25),night),smoothstep(67.,94.,range)*.42);
  colour=vec4(grade(result),1.);
@@ -1297,8 +1435,39 @@ void main(){
    size=vec2(.159,.212)+age*.713;
    c=mix(vec3(.267,.244,.218),vec3(.141,.163,.21),night)+vec3(.346,.36,.369)*age;
    f=(.316+.516*q)*(1.-age);
+ }else if(effect==31){
+   p+=vec3(cos(a+time*.38)*.7,.126*sin(.4*t),sin(.29*time+a)*.59);
+   p.xz+=breeze*(.421*sin(.26*time+a));
+   size=vec2(1.71,.644+.133*cos(.81*time+a));
+   c=vec3(.132,.931,.669);
+   f=(.232+.141*sin(a+time*.53))*ghostShip.w;
+ }else if(effect==32){
+   float angle=aux*6.2831853/256.;
+   right=vec3(-sin(angle),0.,cos(angle));
+   up=vec3(cos(angle),0.,sin(angle));
+   float pulse=sin(3.21*time+a);
+   size=vec2(.51+.28*phase,.781+.123*pulse);
+   c=vec3(.648,.863,.842)*(1.-.72*night);
+   f=(.712-.574*phase)*(.809+.188*pulse);
+ }else if(effect==29||effect==30){
+   bool ash=effect==30;
+   bool hearth=aux>.5;
+   age=fract(time*(ash?.49:1.04)+phase);
+   float spiral=time*3.71+3.*age+a;
+   p.xz+=vec2(sin(spiral),cos(spiral))*(.069+.118*age);
+   float outside=hearth?0.:1.;
+   p.xz+=breeze*outside*age*age*gust*.34;
+   p.y+=age*(hearth?.358:ash?1.27:.924);
+   size=ash?vec2(.021,.017):vec2(.012,.029);
+   c=ash?vec3(.483,.431,.378):vec3(1.524,.572,.119);
+   f=(ash?.412:.91)*(1.-age)*(1.-.84*outside*climate.x);
  }else if(effect==21){
    p+=vec3(sin(t*.583),sin(t*.411),cos(t*.72))*.156;
+   if(economy==0){
+     float floor=coverHeight(terrainAt(p.xz).r);
+     float stir=pressure(vec3(p.x,floor,p.z))*(1.-smoothstep(.42,1.96,p.y-floor));
+     p+=vec3(.11*sin(t*3.2),.24,.104*cos(t*3.7))*stir;
+   }
    size=vec2(.004+.008*phase);
    bool along=(int(aux)&1)==1;
    p.xz+=(along?vec2(1.,0.):vec2(0.,1.))*dayArc*.21;
@@ -1494,7 +1663,7 @@ void main(){
  float r=dot(uv,uv);
  if(effect==25){
    alpha*=.69*(1.-smoothstep(.003,.084,r))+.31*pow(max(0.,1.-r),3.);
- }else if(effect==1||effect==3||effect==5||effect==11||effect==18||effect==20){
+ }else if(effect==1||effect==3||effect==5||effect==11||effect==18||effect==20||effect==31){
    vec2 q=uv*vec2(2.06,2.77)+vec2(a,-age*3.);
    float billow=.68*noise2(q)+.32*noise2(q*3.42+time*.43);
    alpha*=smoothstep(.035,.831,billow)*(1.-smoothstep(.019,.96,r));
@@ -1539,6 +1708,9 @@ void main(){
    float body=length(vec2(x*4.3,uv.y+.04))-.409;
    float feather=abs(wing)-(.226-.174*x+.017*sin(35.*x));
    alpha*=1.-smoothstep(-.037,.048,min(body,max(feather,x-.998)));
+ }else if(effect==32){
+   float wave=noise2(uv*vec2(6.7,3.8)+vec2(a,time*.91));
+   alpha*=smoothstep(.27,.768,wave)*(1.-smoothstep(.087,.994,r));
  }else if(effect==26){
    float radius=sqrt(r)+.042*sin(uv.x*13.+age*3.);
    float ring=1.-smoothstep(.009,.108,abs(radius-.785));

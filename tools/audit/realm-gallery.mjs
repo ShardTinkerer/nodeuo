@@ -1,7 +1,8 @@
 import { access, mkdir, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 
-const out = resolve('artifacts/realm');
+const tide = process.argv.includes('--tide');
+const out = resolve(tide ? 'artifacts/tide' : 'artifacts/realm');
 await mkdir(out, { recursive: true });
 const seasons = ['spring', 'summer', 'autumn', 'winter'];
 const scenes = [
@@ -63,6 +64,30 @@ scenes.push(
   ['docks-2d', 'The quays', '2D', 'Trammel · Britain / 1488, 1760', 'The riverfront in autumn.'],
   ['docks-3d', 'The waterfront', '3D', 'Trammel · Britain / 1488, 1760', 'Shallows and open water at dusk.'],
 );
+if (tide) {
+  const sea = 'Trammel · Vesper Roads / 3076, 800';
+  scenes.unshift(
+    [
+      'watch-3d',
+      'Bell beneath the waves',
+      '3D',
+      sea,
+      'Midnight aboard the pilot boat. The Meridian is at anchor.',
+    ],
+    [
+      'meridian-2d',
+      'Two ships in the fog',
+      '2D',
+      sea,
+      'Standard hulls in the isometric world, with the crew on deck.',
+    ],
+    ['meridian-3d', 'The Pale Meridian', '3D', sea, 'The same vessel seen from the smaller ship at dusk.'],
+    ['manifest', 'The manifest', '2D', sea, 'A standard server gump with local journal trim.'],
+    ['aboard', 'Meet Edda', '2D', sea, 'Read the log and search the hold.'],
+    ['decision', 'The lost name', '2D', sea, 'The first choice binds the whole crew.'],
+    ['ending', 'The last watch', '2D', sea, 'A lantern for a sailor remembered.'],
+  );
+}
 const packs = [
   ['classic', 'Classic'],
   ['originals', 'NodeUO Originals'],
@@ -79,7 +104,7 @@ for (const [i, [file, title, mode, location, detail]] of scenes.entries()) {
     const src = 'after/' + folder + '/' + file + '.png',
       before = 'before/' + folder + '/' + file + '.png';
     await access(resolve(out, src));
-    const compare = i < original && (await present(before));
+    const compare = (tide || i < original) && (await present(before));
     figures.push(`<figure><figcaption><span>${pack}</span><a href="${src}" target="_blank" rel="noopener">Full size ↗</a></figcaption>
     <div class="frame"><img src="${src}" alt="${pack}, ${title}" width="1440" height="940" loading="${i === 0 ? 'eager' : 'lazy'}">
     ${
@@ -95,17 +120,26 @@ for (const [i, [file, title, mode, location, detail]] of scenes.entries()) {
 }
 const admin = [];
 for (const [file, title] of [
+  ...(tide ? [['haunted-tide', 'Route editor']] : []),
   ['event-score', 'World events'],
   ['seasons', 'Seasons & wildlife'],
 ]) {
   const href = '../director/' + file + '.png';
   if (await present(href)) admin.push(`<a href="${href}" target="_blank" rel="noopener">${title} ↗</a>`);
 }
+if (tide) {
+  for (const [href, label] of [
+    ['../performance-lab/history-1440.png', 'Performance lab · sample data'],
+    ['new-haven.png', 'ServUO · New Haven'],
+  ]) {
+    if (await present(href)) admin.push(`<a href="${href}" target="_blank" rel="noopener">${label} ↗</a>`);
+  }
+}
 await writeFile(
   resolve(out, 'index.html'),
   `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NodeUO • A year in Trammel</title>
+<title>NodeUO • ${tide ? 'The Haunted Tide' : 'A year in Trammel'}</title>
 <style>
 *{box-sizing:border-box}body{max-width:2100px;margin:auto;background:radial-gradient(ellipse at 75% -5%,#1b3938,transparent 58vh),#0b1214;color:#f5e7cc;font:16px/1.45 system-ui,sans-serif;padding:42px 3.2vw}
 header{margin-bottom:20px}h1,h2{font:normal clamp(38px,5vw,81px)/1.1 Georgia,serif;margin:7px 0 16px}
@@ -125,7 +159,7 @@ input{position:absolute;inset:0;width:100%;height:100%;cursor:ew-resize;opacity:
 .frame:focus-within{outline:2px solid #76ccbd}i{position:absolute;left:var(--split);top:0;bottom:0;border-left:2px solid #ffe4a9;transform:translateX(-2px)}
 @media(max-width:850px){.pair{grid-template-columns:1fr}nav{gap:7px;position:static}body{padding-top:25px}}
 </style>
-<header><div class="meta">NodeUO &nbsp; / &nbsp; Field journal</div><h1>A year in Trammel</h1>
+<header><div class="meta">NodeUO &nbsp; / &nbsp; Field journal</div><h1>${tide ? 'The Haunted Tide' : 'A year in Trammel'}</h1>
 <p>Two art sets, one journey. Drag across a comparable image to reveal the earlier build on the left. Weather, animation timing and passers-by vary between runs.</p></header>
 <nav><button data-filter="All" aria-pressed="true">All</button><button data-filter="2D">2D</button><button data-filter="3D">3D</button>
 <a href="#spring-3d" data-seasons>Four seasons ↓</a>${admin.join(' ')}</nav>

@@ -464,6 +464,10 @@ Use **Director → Seasons & wildlife** to try a short year in Yew or pin a
 climate to a district. [A year in Trammel](docs/operations/realm-cycle.md)
 covers the two siege outcomes, player-led repairs and a local comparison
 gallery for both graphics sets.
+For a crewed ghost ship, try `[gmland tide`, wait for the vessel to arrive
+and enter `[tide`. [The Haunted Tide](docs/game-systems/haunted-tide.md)
+covers the two endings, freight, rescue, the route editor and the local gallery.
+The [field checks](docs/audits/haunted-tide-2026-12-16.md) record the measurements and their limits.
 See [regional scenes](docs/regional-scenes.md) for client features and weather,
 and [2D travel](docs/architecture/travel-camera.md) for camera controls and streaming.
 

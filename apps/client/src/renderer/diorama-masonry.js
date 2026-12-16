@@ -106,7 +106,7 @@ export function drawArches(g, tiles, orientation, style) {
       for (let j = 1; j <= n; j++) {
         const r = profile(j);
         const centreStone = j === (n + 1) / 2;
-        const shade = centreStone ? 1.24 : j % 2 ? 0.79 : 1.05;
+        const shade = centreStone ? 1.21 : 0.964 + 0.082 * Math.cos(j * 2.39);
         const depth = centreStone ? 0.344 : 0.29;
         g.quad(
           p(l.u, l.v, -depth),
@@ -115,11 +115,26 @@ export function drawArches(g, tiles, orientation, style) {
           p(r.u, r.v, -depth),
           color,
           0.67,
-          material,
+          bevel && material === 4 ? 5 : material,
         );
         for (const s of [-1, 1]) {
           const d = s * depth,
             back = s * 0.187;
+          // Follow the arch all the way through its soffit. Horizontal
+          // brick texture would otherwise cut across the radial joints.
+          if (bevel && j > 1) {
+            const u = l.u + 0.026 * (r.u - l.u),
+              v = l.v + 0.026 * (r.v - l.v);
+            g.quad(
+              p(l.u, l.v - 0.004, s * 0.004),
+              p(l.u, l.v - 0.004, s * 0.284),
+              p(u, v - 0.004, s * 0.284),
+              p(u, v - 0.004, s * 0.004),
+              color,
+              0.36,
+              5,
+            );
+          }
           const rim = [p(l.u, l.v, d), p(r.u, r.v, d), p(r.outer, r.high, d), p(l.outer, l.high, d)];
           const finish = material === 4 ? 5 : material;
           if (bevel) {

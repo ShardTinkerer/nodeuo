@@ -1,4 +1,6 @@
 import { positionBacklogMetrics } from '../net/position-backlog.js';
+import { saveCounters } from '../world/persistence.js';
+import { createCostTrace } from '../systems/incident-costs.js';
 import { incidents } from '../systems/incident-window.js';
 import { PerformanceLab } from '../systems/performance-lab.js';
 import { runtimeGovernor } from '../systems/runtime-governor.js';
@@ -57,11 +59,26 @@ export function registerPerformanceLabRoutes(
   // server even with multiple administrators viewing this tab.
   if (signal?.aborted) lab.dispose();
   else signal?.addEventListener('abort', () => lab.dispose(), { once: true });
-  if(signal && !signal.aborted) {
-    const stop=world?.interest?.onDirty?.((serial, mask, kind, revision, change)=>incidents.touch(change,Date.now()));
-    const sample=setInterval(()=>incidents.sample(connections),1000);
+  if (signal && !signal.aborted) {
+    const stop = world?.interest?.onDirty?.((serial, mask, kind, revision, change) =>
+      incidents.touch(change, Date.now()),
+    );
+    const journal = world?.mutationJournal;
+    const collect = createCostTrace(runtimeGovernor.watchdog, journal, () => saveCounters(journal?.saveDir));
+    const sample = setInterval(() => {
+      const now = Date.now();
+      incidents.interval(now - 1000).costs = collect(now);
+      incidents.sample(connections, now);
+    }, 1000);
     sample.unref?.();
-    signal.addEventListener('abort',()=>{clearInterval(sample); stop?.()},{once:true});
+    signal.addEventListener(
+      'abort',
+      () => {
+        clearInterval(sample);
+        stop?.();
+      },
+      { once: true },
+    );
   }
   let live;
   const snapshot = () => {

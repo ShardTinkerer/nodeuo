@@ -577,7 +577,7 @@ export function dispatchCastFromMacro(state, spellId, options = null) {
         name: caster.name ?? '', text: words,
       });
       if (caster.client) caster.client.send(pkt);
-      for (const m of w.mobiles.values()) {
+      for (const m of w.onlineMobiles?.() ?? w.mobiles.values()) {
         if (!m.client || m === caster) continue;
         if (m.map !== caster.map) continue;
         if (Math.abs(m.x - caster.x) > 18 || Math.abs(m.y - caster.y) > 18) continue;
@@ -4110,6 +4110,7 @@ function handleUseSerial(state, serial) {
   //                    distinguishes self vs. other via the flags byte)
   const mob = state.ctx.world.mobiles.get(serial);
   if (state.ctx.laboratory?.useStation?.(state, serial)) return;
+  if (state.ctx.tides?.use?.(state, serial)) return;
   if (!mob && serial < 0x40000000 && state.ctx.wards?.useGuardian?.(state, serial, gumps)) return;
   if (serial >= 0x40000000 && state.ctx.wards?.usePainting?.(state, serial, gumps)) return;
   if (mob) {
@@ -5767,26 +5768,27 @@ function openOwnedSpellbookByType(state, type) {
   const world = state.ctx?.world;
   if (!world) return false;
   const offset = SPELLBOOK_OFFSET_BY_OPEN_TYPE[type & 0xff] ?? 1;
-  const pack = backpackOf(world, state.mobile);
-  const packSerial = pack?.serial >>> 0;
-
-  const ownsItem = (item) => {
-    if (!item) return false;
-    let parent = item.parent >>> 0;
-    for (let hops = 0; parent && hops < 8; hops++) {
-      if (parent === (state.mobile.serial >>> 0) || (packSerial && parent === packSerial)) return true;
-      parent = world.items.get(parent)?.parent >>> 0;
+  // Include equipped and nested books, even when an older container lacks
+  // a gump id. Only the player's own inventory may populate this registry.
+  const owner = state.mobile.serial >>> 0;
+  const seen = new Set([owner]);
+  let parents = [owner];
+  for (let depth = 0; depth < 9 && parents.length; depth++) {
+    const next = [];
+    for (const parent of parents) {
+      for (const item of itemsMod.containerChildren(world, parent)) {
+        if (seen.has(item.serial)) continue;
+        seen.add(item.serial);
+        ensureSpellbookRegisteredFromItem(item);
+        const rec = spellbookRegistry.get(item.serial);
+        if (rec?.offset === offset) {
+          spellbooks.sendContent(state, item.serial);
+          return true;
+        }
+        if (!world._childrenByParent || world._childrenByParent.has(item.serial)) next.push(item.serial);
+      }
     }
-    return false;
-  };
-
-  for (const item of world.items.values()) {
-    ensureSpellbookRegisteredFromItem(item);
-    const rec = spellbookRegistry.get(item.serial);
-    if (!rec || rec.offset !== offset) continue;
-    if (!ownsItem(item)) continue;
-    spellbooks.sendContent(state, item.serial);
-    return true;
+    parents = next;
   }
 
   state.sendSystemMessage?.('You do not have that spellbook.');
@@ -7411,8 +7413,10 @@ export const trade = {
     const counts = { a: session.itemsA.size, b: session.itemsB.size };
     for (const serial of session.itemsA) runtimeGovernor.transactions.item(tx, serial, 'transfer', { from: 'a', to: 'b' });
     for (const serial of session.itemsB) runtimeGovernor.transactions.item(tx, serial, 'transfer', { from: 'b', to: 'a' });
-    transferTradeItems(world, session.itemsA, session.b);
-    transferTradeItems(world, session.itemsB, session.a);
+    itemsMod.mutateInventory(world, () => {
+      transferTradeItems(world, session.itemsA, session.b);
+      transferTradeItems(world, session.itemsB, session.a);
+    });
     session.active = false;
     forgetTradeContainers(session);
     for (const s of [session.a, session.b]) {

@@ -53,19 +53,39 @@ try {
   await login('Admin');
   // A synthetic delayed sample in this disposable process exercises the
   // time alignment and incident selector without forcing an actual stall.
-  const now=Date.now();
+  // Keep the frame and tick in the same one-second bucket even when
+  // the test starts near a wall-clock boundary. The newer bucket wins.
+  const now = Math.floor(Date.now() / 1000) * 1000;
   incidents.observe('tick',72,now-4800,'test fixture');
+  incidents.interval(now-4800).costs={span:1000,ai:21,aiCalls:3,scripts:52,calls:1,save:67,saves:1,failed:0,wal:7,
+    top:[{name:'example.js:interval',ms:52,calls:1}],longest:{name:'example.js:interval',ms:52}};
+  for(let i=1;i<30;i++){
+    for(let n=0;n<3+i%9;n++)incidents.touch({location:{map:1,x:1430,y:1650}},now-i*1000);
+  }
   incidents.frame([{at:now-4700,frameMs:136,drawMs:114}],'3D',now);
   incidents.sample([],now);
   for(let i=0;i<80;i++)incidents.touch({location:{map:1,x:1430+(i%7)*32,y:1650+(i%5)*32}},now);
   await page.goto(base + '/#performance');
   await page.waitForSelector('[data-position-recovery]');
   assert.match(await page.innerText('[data-position-recovery]'), /Evictions/);
-  const clips=page.locator('[data-pl=incidents] select');
+  const clips=page.locator('[data-pl=incidents] select[aria-label="Inspect a captured incident"]');
   await clips.selectOption({index:1});
   assert.match(await page.innerText('[data-pl=incidents]'),/Client frame 136/);
   assert.ok(await page.locator('[data-pl=incidents] svg rect title').count()>14);
+  assert.match(await page.innerText('[data-costs]'),/example\.js:interval/);
+  const event=page.waitForEvent('download');
+  await page.locator('[data-export-costs]').click();
+  const file=await event;
+  const parts=[];
+  for await(const part of await file.createReadStream())parts.push(part);
+  const report=JSON.parse(Buffer.concat(parts).toString('utf8'));
+  assert.equal(report.trigger,'simulation');
+  assert.equal(report.summary.longest.ms,52);
+  assert.ok(report.summary.saves>=1);
+  await file.delete();
   await clips.selectOption({index:0});
+  await page.locator('[data-area]').selectOption({index:1});
+  assert.match(await page.innerText('[data-costs]'),/Selected area/);
   await page.locator('[data-scenario=parade]').click();
   await page.locator('[data-pl=start]').click();
   await page.locator('[data-pl=cancel]').click();
@@ -76,12 +96,31 @@ try {
   assert.equal(await page.locator('.pl-checks [data-health=healthy]').count(), 6);
   await page.locator('[data-pl=start]').click();
   await page.waitForFunction(() => document.querySelector('[data-pl=report]')?.textContent.includes('matched'));
+  await page.locator('[data-pl=pin]').click();
+  assert.match(await page.innerText('[data-pl=delta]'),/same workload and state/);
+  const history=page.locator('[data-pl=history]');
+  for(const field of ['digest','workload']){
+    await page.evaluate((field)=>{
+      const key='nodeuo.perf.v2.crossroads';
+      const base=JSON.parse(localStorage.getItem(key));
+      localStorage.setItem(key,JSON.stringify({...base,[field]:'different'}));
+    },field);
+    await history.selectOption({index:1});
+    assert.match(await page.innerText('[data-pl=delta]'),/Comparison paused/);
+    await history.selectOption({index:0});
+    await page.locator('[data-pl=pin]').click();
+  }
+  assert.match(await page.innerText('[data-pl=delta]'),/same workload and state/);
   assert.equal(world.mobiles.size, 0);
   assert.equal(world.items.size, 0);
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 990 });
     assert.equal(await page.locator('.pl-shell').evaluate(el => el.scrollWidth <= el.clientWidth + 1), true);
     await page.screenshot({ path: path.join(out, width + '.png'), fullPage: true });
+    // Keep sticky navigation above the card during its full-height capture.
+    await page.setViewportSize({ width, height: await page.evaluate(() => document.documentElement.scrollHeight) });
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await page.locator('[data-pl=incidents]').screenshot({path:path.join(out,'history-'+width+'.png')});
   }
   await page.locator('[data-tab=dashboard]').click();
   await page.waitForSelector('.pl-shell', { state: 'detached' });

@@ -31,6 +31,8 @@ export const atmosphereKinds = {
   firefly: 25,
   wake: 26,
   sunbeam: 27,
+  spark: 29,
+  ash: 30,
   flock: 28,
 };
 const K = atmosphereKinds;
@@ -88,7 +90,7 @@ export function airField(model, mesh = {}) {
   const ox = model.ox ?? 0,
     oz = model.oz ?? 0;
   const seed = (x, z, s = 0) => noise(x + ox + 73 * s, z + oz - 179 * s);
-  const buckets = Array.from({ length: 29 }, () => []);
+  const buckets = Array.from({ length: 31 }, () => []);
   const add = (kind, x, y, z, phase, extra = 0) => {
     if (
       !Number.isFinite(x + y + z + phase + extra) ||
@@ -129,7 +131,19 @@ export function airField(model, mesh = {}) {
       if (!field[i] || Math.abs(y) < Math.abs((field[i] - 128) / 7)) field[i] = encode(y);
     }
     const phase = seed(x, z);
-    if (/banner|flag$/.test(name)) wind = true;
+    if (/banner|flag$|signpost|\bsign$/.test(name) || (o.id >= 0xb95 && o.id <= 0xc0e)) wind = true;
+    if (
+      !o.hidden &&
+      flags & FLAG_LIGHT_SRC &&
+      /^(?:campfire|embers|fireplace|brazier)$/.test(name) &&
+      x * x + z * z < 144 &&
+      buckets[K.spark].length < 40
+    ) {
+      const lift = name === 'fireplace' ? 0.55 : name === 'brazier' ? Math.max(0.32, height / 7) : 0.23;
+      for (let j = 0; j < 4; j++)
+        add(K.spark, x, y + lift, z, seed(x, z, 24 + j), name === 'fireplace' ? 1 : 0);
+      add(K.ash, x, y + lift, z, phase, name === 'fireplace' ? 1 : 0);
+    }
     if (/spiderweb|small web|cobweb/.test(name)) wind = true;
     if (name === 'waterfall') {
       const prev = spray.get(i);
@@ -346,6 +360,7 @@ export function airField(model, mesh = {}) {
   }
   const always =
     wind ||
+    buckets[K.spark].length > 0 ||
     mood ||
     buckets[K.gnat].length > 0 ||
     spray.size > 0 ||

@@ -750,6 +750,9 @@ function copyExtensions(source, keys, dynamic = null) {
         nextSailAt: v.nextSailAt,
         name: v.name,
         hullKind: v.hullKind ?? v.hull,
+        tideId: v.tideId, freight: v.freight ? { ...v.freight } : undefined,
+        survivor: v.survivor, castaway: v.castaway,
+        nextRescue: v.nextRescue, squallUntil: v.squallUntil,
         cannons: Array.isArray(v.cannons) ? [...v.cannons] : [],
         tillermanSerial: v.tillermanSerial,
         course: v.course ? {
@@ -2165,6 +2168,13 @@ const _trailing = new Map();
  * to one row per active shard directory. */
 const _saveDiagnostics = new Map();
 
+// Performance sampling must not open SQLite or allocate a database report.
+export function saveCounters(saveDir) {
+  const row = _saveDiagnostics.get(String(saveDir));
+  if (!row) return null;
+  const { completed, failed, totalMs, lastMs, lastCompletedAt } = row;
+  return { completed, failed, totalMs, lastMs, lastCompletedAt };
+}
 export function persistenceDiagnostics(saveDir) {
   const key = String(saveDir);
   const value = _saveDiagnostics.get(key) ?? { requests: 0, completed: 0, failed: 0, coalesced: 0,

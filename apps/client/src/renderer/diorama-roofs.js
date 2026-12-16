@@ -1,4 +1,5 @@
 import { eave, ridgeCaps } from './diorama-weathering.js';
+import { stays } from './diorama-harbour.js';
 
 const timber = 0x6f4930;
 const wood = 3,
@@ -250,6 +251,18 @@ export function buildShip(g, ship) {
     }
   }
   const [aft, w] = rows[0];
+  // The aft coaming caps the full-width transom, including its return
+  // over the gunwales. Keep all other fittings clear of the walk plane.
+  const rail = Math.max(1.07, 2 * w + 0.09);
+  g.box(
+    ...at(0, deck + 0.292, aft),
+    vertical ? rail : 0.123,
+    0.083,
+    vertical ? 0.123 : rail,
+    0xb67e43,
+    1,
+    wood,
+  );
   g.quad(
     at(-w, deck + 0.32, aft),
     at(w, deck + 0.32, aft),
@@ -274,27 +287,37 @@ export function buildShip(g, ship) {
   }
   const mast = Math.min(11, length * 0.61),
     h = mast + deck;
-  const span = Math.max(1, width * 0.45);
+  const span = Math.max(1.11, width * 0.527);
   g.cone(...at(0, deck, 0), 0.14, 0.074, mast, timber, 8, 1, wood);
-  for (const v of [0.33, 0.89])
-    g.box(
-      ...at(0, deck + mast * v, 0),
-      vertical ? span * 2.15 : 0.11,
-      0.11,
-      vertical ? 0.11 : span * 2.15,
-      timber,
-      1,
-      wood,
+  stays(g, at, deck, h, span, aft, w, rows.at(-1)[0]);
+  const cloth = (u, t) => {
+    const bow = Math.sin(t * Math.PI);
+    const p = at(
+      u * span,
+      deck + mast * (0.33 + t * 0.56),
+      u * span * 0.42 + 0.02 + 0.76 * bow * (1 - u * u * 0.36) + 0.049 * bow * Math.sin(19 * u),
     );
-  const cloth = (u, t) =>
-    at(u * span, deck + mast * (0.33 + t * 0.56), 0.05 + 0.71 * Math.sin(t * Math.PI) * (1 - u * u * 0.36));
+    p[3] = u;
+    p[4] = t;
+    return p;
+  };
   for (let row = 0; row < 5; row++)
     for (let col = -3; col < 3; col++) {
       const u = col / 3,
         v = (col + 1) / 3,
         t = row / 5,
         r = (row + 1) / 5;
-      g.quad(cloth(u, t), cloth(v, t), cloth(v, r), cloth(u, r), !col ? 0xb14242 : 0xf5dfb2, 1, 15);
+      g.quad(
+        cloth(u, t),
+        cloth(v, t),
+        cloth(v, r),
+        cloth(u, r),
+        col === 0 || col === -1 ? 0x973734 : 0xf5dfb2,
+        1,
+        46,
+      );
     }
-  g.face(at(0, h + 0.25, 0), at(0, h - 0.23, 0), at(0, h - 0.08, -1.34), 0xaf3439, 1, 15);
+  const tail = at(0, h - 0.08, -1.34);
+  tail[7] = 22;
+  g.face(at(0, h + 0.25, 0), at(0, h - 0.23, 0), tail, 0xaf3439, 1, 15);
 }

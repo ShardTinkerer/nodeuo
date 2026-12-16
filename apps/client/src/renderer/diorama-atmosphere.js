@@ -3,6 +3,7 @@
 import { airField, moodNames } from './diorama-air-field.js';
 import { woodlandFlight } from './diorama-woodland.js';
 import { createTrails } from './diorama-trails.js';
+import { waterParticles } from './diorama-harbour.js';
 import { airVertex, airFragment } from './diorama-shaders.js';
 const strength = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0);
 export function createAtmosphere(gl, { own, program, stats }) {
@@ -66,7 +67,7 @@ export function createAtmosphere(gl, { own, program, stats }) {
     }
     stats.uploadBytes += patch.field.byteLength + patch.instances.byteLength;
   }
-  function frame(view, quality) {
+  function frame(view, quality, weather = quality.weather) {
     const now = view.time ?? 0;
     const dt = Math.max(0, now - lastTime) / 1000;
     lastTime = now;
@@ -76,7 +77,7 @@ export function createAtmosphere(gl, { own, program, stats }) {
     air[1] = view.still ? wet : Math.max(wet, air[1] - dt / 24);
     air[2] = view.still ? snow : Math.max(snow, air[2] - (dt * (1 + rain * 2)) / 39);
     air[3] = view.flashes && !view.still ? strength(view.fxFlash) : 0;
-    count = view.still ? 0 : Math.min(total, Math.ceil(total * quality.weather));
+    count = view.still ? 0 : Math.min(total, Math.ceil(total * weather));
     if (trails.frame(view, trackable || air[2] > 0 || air[1] > 0.48)) {
       gl.activeTexture(gl.TEXTURE6);
       gl.texSubImage2D(
@@ -96,10 +97,11 @@ export function createAtmosphere(gl, { own, program, stats }) {
     burstCount =
       view.still || !trails.active
         ? 0
-        : trails.puffs(bursts, now, soil, surface, air[1], air[2], quality.weather < 0.5 ? 8 : 32);
-    if (!air[0] && quality.weather >= 0.5)
-      burstCount = birds.sample(view, surface, soil, bursts, burstCount, 32);
+        : trails.puffs(bursts, now, soil, surface, air[1], air[2], weather < 0.5 ? 8 : 32);
+    if (!air[0] && weather >= 0.5) burstCount = birds.sample(view, surface, soil, bursts, burstCount, 32);
     else birds.reset();
+    if (view.keels || view.ghostShip)
+      burstCount = waterParticles(view, soil, bursts, burstCount, weather < 0.5 ? 10 : 32);
     if (burstCount) {
       gl.bindBuffer(gl.ARRAY_BUFFER, stream);
       gl.bufferSubData(gl.ARRAY_BUFFER, total * 16, bursts, 0, burstCount * 4);
@@ -107,7 +109,15 @@ export function createAtmosphere(gl, { own, program, stats }) {
     }
     stats.atmosphereActive =
       !view.still &&
-      !!(always || birds.active || trails.active || air[1] || air[2] || (count && view.night > 0.3));
+      !!(
+        always ||
+        birds.active ||
+        burstCount ||
+        trails.active ||
+        air[1] ||
+        air[2] ||
+        (count && view.night > 0.3)
+      );
     stats.airInstances = count + burstCount;
     stats.imprints = trails.count;
   }

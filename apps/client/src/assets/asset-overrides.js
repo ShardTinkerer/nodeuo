@@ -130,9 +130,6 @@ export function applyAssetOverrideManifest(manager, manifest) {
       actions,
     });
   }
-  for (const wrapped of manager._mobileTextures.values()) manager._releaseCachedTexture(wrapped);
-  manager._mobileTextures.clear();
-  manager._customMobileTextureLoads.clear();
   manager._gfxV2RetryAt?.clear();
 }
 
@@ -189,6 +186,8 @@ export async function loadCustomMobileFrame(manager, info, key, mobileFrameCache
   const { meta } = info;
   const scale = meta.customFile ? meta.customScale : 4;
   if (scale && manager._gfxV2RetryAt?.get(retryKey) > Date.now()) return null;
+  const revision = manager.mobileRevision, pack = manager.graphicsVersion;
+  const stale = () => revision !== manager.mobileRevision || pack !== manager.graphicsVersion;
   let pending = manager._customMobileTextureLoads.get(key);
   if (!pending) {
     // Derive only requested frame keys. A full mobile atlas has over 860k
@@ -196,7 +195,8 @@ export async function loadCustomMobileFrame(manager, info, key, mobileFrameCache
     let file = meta.customFile ?? `gfxv2/ai4x/hd/mobiles/${String(meta.page).padStart(3, '0')}/${meta.u}-${meta.v}-${meta.w}-${meta.h}.png`;
     const atlasFallback = scale === 4 && file.startsWith('gfxv2/ai4x/hd/mobiles/')
       && Number.isInteger(meta.page) && Number.isInteger(meta.u) && Number.isInteger(meta.v);
-    pending = manager._decodePool.run(`custom-animation:${key}`, async () => {
+    pending = manager._decodePool.run(`custom-animation:${revision}:${pack}:${key}`, async () => {
+      if (stale()) return null;
       if (atlasFallback && !meta.customFile && manager._originalMobileKey) {
         file = await manager._originalMobileKey(info);
         if (!file) return null;
@@ -210,6 +210,10 @@ export async function loadCustomMobileFrame(manager, info, key, mobileFrameCache
         })
         : await Assets.load(url);
       if (!texture?.source) return null;
+      if (stale()) {
+        if (texture._uoGfxV2) manager._releaseCachedTexture(texture);
+        return null;
+      }
       texture.source.scaleMode = scale ? 'linear' : 'nearest';
       texture._uoCustomAnimation = true;
       texture._uoAssetOverrideUrl = url;
@@ -224,10 +228,12 @@ export async function loadCustomMobileFrame(manager, info, key, mobileFrameCache
       manager._capCache(manager._mobileTextures, manager._cacheLimit('mobile', mobileFrameCacheMax));
       return wrapped;
     }, { priority: 0 }).then(async frame => {
+      if (stale()) return null;
       if (frame || !atlasFallback) return frame;
       // Atlas loads use the same bounded decode pool. Wait until the custom
       // job has released its slot, including on single-worker devices.
       const page = await manager._loadAtlasPage('mobiles', meta.page);
+      if (stale()) return null;
       if (!page?.source) {
         manager.gfxV2Stats.failures++;
         deferGfxRetry(manager, retryKey);
@@ -236,10 +242,13 @@ export async function loadCustomMobileFrame(manager, info, key, mobileFrameCache
       manager._gfxV2RetryAt?.delete(retryKey);
       return manager._cacheMobileAtlasFrame(info, key, page);
     }).catch((error) => {
+      if (stale()) return null;
       if (scale) { manager.gfxV2Stats.failures++; deferGfxRetry(manager, retryKey); }
       console.warn(`[assets] custom animation frame failed ${key}:`, error?.message ?? error);
       return null;
-    }).finally(() => manager._customMobileTextureLoads.delete(key));
+    }).finally(() => {
+      if (manager._customMobileTextureLoads.get(key) === pending) manager._customMobileTextureLoads.delete(key);
+    });
     manager._customMobileTextureLoads.set(key, pending);
   }
   return pending;

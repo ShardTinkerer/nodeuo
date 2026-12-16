@@ -18,7 +18,7 @@ export function sceneLamps(objects) {
   const lights = [];
   for (const o of objects) {
     const forge = workshopLamp(o) ?? furnishingLight(o);
-    if (forge) lights.push(forge);
+    if (forge) lights.push(o.name === 'fireplace' || o.name === 'oven' ? { ...forge, hearth: true } : forge);
     else if (o.name === 'light' && o.flags & 0x800000)
       lights.push({ x: o.x, y: o.y + 0.22, z: o.z, magic: false });
     else if (o.flags & 0x800000 && /^(?:campfire|embers|candle|cande?labra|lantern)$/.test(o.name)) {
@@ -79,6 +79,7 @@ export function buildDiorama(model, includePeople = true, cache) {
   const field = terrainField(model, true);
   drawShore(g, model, field);
   const result = g.finish();
+  const shade = lightField(model, lamps);
   return {
     ...result,
     itemPoses,
@@ -86,8 +87,8 @@ export function buildDiorama(model, includePeople = true, cache) {
     unlisted,
     missing,
     lights: lamps.length,
-    shade: lightField(model, lamps),
-    contact: contactField(model, itemPoses),
+    shade,
+    contact: contactField(model, itemPoses, lamps, shade),
     field,
     air: airField(scenery, { field, windows }),
     lamps,
@@ -119,8 +120,12 @@ export function actorStream() {
   let previous = [];
   let lastOverrides, revision;
   return (people, first, overrides, fullCrowd = false) => {
-    const g = fullCrowd && people.length > 80 ? (parade ??= createGeometry(92000)) :
-      people.some((m) => m.rigTime != null) ? (extended ??= createGeometry(76000)) : normal;
+    const g =
+      fullCrowd && people.length > 80
+        ? (parade ??= createGeometry(92000))
+        : people.some((m) => m.rigTime != null)
+          ? (extended ??= createGeometry(76000))
+          : normal;
     if (lastOverrides !== overrides || g !== priorBuffer || revision !== overrides?.rigRevision)
       previous = [];
     revision = overrides?.rigRevision;

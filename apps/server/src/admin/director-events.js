@@ -1,3 +1,4 @@
+import { chartMarkup, chartPath, courseEditor, travelling } from './director-course.js';
 const names = {
   herald: 'Herald',
   bell: 'Bell',
@@ -19,6 +20,9 @@ const names = {
   clear: 'Clear effects',
   decision: 'Decision',
   outcome: 'District fate',
+  haunt: 'Ghost ship',
+  ferry: 'Ferry',
+  caravan: 'Caravan',
 };
 const palette = [
   '#edc07c',
@@ -72,14 +76,50 @@ const examples = [
       [38, 'bloom', -3, 1, 21],
     ],
   ],
+  [
+    'The Pale Meridian',
+    [
+      [0, 'bell'],
+      [0, 'fog', 5, 0, 300],
+      [1, 'herald', 0, 0, 1, 'Drop anchor and open [tide to board the ghost ship.'],
+      [2, 'haunt', 9, 7, 296],
+      [271, 'decision'],
+      [272, 'herald', 0, 0, 1, 'Edda and her crew sail home.', 0, 'win'],
+      [272, 'herald', 0, 0, 1, 'The fog takes the forgotten.', 0, 'loss'],
+    ],
+  ],
+  [
+    'Harbour procession',
+    [
+      [0, 'bell'],
+      [0, 'caravan', 0, 0, 80],
+      [5, 'herald', 0, 0, 1, 'Make way for the quartermaster!'],
+    ],
+  ],
 ];
-const preset = (i) => ({
+export const preset = (i) => ({
   title: examples[i][0],
-  origin: { map: 1, x: 5760, y: 1152, z: 0 },
+  origin:
+    i === 3
+      ? { map: 1, x: 3076, y: 800, z: -5 }
+      : i === 4
+        ? { map: 1, x: 1485, y: 1756, z: -2 }
+        : { map: 1, x: 5760, y: 1152, z: 0 },
   steps: examples[i][1].map(
     ([at, kind, dx = 0, dy = 0, duration = 1, text = '', drift = 0, when = 'always']) => ({
       when,
-      test: 'defended',
+      test: i === 3 ? 'freed' : 'defended',
+      ...(kind === 'haunt'
+        ? { path: [{ dx: 0, dy: -7 }] }
+        : kind === 'caravan'
+          ? {
+              path: [
+                { dx: 0, dy: 4 },
+                { dx: 6, dy: 4 },
+                { dx: 0, dy: 0 },
+              ],
+            }
+          : {}),
       minimum: 2,
       at,
       kind,
@@ -108,10 +148,10 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
   host.innerHTML = `<div class="dir-box score">
     <div class="dir-row"><h2>World events</h2><span class="dir-spacer"></span>
     <select aria-label="Template" data-template>${examples.map(([n], i) => `<option value="${i}">${n}</option>`).join('')}</select>
-    <button data-load>Use template</button><button data-save>Save draft</button><button data-read>Load draft</button><button data-export>Export</button></div>
+    <button data-load>Use template</button><button data-save>Save draft</button><button data-read>Load draft</button><button data-export>Export</button><button data-import>Import</button><input data-file type="file" accept=".json,application/json" hidden></div>
     <p>Drag cues along the score or enter exact seconds. The diagram shows tile offsets from the event origin. Gate watch posts sentries. Raids release two orcs. Occupied or private sites can interrupt the show.</p>
     <div class="score-grid"><div>
-    <div data-origin></div>
+    <div data-origin></div><div class="dir-row" data-conditions></div><div data-cost></div>
     <div class="dir-row"><button data-run>Play preview</button><output data-clock></output><input aria-label="Preview time" data-time type="range" min="0" value="0"></div>
     <div data-fork></div><div data-tracks></div><div class="dir-row"><button data-add>+ Add cue</button><button data-check>Validate</button></div>
     </div><aside><div data-plot></div><p data-now></p><div data-cue></div></aside></div>
@@ -123,7 +163,13 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
   const field = (k, name, v, type = 'number') =>
     `<label>${name}<input data-key="${k}" type="${type}" value="${esc(String(v))}"></label>`;
   let path = 'win';
-  const tests = { defended: 'All active raiders defeated', crowd: 'Gather players', night: 'After dusk' };
+  const tests = {
+    defended: 'All active raiders defeated',
+    crowd: 'Gather players',
+    night: 'After dusk',
+    weather: 'Storm or fog',
+    freed: 'Crew released',
+  };
   const select = (key, label, value, options) =>
     `<label>${label}<select data-key="${key}">${Object.entries(options)
       .map(([v, n]) => `<option value="${v}" ${value === v ? 'selected' : ''}>${n}</option>`)
@@ -161,6 +207,7 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
             active.splice(i, 1);
       } else if (t < s.at + length(s)) active.push(s);
     }
+    $('[data-cost]').innerHTML = chartMarkup(plan);
     const marks = active
       .map((s) => {
         const weather = fronts.includes(s.kind);
@@ -170,7 +217,7 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
       })
       .join('');
     $('[data-plot]').innerHTML =
-      `<svg viewBox="0 0 200 130" aria-label="Cue positions"><defs><pattern id="grid-event" width="13" height="8.25" x="100" y="65" patternUnits="userSpaceOnUse"><path d="M0 8.25V0H13" stroke="#394a54" stroke-width=".7" fill="none"/></pattern></defs><rect width="200" height="130" fill="url(#grid-event)"/><path d="M92 65H108M100 57V73" stroke="#ffe0a2"/>${marks}</svg>`;
+      `<svg viewBox="0 0 200 130" aria-label="Cue positions"><defs><pattern id="grid-event" width="13" height="8.25" x="100" y="65" patternUnits="userSpaceOnUse"><path d="M0 8.25V0H13" stroke="#394a54" stroke-width=".7" fill="none"/></pattern></defs><rect width="200" height="130" fill="url(#grid-event)"/><path d="M92 65H108M100 57V73" stroke="#ffe0a2"/>${marks}${chartPath(plan.steps[selected])}</svg>`;
     $('[data-now]').textContent =
       active.map((s) => (s.kind === 'herald' ? s.text : names[s.kind])).join(' · ') || 'No active cues';
     $('[data-tracks]').style.setProperty('--pos', (t / span) * 100 + '%');
@@ -196,11 +243,19 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
     $('[data-origin]').innerHTML =
       field('title', 'Event', plan.title, 'text') +
       ['map', 'x', 'y', 'z'].map((k) => field(k, k.toUpperCase(), plan.origin[k])).join('');
+    $('[data-conditions]').innerHTML =
+      select('requires', 'Start when', plan.requires ?? 'always', {
+        always: 'On request',
+        night: 'After dusk',
+        weather: 'Storm or fog',
+        crowd: 'Gather players',
+      }) +
+      (plan.requires === 'crowd' ? field('minimumPlayers', 'Within 18 tiles', plan.minimumPlayers ?? 1) : '');
     $('[data-cue]').innerHTML = `<select aria-label="Cue" data-kind>${Object.entries(names)
       .map(([k, n]) => `<option value="${k}" ${s.kind === k ? 'selected' : ''}>${n}</option>`)
       .join(
         '',
-      )}</select><div class="score-fields">${field('at', 'Start (s)', s.at)}${instant(s.kind) ? '' : field('duration', 'Duration (s)', s.duration)}${field('dx', 'East', s.dx)}${field('dy', 'South', s.dy)}${fronts.includes(s.kind) ? field('drift', 'Drift E (tiles/s)', s.drift || 0) : ''}</div>${s.kind === 'herald' ? field('text', 'Message', s.text, 'text') : ''}${branching(s)}<button data-remove ${plan.steps.length === 1 ? 'disabled' : ''}>Remove cue</button>`;
+      )}</select><div class="score-fields">${field('at', 'Start (s)', s.at)}${instant(s.kind) ? '' : field('duration', 'Duration (s)', s.duration)}${field('dx', 'East', s.dx)}${field('dy', 'South', s.dy)}${fronts.includes(s.kind) ? field('drift', 'Drift E (tiles/s)', s.drift || 0) : ''}</div>${s.kind === 'herald' ? field('text', 'Message', s.text, 'text') : ''}${branching(s)}${courseEditor(s)}<button data-remove ${plan.steps.length === 1 ? 'disabled' : ''}>Remove cue</button>`;
     bars();
   }
   function dirty() {
@@ -266,17 +321,29 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
     }
   };
   host.onchange = (e) => {
+    if (e.target.matches('[data-point]')) {
+      const { point, axis } = e.target.dataset;
+      plan.steps[selected].path[Number(point)][axis] = Number(e.target.value);
+      dirty();
+      bars();
+      return;
+    }
     const key = e.target.dataset.key;
     if (key) {
-      const o =
-        key === 'title' ? plan : e.target.closest('[data-origin]') ? plan.origin : plan.steps[selected];
+      const o = ['title', 'requires', 'minimumPlayers'].includes(key)
+        ? plan
+        : e.target.closest('[data-origin]')
+          ? plan.origin
+          : plan.steps[selected];
       o[key] = e.target.type === 'number' ? Number(e.target.value) : e.target.value;
       dirty();
-      if (key === 'test') render();
+      if (key === 'test' || key === 'requires') render();
       else bars();
     } else if (e.target.matches('[data-kind]')) {
       const s = plan.steps[selected];
       s.kind = e.target.value;
+      if (travelling(s.kind)) s.path ??= [{ dx: 0, dy: -4 }];
+      else delete s.path;
       if (s.kind === 'decision') {
         s.when = 'always';
         s.test ??= 'defended';
@@ -287,7 +354,30 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
       render();
     }
   };
+  function addPoint(dx, dy) {
+    const s = plan.steps[selected];
+    if (!travelling(s.kind)) return;
+    if (s.path.length >= 12 || Math.abs(dx) > 32 || Math.abs(dy) > 32)
+      return notify('Use at most 12 stops within 32 tiles of departure.', true);
+    s.path.push({ dx, dy });
+    dirty();
+    render();
+  }
+  $('[data-plot]').onclick = (e) => {
+    const s = plan.steps[selected],
+      svg = e.target.closest('svg');
+    if (!svg || !travelling(s.kind)) return;
+    const p = new window.DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
+    addPoint(Math.round((p.x - 100) / 2.6) - s.dx, Math.round((p.y - 65) / 1.65) - s.dy);
+  };
   $('[data-cue]').onclick = (e) => {
+    if (e.target.matches('[data-point-add]')) return addPoint(0, 0);
+    if (e.target.matches('[data-erase]')) {
+      plan.steps[selected].path.splice(Number(e.target.dataset.erase), 1);
+      dirty();
+      render();
+      return;
+    }
     if (e.target.matches('[data-remove]') && plan.steps.length > 1) {
       plan.steps.splice(selected, 1);
       selected = Math.max(0, selected - 1);
@@ -318,6 +408,20 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
     localStorage.setItem(drafts, JSON.stringify(checked.plan));
     if (r === rev) setDirty(false);
     notify('Draft saved in this browser.');
+  });
+  $('[data-import]').onclick = () => $('[data-file]').click();
+  $('[data-file]').onchange = handle(async () => {
+    const input = $('[data-file]'),
+      file = input.files[0];
+    input.value = '';
+    if (!file) return;
+    if (file.size > 65536) throw Error('Use an event file under 64 KiB.');
+    const r = rev,
+      checked = await req('preview', { plan: JSON.parse(await file.text()) });
+    if (rev !== r) throw Error('The score changed during import.');
+    replace(checked.plan);
+    dirty();
+    notify('Score imported. Review it before starting.');
   });
   $('[data-export]').onclick = () => download('world-event.json', plan);
   $('[data-check]').onclick = handle(async () => {

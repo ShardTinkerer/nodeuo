@@ -2,6 +2,7 @@ import { createDirector } from './diorama-replay.js';
 import { adaptiveDetail } from '../renderer/diorama-load.js';
 import { frameGovernor } from './diorama-benchmark.js';
 import { regionalScene } from '../world/regional-scene.js';
+import { ghostWaters, movingKeels } from '../renderer/diorama-harbour.js';
 import { regionalMarks } from '../renderer/diorama-regional-marks.js';
 import { livingScene } from '../world/living-scene.js';
 import { world } from '../world/world.js';
@@ -168,6 +169,7 @@ export function openDiorama(scene, eyes = false) {
     animationDue = 0;
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   let climate,
+    exposureField,
     marks = null,
     markModel,
     still = false,
@@ -330,6 +332,7 @@ export function openDiorama(scene, eyes = false) {
       ' ms mesh · ' +
       Math.round((g.trackedBytes || 0) / 1048576) +
       ' MiB tracked · ' +
+      (g.resourceProfile ? g.resourceProfile + ' profile · ' : '') +
       (g.cpuMs != null ? g.cpuMs.toFixed(1) + ' ms CPU · ' : '') +
       (g.gpuMs != null ? g.gpuMs.toFixed(1) + ' ms GPU · ' : '') +
       (g.anisotropy > 1 ? g.anisotropy + '× AF · ' : '') +
@@ -544,6 +547,7 @@ export function openDiorama(scene, eyes = false) {
       hideSelf: first && !bodyVisible,
       quality: options.quality,
       wind: climate,
+      exposureField,
       easeActors: gpu.stats.easeActors,
     });
     budgetRigs(
@@ -622,6 +626,7 @@ export function openDiorama(scene, eyes = false) {
     if (closed || failed) return;
     if (model?.overrides !== next.overrides) handKey = null;
     model = next;
+    exposureField = mesh.field;
     easing = null;
     rewind = false;
     revision++;
@@ -828,7 +833,8 @@ export function openDiorama(scene, eyes = false) {
         }
         effectsDue = now + (still ? 100 : limited ? 32 : 15);
         animationDue = now + (limited ? 132 : climate.rain || climate.snow ? 33 : 84);
-        const fx = effects.active || dragonFire ? effects.frame(model, now, still, travellers, playerFigure) : null;
+        const fx =
+          effects.active || dragonFire ? effects.frame(model, now, still, travellers, playerFigure) : null;
         const gestureMotion = fx?.motion ?? (!still && director.gesture(now));
         if (first && eye.mounted && !bodyVisible) {
           const moving = eye.moving && !still;
@@ -856,6 +862,8 @@ export function openDiorama(scene, eyes = false) {
             ? drawGesture(hands, playerFigure, gestureMotion)
             : null;
         const liveView = {
+          ghostShip: ghostWaters(world, model, now),
+          keels: still ? undefined : movingKeels(model, world, now),
           living: livingScene(world),
           marks,
           hidePlayer: first && !bodyVisible,
@@ -881,7 +889,7 @@ export function openDiorama(scene, eyes = false) {
           gesture: gesture ?? (first && !eye.dead && !bodyVisible ? idleHands : null),
           horse: first && eye.mounted && !bodyVisible ? lastHorse : null,
         };
-        gpu.render(liveView,world);
+        gpu.render(liveView, world);
         cpuMs = performance.now() - cpuStart;
         if (replay.recording) replay.capture(liveView);
         // Stop drawing the map as soon as the incoming flight fully covers it.

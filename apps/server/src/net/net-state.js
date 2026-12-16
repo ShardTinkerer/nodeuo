@@ -12,6 +12,7 @@
 //   4 "charList"        0xA9 sent, awaiting 0x5D/0xF8
 //   5 "inWorld"         logged in, accepting gameplay opcodes
 
+import { channel } from 'node:diagnostics_channel';
 import {
   extHouseRevision,
   frameIncoming,
@@ -136,6 +137,7 @@ export const Stage = Object.freeze({
   InWorld: 'inWorld',
 });
 
+const peerOpened = channel('nodeuo.net.peer-opened');
 export class NetState {
   /**
    * @param {import('ws').WebSocket} ws
@@ -222,6 +224,7 @@ export class NetState {
     }
     this.ctx.connections?.add?.(this);
     diagnostics.connectionOpened(this);
+    if (peerOpened.hasSubscribers) peerOpened.publish(this.ctx.connections);
 
     ws.binaryType = 'arraybuffer';
     ws.on('message', (data, isBinary) => {

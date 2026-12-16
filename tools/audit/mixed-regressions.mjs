@@ -1,4 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
+import { voyageCount, stepMs } from './mixed-patrol.mjs';
 
 // A single noisy run should not fail solely because a sub-ms timer doubled.
 // Relative and absolute thresholds must both be crossed.
@@ -19,6 +20,16 @@ function measurements(r) {
     add('peak.' + key, r.profiler?.[key]?.max / 1048576, 8, 'MiB');
     add('median.' + key, r.profiler?.[key]?.p50 / 1048576, 8, 'MiB');
   }
+  if (r.retainedHeap) {
+    add('postGC.heap', r.retainedHeap[0]?.after / 1048576, 8, 'MiB');
+    add('postGC.restoredHeap', r.retainedHeap[1]?.after / 1048576, 8, 'MiB');
+  }
+  if (r.autosaveMs?.count) add('save.interval.p95', r.autosaveMs.p95, 10);
+  if (r.spellTrace) {
+    add('magic.cursor', r.spellTrace.cursorMs, 50);
+    add('magic.target', r.spellTrace.targetMs, 5);
+  }
+  if (r.slow) add('positions.recovery', r.slow.catchUpMs, 100);
   if (r.walkingIntervals?.count) add('movement.loop.p95', r.walkingIntervals.p95, 2);
   for (const kind of ['tcp', 'ws', 'nodeuo']) {
     for (const name of ['create', 'reconnect', 'ping', 'move', 'status', 'skills']) {
@@ -54,7 +65,33 @@ function validation(report, label) {
   check(report?.rejected === 0, 'rejected movement');
   check(report?.worldDeltas > 0 && report.worldAcks >= report.worldDeltas, 'world acknowledgement');
   if (report?.scenario?.save) check(report.autosaves >= 1, 'missing interval save');
-  if (report?.scenario?.mode === 'siege') {
+  if (report?.scenario?.slow) {
+    check(
+      report.slow?.evictions > 0 &&
+        report.slow?.repaired > 0 &&
+        report.slow?.catchUpMs <= 5000 &&
+        !report.slow.active &&
+        report.slow.healthyEvictions === 0,
+      'position recovery',
+    );
+  }
+  if (report?.scenario?.mode === 'capacity') {
+    const walkers = report.clients - (report.scenario.events ? 1 : 0);
+    if (report.scenario.events)
+      check(
+        report.encounters?.legs?.length === voyageCount((report.rounds * stepMs) / 1000),
+        'incomplete voyages',
+      );
+    check(
+      report.stage?.completed === report.rounds * walkers && report.stage.missed === 0,
+      'missed scheduled patrol',
+    );
+    check(
+      report.encounters?.voyage?.tiles === 2 && report.stage?.shops > 0,
+      'missing boat or vendor activity',
+    );
+  }
+  if (['siege', 'capacity'].includes(report?.scenario?.mode)) {
     const e = report.encounters;
     check(e?.spell?.damage > 0 && e.bossSwingMs > 0, 'spell or boss swing');
     check(e?.purchases?.length === groups && e?.pvpSwingsMs?.length === groups, 'purchase or PvP count');
@@ -67,12 +104,36 @@ function validation(report, label) {
   return failures;
 }
 
+// Client-issued operations must match. Server output, AI decisions and
+// packet counts can legitimately vary while performing the same work.
+export function workload(r) {
+  return {
+    scenario: r.scenario,
+    rounds: r.rounds,
+    saves: r.autosaves,
+    shops: r.stage?.shops,
+    journeys: r.encounters?.legs?.length,
+    transportSamples: ['tcp', 'ws', 'nodeuo'].map((mode) =>
+      ['create', 'reconnect', 'ping', 'move', 'status', 'skills'].map(
+        (op) => r.byTransportMs?.[mode]?.[op]?.count,
+      ),
+    ),
+    waves: r.waves?.map((w) => w.count),
+    scene: r.slow?.records,
+    inventory: r.inventoryItems,
+    runtime: [r.runtime?.node, r.runtime?.platform, r.runtime?.arch],
+    probes: [!!r.retainedHeap, !!r.spellTrace, !!r.autosaveMs?.count],
+  };
+}
+
 export function compareMixed(before, after, threshold = 20) {
   if (!Number.isFinite(threshold) || threshold < 0 || threshold > 1000)
     throw Error('Choose a percentage between 0 and 1000.');
   const failures = [...validation(before, 'before'), ...validation(after, 'after')];
   if (!isDeepStrictEqual(before.scenario, after.scenario))
     failures.push('The scenarios differ. Use identical workload flags.');
+  if (!isDeepStrictEqual(workload(before), workload(after)))
+    failures.push('Different workload or measurement setup. Repeat with equal operations, rounds and saves.');
   if (before.inventoryItems !== after.inventoryItems) failures.push('Inventory counts do not match.');
   for (const key of ['node', 'arch', 'platform']) {
     if (before.runtime?.[key] !== after.runtime?.[key]) failures.push('Runtime mismatch: ' + key);
@@ -113,8 +174,66 @@ export function compareMixed(before, after, threshold = 20) {
       scriptCalls: r.scripts?.calls,
     })),
     failures,
+    rows: failures.length ? [] : rows,
+    scripts: failures.length ? [] : scripts,
+    regressions: failures.length ? [] : rows.filter((r) => r.regression).map((r) => r.name),
+  };
+}
+
+export function compareSeries(before, after, threshold = 20) {
+  if (before.length !== after.length || before.length < 1 || before.length % 2 === 0 || before.length > 15)
+    throw Error('Use an equal odd number of runs on both sides, up to 15.');
+  const pairs = before.map((run, i) => compareMixed(run, after[i], threshold));
+  if (pairs.length === 1) return pairs[0];
+  const failures = pairs.flatMap((pair, i) => pair.failures.map((line) => 'Pair ' + (i + 1) + ' · ' + line));
+  if (before.some((run) => !isDeepStrictEqual(workload(run), workload(before[0]))))
+    failures.push('All pairs must use a common workload.');
+  const median = (values) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+  const rows = [],
+    scripts = [];
+  if (!failures.length) {
+    // Limit callback deltas to labels present on both sides of every run.
+    // Membership of the top twelve can change between samples.
+    for (const first of pairs[0].scripts) {
+      const group = pairs.map((pair) => pair.scripts.find((r) => r.name === first.name));
+      if (group.some((r) => !r)) continue;
+      const before = median(group.map((r) => r.before));
+      const after = median(group.map((r) => r.after));
+      scripts.push({
+        name: first.name,
+        before,
+        after,
+        delta: after - before,
+        calls: median(group.map((r) => r.calls)),
+      });
+    }
+    scripts.sort((a, b) => b.delta - a.delta);
+    for (const first of pairs[0].rows) {
+      const group = pairs.map((pair) => pair.rows.find((r) => r.name === first.name));
+      if (group.some((r) => !r)) continue;
+      const old = median(group.map((r) => r.before)),
+        current = median(group.map((r) => r.after));
+      const delta = current - old,
+        percent = old ? (100 * delta) / old : null;
+      const flags = group.filter((r) => r.regression).length;
+      rows.push({
+        ...first,
+        before: old,
+        after: current,
+        delta,
+        percent,
+        flags,
+        regression: flags > pairs.length / 2,
+      });
+    }
+  }
+  return {
+    threshold,
+    failures,
     rows,
+    runs: pairs.flatMap((p) => p.runs),
     scripts,
+    pairs: pairs.length,
     regressions: rows.filter((r) => r.regression).map((r) => r.name),
   };
 }

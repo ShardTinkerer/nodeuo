@@ -24,6 +24,7 @@
 import { assets } from '../assets/asset-manager.js';
 import { camera } from '../renderer/camera.js';
 import { bus } from '../core/event-bus.js';
+import { profile } from './profile-manager.js';
 import { world } from '../world/world.js';
 
 const DOM_ID = 'uo-system-cursor';
@@ -219,6 +220,10 @@ class SystemCursor {
     if (name) {
       document.body.style.cursor = 'none';
       this._paint(name);
+      // A hint may change while the mouse is stationary. Re-anchor the
+      // new atlas cursor now, not on the next pointer movement.
+      this._el.style.left = (x - this._hotX) + 'px';
+      this._el.style.top = (y - this._hotY) + 'px';
     } else {
       // Hide our sprite, let OS cursor show through.
       document.body.style.cursor = this._cursorHint === 'pointer' ? 'pointer' : 'default';
@@ -279,7 +284,9 @@ class SystemCursor {
       this._currentName = name;
       return;
     }
-    if (this._currentName === name && this._el.style.display !== 'none') return;
+    const focus = (name === 'attack' || name === 'target-harmful') && profile.get('video.enhanced2D') === true;
+    if (this._currentName === name && this._focus === focus && this._el.style.display !== 'none') return;
+    this._focus = focus;
     const dedicated = assets.originalCursorMeta(name);
     const atlasName = dedicated ? name : _atlasKey(name);
     const canvas = assets.paintCursor(atlasName, SCALE);
@@ -302,6 +309,17 @@ class SystemCursor {
         : cursorHotspotFor(name, (meta?.w ?? 16) * SCALE, (meta?.h ?? 16) * SCALE);
       this._hotX = hot.x;
       this._hotY = hot.y;
+    }
+    if (focus) {
+      // Keep native UO hand/reticle pixels and the art pack's exact hotspot.
+      const ring = document.createElement('span');
+      ring.style.cssText = 'position:absolute;box-sizing:border-box;width:24px;height:24px;' +
+        'border:1.5px solid #ff9155;border-radius:50%;box-shadow:0 0 0 1px #21110c,0 0 6px #ad4326;' +
+        'clip-path:polygon(0 0,38% 0,50% 50%,62% 0,100% 0,100% 38%,50% 50%,100% 62%,' +
+        '100% 100%,62% 100%,50% 50%,38% 100%,0 100%,0 62%,50% 50%,0 38%);';
+      ring.style.left = (this._hotX - 12) + 'px';
+      ring.style.top = (this._hotY - 12) + 'px';
+      this._el.appendChild(ring);
     }
     this._currentName = name;
     const colorFilter = dedicated ? '' : name === 'target-harmful' || name === 'attack'

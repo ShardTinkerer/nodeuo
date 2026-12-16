@@ -1,6 +1,7 @@
 import { caveMouth, vault } from './diorama-caverns.js';
 import { drawRapids } from './diorama-rapids.js';
 import { packNormal } from './diorama-normal.js';
+import { lightReaches } from './diorama-light-field.js';
 
 // World-space samples keep grass, stone tones and shore edges stable when
 // the streaming origin moves. A tile is one horizontal world unit.
@@ -52,9 +53,32 @@ function surface(o) {
 }
 // One static field for the dark soil at the foot of obstacles, even on
 // overcast nights. Stored in a single 64 KiB channel in the terrain worker.
-export function contactField(model, itemPoses) {
+export function contactField(model, itemPoses, lamps, lightMask) {
   const mask = new Uint8Array(256 * 256);
   const shade = contactPainter(mask);
+  const fires = lamps?.filter((lamp) => lamp.hearth);
+  function cast(o, width, depth) {
+    if (!fires?.length) return;
+    let best = 16,
+      fire;
+    for (const lamp of fires) {
+      if (lamp.y - o.y < 0.12 || lamp.y - o.y > 1.57) continue;
+      const dx = o.x - lamp.x,
+        dz = o.z - lamp.z;
+      const d = dx * dx + dz * dz;
+      if (d < best && d > 0.36 && lightReaches(lightMask, lamp, dx, dz)) {
+        fire = lamp;
+        best = d;
+      }
+    }
+    if (!fire) return;
+    const r = 0.41 / Math.sqrt(best);
+    const dx = (o.x - fire.x) * r,
+      dz = (o.z - fire.z) * r;
+    const strength = 1 - best / 16;
+    shade(o.x + dx, o.z + dz, 0.66, 101 * strength, width, depth);
+    shade(o.x + dx * 1.89, o.z + dz * 1.89, 0.81, 68 * strength, width, depth);
+  }
   function furniture(o) {
     if (o.y > 1.3 || o.y < -1.3) return false;
     if (/\b(table|chair|bench|throne|stool)$/.test(o.name)) {
@@ -62,11 +86,13 @@ export function contactField(model, itemPoses) {
       const wide = narrow ? 0.19 : 0.341,
         depth = narrow ? 0.19 : 0.238;
       shade(o.x, o.z, 0.46, 131, wide * 0.82, depth * 0.84);
+      cast(o, wide * 0.73, depth * 0.84);
       for (const a of [-wide, wide]) for (const b of [-depth, depth]) shade(o.x + a, o.z + b, 0.201, 250);
       return true;
     }
     if (/\b(bed|desk|dresser|bookcase|cabinet|armoire|wardrobe|chest)$/.test(o.name)) {
       shade(o.x, o.z, 0.358, 221, 0.38, 0.31);
+      cast(o, 0.38, 0.31);
       return true;
     }
     return false;

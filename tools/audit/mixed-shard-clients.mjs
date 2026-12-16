@@ -7,6 +7,7 @@ import { UOHuffmanStreamDecoder } from '../../apps/server/node_modules/@uo/proto
 import { NetClient } from '../../apps/client/src/net/net-client.js';
 import { frameServerStream } from '../../apps/client/src/net/incoming-table.js';
 import {
+  decodeUnicodeMessage,
   decodeMovementRej,
   decodeTargetCursor,
   decodeBuyList,
@@ -52,7 +53,7 @@ export async function waitFor(check, label, timeout = 15000) {
 
 const observed = new Set([
   0x1b, 0x55, 0x82, 0x85, 0x8c, 0xa8, 0xa9, 0x11, 0x21, 0x22, 0x73, 0x20, 0x78, 0x25, 0x3c, 0x74, 0x6e, 0x72,
-  0x3a, 0x0b, 0x6c,
+  0x3a, 0x0b, 0x6c, 0xae,
 ]);
 export class Participant {
   constructor(identity, timing) {
@@ -64,10 +65,16 @@ export class Participant {
     this.worldDeltas = 0;
     this.rejected = 0;
     this.delivery = new Map();
+    this.lines = [];
   }
   receive(packet) {
     const opcode = packet[0];
     if (!observed.has(opcode)) return;
+    if (opcode === 0xae) {
+      this.lines.push(decodeUnicodeMessage(packet).text.slice(0, 160));
+      if (this.lines.length > 10) this.lines.shift();
+      return;
+    }
     if (opcode === 0x0b) {
       const damage = new DataView(packet.buffer, packet.byteOffset);
       if (damage.getUint32(1) === this.spellTarget && damage.getUint16(5) > 0)
@@ -99,6 +106,14 @@ export class Participant {
             return response;
           }
         }
+        if (this.socket?.destroyed)
+          throw Error(
+            'TCP closed before ' +
+              codes.map((id) => '0x' + id.toString(16)).join('/') +
+              ' after ' +
+              this.socket.bytesRead +
+              ' bytes',
+          );
       },
       this.identity.transport + ' ' + codes.map((id) => '0x' + id.toString(16)).join('/'),
     );
@@ -141,6 +156,7 @@ export class Participant {
         this.spellDamage = { at: performance.now(), amount: hit.amount };
       if (!['world.components', 'world.delta', 'world.progressive-snapshot'].includes(message.feature))
         return true;
+      if (this.observeWorld) for (const row of message.payload?.entities ?? []) this.observeWorld(row);
       const { baseline, sequence = message.seq } = message.payload ?? {};
       if (!sequence || !baseline) return true;
       if (
@@ -264,6 +280,23 @@ export class Participant {
     }, 'verified teleport');
     return performance.now() - start;
   }
+  async command(text, expected) {
+    this.lines.length = 0;
+    this.speak(text);
+    try {
+      return await waitFor(() => this.lines.find((line) => expected.test(line)), text, 4500);
+    } catch (error) {
+      throw Error(error.message + ' ' + this.lines.join(' / '), { cause: error });
+    }
+  }
+  async browse() {
+    this.received.delete(0x74);
+    this.received.delete(0x3c);
+    this.speak('vendor buy');
+    const prices = decodeBuyList((await this.take(0x74)).packet);
+    const stock = decodeContainerContents((await this.take(0x3c)).packet).items;
+    assert.ok(stock.length > 0 && stock.length === prices.items.length);
+  }
   async buy() {
     this.received.delete(0x3c);
     const start = performance.now();
@@ -279,19 +312,59 @@ export class Participant {
     const received = await waitFor(() => this.delivery.get(line.itemId), 'purchased item', 5000);
     return { durationMs: performance.now() - start, serial: received.serial, itemId: line.itemId };
   }
-  async magicArrow(serial) {
+  async magicArrow(serial, trace = {}) {
     this.received.delete(0x6c);
+    this.lines.length = 0;
     const start = performance.now();
-    this.send(buildCastSpellModern(5));
-    const { packet } = await this.take(0x6c);
-    const cursor = decodeTargetCursor(packet);
-    assert.equal(cursor.cursorType, 0);
-    this.spellDamage = undefined;
-    this.spellTarget = serial;
-    this.send(buildTargetResponse({ ...cursor, serial }));
-    const hit = await waitFor(() => this.spellDamage, 'magic arrow damage on boss', 5000);
-    this.spellTarget = undefined;
-    return { durationMs: hit.at - start, damage: hit.amount };
+    trace.phase = 'cursor';
+    try {
+      this.send(buildCastSpellModern(5));
+      const { packet, at } = await waitFor(() => {
+        if (this.error) throw this.error;
+        const cursor = this.received.get(0x6c);
+        if (cursor) {
+          this.received.delete(0x6c);
+          return cursor;
+        }
+        if (this.lines.some((line) => /your spell was disrupted|spell fizzles/i.test(line))) {
+          trace.phase = 'interrupted';
+          throw Error('Cast interrupted before targeting.');
+        }
+      }, 'target cursor 0x6C');
+      trace.cursorMs = at - start;
+      const cursor = decodeTargetCursor(packet);
+      assert.equal(cursor.cursorType, 0);
+      this.spellDamage = undefined;
+      this.spellTarget = serial;
+      trace.phase = 'damage';
+      const sent = performance.now();
+      this.send(buildTargetResponse({ ...cursor, serial }));
+      const hit = await waitFor(() => this.spellDamage, 'magic arrow damage on boss', 5000);
+      return Object.assign(trace, {
+        phase: 'hit',
+        durationMs: hit.at - start,
+        targetMs: hit.at - sent,
+        damage: hit.amount,
+      });
+    } catch (error) {
+      trace.elapsedMs = performance.now() - start;
+      trace.notices = this.lines
+        .filter((line) => /spell|cast|disturb|fizz|mana|reagent|target|interrupt|wait|recover/i.test(line))
+        .slice(-4);
+      throw Error(
+        'Magic Arrow stopped in ' +
+          trace.phase +
+          ' after ' +
+          Math.round(trace.elapsedMs) +
+          ' ms. ' +
+          error.message +
+          ' ' +
+          trace.notices.join(' / '),
+        { cause: error },
+      );
+    } finally {
+      this.spellTarget = undefined;
+    }
   }
   async swing(serial) {
     this.send(buildWarMode(true));

@@ -9,14 +9,19 @@ export function groupScenery(mesh) {
   const cells = new Map(),
     buckets = [];
   const ids = new Uint16Array(data.length / TRIANGLE_SIZE);
+  // Split dense rooms by storey. A temple wall can hide a furnished
+  // room without also hiding the roof that shares its ground cell.
+  const storeys = data.length >= 12000 * TRIANGLE_SIZE;
   for (let i = 0, k = 0; i < data.length; i += TRIANGLE_SIZE, k++) {
     const x = Math.floor(data[i] / 6),
       z = Math.floor(data[i + 2] / 6);
-    const id = (x + 128) * 256 + z;
+    const level = storeys ? Math.floor((data[i + 1] * 7 + 2) / 20) : 0;
+    const id = (x + 128) * 256 + z + level * 65536;
     let group = cells.get(id);
     if (!group) {
       group = {
         id: buckets.length,
+        displacement: 0.01,
         start: 0,
         count: 0,
         lo: [Infinity, Infinity, Infinity],
@@ -27,6 +32,14 @@ export function groupScenery(mesh) {
     }
     ids[k] = group.id;
     group.count += 3;
+    // Pad both horizontal axes. A front can change direction before
+    // the next scenery build. Rigid floors keep their tighter bounds.
+    const kind = data[i + 8];
+    if (kind === 34 || kind === 35) group.displacement = 0.83;
+    else if (kind === 10 || kind === 19 || kind === 45 || kind === 46 || kind === 47)
+      group.displacement = Math.max(group.displacement, 0.47);
+    else if (data[i + 7] >= 30 && data[i + 7] <= 33) group.displacement = Math.max(group.displacement, 0.19);
+    else if (kind === 2) group.displacement = Math.max(group.displacement, 0.094);
     for (let j = i; j < i + TRIANGLE_SIZE; j += 9)
       for (let a = 0; a < 3; a++) {
         group.lo[a] = Math.min(group.lo[a], data[j + a]);
@@ -38,8 +51,7 @@ export function groupScenery(mesh) {
   for (const group of buckets) {
     group.start = cursor;
     group.center = group.lo.map((v, i) => (v + group.hi[i]) * 0.5);
-    // Include the maximum shader displacement of windblown foliage.
-    group.extent = group.hi.map((v, i) => v - group.center[i] + (i === 0 ? 0.25 : 0.01));
+    group.extent = group.hi.map((v, i) => v - group.center[i] + group.displacement);
     group.radius = Math.hypot(...group.extent);
     offset[group.id] = cursor * 9;
     cursor += group.count;

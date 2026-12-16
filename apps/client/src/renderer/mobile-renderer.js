@@ -30,10 +30,11 @@ import { audio } from '../managers/audio-manager.js';
 import { lightPoints } from './light-points.js';
 import { atmosphere, shadowVector } from './atmosphere-settings.js';
 import { auraManager } from '../managers/aura-manager.js';
-import { macroManager } from '../managers/macro-manager.js';
+import { targetManager } from '../managers/target-manager.js';
 import { garmentState } from '../world/garment-weather.js';
 import { profile } from '../managers/profile-manager.js';
 import { acquireSprite, releaseSprite, retainTexture, releaseTexture } from './sprite-pool.js';
+import { MobilePreparation, mountBodyFor } from './mobile-preparation.js';
 import { mountInfoForItem } from '../shared/mount-data.js';
 import { originalTribalPaintReferenceBody } from '../assets/originals-creature-animations.js';
 import { originalMobileFit, originalSupplementalMobileFit, originalsFitDescriptor, warmOriginalWearableFit } from '../assets/originals-wearable-fit.js';
@@ -237,19 +238,33 @@ class MobileSprite {
    *  target. CUO `TargetManager.LastAttack` is reflected as a ground
    *  ring so the player knows who they're locked onto in a crowd.
    *  Renders a thin elliptical outline distinct from the party aura. */
-  _updateCombatHalo(isTarget, alive, now) {
+  _updateCombatHalo(isTarget, alive, now, style = 'classic') {
     if (!isTarget || !alive) {
       if (this._combatHalo) this._combatHalo.visible = false;
       return;
     }
     if (!this._combatHalo) {
-      this._combatHalo = new Graphics().ellipse(0, -2, 26, 11)
-        .stroke({ color: 0xff8030, width: 2 });
+      this._combatHalo = new Graphics();
       this.container.addChildAt(this._combatHalo, 0);    // beneath sprite
       this._stackDirty = true;
     }
+    if (this._haloStyle !== style) {
+      this._haloStyle = style;
+      const g = this._combatHalo.clear();
+      if (style === 'classic') g.ellipse(0, -2, 26, 11).stroke({ color: 0xff8030, width: 2 });
+      else {
+        const color = style === 'attack' ? 0xff7846 : 0x7be6d6;
+        g.ellipse(0, -2, 25, 10).stroke({ color: 0x130d0a, width: 3.5, alpha: .9 });
+        g.ellipse(0, -2, 25, 10).stroke({ color, width: 1.5 });
+        for (const sign of [-1, 1]) {
+          g.poly([19*sign, -2, 31*sign, -7, 29*sign, -2, 31*sign, 3])
+            .fill({ color }).stroke({ color: 0x150d09, width: 1.5 });
+          g.circle(25*sign, -2, 1.65).fill(0xfff0c4);
+        }
+      }
+    }
     const pulse = 0.5 + 0.5 * Math.sin(now / 280);
-    this._combatHalo.alpha = 0.5 + pulse * 0.4;
+    this._combatHalo.alpha = style === 'classic' ? 0.5 + pulse * 0.4 : 0.94;
     this._combatHalo.visible = true;
   }
 
@@ -386,8 +401,8 @@ class MobileSprite {
     const mount = wearsGear && mob.equipment?.get?.(LAYER_MOUNT);
     const mountItem = mount && mount.itemId !== 0x3e96 ? mount.itemId : 0;
     const mountInfo = mountItem ? mountInfoForItem(mountItem) : null;
-    const mountBody = mountInfo?.body ?? (mountItem && (assets.tiledata?.statics?.[mountItem]?.animId | 0));
-    const riding = mountBody > 0 && mountBody < 0xffff;
+    const mountBody = mountBodyFor(mountItem, mountInfo);
+    const riding = !!mountBody;
     const oneHanded = wearsGear && mob.equipment?.get?.(1);
     const twoHanded = wearsGear && mob.equipment?.get?.(2);
     const armed = !!(oneHanded || twoHanded);
@@ -508,19 +523,26 @@ class MobileSprite {
       ? originalsGargoyleFlightAction(renderBody, this._anim.action, this._anim.isFlying, this._anim.inWarMode) : null;
     const fitted = wearsGear && (resolved || supplemental !== null) && !sitting
       ? this._resolveOriginalWearableFit(mob, renderBody, supplemental, tribalPaint ? paintReference : undefined) : null;
+    if (!fitted) this._resolvedFit = null;
     if (fitted && supplemental !== null) {
       this._anim._frameCount = GARGOYLE_FLIGHT_FRAME_COUNT;
       this._anim.frame %= GARGOYLE_FLIGHT_FRAME_COUNT;
     }
-    // A fitted outfit is published atomically by originalMobileFit. Native
-    // layers stream independently and must never stall a ready body frame.
+    // A fitted outfit is published atomically by originalMobileFit.
     if (fitted && (!resolved || !tribalPaint)) {
       resolved = { texture: fitted.body.texture, meta: fitted.body, mirror: this._anim.mirror };
     }
+    const awaitingPose = resolved && wearsGear && mob.equipment?.size
+      && (!this._sprite || (riding && this._mountSprite && this._drawnMount === mountBody
+        && this._equipRevision === mob._equipmentRevision && this._drawnBody === renderBody
+        && (this._mountDir !== (mob.direction & 7) || this._equipGroup !== this._anim._currentGroupId)))
+      && profile.get('video.enhanced2D') === true && this._posePending(mob, mountBody, fitted, now);
+    if (awaitingPose) resolved = null;
     if (!resolved) {
       this._handleColdPose(mob, renderBody, wearsGear, riding ? mountBody : 0);
     } else {
       this._warmingPose = null;
+      this._waitStarted = null;
       this._drawnBody = renderBody;
       this._drawnPack = assets.graphicsVersion;
       this._drawnRiding = riding;
@@ -590,6 +612,7 @@ class MobileSprite {
       this._dir.position.set(0, riderY);
       if (this._shadow) this._shadow.position.set(0, riderY);
       this._refreshEquipment(mob, renderBody, wearsGear, fitted, supplemental, resolved.mirror, riderY);
+      this._published = true;
 
       // Hidden / dead — desaturate + alpha. CUO uses
       // `EnableBlackWhiteEffect` shader for the dead variant; we share a
@@ -682,10 +705,13 @@ class MobileSprite {
         const wantsAura = isPlayer || auraManager.shouldPaint(mob, isPlayer, partyContains);
         const notoColor = wantsAura ? auraManager.colorFor(mob, isPlayer, partyContains) : null;
         this._updateAura(notoColor, partyContains, isAlive, now);
-        // Audit #36 P3 #13 — combat target halo.
-        const isCombatTarget = !isPlayer
-          && (macroManager._lastAttack >>> 0) === (mob.serial >>> 0);
-        this._updateCombatHalo(isCombatTarget, isAlive, now);
+        // Attack-last intentionally survives an explicit 0xAA clear. The
+        // live marker follows the current target, never the macro history.
+        const combat = (targetManager.lastAttack >>> 0) === (mob.serial >>> 0);
+        const focus = combat || (!targetManager.lastAttack && targetManager.lastTarget?.serial === mob.serial);
+        const field = focus && profile.get('video.enhanced2D') === true;
+        this._updateCombatHalo(!isPlayer && (combat || field), isAlive, now,
+          field ? (combat ? 'attack' : 'selected') : 'classic');
       } catch (e) {
         if (!this._fxWarned) {
           console.warn('[mobile] shadow/aura failed', e);
@@ -716,7 +742,7 @@ class MobileSprite {
       // Verbose log on every transition so the user can paste it back
       // for debugging. Debounced to once per second so we don't spam
       // the console in the hot path.
-      if (!this._fallbackAt || now - this._fallbackAt > 1000) {
+      if (!awaitingPose && (!this._fallbackAt || now - this._fallbackAt > 1000)) {
         this._fallbackAt = now;
         console.warn('[mobile] fallback — body=0x' + (mob.body || 0).toString(16) +
           ' action=' + this._anim.action + ' dir=' + this._anim.direction +
@@ -782,6 +808,29 @@ class MobileSprite {
     this._riderOffsetY = 0;
   }
 
+  // Give streaming layers one short window to arrive together. Do not
+  // delay combat, transformations, the simulation clock or later frames.
+  _posePending(mob, mountBody, fitted, now) {
+    const { action, direction, frame } = this._anim;
+    if (mob.warMode || mob.isDead || (action !== Action.Idle && action !== Action.Walk && action !== Action.Run))
+      return false;
+    this._waitStarted ??= now;
+    if (now - this._waitStarted >= 64) return false;
+    if (mountBody) {
+      const group = resolveRenderableGroup(mountBody, action, { run: action === Action.Run }, direction);
+      if (!assets.mobileFrameTextureSync(mountBody, group, direction, frame)?.texture) return true;
+    }
+    if (fitted) return false;
+    this._waitingLayer = false;
+    for (const [layer, item] of mob.equipment) {
+      if (layer <= 0 || layer === LAYER_BACKPACK || layer >= LAYER_MOUNT) continue;
+      const { animBody } = assets.resolveEquipAnim(mob.body, item.itemId, item.hue);
+      if (animBody) this._equipmentFrame(mob, item, animBody);
+      if (this._waitingLayer) return true;
+    }
+    return false;
+  }
+
   _handleColdPose(mob, body, wearsGear, mountBody) {
     // Don't retain the previous form or a rider without a mount while a
     // transformation is cold. A turn in the same form keeps its intact pose.
@@ -792,6 +841,7 @@ class MobileSprite {
       if (this._shadow) this._shadow.visible = false;
       this._originalWearableBodyMeta = null;
       this._readyLayers = 0;
+      this._outfitComplete = false;
     }
     if (this._mountSprite && (incompatible || this._drawnMount !== mountBody)) this._clearMount();
     for (const [layer, sp] of this._equipSprites) {
@@ -853,7 +903,14 @@ class MobileSprite {
     this._mountAnim.frozen = this._anim.frozen;
     if (wantAct === Action.Idle) this._mountAnim.tick(dt);
     else this._mountAnim.followStride(this._anim);
-    const resolved = this._mountAnim.resolveTextureSync();
+    const coldStride = wantAct !== Action.Idle && !this._mountAnim._frameCount;
+    let resolved = this._mountAnim.resolveTextureSync();
+    if (resolved && coldStride && this._mountAnim._frameCount !== this._anim._frameCount) {
+      // Only the first lookup tells us this direction's actual frame count.
+      // Remap now, before showing the horse one beat out of phase on a turn.
+      this._mountAnim.followStride(this._anim);
+      resolved = this._mountAnim.resolveTextureSync();
+    }
     if (!resolved) {
       // Only a nearby frame from this mount and facing is safe to retain.
       if (this._mountSprite && (this._drawnMount !== mountBody || this._mountDir !== wantDir)) {
@@ -881,7 +938,10 @@ class MobileSprite {
         sp.alpha = t;
         requestAnimationFrame(fade);
       };
-      try { fade(); } catch { sp.alpha = 1; }
+      // A new actor arrives already mounted. A transparent horse under
+      // an opaque rider makes the first stride look like levitation.
+      if (!this._published || profile.get('ui.reducedMotion')) sp.alpha = 1;
+      else try { fade(); } catch { sp.alpha = 1; }
     } else if (this._mountSprite.texture !== resolved.texture) {
       this._mountSprite.texture = resolved.texture;
     }
@@ -908,6 +968,21 @@ class MobileSprite {
   _resolveOriginalWearableFit(mob, renderBody, supplemental = null, paintReference) {
     if (assets.graphicsVersion !== 'originals') return null;
     const wearer = paintReference ?? assets.mobileRenderBody(renderBody);
+    const previous = this._resolvedFit;
+    if (previous && this._outfitComplete && previous.index === assets._originalArt && previous.wearer === wearer
+        && previous.paint === paintReference && previous.renderBody === renderBody
+        && previous.action === this._anim.action && previous.mounted === this._anim.isMounted
+        && previous.supplemental === supplemental && previous.group === this._anim._currentGroupId
+        && previous.frame === this._anim.frame && previous.count === this._anim._frameCount
+        && previous.direction === this._anim.direction && previous.equipment === mob._equipmentRevision
+        && previous.art === assets.mobileRevision && previous.tiles === assets.tiledata
+        && !previous.result.body.texture.destroyed) {
+      let valid = true;
+      for (const layer of previous.result.layers.values()) {
+        if (layer.texture.destroyed) { valid = false; break; }
+      }
+      if (valid) return previous.result;
+    }
     const file = originalsFitDescriptor(assets, wearer, paintReference ? undefined : mob.equipment);
     if (!file) return null;
     const equipment = [];
@@ -919,10 +994,18 @@ class MobileSprite {
         nonVisual: !animBody || assets.isNonVisualEquipment(animBody, mob.body),
         action: supplemental ?? this._anim.currentGroupId(animBody, mob.body) });
     }
-    if (supplemental !== null) return originalSupplementalMobileFit(assets, wearer, supplemental,
-      this._anim.direction, this._anim.frame, equipment, file);
-    return originalMobileFit(assets, wearer, this._anim.currentGroupId(renderBody), this._anim.direction,
-      this._anim.frame, this._anim._frameCount, equipment, false, file, this._anim.isMounted);
+    const result = supplemental !== null
+      ? originalSupplementalMobileFit(assets, wearer, supplemental, this._anim.direction, this._anim.frame, equipment, file)
+      : originalMobileFit(assets, wearer, this._anim.currentGroupId(renderBody), this._anim.direction,
+        this._anim.frame, this._anim._frameCount, equipment, false, file, this._anim.isMounted);
+    this._resolvedFit = result ? {
+      result, index: assets._originalArt, wearer, renderBody, paint: paintReference, supplemental,
+      group: this._anim._currentGroupId, action: this._anim.action,
+      direction: this._anim.direction, frame: this._anim.frame, count: this._anim._frameCount,
+      mounted: this._anim.isMounted, equipment: mob._equipmentRevision, art: assets.mobileRevision,
+      tiles: assets.tiledata,
+    } : null;
+    return result;
   }
 
   _equipmentFrame(mob, item, body) {
@@ -940,10 +1023,12 @@ class MobileSprite {
       : assets.mobileFrameTextureSync(body, group, direction, frame, context);
     if (tex?.texture && !tex.texture.destroyed) return tex;
     if (!assets.isMobileBodyMetadataReady(body, context)) {
+      this._waitingLayer = true;
       void assets.ensureMobileBody(body, context);
       return null;
     }
     if (assets.mobileActionExists(body, group, direction, context)) {
+      this._waitingLayer = true;
       assets.prefetchMobileCycle(body, group, direction, context).catch(() => {});
       return null;
     }
@@ -951,6 +1036,7 @@ class MobileSprite {
     if (fallback == null || !assets.mobileActionExists(body, fallback, direction, context)) return null;
     tex = assets.mobileFrameTextureSync(body, fallback, direction, frame, context, count);
     if (tex?.texture && !tex.texture.destroyed) return tex;
+    this._waitingLayer = true;
     assets.prefetchMobileCycle(body, fallback, direction, context).catch(() => {});
     return null;
   }
@@ -964,8 +1050,37 @@ class MobileSprite {
     const outfitChanged = this._equipRevision !== mob._equipmentRevision || this._wearer !== renderBody
       || this._originalWearableFit !== fit;
     const poseChanged = this._wearer !== renderBody || this._originalWearableFit !== fit
+      || this._equipArt !== assets.mobileRevision || this._equipAtlas !== assets.mobilesAtlas
       || this._equipGraphics !== assets.graphicsVersion
       || this._equipDirection !== direction || this._equipMirror !== mirror || this._equipGroup !== group;
+    // At a crowded stop most ticks share a fully resolved pose. Retain the
+    // live sprites rather than visiting the atlas and its LRU for every layer.
+    // Missing layers still retry on every tick, including late arrivals.
+    if (!outfitChanged && !poseChanged && this._outfitComplete && equipment?.size
+        && this._equipArt === assets.mobileRevision && this._equipAtlas === assets.mobilesAtlas
+        && this._equipHueTable === assets.huesTexture && this._equipTiles === assets.tiledata
+        && this._equipFrame === this._anim.frame && this._equipCount === this._anim._frameCount
+        && this._equipLift === riderY && this._equipSize === equipment.size) {
+      let valid = true;
+      for (const [layer, sp] of this._equipSprites) {
+        const item = equipment.get(layer);
+        if (!item || item.itemId !== sp._uoMobileItem || item.hue !== sp._uoMobileDye
+            || sp.texture?.destroyed || (fitted && fitted.layers.get(layer)?.texture !== sp.texture)) {
+          valid = false;
+          break;
+        }
+      }
+      if (valid) return;
+    }
+    this._outfitComplete = false;
+    this._equipArt = assets.mobileRevision;
+    this._equipAtlas = assets.mobilesAtlas;
+    this._equipHueTable = assets.huesTexture;
+    this._equipTiles = assets.tiledata;
+    this._equipCount = this._anim._frameCount;
+    this._equipFrame = this._anim.frame;
+    this._equipLift = riderY;
+    this._equipSize = equipment?.size;
     this._equipRevision = mob._equipmentRevision;
     this._equipGraphics = assets.graphicsVersion;
     this._wearer = renderBody;
@@ -989,7 +1104,7 @@ class MobileSprite {
     // Visit worn items even when no sprite has been created yet. A missing
     // direction, a cold page or an invisible accessory must not prevent
     // unrelated layers from being drawn or recovering after a turn.
-    let ready = 0;
+    let ready = 0, complete = true;
     for (const [layer, item] of equipment) {
       if (layer <= 0 || layer === LAYER_BACKPACK || layer >= LAYER_MOUNT) continue;
       let sp = this._equipSprites.get(layer);
@@ -997,6 +1112,7 @@ class MobileSprite {
       const tex = fitted ? fitted.layers.get(layer) : animBody && this._equipmentFrame(mob, item, animBody);
       const bit = 1 << layer;
       if (!tex?.texture || tex.texture.destroyed) {
+        if (animBody && !fitted) complete = false;
         if (sp && !sp.texture?.destroyed && !poseChanged && !fitted && (this._readyLayers & bit)) {
           ready |= bit;
           if (sp.y !== riderY) sp.y = riderY;
@@ -1047,6 +1163,7 @@ class MobileSprite {
       }
       this._coveredLayers = covered;
     }
+    this._outfitComplete = complete;
     const visible = ready & ~this._coveredLayers;
     for (const [layer, sp] of this._equipSprites) sp.visible = !!(visible & (1 << layer));
   }
@@ -1122,9 +1239,13 @@ export class MobileRenderer {
     /** @type {Set<number>} party member serials — drives aura colour */
     this.party = new Set();
 
-    // Hook movement → Walk action latch.
+    this.preparation = new MobilePreparation();
     this._unsubs = [
+      bus.on('mobile:incoming', mob => this.preparation.offer(mob)),
+      bus.on('mobile:equip', info => this.preparation.offer(world.mobiles.get(info.mobile >>> 0))),
+      bus.on('mobile:update', mob => { if (mob === world.player) this.preparation.offer(mob); }),
       bus.on('mobile:moving', (m) => {
+        if (m === world.player) this.preparation.offer(m);
         const sp = this.sprites.get(m.serial);
         const now = performance.now();
         // 0x77 is also used for a facing-only turn, body refresh and
@@ -1208,6 +1329,7 @@ export class MobileRenderer {
     // mob-renderer cost in dense cities (50+ NPCs in vendor squares)
     // without changing visible behaviour.
     const player = world.player;
+    this.preparation.observe(player);
     const px = player ? player.x : 0;
     const py = player ? player.y : 0;
     const CULL_RADIUS = Math.max(24, Math.min(64, world.viewRange | 0));
@@ -1217,6 +1339,9 @@ export class MobileRenderer {
     let sortDirty = false;
     const visit = (m) => {
       if (player && (m.map ?? map) !== map) return undefined;
+      const dx = m.x - px, dy = m.y - py;
+      if (player && (dx > CULL_RADIUS || dx < -CULL_RADIUS ||
+          dy > CULL_RADIUS || dy < -CULL_RADIUS)) return undefined;
       let sprite = this.sprites.get(m.serial);
       if (!sprite) {
         sprite = new MobileSprite(m.serial);
@@ -1225,12 +1350,7 @@ export class MobileRenderer {
         sortDirty = true;
       }
       sprite._seenStamp = seenStamp;
-      const dx = m.x - px, dy = m.y - py;
-      if (player && (dx > CULL_RADIUS || dx < -CULL_RADIUS ||
-                     dy > CULL_RADIUS || dy < -CULL_RADIUS)) {
-        if (sprite.container.visible) sprite.container.visible = false;
-        return undefined;
-      }
+      sprite._lastDrawn = now;
       if (!sprite.container.visible) sprite.container.visible = true;
       const inParty = this.party.has(m.serial >>> 0);
       m._outOfRangeNoColor = noColorOutOfRange && player && m !== player
@@ -1289,8 +1409,14 @@ export class MobileRenderer {
         : world.mobiles.values();
       for (const m of nearby) visit(m);
     }
+    // Long routes can leave dormant actors in the world's serial table.
+    // Drop only the visuals and their atlas references. Pace the work to
+    // avoid a teardown spike on teleport. A returning actor rehydrates.
+    let retire = 8;
     for (const [serial, sprite] of this.sprites) {
-      if (!world.mobiles.has(serial)) {
+      const idle = serial !== player?.serial && now - (sprite._lastDrawn ?? now) > 8000;
+      if (!world.mobiles.has(serial) || (idle && retire > 0)) {
+        if (idle) retire--;
         sprite.destroy(); this.sprites.delete(serial);
         continue;
       }
@@ -1310,6 +1436,7 @@ export class MobileRenderer {
   }
 
   destroy() {
+    this.preparation.destroy();
     for (const u of this._unsubs) u();
     this._unsubs.length = 0;
     for (const s of this.sprites.values()) s.destroy();

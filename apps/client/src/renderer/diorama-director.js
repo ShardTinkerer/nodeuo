@@ -251,7 +251,7 @@ export function actorDirector(world, bus) {
               habitat(model, m) === 'snow');
           if (poise(m, state, now, dt, moving, m.self ? world.player : null, cold, angle, elevation))
             active = true;
-          if (secondaryMotion(m, state, now, dt, options?.wind)) active = true;
+          if (secondaryMotion(m, state, now, dt, options?.wind, options?.exposureField)) active = true;
         }
       }
       if (m.detailTier && grounded) m.footing = footprint(model, m);

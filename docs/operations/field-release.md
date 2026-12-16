@@ -47,3 +47,18 @@ node tools/audit/edition-gallery.mjs
 ```
 
 Open `artifacts/edition/index.html`. The gallery and screenshots are local artifacts, outside source control.
+
+## Review the sea trials
+
+Use the [crossing guide](../game-systems/haunted-tide.md) for a playable rehearsal, including both endings and the two art packs. The gallery keeps the original files outside the repository. The Classic and Originals captures use the same camera routes.
+
+Run `node tools/audit/dependency-alerts.mjs --github` in a checkout with read access to repository alerts. Add `--main` to inspect the local `origin/main` lockfile instead. The command can also read a JSON array from stdin. It compares npm advisory ranges with resolved lockfile versions and returns a failure for active or unclassified alerts. It does not dismiss an alert. Always run `pnpm audit` separately. The registry and the repository service can publish updates at different times.
+
+For a real compatibility check, keep external binaries and game data outside version control. Use disposable accounts and loopback endpoints.
+
+- Start NodeUO with a fresh save. Use the native ClassicUO client to connect via TCP, follow the server relay, select a character and verify that the shard logs entry into the world.
+- Start ServUO with a separate save and local game data. Configure the bridge to allow only the local test endpoint. In the web client choose the bridge, create a character, enter New Haven and wait for the ground and statics around the player. Verify that NodeUO capability negotiation stays off.
+
+Both login paths were exercised locally. These checks cover joining the world. They do not establish full gameplay interoperability on every emulator or client version. The long patrol, slow peer and restart tests use a separate NodeUO instance with scripted protocol clients.
+
+For the server load commands and how to interpret deadlines, see [mixed transport checks](../architecture/server-pressure.md). The [journal guide](../architecture/transaction-recovery.md) explains recovery boundaries.

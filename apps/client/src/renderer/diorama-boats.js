@@ -4,6 +4,7 @@ import { createGeometry } from './diorama-geometry.js';
 import { drawModel } from './diorama-model-kit.js';
 import { resolveVariant } from './diorama-overrides.js';
 import { buildShip } from './diorama-roofs.js';
+import { markHull } from './diorama-harbour.js';
 
 // Keep a small immutable hull per live multi. The moving fixture buffer
 // translates these vertices without regenerating the deck, sail or rigging.
@@ -22,17 +23,25 @@ export function createFleet(model, assets) {
     scratch.reset();
     const override = resolveVariant(model.overrides?.multi?.get(h.id), h, model.map);
     if (override) drawModel(scratch, override, h);
-    if (!scratch.count || scratch.full) {
+    const standard = !scratch.count || scratch.full;
+    if (standard) {
       scratch.reset();
       buildShip(scratch, h);
     }
     state.hull = scratch.snapshot(0);
+    if (standard) markHull(state.hull, state.spectral);
   }
   function update(world, now) {
     let changed = false;
     for (const state of ships) {
       const item = world.items?.get(state.h.serial);
-      if (!item || item.parent || item.multiId == null || (item.map ?? model.map) !== model.map) {
+      if (
+        !item ||
+        item.hidden ||
+        item.parent ||
+        item.multiId == null ||
+        (item.map ?? model.map) !== model.map
+      ) {
         if (state.visible) changed = true;
         state.visible = false;
         state.span = null;
@@ -53,6 +62,17 @@ export function createFleet(model, assets) {
         }
       }
       const drift = boatOffset(item, now);
+      const spirit = world.maritime?.ghostShip;
+      const spectral = !!(
+        spirit &&
+        spirit.serial === state.h.serial &&
+        spirit.map === model.map &&
+        spirit.intensity > 0
+      );
+      if (spectral !== state.spectral) {
+        state.spectral = spectral;
+        state.hull = null;
+      }
       const x = item.x - model.ox + (drift?.x ?? 0);
       const z = item.y - model.oz + (drift?.y ?? 0);
       const y = ((item.z ?? 0) - model.height + (drift?.z ?? 0)) / 7;

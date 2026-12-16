@@ -1,5 +1,6 @@
 import { Sprite, Texture } from 'pixi.js';
 import { assets } from '../assets/asset-manager.js';
+import { Frost, windbreaks, localCover, snowDepth, driftMask, driftWeight } from './seasonal-ground.js';
 import { cycleAt } from '../world/realm-cycle.js';
 import { world } from '../world/world.js';
 import { landEntry } from '../shared/tiledata.js';
@@ -38,7 +39,7 @@ export function edgeWeight(dir, x, y, jitter) {
 
 // A small, reusable feather cut from a resident land texture. No source
 // readback, no network fetches and no duplicate atlas pages on the GPU.
-function cut(material, dir, frame, seed) {
+function cut(material, dir, frame, seed, mask) {
   const canvas = document.createElement('canvas');
   canvas.width = canvas.height = 44;
   const g = canvas.getContext('2d');
@@ -59,7 +60,8 @@ function cut(material, dir, frame, seed) {
       image.data[i] = (pigment >> 16) * grainFactor;
       image.data[i + 1] = ((pigment >> 8) & 255) * grainFactor;
       image.data[i + 2] = (pigment & 255) * grainFactor;
-      image.data[i + 3] = 255 * a;
+      const shade = mask ? driftWeight(mask, 0.5 + (dx + dy) / 44, 0.5 + (dy - dx) / 44) : 1;
+      image.data[i + 3] = 255 * a * shade;
     }
   g.putImageData(image, 0, 0);
   if (dir >= 0) {
@@ -71,6 +73,16 @@ function cut(material, dir, frame, seed) {
       if (src && rect) g.drawImage(src, rect.x, rect.y, rect.width, rect.height, 0, 0, 44, 44);
     } catch {
       // Compressed textures can lack a canvas-readable source. Keep the mineral pigment.
+    }
+  } else if (dir === -3) {
+    g.clearRect(0, 0, 44, 44);
+    for (let i = 0; i < 17; i++) {
+      const u = (noise(i + seed, 47) % 19) - 9,
+        v = (noise(37, i + seed) % 20) - 10;
+      g.fillStyle = ['#bd5823', '#e5a041', '#754025', '#ecba57'][i % 4];
+      g.beginPath();
+      g.ellipse(22 + u - v, 22 + u + v, 1.9, 0.94, i * 1.4, 0, Math.PI * 2);
+      g.fill();
     }
   } else if (dir === -2) {
     g.globalCompositeOperation = 'destination-out';
@@ -93,13 +105,14 @@ const key = (x, y) => (y << 16) | (x & 65535);
 const multiply = (c, r, g, b) =>
   (Math.round((c >> 16) * r) << 16) | (Math.round(((c >> 8) & 255) * g) << 8) | Math.round((c & 255) * b);
 export class Landscape {
-  constructor(tiles) {
+  constructor(tiles, renderer) {
     this.tiles = tiles;
     this.layers = new Map();
     this.cache = new Map();
     this.pool = [];
     this.sample = 0;
     this.categories = new Map();
+    this.frost = new Frost(renderer);
   }
   material(id) {
     let m = this.categories.get(id);
@@ -109,10 +122,10 @@ export class Landscape {
     }
     return m;
   }
-  stamp(batch, sp, material, dir, frame, alpha, tint = 0xffffff) {
+  stamp(batch, sp, material, dir, frame, alpha, tint = 0xffffff, mask = 0) {
     const variant = (sp._worldX + sp._worldY * 5) & 1;
-    const id = material * 16 + (dir + 2) * 2 + variant;
-    if (!this.cache.has(id)) this.cache.set(id, cut(material, dir, frame, variant + 3));
+    const id = mask ? 128 + mask : material * 16 + (dir + 2) * 2 + variant;
+    if (!this.cache.has(id)) this.cache.set(id, cut(material, dir, frame, variant + 3, mask));
     const tex = this.cache.get(id);
     if (!tex || !sp.parent) return;
     if (sp._uoKind === 'land-mesh') {
@@ -156,6 +169,7 @@ export class Landscape {
     if (dir >= 0) batch.edges++;
   }
   drop(chunk, batch) {
+    for (const entry of batch.snow ?? []) entry.cap.destroy();
     for (const s of batch.sprites) {
       s.removeFromParent();
       if (s._uoLandMeshPool) {
@@ -178,7 +192,9 @@ export class Landscape {
   build(chunk, c, phase) {
     const batch = { phase, sprites: [], tints: [], edges: 0 };
     this.layers.set(chunk, batch);
+    const wind = c.winter > 0.02 || c.autumn > 0.1 ? windbreaks(this.tiles, chunk) : null;
     for (const sp of chunk._sprites ?? []) {
+      if (c.winter > 0.03 && sp._uoKind === 'static') this.frost.add(batch, sp, c.winter);
       if (sp._uoKind === 'land-mesh') {
         if (!c.strength || sp._uoLandCornerDelta > 6) continue;
       } else if (sp._uoKind !== 'land' || sp._uoLandTextureMode !== 'flat-art') continue;
@@ -187,7 +203,19 @@ export class Landscape {
         z = sp._worldZ,
         tile = assets.landAt(x, y);
       const m = tile && this.material(tile.id);
-      if (!m) continue;
+      if (!m) {
+        if (
+          c.winter > 0.3 &&
+          tile &&
+          tile.id >= 0xa8 &&
+          tile.id <= 0xab &&
+          !sp._uoLandCornerDelta &&
+          sp._uoKind === 'land' &&
+          steps.some(([u, v]) => this.material(assets.landAt(x + u, y + v)?.id ?? 0))
+        )
+          this.stamp(batch, sp, 0, -1, null, 0.34 * c.winter, 0xace2f4);
+        continue;
+      }
       const h = noise(x, y);
       if (sp._uoKind === 'land' && !sp._uoLandCornerDelta)
         for (let d = 0; d < 4; d++) {
@@ -211,6 +239,8 @@ export class Landscape {
         }
       if (!c.strength) continue;
       const grass = m === 1;
+      const shelter = localCover(wind, x, y);
+      if (c.autumn > 0.1 && shelter > 0.1) this.stamp(batch, sp, 0, -3, null, c.autumn * 0.91);
       if (grass && c.spring > 0.08 && h % 7 === 0) this.stamp(batch, sp, 0, -2, null, c.spring);
       if (grass && c.summer + c.autumn > 0.02)
         this.stamp(
@@ -229,10 +259,12 @@ export class Landscape {
           0,
           -1,
           null,
-          c.winter * (grass ? 0.78 : m === 2 ? 0.57 : 0.23) * (0.96 + 0.04 * Math.sin(x * 0.65 + y * 0.36)),
+          c.winter * (grass ? 0.82 : m === 2 ? 0.61 : 0.24) * snowDepth(x, y, 0),
           0xd7eaf2,
+          driftMask(wind, x, y),
         );
     }
+    this.frost.sync(batch);
     if (!c.strength) return;
     for (const leaf of chunk._foliage ?? []) {
       const sp = leaf.sprite;
@@ -258,12 +290,13 @@ export class Landscape {
       this.map = world.mapId;
       this.pack = assets.graphicsVersion;
     }
+    if (c.winter > 0.02) for (const batch of this.layers.values()) if (batch.snow) this.frost.sync(batch);
     if (this.sample > now && this.phase === phase && Math.abs(p.x - this.x) < 3 && Math.abs(p.y - this.y) < 3)
       return;
     this.x = p.x;
     this.y = p.y;
     this.phase = phase;
-    const r = tier.id === 'cinematic' ? 28 : 19;
+    const r = tier.id === 'cinematic' || c.winter > 0.02 ? 28 : 19;
     const visible = (chunk) =>
       chunk._active &&
       chunk.ready &&
@@ -291,6 +324,7 @@ export class Landscape {
     for (const [chunk, batch] of this.layers) this.drop(chunk, batch);
     for (const t of this.cache.values()) t?.destroy(true);
     this.cache.clear();
+    this.frost.clear();
     this.categories.clear();
     this.sample = 0;
   }

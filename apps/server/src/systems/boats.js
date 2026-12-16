@@ -66,6 +66,13 @@ function invalidateMultiCatalog() {
   boatFootprintCache.clear();
 }
 
+// A ship and its riders, attachments and cargo must cross a persistence
+// boundary as one operation. Minimal script fixtures have no journal.
+function mutateBoat(api, operation) {
+  const journal = api.world?.mutationJournal;
+  return journal?.withEntities ? journal.withEntities(operation) : operation();
+}
+
 function createWorldItem(api, data) {
   return api.items?.createItem?.(api.world, data)
       ?? api.world?.createItem?.(data)
@@ -413,9 +420,14 @@ export function placeGalleon(api, opts) {
  * Dock` flow.
  */
 export function dryDockGalleon(api, boat, ownerMob) {
+  return mutateBoat(api, () => dockAndIssueDeed(api, boat, ownerMob));
+}
+
+function dockAndIssueDeed(api, boat, ownerMob) {
   const normalized = normalizeBoatState(boat);
   if (!normalized) return { ok: false, reason: 'not-a-boat' };
   const b = normalized.b;
+  if (b.tideId || b.survivor || b.castaway || b.freight) return { ok: false, reason: 'active-voyage' };
   if (!b.anchored) return { ok: false, reason: 'must-be-anchored' };
   const hullCells = new Set(footprintForMulti(boat.multiId ?? boat.itemId)
     .map(([dx, dy]) => `${(boat.x | 0) + dx}:${(boat.y | 0) + dy}`));
@@ -428,7 +440,7 @@ export function dryDockGalleon(api, boat, ownerMob) {
     b.riders.delete(serial); // stale disconnect/manual-walk registration
     if (rider?._boardedBoat === (boat.serial >>> 0)) delete rider._boardedBoat;
   }
-  for (const mob of api.world?.mobiles?.values?.() ?? []) {
+  for (const mob of deckCandidates(api.world,boat,true)) {
     if ((mob.serial >>> 0) === (b.tillermanSerial >>> 0) || mob.map !== boat.map) continue;
     if (hullCells.has(`${mob.x | 0}:${mob.y | 0}`)
         && Math.abs((mob.z | 0) - (boat.z | 0)) <= 20) {
@@ -436,7 +448,7 @@ export function dryDockGalleon(api, boat, ownerMob) {
     }
   }
   const attachments = new Set([boat.serial >>> 0, ...(b.cannons ?? []), ...(b.planks ?? [])]);
-  for (const item of api.world?.items?.values?.() ?? []) {
+  for (const item of deckCandidates(api.world,boat,false)) {
     if (attachments.has(item.serial >>> 0) || item.parent != null || item.map !== boat.map) continue;
     if (hullCells.has(`${item.x | 0}:${item.y | 0}`)
         && Math.abs((item.z | 0) - (boat.z | 0)) <= 20) {
@@ -489,6 +501,21 @@ export function dryDockGalleon(api, boat, ownerMob) {
   return { ok: true, deedSerial: deed?.serial };
 }
 
+// Probe the hull's sector window. Keep standalone script fixtures without
+// a sector table working, and use actual art bounds even for custom multis.
+function* deckCandidates(world,boat,mobiles){
+  const each=world?.sectors?.[mobiles?'mobileSerialsNear':'itemSerialsNear'];
+  const list=mobiles?world?.mobiles:world?.items;
+  if(!each){yield* list?.values?.()??[];return;}
+  let radius=1;
+  for(const [x,y] of footprintForMulti(boat.multiId??boat.itemId))
+    radius=Math.max(radius,Math.abs(x),Math.abs(y));
+  for(const id of each.call(world.sectors,boat.map,boat.x,boat.y,radius)){
+    const o=list.get(id);
+    if(o)yield o;
+  }
+}
+
 /** Undo a boat created by the ISO editor without minting a deed. Refuse once
  * players have sailed, boarded, keyed, crewed, or loaded the hull: at that
  * point an audit-token undo would destroy legitimate later state. */
@@ -506,7 +533,7 @@ export function removeEditorBoat(api, boatOrSerial) {
   const attachments = new Set([...(state.cannons ?? []), ...(state.planks ?? [])].map((serial) => serial >>> 0));
   const hullCells = new Set(footprintForMulti(boat.multiId ?? boat.itemId)
     .map(([dx, dy]) => `${(boat.x | 0) + dx}:${(boat.y | 0) + dy}`));
-  for (const item of api.world?.items?.values?.() ?? []) {
+  for (const item of deckCandidates(api.world,boat,false)) {
     if ((item.serial >>> 0) === (boat.serial >>> 0) || attachments.has(item.serial >>> 0)
         || item.parent != null || item.map !== boat.map) continue;
     if (hullCells.has(`${item.x | 0}:${item.y | 0}`)
@@ -515,7 +542,7 @@ export function removeEditorBoat(api, boatOrSerial) {
         expected: 0, removed: 0, failed: [] };
     }
   }
-  for (const mobile of api.world?.mobiles?.values?.() ?? []) {
+  for (const mobile of deckCandidates(api.world,boat,true)) {
     if (mobile.map !== boat.map) continue;
     if (hullCells.has(`${mobile.x | 0}:${mobile.y | 0}`)
         && Math.abs((mobile.z | 0) - (boat.z | 0)) <= 20) {
@@ -794,7 +821,7 @@ export function startBoatSystem(api) {
     return moved;
   };
 
-  const setFacing = (boat, facing) => {
+  const setFacing = (boat, facing) => mutateBoat(api, () => {
     const b = boat?.boat;
     const nextIndex = FACINGS.indexOf(facing);
     const oldIndex = FACINGS.indexOf(b?.facing);
@@ -806,6 +833,7 @@ export function startBoatSystem(api) {
       boat.multiId = multiIdForFacing(def, facing);
       boat.itemId = boat.multiId;
       boat.artId = boat.multiId;
+      if (oldIndex < 0) api.world.markEntityProperties?.(boat, 'item');
       return true;
     }
     const turns = (nextIndex - oldIndex + 4) % 4;
@@ -857,6 +885,8 @@ export function startBoatSystem(api) {
     boat.multiId = multiIdForFacing(def, facing);
     boat.itemId = boat.multiId;
     boat.artId = boat.multiId;
+    // The hull turns in place. No sector movement marks this row dirty.
+    api.world.markEntityProperties?.(boat, 'item');
     broadcastBoatPos(boat, { legacyOnly: true });
     broadcastAtomicBoatMove(boat, [
       ...passengers, ...looseItems,
@@ -865,9 +895,9 @@ export function startBoatSystem(api) {
       api.world.mobiles.get(b.tillermanSerial >>> 0),
     ]);
     return true;
-  };
+  });
 
-  const sailOnce = (boat) => {
+  const sailOnce = (boat) => mutateBoat(api, () => {
     /** @type {BoatState} */
     const b = boat.boat;
     if (!b || b.anchored || b.wrecked) return false;
@@ -876,6 +906,7 @@ export function startBoatSystem(api) {
     if (!canOccupy(boat, nx, ny, boat.map ?? 1, b.facing)) {
       // Smashed into shore: stop sails and warn riders.
       b.sailState = 'stop';
+      api.world.markEntityProperties?.(boat, 'item');
       tillermanSay(boat, 'Avast! The shore approaches!', api);
       for (const rs of b.riders) {
         const r = api.world.mobiles.get(rs);
@@ -910,9 +941,11 @@ export function startBoatSystem(api) {
       ...(b.cannons ?? []).map((serial) => api.world.items.get(serial >>> 0)),
       api.world.mobiles.get(b.tillermanSerial >>> 0),
     ]);
+    // Storm damage and a castaway created by voyageStep are synchronous
+    // consequences of this step and belong to the same journal group.
     api.world.events?.emit?.('boat:moved', { boat });
     return true;
-  };
+  });
 
   // Per-shard boat index. Lazy-populated on first tick (walks
   // world.items once) — afterwards `placeGalleon` / boat-deed handlers
@@ -942,7 +975,7 @@ export function startBoatSystem(api) {
       const it = api.world.items.get(serial);
       if (!it?.boat) { idx.delete(serial); continue; }
       const b = it.boat;
-      if (b.anchored || b.wrecked) continue;
+      if (b.anchored || b.wrecked || b.tideId) continue;
       const stats = boatStats(it, now);
       if ((b.sailsDisabledUntil ?? 0) > now) {
         b.sailState = 'stop';
@@ -950,7 +983,7 @@ export function startBoatSystem(api) {
       }
       const baseInterval = SAIL_INTERVAL_MS[b.sailState ?? 'stop'];
       const interval = baseInterval > 0
-        ? Math.max(180, Math.round(baseInterval / Math.max(0.1, stats?.speedMultiplier ?? 1)))
+        ? Math.max(180, Math.round(baseInterval * (api.inStorm?.(it, now) ? 1.45 : 1) / Math.max(0.1, stats?.speedMultiplier ?? 1)))
         : 0;
       if (interval <= 0) continue;
       if (now < (b.nextSailAt ?? 0)) continue;
@@ -1096,7 +1129,7 @@ export function startBoatSystem(api) {
     /** Verify caller has rights (owner or key-holder). */
     hasPilotRights(boat, mob) {
       const b = boat?.boat;
-      if (!b) return false;
+      if (!b || b.tideId) return false;
       if (!b.ownerSerial) return true;
       if (b.ownerSerial === mob.serial) return true;
       if (!b.keys) return false;

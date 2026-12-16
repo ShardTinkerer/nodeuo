@@ -394,7 +394,7 @@ export class GameScene extends Scene {
     // Weather (rain/snow particles) — same world-overlay layer as
     // the dim rect so storms wash over the viewport but never drift
     // across an open gump.
-    this._terrainAtmosphere = new TerrainAtmosphere(this.gc.worldOverlay, (x, y, z) => this._worldScreenPoint(x,y,z), this._tiles, this._mobiles);
+    this._terrainAtmosphere = new TerrainAtmosphere(this.gc.worldOverlay, (x, y, z) => this._worldScreenPoint(x,y,z), this._tiles, this._mobiles, this.gc.app.renderer);
     this._weather = new Weather(this.gc.worldOverlay, this._tiles);
     if (world.localWeather) this._weather.set(world.localWeather);
     this._deathScreen = new DeathScreen({ stage: this.gc.ui, layers: [this.gc.world, this.gc.worldOverlay] });

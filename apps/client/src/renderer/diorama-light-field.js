@@ -27,6 +27,13 @@ export function lightField(model, lamps) {
   if (!lamps.length) return null;
   return bake(walls(model), lamps);
 }
+// Share the lamp's visibility test with the contact pass. One texel
+// lookup per potential pair avoids another set of visibility rays.
+export function lightReaches(field, lamp, dx, dz) {
+  const u = Math.floor((0.5 + dx / 13) * size),
+    v = Math.floor((0.5 + dz / 13) * size);
+  return u >= 0 && v >= 0 && u < size && v < size && field?.[(lamp.index * size + v) * size + u] > 127;
+}
 function walls(model) {
   const segments = [];
   function wall(o) {

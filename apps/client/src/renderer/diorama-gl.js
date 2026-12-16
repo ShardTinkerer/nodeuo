@@ -9,7 +9,7 @@ import { STRIDE } from './diorama-geometry.js';
 import { changedRange, visibleGroups } from './diorama-visibility.js';
 import { actorContact, contactPainter } from './diorama-ground.js';
 import { flightCamera } from './diorama-passage.js';
-import { gpuEnvelope } from './diorama-residency.js';
+import { gpuEnvelope, deviceBudget, weatherBudget } from './diorama-residency.js';
 import { createAtmosphere } from './diorama-atmosphere.js';
 import { createSkinPass } from './diorama-skin-pass.js';
 import { sampleCoats } from '../world/garment-weather.js';
@@ -63,6 +63,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
   const resources = [];
   const multiDraw = gl.getExtension('WEBGL_multi_draw');
   const stats = {
+    ...deviceBudget(globalThis.navigator?.deviceMemory, gl.getParameter(gl.MAX_TEXTURE_SIZE)),
     vertexCapacity: 0,
     reusedPoses: 0,
     frames: 0,
@@ -128,8 +129,10 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       'breeze',
       'weatherDrift',
       'uSeason',
-      'coats[0]', 'coatCount',
+      'coats[0]',
+      'coatCount',
       'dayArc',
+      'ghostShip',
       'bolt',
       'economy',
       'occlusion',
@@ -226,16 +229,27 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
               starts = new Int32Array(groups.length * 2);
               counts = new Int32Array(starts.length);
             }
+            let run = 0,
+              size = 0;
             for (let i = 0; i < groups.length; i++) {
               const { start, count: vertices } = groups[i];
               stats.triangles += vertices / 3;
               if (multiDraw) {
                 starts[i] = start;
                 counts[i] = vertices;
-              } else gl.drawArrays(gl.TRIANGLES, start, vertices);
+              } else {
+                if (size && start !== run + size) {
+                  gl.drawArrays(gl.TRIANGLES, run, size);
+                  stats.draws++;
+                  size = 0;
+                }
+                if (!size) run = start;
+                size += vertices;
+              }
             }
             if (multiDraw) multiDraw.multiDrawArraysWEBGL(gl.TRIANGLES, starts, 0, counts, 0, groups.length);
-            stats.draws += multiDraw ? 1 : groups.length;
+            else gl.drawArrays(gl.TRIANGLES, run, size);
+            stats.draws++;
           }
         }
       },
@@ -280,7 +294,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       previewActive = false;
     const terrain = stream(false),
       actors = stream(true);
-    const sheets = own(bindMaterials(gl), gl.deleteTexture);
+    const sheets = own(bindMaterials(gl, stats.materialSize), gl.deleteTexture);
     const filtering = materialFiltering(gl, sheets);
     const contact = own(gl.createTexture(), gl.deleteTexture);
     gl.activeTexture(gl.TEXTURE2);
@@ -308,7 +322,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
     const shadow = own(gl.createTexture(), gl.deleteTexture),
       fbo = own(gl.createFramebuffer(), gl.deleteFramebuffer);
-    const mapSize = 1536;
+    const mapSize = stats.shadowSize;
     gl.activeTexture(gl.TEXTURE1);
     gl.bindTexture(gl.TEXTURE_2D, shadow);
     gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, mapSize, mapSize);
@@ -444,15 +458,15 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         canvas.height = height;
       }
     }
-    function render(view,actorWorld) {
+    function render(view, actorWorld) {
       const measured = timer?.begin();
       try {
-        drawFrame(view,actorWorld);
+        drawFrame(view, actorWorld);
       } finally {
         if (measured) timer.end();
       }
     }
-    function drawFrame(view,actorWorld) {
+    function drawFrame(view, actorWorld) {
       const { first, night, eye, time = 0, dead } = view;
       stats.frames++;
       const cutaway = Number.isFinite(view.cutawayY) ? view.cutawayY : 10000;
@@ -520,7 +534,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       for (let i = 0; i < stationary; i++) {
         const l = lamps[i];
         slices[i] = l.index ?? 0;
-        lampData.set([l.x, l.y, l.z, l.y <= cutaway ? +l.magic : -1], i * 4);
+        lampData.set([l.x, l.y, l.z, l.y <= cutaway ? (l.hearth ? 0.125 : +l.magic) : -1], i * 4);
       }
       for (let i = 0; i < carried; i++) {
         const source = view.lanterns[i];
@@ -537,7 +551,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
           stats.uploadBytes += shade.byteLength;
         }
       }
-      atmosphere.frame(view, quality);
+      stats.weatherScale = weatherBudget(stats, quality.weather);
+      atmosphere.frame(view, quality, stats.weatherScale);
       const burstCount = view.still || !view.flashes ? 0 : Math.min(4, view.fx?.bursts?.length ?? 0);
       for (let i = 0; i < burstCount; i++) {
         const { x, y, z, power, color } = view.fx.bursts[i];
@@ -546,8 +561,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       }
       let reflected = null,
         plane = null;
-      const coatCount = sampleCoats(coats,view,shelter,underground,actorWorld);
-      const exposure = adaptEyes(adaptation, view, shelter, underground);
+      const coatCount = sampleCoats(coats, view, shelter, underground, actorWorld);
+      const exposure = adaptEyes(adaptation, view, shelter, underground, lamps);
       stats.exposure = exposure;
       const vistaRange = vista?.frame(view, low || view.horizon === false ? 0 : quality.pixels) ?? 0;
       function usePass(pass) {
@@ -580,15 +595,20 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         gl.uniform4fv(pass.climate, values);
         gl.uniform1f(pass.gust, gust);
         gl.uniform2f(pass.weatherDrift, driftX, driftZ);
-        gl.uniform2f(pass.uSeason, view.climate?.seasonPhase??0, view.climate?.seasonStrength??0);
+        gl.uniform2f(pass.uSeason, view.climate?.seasonPhase ?? 0, view.climate?.seasonStrength ?? 0);
         gl.uniform1f(pass.dayArc, view.climate?.dayArc ?? 0);
+        if (pass.ghostShip) {
+          const ship = view.ghostShip;
+          if (ship) gl.uniform4fv(pass.ghostShip, ship);
+          else gl.uniform4f(pass.ghostShip, 0, 0, 0, 0);
+        }
         gl.uniform2f(pass.breeze, bx, bz);
         gl.uniform1f(pass.bolt, bolt);
         gl.uniform1f(pass.night, night);
         gl.uniform1f(pass.time, view.still ? 0 : time / 1000);
         atmosphere.bind(pass);
         gl.uniform1i(pass.coatCount, coatCount);
-        if(coatCount && pass['coats[0]']) gl.uniform4fv(pass['coats[0]'],coats,0,coatCount*4);
+        if (coatCount && pass['coats[0]']) gl.uniform4fv(pass['coats[0]'], coats, 0, coatCount * 4);
         gl.uniform1i(pass.burstCount, burstCount);
         if (burstCount) {
           gl.uniform4fv(pass['burst[0]'], bursts);
@@ -685,7 +705,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       const points = view.fx?.data;
       const instances =
         first && !view.still
-          ? Math.floor(quality.weather * (underground ? 190 : rain * 2200 + snow * 1200))
+          ? Math.floor(stats.weatherScale * (underground ? 190 : rain * 2200 + snow * 1200))
           : 0;
       if (stationary || points?.length || instances) {
         gl.bindVertexArray(null);
@@ -715,7 +735,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         gl.depthMask(true);
       }
     }
-    upgradeMaterials(gl, sheets, lifetime.signal, atlas, pack)
+    upgradeMaterials(gl, sheets, lifetime.signal, atlas, pack, stats.materialSize)
       .catch(() => 0)
       .then((n) => {
         if (!lifetime.signal.aborted) onMaterials(n);

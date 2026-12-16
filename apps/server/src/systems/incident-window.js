@@ -21,6 +21,10 @@ export class IncidentWindow {
         update: 0,
         backlog: 0,
         rtt: 0,
+        changes: 0,
+        region: null,
+        busiest: 0,
+        costs: null,
         system: '',
         view: '',
       });
@@ -45,7 +49,19 @@ export class IncidentWindow {
     let slot = this.hot.get(id);
     if (!slot) {
       if (this.hot.size >= 2048) this.hot.delete(this.hot.keys().next().value);
-      this.hot.set(id, (slot = { map, x: x * 32, y: y * 32, last: now, value: 0 }));
+      this.hot.set(
+        id,
+        (slot = {
+          map,
+          x: x * 32,
+          y: y * 32,
+          last: now,
+          value: 0,
+          region: { map, x: x * 32, y: y * 32 },
+          seconds: new Uint32Array(60),
+          counts: new Uint32Array(60),
+        }),
+      );
     }
     const dt = now - slot.last;
     if (dt > 1000) {
@@ -53,6 +69,19 @@ export class IncidentWindow {
       slot.last = now;
     }
     slot.value++;
+    // At most 2,048 cells. Store only aggregate changes, no entity history.
+    const r = this.interval(now),
+      i = r.at % 60;
+    if (slot.seconds[i] !== r.at) {
+      slot.seconds[i] = r.at;
+      slot.counts[i] = 0;
+    }
+    r.changes++;
+    const changes = ++slot.counts[i];
+    if (changes > r.busiest) {
+      r.busiest = changes;
+      r.region = slot.region;
+    }
   }
   frame(samples, view, now = Date.now()) {
     for (const s of samples) {
@@ -93,9 +122,13 @@ export class IncidentWindow {
               ? 'event loop'
               : row.frame >= 100
                 ? 'client'
-                : row.backlog >= 524288
-                  ? 'network'
-                  : null;
+                : row.costs?.failed
+                  ? 'save failed'
+                  : row.costs?.longest?.ms >= 50
+                    ? 'script'
+                    : row.backlog >= 524288
+                      ? 'network'
+                      : null;
       if (!cause) continue;
       this.clips.unshift({ at: row.at, cause, rows: this.read(row.at, 10) });
       this.clips.length = Math.min(8, this.clips.length);
@@ -116,9 +149,24 @@ export class IncidentWindow {
       }
       hot.push({ map: p.map, x: p.x, y: p.y, value: Math.ceil(value) });
     }
+    const rows = this.read(Math.floor(now / 1000), 60);
+    const areas = hot.sort((a, b) => b.value - a.value).slice(0, 48);
+    const regions = areas.slice(0, 8).map(({ map, x, y }) => {
+      const slot = this.hot.get(map * 4194304 + (x >> 5) * 2048 + (y >> 5));
+      return {
+        map,
+        x,
+        y,
+        counts: rows.map(({ at }) => {
+          const i = at % 60;
+          return slot.seconds[i] === at ? slot.counts[i] : 0;
+        }),
+      };
+    });
     return {
-      rows: this.read(Math.floor(now / 1000), 60),
-      hot: hot.sort((a, b) => b.value - a.value).slice(0, 48),
+      rows,
+      regions,
+      hot: areas,
       clips: this.clips,
     };
   }

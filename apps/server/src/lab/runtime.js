@@ -1,4 +1,5 @@
 import { calendarRequest } from '../systems/realm-calendar.js';
+import { hauntedPlan } from '../systems/haunted-tide.js';
 import { directEvent } from '../systems/event-direction.js';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -504,6 +505,15 @@ export function createLabRuntime(ctx) {
           });
         }
         if (tab === 'gate' || tab === 'legends' || tab === 'living') stopIsland(state);
+        if (tab === 'tide') {
+          stopIsland(state);
+          stopLegends(state);
+          go(ctx, sender, 'harbor');
+          if (!directEvent(ctx, { op: 'status' }).active && !ctx.world._livingWorld?.tide)
+            directEvent(ctx, { op: 'start', plan: hauntedPlan() });
+          state.sendSystemMessage('Sea trials / Wait for the bell, then use [tide to board. [tide also opens your manifest.');
+          return;
+        }
         if (tab === 'living') {
           ctx.livingPlaces.enter(sender);
           stopLegends(state);

@@ -167,6 +167,18 @@ export function footHeight(actor, x, z, yaw, fallback = 0, limit = actor.footing
   return clamp(y - actor.y, limit);
 }
 
+// A swinging boot can reach the next riser before the ankle. Sample its
+// leading edge and raise the swing on approach. At rest the selected
+// tread stays fixed and the sole remains level.
+export function supportHeight(actor, x, z, yaw, fallback, lift) {
+  const base = footHeight(actor, x, z, yaw, fallback);
+  if (!(lift > 0) || !actor.footing) return base;
+  const toe = footHeight(actor, x, z + 0.169 * (actor.size ?? 1), yaw, base);
+  if (toe <= base) return base;
+  const t = Math.min(1, lift * 10);
+  return base + Math.min(toe - base, actor.footing.cells ? 0.163 : 0.037) * t * t * (3 - 2 * t);
+}
+
 // Sample both edges of the sole. Limit pitch and roll, so the shoe cannot
 // snap through the shin as a toe leaves a ridge.
 export function shoePlane(actor, x, z, yaw, y, weight) {

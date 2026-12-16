@@ -1,8 +1,25 @@
 // Short one-shots, generated once per type on first use. These are sound
 // effects only. The existing regional score owns rhythm and melody.
-const lowBand = new Set(['boards', 'parlour', 'eaves', 'roar', 'owl', 'pulse', 'breath']);
+const lowBand = new Set(['boards', 'parlour', 'eaves', 'roar', 'owl', 'pulse', 'breath', 'rigging']);
 const tau = Math.PI * 2;
 const clips = {
+  rigging: [
+    0.711,
+    (tone, noise) => {
+      // Short stick-slip friction along a tightening line, followed
+      // by the quieter knock of its wooden block.
+      noise(0.032, 0.492, 0.112, 0.166, 0.095);
+      for (let j = 0; j < 7; j++) {
+        const from = 193 + 24 * j - 2.6 * j * j;
+        const at = 0.031 + 0.052 * j;
+        tone(at, 0.106, from, from * 0.81, 0.095, 0.013);
+        tone(at, 0.084, from * 2.013, from * 1.65, 0.041, 0.018);
+        noise(at, 0.047, 0.067, 0.273, 0.007);
+      }
+      tone(0.397, 0.281, 144, 72, 0.19, 0.018);
+      noise(0.416, 0.064, 0.136, 0.34);
+    },
+  ],
   boards: [
     0.52,
     (tone, noise) => {

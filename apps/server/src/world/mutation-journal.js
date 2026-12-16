@@ -75,6 +75,7 @@ export class WorldMutationJournal {
     this.pending = new Map();
     this._domainKeys = new Set();
     this._domainDepth = 0;
+    this._entityBatch = null;
     this.world = null;
     this.scheduler = null;
     this._unsubscribe = null;
@@ -144,6 +145,7 @@ export class WorldMutationJournal {
     if (previous) this.stats.coalesced++;
     this.pending.delete(key);
     this.pending.set(key, {
+      group: previous?.group,
       serial,
       kind,
       mask: ((previous?.mask ?? 0) | Number(mask)) >>> 0,
@@ -151,6 +153,7 @@ export class WorldMutationJournal {
       sequence: ++this.sequence,
     });
     if (this._domainDepth > 0) this._domainKeys.add(key);
+    this._entityBatch?.add(key);
     this.stats.queued++;
     return true;
   }
@@ -160,6 +163,43 @@ export class WorldMutationJournal {
     if (!this.enabled || this._closed || !this.world) return false;
     this.metaDirty = true;
     return true;
+  }
+
+  /** Collect dirty records from a synchronous gameplay operation. A later
+   * update to one of them must still commit with all its peers. Independent
+   * purchases do not have to serialize the entire world metadata registry. */
+  withEntities(commit) {
+    if (!this.enabled || this._closed || this._entityBatch) return commit();
+    const keys = this._entityBatch = new Set();
+    try { return commit(); }
+    finally {
+      this._entityBatch = null;
+      this._linkEntities(keys);
+    }
+  }
+
+  _linkEntities(keys) {
+    if (keys.size < 2) return;
+    // Merge overlapping operations through their shared stack or container.
+    // Always grow the largest existing set, avoiding repeated copying for a
+    // busy customer who buys from multiple vendors before the next flush.
+    let combined = null;
+    const groups = new Set();
+    for (const key of keys) {
+      const group = this.pending.get(key)?.group;
+      if (!group) continue;
+      groups.add(group);
+      if (!combined || combined.size < group.size) combined = group;
+    }
+    combined ??= new Set();
+    const include = (key) => {
+      const record = this.pending.get(key);
+      if (!record) return;
+      combined.add(key);
+      record.group = combined;
+    };
+    for (const group of groups) if (group !== combined) for (const key of group) include(key);
+    for (const key of keys) include(key);
   }
 
   /** Group dirty entities touched by a synchronous gameplay commit with
@@ -234,7 +274,8 @@ export class WorldMutationJournal {
       }
       limit = entries.size;
     }
-    for (const [key, pending] of entries) {
+    let groups;
+    const capture = (key, pending) => {
       const entity = pending.kind === 'mobile'
         ? this.world?.mobiles?.get(pending.serial)
         : this.world?.items?.get(pending.serial);
@@ -256,10 +297,26 @@ export class WorldMutationJournal {
         });
       }
       keys.push(key);
+    };
+    let nextCheck = 64;
+    for (const [key, pending] of entries) {
+      if (pending.group) {
+        if (groups?.has(pending.group)) continue;
+        (groups ??= new Set()).add(pending.group);
+        for (const peer of pending.group) {
+          const record = this.pending.get(peer);
+          if (record?.group === pending.group) capture(peer, record);
+        }
+      } else capture(key, pending);
+      // A metadata transaction can span more than the ordinary FIFO limit.
+      if (this._domainKeys.size) continue;
       if (keys.length >= limit) break;
-      if ((keys.length & 63) === 0 && deadline !== Infinity && performance.now() >= deadline) break;
+      if (keys.length >= nextCheck && deadline !== Infinity) {
+        if (performance.now() >= deadline) break;
+        nextCheck = keys.length + 64;
+      }
     }
-    const batch = { rows, removals, keys };
+    const batch = { rows, removals, keys, groups };
     // Finish serialization before removing any pending entries. A throwing
     // metadata producer must leave the entire transaction available to retry.
     if (this._domainKeys.size > 0 || includeMeta) {
@@ -285,6 +342,7 @@ export class WorldMutationJournal {
       const kind = serial >= 0x40000000 ? 'item' : 'mobile';
       this.queue(serial, EntityDirty.Removed, kind);
     }
+    for (const group of batch?.groups ?? []) this._linkEntities(group);
   }
 
   _meta() {

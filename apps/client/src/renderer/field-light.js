@@ -13,6 +13,7 @@ uniform sampler2D uTexture;
 uniform vec4 uInputSize;
 uniform vec4 uInputClamp;
 uniform vec4 uLight;
+uniform float uBackdrop;
 void main(){
   vec2 uv=vTextureCoord;
   vec4 pixel=texture(uTexture,uv);
@@ -26,13 +27,19 @@ void main(){
   vec3 illumination=mix(vec3(.77,.87,1.),vec3(1.,.72,.35),uLight.y);
   vec3 result=pixel.rgb*(1.-.055*(uLight.z-snow*2.))+illumination*pixel.a*(reflection+.075*uLight.y);
   result+=vec3(.70,.81,.94)*snow*edge*pixel.a*.48;
+  if (uBackdrop >= 0.) {
+    float base=dot(pixel.rgb,vec3(.21,.72,.07))/max(.05,pixel.a);
+    float edgeMask=clamp(pixel.a-min(side.a,back.a),0.,1.);
+    float lift=edgeMask*(1.-smoothstep(.05,.24,abs(base-uBackdrop)));
+    result+=mix(vec3(.20,.20,.17),vec3(-.14,-.15,-.15),smoothstep(.34,.62,uBackdrop))*lift;
+  }
   finalColor=vec4(min(result,vec3(pixel.a)),pixel.a);
 }`;
 const shader = `
 struct Globals {
   size:vec4f, pixel:vec4f, clampRect:vec4f, frame:vec4f, globalFrame:vec4f, textureSize:vec4f,
 }
-struct Uniforms { uLight:vec4f }
+struct Uniforms { uLight:vec4f, uBackdrop:f32 }
 @group(0) @binding(0) var<uniform> g:Globals;
 @group(0) @binding(1) var img:texture_2d<f32>;
 @group(0) @binding(2) var linearSampler:sampler;
@@ -54,12 +61,22 @@ struct Vertex { @builtin(position) pos:vec4f, @location(0) uv:vec2f }
   let snow=max(0.,l.z-1.);
   let reflection=edge*(.10+l.w*.15)+shine*(.04+l.w*.50+min(1.,l.z)*.24);
   let illumination=mix(vec3f(.77,.87,1.),vec3f(1.,.72,.35),l.y);
-  let result=p.rgb*(1.-.055*(l.z-snow*2.))+illumination*p.a*(reflection+.075*l.y)+vec3f(.70,.81,.94)*snow*edge*p.a*.48;
+  var result=p.rgb*(1.-.055*(l.z-snow*2.))+illumination*p.a*(reflection+.075*l.y)+vec3f(.70,.81,.94)*snow*edge*p.a*.48;
+  if (lightUniforms.uBackdrop >= 0.) {
+    let base=dot(p.rgb,vec3f(.21,.72,.07))/max(.05,p.a);
+    let edgeMask=clamp(p.a-min(side.a,back.a),0.,1.);
+    let lift=edgeMask*(1.-smoothstep(.05,.24,abs(base-lightUniforms.uBackdrop)));
+    result+=mix(vec3f(.20,.20,.17),vec3f(-.14,-.15,-.15),smoothstep(.34,.62,lightUniforms.uBackdrop))*lift;
+  }
   return vec4f(min(result,vec3f(p.a)),p.a);
 }`;
 
 function createLight() {
   const values = new Float32Array(4);
+  const lightUniforms = new UniformGroup({
+    uLight: { value: values, type: 'vec4<f32>' },
+    uBackdrop: { value: -1, type: 'f32' },
+  });
   const filter = new Filter({
     // Both stages reference uInputSize. Its precision must match Pixi's
     // highp vertex declaration or ANGLE rejects the linked program.
@@ -76,9 +93,25 @@ function createLight() {
     }),
     padding: 1,
     resolution: 'inherit',
-    resources: { lightUniforms: new UniformGroup({ uLight: { value: values, type: 'vec4<f32>' } }) },
+    resources: { lightUniforms },
   });
-  return { filter, values };
+  return { filter, values, lightUniforms };
+}
+
+// Estimate the backdrop from the land palette just behind the shoulders.
+// A missing tile disables the adjustment. No framebuffer copy or extra pass.
+export function shoulderLuma(mob, assets) {
+  const palette = assets.radarcol?.land;
+  if (!palette) return -1;
+  let sum = 0, count = 0;
+  for (let i = 0; i < 2; i++) {
+    const land = assets.landAt?.(mob.x - i, mob.y - i, mob.map);
+    const color = palette[land?.id];
+    if (color == null || !land || Math.abs(land.z - mob.z) > 8) continue;
+    sum += (color >> 16 & 255) * .21 + (color >> 8 & 255) * .72 + (color & 255) * .07;
+    count++;
+  }
+  return count ? sum / (count * 255) : -1;
 }
 
 export function specularity(name = '') {
@@ -156,6 +189,7 @@ export class FieldLight {
       const weather = scene._weather?.precipitation;
       const cover = world.playerIndoors ? 0 : weather === 2 ? 2 : Number(weather === 0 || weather === 1);
       for (const { mob, vis } of nearest) {
+        if (shadows >= tier.shadows && this.count >= limit) break;
         if (shadows < tier.shadows && vis._shadow?.visible) {
           const contact = (this.contacts[shadows] ??= new Graphics()
             .ellipse(0, 0, 15, 6)
@@ -175,16 +209,17 @@ export class FieldLight {
         }
         if (this.count >= limit || Math.abs(mob.z - p.z) > 12) continue;
         const bearing = lightBearing(mob, world.sun, lightPoints.visibleLights);
+        const backdrop = mob === p ? shoulderLuma(mob, assets) : -1;
         let lit = 0;
         for (const layer of layers) {
           const sp = vis._equipSprites.get(layer),
             item = mob.equipment?.get(layer);
           if (!sp?.visible || !item) continue;
           const reflectivity = specularity(staticEntry(assets.tiledata, item.itemId)?.name);
-          this.apply(sp, bearing, cover, reflectivity);
+          this.apply(sp, bearing, cover, reflectivity, backdrop);
           if (++lit >= (mob === p ? 3 : 2) || this.count >= limit) break;
         }
-        if (!lit) this.apply(vis._sprite, bearing, cover, 0.14);
+        if (!lit) this.apply(vis._sprite, bearing, cover, 0.14, backdrop);
       }
       // Reuse remaining passes on nearby dropped or placed objects. A coat,
       // dagger or glass flask keeps its response when it leaves the hand.
@@ -242,12 +277,13 @@ export class FieldLight {
       }
     }
   }
-  apply(sp, bearing, cover, material) {
+  apply(sp, bearing, cover, material, backdrop = -1) {
     const index = this.count++;
     const effect = (this.pool[index] ??= createLight());
     if (effect.sp !== sp) detach(effect);
     effect.sp = sp;
     if (!sp.filters?.includes(effect.filter)) sp.filters = [...(sp.filters || []), effect.filter];
+    effect.lightUniforms.uniforms.uBackdrop = backdrop;
     const v = effect.values;
     v[0] = bearing.x;
     v[1] = bearing.warmth;

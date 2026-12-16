@@ -1,0 +1,118 @@
+// Limit speculative work to the first pose. The normal renderer owns the
+// rest of each animation cycle and remains authoritative on cache misses.
+import { assets } from '../assets/asset-manager.js';
+import { warmOriginalWearableFit } from '../assets/originals-wearable-fit.js';
+import { world } from '../world/world.js';
+import { mountInfoForItem } from '../shared/mount-data.js';
+import { LAYER_MOUNT, LAYER_BACKPACK } from '../shared/layers.js';
+import { BODY_GARGOYLE_FEMALE, BODY_GARGOYLE_MALE, canRenderWearables } from '../shared/bodies.js';
+import { Action, resolveRenderableGroup, animationFacing } from './mobile-animation.js';
+
+export function mountBodyFor(mountItem, info) {
+  const body = info?.body ?? (mountItem && assets.tiledata?.statics?.[mountItem]?.animId | 0);
+  return body > 0 && body < 0xffff ? body : 0;
+}
+
+function prepareRestPose(mob, direction) {
+  const body = assets.mobileDefinitionArtBody(mob.body, mob.definitionId);
+  const equipment = canRenderWearables(mob.body) ? mob.equipment : null;
+  const item = equipment?.get(LAYER_MOUNT)?.itemId;
+  const id = item && item !== 0x3e96 ? item : 0;
+  const mount = id ? mountBodyFor(id, mountInfoForItem(id)) : 0;
+  const offhand = equipment?.get(2);
+  const context = {
+    isMounted: !!mount,
+    inWarMode: !!mob.warMode,
+    isFlying: !!mob.isFlying,
+    armed: !!(equipment?.has(1) || offhand),
+    armed2H: !!(assets.tiledata?.statics?.[offhand?.itemId]?.flags & 2),
+  };
+  const group = resolveRenderableGroup(body, Action.Idle, context, direction);
+  const load = (id, bank, wearer = false) => {
+    void assets.mobileFrameTexture(id, bank, direction, 0, wearer).catch(() => {});
+  };
+  load(body, group);
+  if (!equipment?.size) return;
+  if (mount) load(mount, resolveRenderableGroup(mount, Action.Idle, null, direction));
+  if (assets.graphicsVersion === 'originals') {
+    void warmOriginalWearableFit(assets, assets.mobileRenderBody(body), equipment);
+  }
+  const gargoyle = mob.body === BODY_GARGOYLE_FEMALE || mob.body === BODY_GARGOYLE_MALE;
+  for (const [layer, item] of equipment) {
+    if (layer <= 0 || layer === LAYER_BACKPACK || layer >= LAYER_MOUNT) continue;
+    const { animBody } = assets.resolveEquipAnim(mob.body, item.itemId, item.hue);
+    if (!animBody) continue;
+    const wearer = assets.equipmentArtContext(animBody, mob.body, item.itemId);
+    const bank =
+      gargoyle && !mount ? resolveRenderableGroup(animBody, Action.Idle, context, direction, wearer) : group;
+    load(animBody, bank, wearer);
+  }
+}
+
+export class MobilePreparation {
+  pending = new Set();
+  recent = new WeakMap();
+  // Local prediction starts movement before a remote 0x77 can arrive.
+  // Request the new facing's resting pose while the stride is playing.
+  observe(mob) {
+    if (!mob || !assets.mobilesAtlas) return;
+    if (
+      mob === this.rider &&
+      this.facing === mob.direction &&
+      this.revision === mob._equipmentRevision &&
+      this.art === assets.mobileRevision &&
+      this.body === mob.body
+    )
+      return;
+    this.rider = mob;
+    this.facing = mob.direction;
+    this.revision = mob._equipmentRevision;
+    this.body = mob.body;
+    this.art = assets.mobileRevision;
+    this.offer(mob);
+  }
+  // Collapse a 0x78 followed by several 0x2E packets. Let ordinary streaming
+  // handle distant actors and large bursts instead of building another queue.
+  offer(mob) {
+    if (!mob || !assets.mobilesAtlas || this.disposed || mob.isDead || !mob.body) return;
+    const p = world.player;
+    if (
+      mob !== p &&
+      (!p ||
+        this.pending.size >= 4 ||
+        p.map !== mob.map ||
+        Math.abs(p.x - mob.x) > 7 ||
+        Math.abs(p.y - mob.y) > 7)
+    )
+      return;
+    if (!this.pending.size) queueMicrotask(() => this.flush());
+    this.pending.add(mob);
+  }
+  flush() {
+    const now = performance.now();
+    for (const mob of this.pending) {
+      if (!mob.body || mob.isDead || world.mobiles.get(mob.serial) !== mob) continue;
+      const direction = animationFacing(mob.direction);
+      const key = [
+        direction,
+        mob.body,
+        mob.definitionId,
+        mob._equipmentRevision,
+        mob.isFlying,
+        mob.warMode,
+        assets.graphicsVersion,
+        assets.mobileRevision,
+      ].join('/');
+      const old = this.recent.get(mob);
+      if (old?.key === key && now - old.time < 3000) continue;
+      this.recent.set(mob, { key, time: now });
+      prepareRestPose(mob, direction);
+    }
+    this.pending.clear();
+  }
+  destroy() {
+    this.disposed = true;
+    this.rider = null;
+    this.pending.clear();
+  }
+}

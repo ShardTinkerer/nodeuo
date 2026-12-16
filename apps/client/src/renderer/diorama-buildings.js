@@ -368,7 +368,7 @@ function panel(
   const colour = (adjacentWall || t).color ?? (material === STONE || material === BRICK ? skin.tone : base);
   const h = (t.height === 19 ? 20 : t.height || 20) / 7;
   const point = (u, v, w) => [x + (along ? u : w), y + v, z + (along ? w : u)];
-  const block = (u, v, w, width, height, depth, c, m, s = 1) => {
+  const block = (u, v, w, width, height, depth, c, m, s = 1, runoff = 0) => {
     if (height > 0)
       g.box(
         ...point(u, v, w),
@@ -379,6 +379,7 @@ function panel(
         s,
         m,
         m === material && c === colour ? finish : 1,
+        runoff,
       );
   };
   const plaster = material === PLASTER;
@@ -463,7 +464,7 @@ function panel(
     const sill = h * 0.33,
       glazing = h * 0.47;
     windows?.push({ x, y: y + sill + glazing * 0.5, z, along, glass, glazing });
-    block(0, 0, 0, 1, sill, wood ? 0.2 : 0.295, colour, material);
+    block(0, 0, 0, 1, sill, wood ? 0.2 : 0.295, colour, material, 1, detailed && skin.outside ? 1 : 0);
     block(0, sill + glazing, 0, 1, h - sill - glazing, wood ? 0.2 : 0.295, colour, material);
     for (const u of [-0.44, 0.44]) block(u, sill, 0, 0.125, glazing, 0.22, beam, WOOD);
     block(0, sill, 0, 0.76, glazing, 0.06, 0xffce81, WINDOW);
@@ -522,7 +523,7 @@ function panel(
       (pattern === 'sandstone' || pattern === 'lime' || pattern === 'marble')
     )
       recessedBay(block, skin.outside, h, depth, colour, material, trim);
-    else block(0, 0, 0, 1, h, depth, colour, material);
+    else block(0, 0, 0, 1, h, depth, colour, material, 1, detailed && skin.outside && h >= 2 ? 2 : 0);
     if (finished) panelFinish(g, point, pattern, skin.outside, h, colour, trim, skin.seed);
     if (foundation)
       block(0, h - 0.09, 0, 1, 0.09, 0.433, brick ? trim : colour, brick ? PLASTER : material, 1.12);
@@ -544,14 +545,16 @@ function panel(
           }
         }
         if (t.axis === 'both') {
-          for (let i = 0; i < 7; i++) {
+          // Bond every other quoin into the perpendicular wall. Each
+          // half stops at the near edge of the continuous corner core.
+          for (let i = 0; i < 8; i++) {
             const w = (i % 2 === 0) === along ? 0.443 : 0.248;
             block(
               0.5 - w / 2 + 0.134,
-              (h * i) / 7,
+              (h * i) / 8,
               0,
               w,
-              h / 7 - 0.014,
+              h / 8 - 0.014,
               0.349,
               trim,
               PLASTER,

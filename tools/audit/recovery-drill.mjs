@@ -10,6 +10,7 @@ import { loadWorldSync, saveWorldSync } from '../../apps/server/src/world/persis
 import { openWorldDatabase, createWorldDatabaseBackup } from '../../apps/server/src/world/sqlite-store.js';
 import { scanWorldIntegrity } from '../../apps/server/src/systems/operational-diagnostics.js';
 import { rehearseInWorker } from '../../apps/server/src/admin/backup-rehearsal.js';
+import { drillTransactions } from './recovery-transactions.mjs';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'nodeuo-wal-check-'));
 try {
@@ -69,6 +70,8 @@ try {
   assert.ok(scanWorldIntegrity(restored).ok);
   assert.equal(restored.items.get(gold.serial)?.amount, 43);
   console.log('Recovery OK: committed WAL, rollback, backup, detached boot and ownership');
+  const boundaries = await drillTransactions(dir);
+  assert.equal(boundaries.length, 12);
 } finally {
   fs.rmSync(dir, { recursive: true, force: true });
 }

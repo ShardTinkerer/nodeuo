@@ -125,11 +125,28 @@ export function trackedBytes(s) {
   return (
     (s.vertexCapacity || 0) +
     (s.vistaBytes || 0) +
-    Math.ceil((256 ** 2 * 4 * 10 * 4) / 3) +
-    1536 ** 2 * 4 +
+    Math.ceil(((s.materialSize ?? 256) ** 2 * 4 * 10 * 4) / 3) +
+    (s.shadowSize ?? 1536) ** 2 * 4 +
     (s.reflections ? 512 * 320 * 6 : 0) +
     (s.width || 0) * (s.height || 0) * 8
   );
+}
+
+// Choose persistent allocations before uploading a sheet. The canvas,
+// pose and draw policies remain independent of this device estimate.
+export function deviceBudget(memoryGB, maxTextureSize) {
+  if ((memoryGB > 0 && memoryGB <= 2) || maxTextureSize < 4096)
+    return { resourceProfile: 'compact', materialSize: 128, shadowSize: 768 };
+  if ((memoryGB > 0 && memoryGB <= 4) || maxTextureSize < 8192)
+    return { resourceProfile: 'balanced', materialSize: 256, shadowSize: 1024 };
+  return { resourceProfile: 'full', materialSize: 256, shadowSize: 1536 };
+}
+
+export function weatherBudget(stats, base) {
+  if (stats.quality !== 'auto') return base;
+  const pressure = stats.pressure ? 0.48 : stats.easeMirrors ? 0.62 : stats.easeActors ? 0.87 : 1;
+  const limit = stats.resourceProfile === 'compact' ? 0.65 : stats.resourceProfile === 'balanced' ? 1 : 1.5;
+  return Math.min(limit, base * pressure);
 }
 export function gpuEnvelope(s, deviceGB) {
   const cap = deviceGB && deviceGB <= 4 ? 64 : 112;

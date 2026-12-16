@@ -66,25 +66,33 @@ export class FieldTargets {
     this.scene = scene;
     this.world = world;
     this.assets = assets;
+    // Two weak generations keep frequently picked actors available across
+    // a rollover. Never hold an atlas alive just for a pointer hit mask.
     this.masks = new WeakMap();
+    this.previous = new WeakMap();
     this.bytes = 0;
     this.maskFor = (tex) => {
-      if (!this.masks.has(tex)) {
-        let mask = null;
+      const current = this.masks.get(tex);
+      if (current !== undefined) return current;
+      let mask = this.previous.get(tex);
+      if (mask === undefined) {
+        mask = null;
         try {
           this.ctx ??= document.createElement('canvas').getContext('2d', { willReadFrequently: true });
           mask = readMask(tex, this.scene.gc.app.renderer, this.ctx);
         } catch {
           /* A missing/cross-origin image remains selectable by bounds. */
         }
-        if (this.bytes > 2 * 1024 * 1024) {
-          this.masks = new WeakMap();
-          this.bytes = 0;
-        }
-        this.bytes += mask?.bits.byteLength || 0;
-        this.masks.set(tex, mask);
       }
-      return this.masks.get(tex);
+      const bytes = mask?.bits.byteLength || 0;
+      if (this.bytes + bytes > 1024 * 1024) {
+        this.previous = this.masks;
+        this.masks = new WeakMap();
+        this.bytes = 0;
+      }
+      this.bytes += bytes;
+      this.masks.set(tex, mask);
+      return mask;
     };
   }
   reset() {

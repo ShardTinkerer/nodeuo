@@ -30,14 +30,17 @@ const position = (m, model) => ({
 export function soundField(model, p, place) {
   const reach = [9, 9, 9, 9],
     nearest = {};
+  const doors = [];
   let urban = 0;
   function inspect(o) {
-    if (o.hidden || o.doorOpen) return;
+    if (o.hidden) return;
     const dx = o.x - p.x,
       dz = o.z - p.z,
       dy = o.y - p.y;
     if (Math.max(Math.abs(dx), Math.abs(dz)) > 9 || Math.abs(dy) > 4) return;
     const name = o.name ?? '';
+    if (o.role === 'door' && Math.abs(dy) < 1.42 && dx * dx + dz * dz < 49) doors.push(o);
+    if (o.doorOpen) return;
     const tall = dy + (o.height ?? 0) / 7;
     if (
       (o.flags & FLAG_WALL || o.role === 'wall' || /wall|pillar|column|arch/.test(name)) &&
@@ -47,8 +50,10 @@ export function soundField(model, p, place) {
       if (Math.abs(dx) < 0.77) reach[dz < 0 ? 0 : 1] = Math.min(reach[dz < 0 ? 0 : 1], Math.abs(dz));
       if (Math.abs(dz) < 0.77) reach[dx < 0 ? 2 : 3] = Math.min(reach[dx < 0 ? 2 : 3], Math.abs(dx));
     }
-    const kind =
-      /wood.*floor|floor.*wood|board floor|plank floor/.test(name) && Math.abs(dy) < 0.7
+    const kind = /^(?:pier|rope|mast|sail|ship deck|rigging)$/.test(name)
+      ? 'rigging'
+      : /wood.*floor|floor.*wood|board floor|plank floor|wooden boards|wooden planks/.test(name) &&
+          Math.abs(dy) < 0.7
         ? 'floor'
         : /window|shutter/.test(name)
           ? 'window'
@@ -62,7 +67,8 @@ export function soundField(model, p, place) {
                   ? 'tree'
                   : /stalagmite|flowstone|stalactite/.test(name)
                     ? 'drip'
-                    : /lava|campfire|embers|fire pit/.test(name)
+                    : /lava|campfire|embers|fire pit/.test(name) ||
+                        (name === 'fireplace' && o.flags & 0x800000)
                       ? 'heat'
                       : undefined;
     if (!kind) return;
@@ -71,17 +77,39 @@ export function soundField(model, p, place) {
     if (!nearest[kind] || nearest[kind].dist > dist) nearest[kind] = { dist, point: o };
   }
   for (const o of model.objects ?? []) inspect(o);
-  for (const house of model.houses ?? []) if (!house.boat) for (const o of house.tiles ?? []) inspect(o);
+  for (const house of model.houses ?? []) {
+    if (house.boat) inspect({ x: house.x, y: house.y, z: house.z, name: 'rigging', hidden: house.hidden });
+    else for (const o of house.tiles ?? []) inspect(o);
+  }
   const cavern = !!model.underground || vaults.has(place);
   const span = reach.reduce((a, b) => a + b, 0) / 4;
   return {
     nearest,
+    doors,
     enclosed: reach.filter((d) => d < 9).length >= 3,
     cavern,
     town: !cavern && (towns.has(place) || urban >= 2),
     delay: 0.034 + span * 0.009,
     cutoff: 3010 - span * 159,
   };
+}
+
+// Use the nearest visible threshold's live graphic when available. The
+// terrain snapshot itself may be unchanged for many open/close cycles.
+export function rainLeak(doors, hero, world, model) {
+  let leak = 0.29;
+  for (const d of doors) {
+    const item = d.serial ? world.items?.get(d.serial) : null;
+    if (item && (item.hidden || item.parent || (item.map ?? model.map) !== model.map)) continue;
+    const open = item
+      ? d.doorLift
+        ? (item.z - model.height) / 7 - d.y > 1.3
+        : item.itemId === d.id + Number(!d.doorOpen)
+      : d.doorOpen;
+    if (!open) continue;
+    leak = Math.max(leak, 1 - 0.118 * Math.hypot(d.x - hero.x, d.z - hero.z));
+  }
+  return leak;
 }
 
 export function createSoundscape(manager, settings = profile) {
@@ -421,9 +449,12 @@ export function createSoundscape(manager, settings = profile) {
           Math.abs(m.y - hero.y) < 1.5 &&
           Math.hypot(m.x - hero.x, m.z - hero.z) < 5,
       );
-    if (inside && wet > 0.15 && objects.window && variation % 2 === 0) {
+    if (inside && wet > 0.15 && (objects.window || field.doors.length) && variation % 2 === 0) {
       name = 'eaves';
-      point = objects.window;
+      point = objects.window ?? { point: field.doors[0] };
+    } else if (!inside && !field.cavern && objects.rigging && variation !== 3) {
+      name = variation === 1 ? 'boards' : 'rigging';
+      point = objects.rigging;
     } else if (patrons?.length >= 2 && (field.town || place === 'tavern') && variation === 3) {
       name = 'parlour';
       point = { point: patrons[0] };
@@ -453,12 +484,13 @@ export function createSoundscape(manager, settings = profile) {
             : 0.23
           : 1 - 0.49 * wet) *
       (manager._ambientEl ? 0.43 : 1);
-    const pace = 0.946 + Math.random() * 0.108;
+    const leak = name === 'eaves' ? rainLeak(field.doors, hero, world, model) : 1;
+    const pace = (0.946 + Math.random() * 0.108) * (0.84 + 0.16 * leak);
     play(
       name,
       bed,
       point ? position(point.point, model) : null,
-      gain * (name === 'bell' ? 0.277 : 0.554),
+      gain * (name === 'bell' ? 0.277 : 0.554) * leak,
       pace,
     );
     ambience = now + (field.cavern ? 2380 : field.town ? 6510 : 3810) + Math.random() * 3960;

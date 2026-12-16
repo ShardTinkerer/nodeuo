@@ -20,6 +20,7 @@ import { FieldTracks } from './field-tracks.js';
 import { groundStories } from './ground-stories.js';
 import { wearWeather } from '../world/garment-weather.js';
 import { Landscape } from './realm-landscape.js';
+import { harbourLight } from './tide-atmosphere.js';
 import { FieldVeil } from './field-veil.js';
 
 export function surfaceKind(id, meta) {
@@ -36,7 +37,7 @@ export function surfaceKind(id, meta) {
 // One batched overlay for low-contrast particles, plus terrain-clipped
 // geometry in the world layer. Only sample already-resident land data.
 export class TerrainAtmosphere {
-  constructor(parent, project, tiles, mobiles) {
+  constructor(parent, project, tiles, mobiles, renderer) {
     this.project = project;
     this.gfx = parent.addChild(new Graphics());
     this.gfx.eventMode = 'none';
@@ -46,7 +47,7 @@ export class TerrainAtmosphere {
     this.cover = 0;
     this.pass = tiles && mobiles ? new SurfacePass(tiles, mobiles) : null;
     this.echo = tiles?.parent ? new EchoReplay(tiles.parent) : null;
-    this.landscape = tiles?.parent ? new Landscape(tiles) : null;
+    this.landscape = tiles?.parent ? new Landscape(tiles, renderer) : null;
     this.fixtures = tiles?.parent ? new Fixtures(tiles) : null;
     this.habitat = this.pass ? new Habitat(tiles,mobiles) : null;
     this.tracks = this.pass ? new FieldTracks(tiles,mobiles) : null;
@@ -166,6 +167,7 @@ export class TerrainAtmosphere {
     const pad = 32 * s;
     g.visible = true;
     g.clear();
+    if (mode === 'full' && world.maritime) harbourLight(g, this.project, s, now);
     const count = Math.min(this.samples.length, Math.floor(tier.surfaces * quality));
     for (let i=0; i<count; i++) {
       const tile = this.samples[i];

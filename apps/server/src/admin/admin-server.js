@@ -518,7 +518,7 @@ export function startAdminServer(opts) {
       if (req.method === 'GET' && req.url?.startsWith('/admin-assets/')) {
         const name = decodeURIComponent(new URL(req.url, 'http://x').pathname.replace('/admin-assets/', ''));
         if (!DIRECTOR_MEDIA.has(name) && !new Set(['admin.css', 'admin-core.js', 'map-worker.js', 'studio-workbenches.js',
-          'director.js', 'director.css', 'director-cast.js', 'director-events.js', 'director-calendar.js', 'director-checks.js', 'director-scenes.js', 'director-player.js',
+          'director.js', 'director.css', 'director-cast.js', 'director-events.js', 'director-course.js', 'director-calendar.js', 'director-checks.js', 'director-scenes.js', 'director-player.js',
           'gm-land.js', 'gm-land.css', 'encounter-studio.js', 'npc-lens.js',
           'atelier.js', 'atelier.css', 'model-studio.js', 'model-studio.css', 'model-library.js', 'model-library.css',
           'movement-core.js', 'quest-playthrough.js', 'dialog-registry.js', 'walk-preview.js', 'walk-preview.css', 'landscape-brush.js',

@@ -102,14 +102,22 @@ function banner(g, o) {
     const z = 0.128 + 0.055 * v - 0.094 * Math.abs(u) + 0.065 * Math.cos(9 * u);
     return [...point(u, h, z), 0, 0, v];
   };
-  const top = row(0, 1.818), crest = row(0, 1.57), centre = row(0, 1.169),
-    base = row(0, 0.741), tip = row(0, 0.268);
-  const tri = (a,b,d,col=c) => g.face(a,b,d,col,1,34);
-  const quad = (a,b,d,e,col=c) => g.quad(a,b,d,e,col,1,34);
+  const top = row(0, 1.818),
+    crest = row(0, 1.57),
+    centre = row(0, 1.169),
+    base = row(0, 0.741),
+    tip = row(0, 0.268);
+  const tri = (a, b, d, col = c) => g.face(a, b, d, col, 1, 34);
+  const quad = (a, b, d, e, col = c) => g.quad(a, b, d, e, col, 1, 34);
   for (const i of [-1, 1]) {
-    const outer = row(0.223*i, 1.169), inner = row(0.119*i, 1.169);
-    const a = row(0.437*i, 1.818), b = row(0.437*i, 1.169), d = row(0.437*i, 0.586);
-    const aa = row(0.486*i, 1.818), bb = row(0.486*i, 1.169), dd = row(0.486*i, 0.621);
+    const outer = row(0.223 * i, 1.169),
+      inner = row(0.119 * i, 1.169);
+    const a = row(0.437 * i, 1.818),
+      b = row(0.437 * i, 1.169),
+      d = row(0.437 * i, 0.586);
+    const aa = row(0.486 * i, 1.818),
+      bb = row(0.486 * i, 1.169),
+      dd = row(0.486 * i, 0.621);
     quad(top, a, outer, crest);
     tri(a, b, outer);
     tri(outer, b, d);
@@ -146,7 +154,11 @@ export function drawLife(g, model, handled = new Set(), leaves, unlisted, cache,
     } else if (id === 0xf6c || /moongate/.test(name)) {
       if (cache) cache.prop(g, 'portal', o, () => portal(g, o));
       else portal(g, o);
-    } else if (name === 'sparkle' || name === 'light' || (id === 0x1647 && name === 'light source' && (o.flags & 0x800000))) {
+    } else if (
+      name === 'sparkle' ||
+      name === 'light' ||
+      (id === 0x1647 && name === 'light source' && o.flags & 0x800000)
+    ) {
       const points = name === 'sparkle' ? 9 : 1;
       for (let j = 0; j < points; j++) {
         const r = points === 1 ? 0.052 : 0.016 + (j % 3) * 0.008;
@@ -182,9 +194,10 @@ export function drawLife(g, model, handled = new Set(), leaves, unlisted, cache,
       if (!trees.has(k)) {
         trees.add(k);
         if (cache) {
-          const key = [id, name, o.color, o.hue, x + model.ox, z + model.oz, x * x + z * z < 144].join('/');
-          cache.prop(g, key, o, () => tree(g, o, n));
-        } else tree(g, o, n);
+          const tier = canopyTier(g, x, z);
+          const key = [id, name, o.color, o.hue, x + model.ox, z + model.oz, tier].join('/');
+          cache.prop(g, key, o, () => tree(g, o, n, tier));
+        } else tree(g, o, n, canopyTier(g, x, z));
       }
     } else if (drawUndergrowth(g, o, n, canopy)) {
       // Some canopy layers are already represented by the tree on this tile.
@@ -215,12 +228,21 @@ export function drawLife(g, model, handled = new Set(), leaves, unlisted, cache,
   if (boards.length) signs(g, boards);
 }
 
+// Leave space for the next shop or path behind a dense grove. Only the
+// decorative crown detail varies, never the positions of branch tips.
+export function canopyTier(g, x, z) {
+  const d = x * x + z * z;
+  const capacity = g.remaining + g.count;
+  if (d >= 144 || g.remaining < Math.max(1200, 0.1 * capacity)) return 0;
+  return d < 81 && g.remaining > Math.max(2100, 0.2 * capacity) ? 2 : 1;
+}
+
 // A crown is a shallow mass of shaded leaves under several layers of
 // perforated sprays. Keep seed and branch tips anchored to world coordinates
 // even when the worker rebases the terrain or changes detail level.
 function sprays(tri, x, y, z, r, c, seed, near) {
   tri.crown?.(x, y + r * 0.06, z);
-  const k = near ? 6 : 5;
+  const k = 6;
   const base = [x, y - r * 0.21, z],
     tip = [x + r * 0.17, y + r * 0.49, z - r * 0.13];
   let previous;
@@ -249,6 +271,28 @@ function sprays(tri, x, y, z, r, c, seed, near) {
       const t = [x + u * dr * 0.57 + v * r * 0.32, h + r * (fan + 0.15), z + v * dr * 0.57 - u * r * 0.32];
       const mid = [x + u * dr * 0.62, h + r * (0.11 + fan * 0.32), z + v * dr * 0.62];
       const col = f ? tint(c, 1.08 + fan * 0.22) : b;
+      if (f) {
+        if (j % 2) continue;
+        // The extra spray diverges into a pair of curved leaflets. A
+        // small fold near the midrib lets light through from either side.
+        const bud = [x + u * r * 0.31, y + r * 0.24, z + v * r * 0.31];
+        for (const sign of [-1, 1]) {
+          const length = (0.64 + fan * 0.53 + 0.052 * sign) * r;
+          const w = (0.27 + fan * 0.11) * r * sign;
+          const corner = (distance, offset, rise) => [
+            bud[0] + u * length * distance - v * w * offset,
+            bud[1] + r * rise,
+            bud[2] + v * length * distance + u * w * offset,
+          ];
+          const rib = corner(0.54, 0.42, 0.19 + fan * 0.27);
+          const edge = corner(0.55, 1.19, 0.114);
+          const end = corner(1, 0.74, fan * 0.57 - 0.04 + 0.079 * sign);
+          tri(bud, rib, edge, col, 45);
+          tri(edge, rib, end, tint(col, 1.13), 45);
+          tri(bud, corner(0.56, -0.11, 0.066), rib, tint(col, 0.88), 45);
+        }
+        continue;
+      }
       tri(mid, p, q, col, 19);
       tri(mid, t, p, tint(col, 1.12), 19);
       tri(mid, q, f ? tip : base, col, 19);
@@ -259,7 +303,7 @@ function sprays(tri, x, y, z, r, c, seed, near) {
           [p[0] - 0.21 * v * r, p[1] + 0.19 * r, p[2] + 0.21 * u * r],
           [p[0] - 0.12 * r * u, p[1] - 0.12 * r, p[2] - 0.12 * r * v],
           tint(col, 1.21),
-          19,
+          45,
         );
       }
     }
@@ -318,13 +362,13 @@ function greatYew(g, x, y, z, n) {
   }
 }
 
-function tree(g, o, n) {
+function tree(g, o, n, tier) {
   const { x, y, z, id, name = '' } = o;
   const pine = /pine|cedar|fir tree/.test(name);
   const palm = /palm/.test(name);
   const bloom = id === 0x2476 || name.includes('cherry');
   const fruit = /apple|pear|peach/.test(name);
-  const near = x * x + z * z < 144;
+  const near = tier > 0;
   const c =
     o.color ??
     (bloom ? 0xac654b : pine ? 0x344c39 : [0x7d7939, 0x5e6638, 0x485a39, 0x985e2b][Math.floor(n * 4)]);
@@ -338,21 +382,35 @@ function tree(g, o, n) {
     // Five asymmetric buttresses, each with a curved exposed ridge,
     // two flanks and a split reaching back down into the soil.
     for (let i = 0; i < 5; i++) {
-      const a = i * 1.257 + n * .417, c = Math.cos(a), s = Math.sin(a);
-      const arc = Math.sin(4.291*i+n*7), span = .741+.153*arc;
-      const p = (r,y,w) => [r*c-w*s,y,r*s+w*c];
-      const spine = [p(.127,.63+.15*arc,0),p(.359,.224,.056*arc),p(span*.759,.089,.092*arc),p(span,-.046,.043*arc)];
-      const shade = tint(bark,.92+.12*arc);
-      for (const sign of [-1,1]) {
-        const inner = p(.19,.084,sign*.138), outer = p(span*.77,-.027,sign*.083+.092*arc);
-        tri(spine[0],inner,spine[1],shade,20);
-        tri(spine[1],inner,outer,shade,20);
-        tri(spine[1],outer,spine[2],shade,20);
-        tri(spine[2],outer,spine[3],shade,20);
+      const a = i * 1.257 + n * 0.417,
+        c = Math.cos(a),
+        s = Math.sin(a);
+      const arc = Math.sin(4.291 * i + n * 7),
+        span = 0.741 + 0.153 * arc;
+      const p = (r, y, w) => [r * c - w * s, y, r * s + w * c];
+      const spine = [
+        p(0.127, 0.63 + 0.15 * arc, 0),
+        p(0.359, 0.224, 0.056 * arc),
+        p(span * 0.759, 0.089, 0.092 * arc),
+        p(span, -0.046, 0.043 * arc),
+      ];
+      const shade = tint(bark, 0.92 + 0.12 * arc);
+      for (const sign of [-1, 1]) {
+        const inner = p(0.19, 0.084, sign * 0.138),
+          outer = p(span * 0.77, -0.027, sign * 0.083 + 0.092 * arc);
+        tri(spine[0], inner, spine[1], shade, 20);
+        tri(spine[1], inner, outer, shade, 20);
+        tri(spine[1], outer, spine[2], shade, 20);
+        tri(spine[2], outer, spine[3], shade, 20);
       }
-      const root=p(span*.622,.077,.066*arc);
-      tri(spine[2],root,p(span*.905,-.017,.224),shade,20);
-      if(i%2===0)tri(spine[2],spine[1],p(.43,.11,.053),0x526132,10);
+      const root = p(span * 0.622, 0.077, 0.066 * arc);
+      tri(spine[2], root, p(span * 0.905, -0.017, 0.224), shade, 20);
+      if (tier === 2 && i % 2) {
+        const knuckle = p(0.451, 0.074, 0.127);
+        link(spine[1], knuckle, 0.068, 0.049, shade, 20, 4);
+        link(knuckle, p(span * 1.14, -0.066, 0.281 * arc), 0.057, 0.011, shade, 20, 4);
+      }
+      if (i % 2 === 0) tri(spine[2], spine[1], p(0.43, 0.11, 0.053), 0x526132, 10);
     }
   }
   if (pine) {
@@ -413,7 +471,17 @@ function tree(g, o, n) {
       h - 0.36 + Math.sin(17 * i) * 0.267,
       k[2] + v * r * 0.47 - u * 0.49,
     ];
-    link(arm, k, 0.132 - i * 0.008, 0.077, bark, 20, 5);
+    if (tier === 2) {
+      const joint = [
+        arm[0] * 0.39 + k[0] * 0.61 - v * 0.056,
+        arm[1] * 0.39 + k[1] * 0.61 + 0.083,
+        k[2] * 0.61 + u * 0.056,
+      ];
+      link(arm, joint, 0.146 - i * 0.008, 0.108 - i * 0.004, bark, 20, 6);
+      link(joint, k, 0.113 - i * 0.004, 0.077, bark, 20, 5);
+      const knot = [joint[0] + v * 0.146, joint[1] + 0.171, joint[2] - u * 0.145];
+      link(joint, knot, 0.066, 0.021, tint(bark, 0.85), 20, 4);
+    } else link(arm, k, 0.132 - i * 0.008, 0.077, bark, 20, 5);
     link(k, tip, 0.084, 0.026, bark, 20, 4);
     link(k, twig, 0.063, 0.021, tint(bark, 0.85), 20, 4);
     if (near || dead) {
@@ -426,7 +494,7 @@ function tree(g, o, n) {
     sprays(tri, ...tip, r * (0.824 + i * 0.041), shade, seed, near);
     if (near) {
       const t = [twig[0] + u * 0.24, twig[1] + 0.23, twig[2] + v * 0.22];
-      sprays(tri, ...t, r * 0.47, tint(shade, 1.16), seed + 0.27, false);
+      if (i % 2 === 0) sprays(tri, ...t, r * 0.47, tint(shade, 1.16), seed + 0.27, false);
       if (fruit) oval(t[0], t[1] - 0.18, t[2], 0.062, 0.062, 0.059, 0x883426, 0, 4);
     }
   }
@@ -435,7 +503,14 @@ function tree(g, o, n) {
 
 function garden(g, o, n) {
   const { x, y, z, name, id } = o;
-  const { link, oval, taper, tri } = arbor(g, x, y, z, n * tau, x*x + z*z < 81 && /hedge|bush|tree/.test(name));
+  const { link, oval, taper, tri } = arbor(
+    g,
+    x,
+    y,
+    z,
+    n * tau,
+    x * x + z * z < 81 && /hedge|bush|tree/.test(name),
+  );
   const potted = /pot|plant/.test(name),
     bloom = /flower/.test(name);
   if (/cactus/.test(name)) {
@@ -455,7 +530,7 @@ function garden(g, o, n) {
     return;
   }
   if (/mushroom/.test(name)) {
-    return mushroom(g,o,n);
+    return mushroom(g, o, n);
   }
   if (potted) {
     taper(0, 0, 0, 0.21, 0.21, 0.337, 0.337, 0.461, 0x89503c, 0, 8);

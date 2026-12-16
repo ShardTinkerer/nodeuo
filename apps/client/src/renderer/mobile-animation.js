@@ -384,6 +384,10 @@ const ACTION_FPS = {
 const DEFAULT_FPS = 8;
 const CLASSIC_CHARACTER_FRAME_SECONDS = 0.080;
 
+export function animationFacing(uoDir) {
+  return Math.abs((uoDir & 7) - 3);
+}
+
 export class MobileAnimation {
   constructor() {
     this.body = 0;
@@ -502,18 +506,7 @@ export class MobileAnimation {
    *  on the South facing — characters looked sideways every step. */
   setDirection(uoDir) {
     const d = uoDir & 7;
-    let realDir, isMirror;
-    switch (d) {
-      case 0: realDir = 3; isMirror = true;  break;  // N  → W frame, mirrored
-      case 1: realDir = 2; isMirror = true;  break;  // NE → SW frame, mirrored
-      case 2: realDir = 1; isMirror = true;  break;  // E  → S frame, mirrored
-      case 3: realDir = 0; isMirror = false; break;  // SE
-      case 4: realDir = 1; isMirror = false; break;  // S
-      case 5: realDir = 2; isMirror = false; break;  // SW
-      case 6: realDir = 3; isMirror = false; break;  // W
-      case 7: realDir = 4; isMirror = false; break;  // NW
-      default: realDir = 0; isMirror = false;        // unreachable
-    }
+    const realDir = animationFacing(d), isMirror = d < 3;
     if (realDir === this.direction && isMirror === this.mirror) return;
     this.direction = realDir;
     this.mirror = isMirror;
@@ -763,6 +756,7 @@ export class MobileAnimation {
     if (selected === primary) return;
     const key = `${body}:${this.action}:${primary}:${selected}`;
     if (_fallbackWarned.has(key)) return;
+    if (_fallbackWarned.size >= 512) _fallbackWarned.delete(_fallbackWarned.values().next().value);
     _fallbackWarned.add(key);
     const name = typeof this.action === 'number' ? `group ${this.action}` : `action '${this.action}'`;
     const primaryName = GROUP_NAME.get(tableForBody(body)) ?? 'primary';
@@ -776,7 +770,8 @@ export class MobileAnimation {
     // The native frame can be evicted while an Originals fit is drawing a
     // different texture. A later return to native art must load it again.
     if (this._currentTex?.destroyed || (this._currentTex &&
-        (this._currentPack !== assets.graphicsVersion || this._currentAtlas !== assets.mobilesAtlas))) {
+        (this._currentPack !== assets.graphicsVersion || this._currentAtlas !== assets.mobilesAtlas ||
+          this._currentRevision !== assets.mobileRevision))) {
       this._currentTex = null;
       this._currentMeta = null;
     }
@@ -815,6 +810,7 @@ export class MobileAnimation {
     this._currentTex = tex.texture;
     this._currentPack = assets.graphicsVersion;
     this._currentAtlas = assets.mobilesAtlas;
+    this._currentRevision = assets.mobileRevision;
     this._currentMeta = { cx: tex.cx, cy: tex.cy, w: tex.w, h: tex.h };
     this._currentGroupId = groupId;
     this._frameCount = tex.frameCount;
@@ -829,9 +825,9 @@ export class MobileAnimation {
     if (current) return current;
     const { body, action, direction, frame } = this;
     const groupId = resolveRenderableGroup(body, action, this._context(), direction);
-    const atlas = assets.mobilesAtlas, pack = assets.graphicsVersion;
+    const atlas = assets.mobilesAtlas, pack = assets.graphicsVersion, revision = assets.mobileRevision;
     const tex = await assets.mobileFrameTexture(body, groupId, direction, frame);
-    if (atlas !== assets.mobilesAtlas || pack !== assets.graphicsVersion) return null;
+    if (atlas !== assets.mobilesAtlas || pack !== assets.graphicsVersion || revision !== assets.mobileRevision) return null;
     // A turn, movement or body change can finish while the atlas is loading.
     if (body !== this.body || action !== this.action || direction !== this.direction || frame !== this.frame
         || groupId !== this.currentGroupId()) return null;
@@ -839,6 +835,7 @@ export class MobileAnimation {
       this._currentTex = tex.texture;
       this._currentPack = assets.graphicsVersion;
       this._currentAtlas = assets.mobilesAtlas;
+      this._currentRevision = revision;
       this._currentMeta = { cx: tex.cx, cy: tex.cy, w: tex.w, h: tex.h };
       this._currentGroupId = groupId;
       this._frameCount = tex.frameCount;

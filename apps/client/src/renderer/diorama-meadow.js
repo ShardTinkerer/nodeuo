@@ -101,6 +101,11 @@ void main(){
       float width=(.051+.047*fract(a*.47))*size;
       p.xz+=axis*(.052+.245*fract(a*.67))+(axis*(height-.5)*1.76+across*side)*width;
       p.y+=.003*b+width*height*.184;
+      if(economy==0 && span<8.){
+        float stir=pressure(p);
+        p.xz+=axis*.127*stir;
+        p.y+=stir*width*(.36+height*.81+.29*sin(time*6.+a));
+      }
       rgb=mix(vec3(.19,.132,.047),vec3(.468,.263,.077),fract(a*.373));
       rgb=mix(rgb,vec3(.711,.302,.061),.45*autumn);
     }else{

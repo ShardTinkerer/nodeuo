@@ -41,6 +41,12 @@ export default function buildHouseTransferDeed(api) {
         try { destroyItemBySerial(api, item.serial); } catch { /* advisory */ }
         return true;
       }
+      // A second deed issued before a transfer cannot transfer the house
+      // again after the original owner has already given up their rights.
+      if ((item.fromSerial >>> 0) !== (house.ownerSerial >>> 0)) {
+        user.client.sendSystemMessage?.('This deed no longer matches the house owner.');
+        return true;
+      }
       // The current house owner cannot accept their own transfer.
       if (house.ownerSerial === (user.serial >>> 0)) {
         user.client.sendSystemMessage?.('You already own that house.');
@@ -60,12 +66,20 @@ export default function buildHouseTransferDeed(api) {
         return true;
       }
 
-      const ok = houseReg.transferOwnership(house, user);
+      const accept = () => {
+        if (!houseReg.transferOwnership(house, user)) return false;
+        syncRegistryHouseToMulti(api, house);
+        destroyItemBySerial(api, item.serial);
+        return true;
+      };
+      // Persist the new registry owner, any ACL anchor, and the consumed
+      // deed in one commit. Notify only after the in-memory swap finishes.
+      const journal = world?.mutationJournal;
+      const ok = journal?.withWorldMeta ? journal.withWorldMeta(accept) : accept();
       if (!ok) {
         user.client.sendSystemMessage?.('The transfer cannot be completed.');
         return true;
       }
-      syncRegistryHouseToMulti(api, house);
       // Notify both sides. Previous-owner notification only fires if they
       // are still online (their client may be null on a cold transfer).
       user.client.sendSystemMessage?.(
@@ -75,7 +89,6 @@ export default function buildHouseTransferDeed(api) {
       prevOwner?.client?.sendSystemMessage?.(
         `${user.name ?? 'A player'} has accepted ownership of your house.`,
       );
-      try { destroyItemBySerial(api, item.serial); } catch { /* advisory */ }
       return true;
     },
   };

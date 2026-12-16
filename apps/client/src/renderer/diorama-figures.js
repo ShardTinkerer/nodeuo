@@ -37,7 +37,7 @@ import { visualLabel } from './diorama-species.js';
 import { visualTrait } from './diorama-insignia.js';
 import { bodyMark } from './diorama-breeds.js';
 import { legWear, shoes } from './diorama-footwear.js';
-import { footHeight, shoePlane, soleGeometry } from './diorama-footing.js';
+import { footHeight, shoePlane, soleGeometry, supportHeight } from './diorama-footing.js';
 import { costumeFor, dressed, accents, pumpkin, fan } from './diorama-costumes.js';
 import { hand, sleeve, wristAt } from './diorama-hand.js';
 import { armMetal, LEATHER, wearSurface } from './diorama-outfit.js';
@@ -135,6 +135,15 @@ export function sampleFigure(m, world, assets, origin, anim, now, active) {
   const body = m.body || m.bodyId || 0;
   const self = m.serial != null && m.serial === world.player?.serial;
   const ghost = isDeadBody(body) || (!!m.dead && (canRenderWearables(body) || self));
+  const vessel = !self && world.maritime?.ghostShip;
+  const mariner =
+    vessel &&
+    vessel.map === origin.map &&
+    vessel.intensity > 0 &&
+    (body === 402 || ((body === 400 || body === 401) && m.equipment?.get?.(22)?.itemId === 0x1f03)) &&
+    Math.abs(vessel.x - p.x) < 2 &&
+    Math.abs(vessel.y - p.y) < 4 &&
+    Math.abs(p.z - vessel.z - 3) < 1;
   const humanoid = ghost || canRenderWearables(body);
   const gear = {};
   // Transformed characters retain their real inventory on the server.
@@ -208,6 +217,7 @@ export function sampleFigure(m, world, assets, origin, anim, now, active) {
     corvid: species === 'bird' && (body === 7 || /\b(crow|raven)\b/i.test(label ?? '')),
     pack: pack ? { id: pack.itemId, color: swatch(assets, pack.hue) } : null,
     ghost,
+    ...(mariner && { mariner: true }),
     mounted: !!gear[25],
     gear,
     action,
@@ -292,7 +302,7 @@ function humanoid(g, m, stone = false) {
     0.003 * hero +
     0.026 * strain +
     (m.pitchForward ?? 0) -
-    (m.contact ?? 0)*(m.mounted?.033:.057) +
+    (m.contact ?? 0) * (m.mounted ? 0.033 : 0.057) +
     pose.attack * (m.mounted ? 0.104 : 0.071) -
     pose.recoil * 0.102 -
     pose.guard * 0.034 -
@@ -305,10 +315,10 @@ function humanoid(g, m, stone = false) {
   const stride = pose.step + (pose.guard - pose.recoil) * 0.124 + 0.074 * relax + 0.029 * hero;
   const footX = 0.119 + pose.guard * 0.071 + 0.008 * relax + 0.054 * hero;
   const left = planted
-    ? footHeight(m, -footX * size, -stride * size, yaw, -(m.grade ?? 0) * pose.step) / size
+    ? supportHeight(m, -footX * size, -stride * size, yaw, -(m.grade ?? 0) * pose.step, -pose.lift) / size
     : 0;
   const right = planted
-    ? footHeight(m, footX * size, stride * size, yaw, (m.grade ?? 0) * pose.step) / size
+    ? supportHeight(m, footX * size, stride * size, yaw, (m.grade ?? 0) * pose.step, pose.lift) / size
     : 0;
   if (planted || upright) {
     // Let the pelvis follow the lower contact before the two-link knee
@@ -356,7 +366,11 @@ function humanoid(g, m, stone = false) {
   const boots = stone ? hide : fabric(eq[3], 0x412b28);
   const natural = stone ? 0x798986 : [0x4c291e, 0x342118, 0x97683c, 0x7d4923][n % 4];
   const hairColor = stone ? natural : (hair?.color ?? natural);
-  const hood = m.ghost || robeCoversHead(robe?.id, m.body) || (!hat && robe?.name?.includes('shroud'));
+  const hood =
+    m.ghost ||
+    (m.mariner && !hat) ||
+    robeCoversHead(robe?.id, m.body) ||
+    (!hat && robe?.name?.includes('shroud'));
   const cover = hood ? 'helm' : headCover(hat);
   const skirt = robe || eq[23] || m.ghost || stone;
   const cloth = stone
@@ -430,7 +444,7 @@ function humanoid(g, m, stone = false) {
       if (!skirt || ride || sit) {
         if (close || (planted && detailed)) {
           const { joint } = hinge(hip, ankle, upright ? 0.39 : 0.409, upright ? 0.394 : 0.414, [
-            (ride ? 0.58 : 0.094) * side,
+            (ride ? 0.58 : 0.094) * side + (ride ? 0 : (m.loadSide ?? 0) * 1.54),
             0,
             1,
           ]);
@@ -738,7 +752,15 @@ function humanoid(g, m, stone = false) {
         target[2] += 0.013 * strain + 0.01 * lean * side;
         pitch = relax * 0.103 + 0.036 * side * lean;
         if (m.adjust) ({ pitch, roll } = adjustPalm(target, pitch, side, m.adjust));
-        else if (warming) {
+        else if (m.gather && !warming && side === (eq[2] ? 1 : -1)) {
+          // Draw the free hand towards the cloak fastening. The same
+          // IK target drives the wrist and the hand. Gear always wins.
+          const gather = m.gather * relax;
+          target[0] += gather * (side * 0.104 - target[0]);
+          target[1] += gather * (1.297 - target[1]);
+          target[2] += gather * (0.226 - target[2]);
+          pitch += gather * (1.19 - pitch);
+        } else if (warming) {
           target[0] += warming * (side * 0.041 - target[0]);
           target[1] += warming * (1.176 + side * 0.013 - target[1]);
           target[2] += warming * (0.263 - target[2]);
@@ -765,6 +787,7 @@ function humanoid(g, m, stone = false) {
     }
     if (held && m.gripLag && !drawHand && !archer && !spell && !book && !attack && !sit) {
       target[2] += m.gripLag * side;
+      target[0] -= (m.loadSide ?? 0) * 0.71;
       target[1] -= Math.abs(m.gripLag) * 0.51;
       pitch += m.gripLag * 1.57;
     }
@@ -944,7 +967,48 @@ function humanoid(g, m, stone = false) {
     if (lod) whiskers(head, m, growth, beard.color ?? natural, cover === 'helm');
     else facialHair(head, beard, natural, stone, detailed && !simplified);
   }
-  if (hood) {
+  if (hood && m.mariner) {
+    // The drowned crew wear short salt-stained cowls over a separate
+    // storm collar. Keep the rolled cloth clear of the existing head.
+    const captain = m.body === 401;
+    r.profile(
+      0,
+      0,
+      0,
+      [
+        [1.223, 0.281, 0.187, -0.019],
+        [1.298, 0.287, 0.176, -0.018],
+        [1.384, 0.201, 0.145, -0.021],
+        [1.425, 0.115, 0.126, -0.009],
+      ],
+      captain ? 0x305a60 : tint(base, 0.61),
+      cloth,
+      9,
+      1,
+    );
+    oval(0, 1.565, -0.053, 0.132, 0.178, 0.117, base, cloth, 7);
+    oval(0, 1.676, -0.022, 0.135, 0.074, 0.148, base, cloth, 7);
+    for (const s of [-1, 1]) {
+      link([s * 0.086, 1.404, 0.003], [s * 0.121, 1.549, 0.031], 0.059, 0.038, base, cloth, 5);
+      link([s * 0.121, 1.549, 0.031], [s * 0.103, 1.675, 0.044], 0.038, 0.045, base, cloth, 5);
+      link([s * 0.227, 1.318, 0.086], [s * 0.019, 1.242, 0.176], 0.012, 0.013, edge, 15, 4);
+      if (captain) {
+        r.sweep(
+          [
+            [[s * 0.269, 1.312, -0.03], 0.019],
+            [[s * 0.278, 1.262, -0.14], 0.032],
+            [[s * 0.249, 1.065, -0.194], 0.008],
+          ],
+          [1, 0, 0],
+          edge,
+          16,
+          5,
+        );
+        oval(s * 0.238, 1.297, 0, 0.071, 0.042, 0.119, edge, 16, 6);
+      }
+    }
+    oval(0, 1.246, 0.173, 0.027, 0.039, 0.014, captain ? 0xe9b862 : 0x95c6b7, 16, 5);
+  } else if (hood) {
     taper(0, 1.303, -0.111, 0.213, 0.129, 0.117, 0.155, 0.396, base, cloth, 7, 0, 0, 0);
     oval(0, 1.707, -0.024, 0.151, 0.093, 0.19, base, cloth, 6);
     for (const s of [-1, 1]) {

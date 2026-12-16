@@ -6,11 +6,13 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { loadWorldSnapshotSync } from '../../apps/server/src/world/sqlite-store.js';
+import { patrol, voyage, eventPatrol, stepMs } from './mixed-patrol.mjs';
 import { Participant, waitFor } from './mixed-shard-clients.mjs';
-import { siegeEncounters, relogWave, inspectPossessions } from './mixed-siege.mjs';
+import { siegeEncounters, dragonEncounter, relogWave, inspectPossessions } from './mixed-siege.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -20,16 +22,31 @@ const { values } = parseArgs({
     siege: { type: 'boolean' },
     waves: { type: 'string' },
     label: { type: 'string' },
+    seconds: { type: 'string' },
+    slow: { type: 'boolean' },
+    events: { type: 'boolean' },
   },
 });
+const seconds = Number(values.seconds ?? 0);
+const paced = values.seconds !== undefined;
+if (paced) {
+  assert.ok(Number.isInteger(seconds) && seconds >= 10 && seconds <= 1200, '--seconds range is 10..1200');
+  assert.equal(values.waves, undefined, 'use siege mode for relog waves');
+  values.siege = true;
+  if (seconds >= 35) values.save = true;
+}
 const groups = Number(values.groups ?? (values.siege ? 3 : 1)),
-  rounds = Number(values.rounds);
-const waves = Number(values.waves ?? (values.siege ? Math.min(rounds, 2) : 0));
+  rounds = paced ? (seconds * 1000) / stepMs : Number(values.rounds);
+const waves = Number(values.waves ?? (values.siege && !paced ? Math.min(rounds, 2) : 0));
 assert.ok(Number.isInteger(groups) && groups >= 1 && groups <= 26, '--groups must be 1..26');
-assert.ok(Number.isInteger(rounds) && rounds >= 1 && rounds <= 255, '--rounds must be 1..255');
+assert.ok(Number.isInteger(rounds) && rounds >= 1 && (paced || rounds <= 255), '--rounds must be 1..255');
 assert.ok(Number.isInteger(waves) && waves >= 0 && waves <= Math.min(rounds, 12), 'invalid wave count');
-if (values.siege) assert.ok(groups >= 2 && waves >= 1, '--siege requires at least two groups and one wave');
+if (values.siege)
+  assert.ok(groups >= 2 && (paced || waves >= 1), '--siege requires at least two groups and one wave');
 else assert.equal(waves, 0, '--waves requires --siege');
+if (values.events) assert.ok(paced, '--events requires an independent patrol with --seconds');
+if (values.slow)
+  assert.ok(groups >= 2 && !paced, '--slow needs two or more groups outside the capacity test');
 const { label } = values;
 if (label !== undefined) assert.match(label, /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/);
 const reportPath = label
@@ -63,8 +80,15 @@ const report = {
     arch: process.arch,
     release: JSON.parse(readFileSync('package.json', 'utf8')).version,
   },
-  scenario: { mode: values.siege ? 'siege' : 'mixed', groups, waves, rounds, save: !!values.save },
+  scenario: {
+    mode: paced ? 'capacity' : values.siege ? 'siege' : 'mixed',
+    groups,
+    waves,
+    rounds,
+    save: !!values.save,
+  },
   phasesMs: {},
+  retainedHeap: [],
   waves: [],
   checks: {},
   ok: false,
@@ -76,6 +100,8 @@ const report = {
   worldDeltas: 0,
   rejected: 0,
 };
+if (values.slow) report.scenario.slow = true;
+if (values.events) report.scenario.events = true;
 let server;
 let clients = [];
 function stats(numbers) {
@@ -106,20 +132,33 @@ async function start() {
     UO_HUFFMAN: '1',
     UO_LOG_PACKETS: '0',
     NODE_ENV: 'development',
+    NODEUO_AUDIT_SLOW: values.slow ? '1' : '0',
     UO_SAVE_INTERVAL_MS: values.save ? '30000' : '0',
   });
   const child = spawn(
     process.execPath,
-    ['--import', './tools/audit/mixed-shard-telemetry.mjs', 'apps/server/src/main.js'],
+    ['--expose-gc', '--import', './tools/audit/mixed-shard-telemetry.mjs', 'apps/server/src/main.js'],
     { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe', 'ipc'] },
   );
-  const current = (server = { child, tcpPort, output: '' });
+  const current = (server = { child, tcpPort, output: '', saves: [], saveFailed: false });
+  // Track completed intervals independently of the bounded log tail. Lines
+  // can span multiple pipe reads on long or heavily loaded stages.
+  createInterface({ input: child.stdout }).on('line', (line) => {
+    const m = /\[uo-node\] auto-saved \(interval;.*?, ([\d.]+)ms\)/.exec(line);
+    if (m) current.saves.push(Number(m[1]));
+  });
+  createInterface({ input: child.stderr }).on('line', (line) => {
+    if (line.includes('[uo-node] auto-save failed:')) current.saveFailed = true;
+  });
   child.on('error', (error) => {
     current.error = error;
   });
   child.on('message', (message) => {
     if (message.type === 'telemetry') samples.push(message.sample);
-    if (message.type === 'costs') current.costs = message.rows;
+    if (message.type === 'costs') {
+      current.costs = message.rows;
+      report.retainedHeap.push(message.heap);
+    }
   });
   function capture(chunk) {
     current.output = (current.output + chunk.toString()).slice(-256000);
@@ -187,6 +226,7 @@ async function stop() {
   assert.equal(response.status, 202);
   await waitFor(() => server.child.exitCode != null || server.child.signalCode != null, 'shutdown', 30000);
   assert.equal(server.child.exitCode, 0);
+  assert.equal(server.saveFailed, false, 'An interval save failed.');
   assert.ok(server.output.includes('[uo-node] final save written'));
   report.phasesMs[server.restarted ? 'secondShutdown' : 'firstShutdown'] = performance.now() - shutdownStart;
   server = undefined;
@@ -222,15 +262,46 @@ try {
   const loginAt = performance.now();
   await connect(false);
   report.phasesMs.login = performance.now() - loginAt;
+  if (values.slow) {
+    const { slowProbe } = await import('./mixed-slow.mjs');
+    report.slow = await slowProbe(server, clients);
+  }
   const encounterAt = performance.now();
-  if (values.siege) report.encounters = await siegeEncounters(clients);
+  if (values.siege)
+    report.encounters = await siegeEncounters(clients, (report.spellTrace = {}), values.events);
   else await encounters();
+  if (paced && !values.events) report.encounters.voyage = await voyage(clients[2]);
   report.phasesMs.encounters = performance.now() - encounterAt;
-  report.checks.encounters = true;
+  report.checks.encounters = !values.events;
   const walkingAt = Date.now();
-  const deadline = walkingAt + 50000;
-  while (report.rounds < rounds || (values.save && !report.autosaves)) {
-    if (report.rounds >= rounds && Date.now() > deadline) throw new Error('Expected interval save');
+  const saves = () => server.saves.length;
+  if (paced) {
+    const count = saves();
+    if (values.events) {
+      const staff = clients[2];
+      const walkers = clients.filter((client) => client !== staff);
+      const controller = new AbortController();
+      try {
+        [report.stage] = await Promise.all([
+          patrol(walkers, rounds, metrics, samples, stats, controller.signal),
+          eventPatrol(
+            staff,
+            seconds,
+            report.encounters,
+            () => dragonEncounter(staff, report.spellTrace),
+            controller.signal,
+          ),
+        ]);
+      } finally {
+        controller.abort();
+      }
+    } else report.stage = await patrol(clients, rounds, metrics, samples, stats);
+    report.checks.encounters = true;
+    report.stage.saves = saves() - count;
+    report.stage.saveMs = stats(server.saves.slice(count));
+    report.rounds = rounds;
+  }
+  while (report.rounds < rounds) {
     await sleep(450);
     if (
       report.waves.length < waves &&
@@ -241,7 +312,6 @@ try {
       );
     } else await Promise.all(clients.map((client) => client.step(report.rounds)));
     report.rounds++;
-    report.autosaves = (server.output.match(/auto-saved \(interval;/g) ?? []).length;
   }
   // Skip the first report after the encounters; it also covers setup.
   const walking = samples.filter((s) => s.at >= walkingAt && Number.isFinite(s.intervalP99Ms)).slice(1);
@@ -249,6 +319,11 @@ try {
   assert.equal(report.waves.length, waves);
   report.checks.relog = true;
   report.phasesMs.movement = Date.now() - walkingAt;
+  // Match exact workload counts. A slow machine must not execute fewer
+  // movements just because the next scheduled save came sooner.
+  if (values.save) await waitFor(saves, 'interval save', 45000);
+  report.autosaves = saves();
+  report.autosaveMs = stats(server.saves);
   await stop();
   const saved = inventory();
   const restartAt = performance.now();
@@ -299,7 +374,10 @@ try {
   assert.ok(report.worldDeltas > 0, 'Missing negotiated world deltas');
   assert.equal(report.rejected, 0, 'Unexpected movement rejection');
   const expectedMoves =
-    identities.length * (report.rounds + 1) - report.waves.reduce((n, row) => n + row.count, 0);
+    identities.length +
+    (report.stage?.walkers ?? identities.length) * report.rounds -
+    (report.stage?.missed ?? 0) -
+    report.waves.reduce((n, row) => n + row.count, 0);
   assert.equal(
     kinds.reduce((n, k) => n + metrics[k].move.length, 0),
     expectedMoves,
@@ -307,6 +385,17 @@ try {
   report.checks.movement = true;
   report.ok = true;
 } catch (error) {
+  // Keep the failed phase diagnosable without preserving account data.
+  if (!report.phasesMs.login) {
+    report.loginProgress = Object.fromEntries(kinds.map((kind) => [kind, metrics[kind].create.length]));
+    report.tcpProgress = clients
+      .filter((c) => c.socket)
+      .map((c) => ({
+        read: c.socket.bytesRead,
+        written: c.socket.bytesWritten,
+        closed: c.socket.destroyed,
+      }));
+  }
   if (server)
     console.error(
       server.output

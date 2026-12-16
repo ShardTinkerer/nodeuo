@@ -85,13 +85,17 @@ function liveView(live, esc) {
     <span>Visibility cache hits</span><b>${load ? format((100 * cache.hits) / load) + '%' : '—'}</b>
     <span>Visibility / background queues</span><b>${queues.visibility} / ${queues.background}</b>
   </div>
-  ${positions ? `<div class="pl-line"><strong>Position recovery</strong><small>Active connections</small></div>
+  ${
+    positions
+      ? `<div class="pl-line"><strong>Position recovery</strong><small>Active connections</small></div>
   <div class="pl-pairs" data-position-recovery>
     <span>Queued / viewers repairing</span><b>${format(positions.pending)} / ${format(positions.repairing)}</b>
     <span>Oldest / peak wait</span><b>${format(positions.oldestMs)} / ${format(positions.peakAgeMs)} ms</b>
     <span>Evictions</span><b>${format(positions.evictions)}</b>
     <span>Positions resent / sweeps</span><b>${format(positions.repaired)} / ${format(positions.scans)}</b>
-  </div>` : ''}
+  </div>`
+      : ''
+  }
   <div class="pl-line"><strong>Slowest systems</strong><small>p99</small></div>
   <div class="pl-pairs">${live.systems.map((s) => `<span>${esc(s.name)}</span><b>${format(s.p99)} ms</b>`).join('') || '<span>No system samples yet</span>'}</div>
   <div class="pl-line"><strong>Script callbacks & AI</strong><small>${live.scripts?.count ?? 0} sampled · total time</small></div>
@@ -103,7 +107,15 @@ function reportView(row, previous, esc) {
   const r = row.result;
   if (!r) return `<p>${esc(row.message || row.phase)}</p>`;
   const baseline = previous?.result;
-  const difference = baseline && r.pulses.p95 - baseline.pulses.p95;
+  const comparable =
+    baseline?.ok &&
+    r.ok &&
+    baseline.digest === r.digest &&
+    baseline.requests === r.requests &&
+    baseline.displacements === r.displacements &&
+    baseline.windows === r.windows &&
+    baseline.pulses.samples === r.pulses.samples;
+  const difference = comparable && r.pulses.p95 - baseline.pulses.p95;
   const checks = Object.entries(r.checks)
     .map(
       ([name, ok]) =>
@@ -118,7 +130,7 @@ function reportView(row, previous, esc) {
   </div>
   ${chart(r.trace, 'Elapsed milliseconds for each simulated pulse', 'pl-steps')}
   <div class="pl-line"><small>${r.pulses.samples} pulses · ${format(r.elapsedMs)} ms total</small>
-  <small>${baseline ? `p95 ${difference > 0 ? '+' : ''}${format(difference)} ms vs. run #${previous.id}` : 'Repeat this scenario to compare p95'}</small></div>
+  <small>${comparable ? `p95 ${difference > 0 ? '+' : ''}${format(difference)} ms vs. run #${previous.id}` : baseline ? 'Different workload or state' : 'Repeat this scenario to compare p95'}</small></div>
   <div class="pl-checks">${checks}</div>
   <div class="pl-pairs">
     <span>Visibility checks · failed / total</span><b>${r.stale} / ${format(r.windows)}</b>
@@ -200,9 +212,21 @@ export async function mountPerformanceLab({ root, signal, api, esc }) {
       : '<p>Choose a scenario and run a replay to verify movement, visibility and save integrity.</p>';
   }
   function compareVersion({ profile, result }, write = false) {
-    const key = 'nodeuo.perf.v1.' + profile;
+    const key = 'nodeuo.perf.v2.' + profile;
     const output = get('delta');
     const { stepsPerSecond, pulses, digest } = result;
+    const { players, npcs, items, steps, side } = profiles.find((p) => p.id === profile);
+    const workload = JSON.stringify([
+      players,
+      npcs,
+      items,
+      steps,
+      side,
+      result.requests,
+      result.displacements,
+      result.windows,
+      pulses.samples,
+    ]);
     try {
       if (write)
         localStorage.setItem(
@@ -212,16 +236,24 @@ export async function mountPerformanceLab({ root, signal, api, esc }) {
             stepsPerSecond,
             p95: pulses.p95,
             digest,
-            samples: pulses.samples,
+            workload,
+            bytes: result.bytes,
+            saveMs: result.save.writeMs,
+            restoreMs: result.save.restoreMs,
           }),
         );
       const base = JSON.parse(localStorage.getItem(key));
-      if (!base || base.samples !== pulses.samples) {
+      if (!base) {
         output.textContent = 'Save this successful run locally to compare after the next update.';
         return;
       }
+      if (base.workload !== workload || base.digest !== digest) {
+        output.textContent =
+          'Comparison paused. Replay load or final world state differs from ' + base.label + '.';
+        return;
+      }
       const diff = (a, b) => (a > b ? '+' : '') + format(a - b);
-      output.textContent = `Against ${base.label} · ${diff(stepsPerSecond, base.stepsPerSecond)} steps/s · p95 ${diff(pulses.p95, base.p95)} ms · ${digest === base.digest ? 'same world state' : 'different world state, check replay'}`;
+      output.textContent = `Against ${base.label} · same workload and state · ${diff(stepsPerSecond, base.stepsPerSecond)} steps/s · p95 ${diff(pulses.p95, base.p95)} ms · traffic ${diff(result.bytes, base.bytes)} B · snapshot ${diff(result.save.writeMs, base.saveMs)} ms · restore ${diff(result.save.restoreMs, base.restoreMs)} ms`;
     } catch {
       output.textContent = 'Browser storage unavailable.';
     }
@@ -290,7 +322,8 @@ export async function mountPerformanceLab({ root, signal, api, esc }) {
     controls();
     if (rendered !== next.live.at) {
       get('live').innerHTML = liveView(next.live, esc);
-      if(!get('incidents').contains(document.activeElement)) showIncidentPlot(get('incidents'),next.live.incidents,esc);
+      if (!get('incidents').contains(document.activeElement))
+        showIncidentPlot(get('incidents'), next.live.incidents, esc);
       rendered = next.live.at;
     }
     if (latest !== (next.history[0]?.id ?? 0)) {

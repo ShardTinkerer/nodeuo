@@ -1,3 +1,5 @@
+import { projectedCoverage } from './occlusion-coverage.js';
+
 // Fade only pieces projected across the player's silhouette. Keep floors,
 // bridges and background walls intact. In cutaway mode an upper wall must
 // belong to the same connected footprint as the ceiling over the player.
@@ -8,7 +10,9 @@ export function fieldOcclusion(t, px, py, pz, mode, footprint, base, foliage=fal
     return Math.min(base, .11);
   }
   const overhead = roofAssist && (t.isRoof || t.isCeilingSurface) && t.z >= pz + 15;
-  if (!foliage && !t.isWall && !overhead) return base;
+  const prop = !t.isSurface && !t.isRoof && !t.isWall && !t.isCeilingSurface &&
+    !t.isOpenDoor && t.height >= 10;
+  if (t.isOpenDoor || (!foliage && !t.isWall && !overhead && !prop)) return base;
   const dx = t.x - px, dy = t.y - py;
   // The roof eaves at Britain's bank are six tiles away in *both* axes.
   // Cull by projection, not a short radius around the player.
@@ -21,8 +25,13 @@ export function fieldOcclusion(t, px, py, pz, mode, footprint, base, foliage=fal
   const rx = Math.max(0, Math.abs(lateral) - sp.width * .5 - 8);
   const ry = Math.max(0, -foot - 76, foot - sp.height - 4);
   if (rx >= 40 || ry >= 40) return base;
-  const core = overhead ? .09 : foliage ? .24 : .28;
-  const edge = Math.min(1, (rx * rx + ry * ry) / 1600);
+  const core = overhead ? .09 : foliage ? .24 : prop ? .33 : .28;
+  let edge = Math.min(1, (rx * rx + ry * ry) / 1600);
+  if (!overhead) {
+    const coverage = projectedCoverage(sp, lateral, foot);
+    if (coverage !== null) edge = Math.max(edge, 1 - Math.min(1, coverage * 2.5));
+    else if (prop && !foliage && (rx > 0 || ry > 0)) return base;
+  }
   return Math.min(base, core + (1 - core) * edge);
 }
 

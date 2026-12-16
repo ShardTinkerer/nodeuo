@@ -168,9 +168,15 @@ function wornMass(actor) {
   const gear = actor.gear;
   if (!gear) return 0;
   let mass = 0;
-  if (/plate|chain|ringmail|metal|scale/.test(gear[13]?.name)) mass += 0.57;
-  if (/plate|chain|ringmail|metal/.test(gear[19]?.name)) mass += 0.18;
-  if (/shield|buckler/.test(gear[2]?.name)) mass += 0.25;
+  if (
+    /plate|chain|ringmail|metal|scale/i.test(gear[13]?.name) ||
+    gear[13]?.surface === 16 ||
+    gear[13]?.surface === 38 ||
+    gear[13]?.surface === 39
+  )
+    mass += 0.57;
+  if (/plate|chain|ringmail|metal/i.test(gear[19]?.name) || gear[19]?.surface === 16) mass += 0.18;
+  if (/shield|buckler/i.test(gear[2]?.name) || (gear[2]?.id >= 0x1b72 && gear[2].id <= 0x1b7b)) mass += 0.25;
   return mass;
 }
 
@@ -190,6 +196,12 @@ export function weightTransfer(actor, state, dt) {
   const drive = actor.mounted ? 0.075 : 0.046;
   const pitch = settle(state, 'lean', speed * drive + burst * 0.094, 26, dt);
   const bank = settle(state, 'bank', -turn * (0.014 + 0.059 * momentum), 24, dt);
+  // The outside leg catches the turn. Keep a little weight over that
+  // boot while braking even after the visible torso has straightened.
+  const check = settle(state, 'check', turn * momentum, 15 - 2 * mass, dt);
+  const loadSide = quant(clamp(check * 0.023, 0.029), 320);
+  if (loadSide) actor.loadSide = loadSide;
+  else delete actor.loadSide;
   // Armoured actors take a little more of a confirmed hit in the knees.
   // Stop impulses die away on the spring even after stride reaches zero.
   const load =
@@ -198,7 +210,7 @@ export function weightTransfer(actor, state, dt) {
   if (Math.abs(pitch) > 0.002) actor.pitchForward = quant(pitch, 240);
   if (Math.abs(bank) > 0.002) actor.bank = quant(bank, 240);
   if (sink > 0.002) actor.brace = quant(sink, 240);
-  return !!(actor.bank || (!moving && (actor.pitchForward || actor.brace)));
+  return !!(actor.bank || (!moving && (actor.pitchForward || actor.brace || actor.loadSide)));
 }
 
 export function followSaddle(actor, state, dt) {
@@ -213,7 +225,7 @@ export function followSaddle(actor, state, dt) {
   return !!(!step && !lift && (actor.seatBob || actor.saddleRoll));
 }
 
-export function secondaryMotion(actor, state, now, dt, wind) {
+export function secondaryMotion(actor, state, now, dt, wind, exposure) {
   mouth(actor, state.speech, now);
   const angle = actor.turn ?? 0;
   const step = actor.stride ?? 0;
@@ -228,11 +240,52 @@ export function secondaryMotion(actor, state, now, dt, wind) {
     (actor.gear?.[20] || actor.gear?.[11] || actor.gear?.[22] || actor.gear?.[23] || actor.mounted)
   ) {
     const yaw = Math.PI - ((actor.dir ?? 0) * Math.PI) / 4 + angle;
-    const lateral = wind?.windX == null ? 0 : Math.cos(yaw) * wind.windX - Math.sin(yaw) * wind.windY;
+    const tile = 4 * ((Math.round(actor.z) + 32) * 64 + Math.round(actor.x) + 32);
+    const lid = exposure?.[tile + 2];
+    const outside = !(lid && (lid - 128) / 7 > actor.y + 1.23);
+    const rain = outside ? Math.max(wind?.storm ?? 0, wind?.rain ?? 0, wind?.snow ?? 0) : 0;
+    const east = outside ? (wind?.windX ?? 0.91 * rain) : 0,
+      north = outside ? (wind?.windY ?? 0.414 * rain) : 0;
+    const lateral = Math.cos(yaw) * east - Math.sin(yaw) * north;
+    const front = Math.max(0, -Math.cos(yaw) * north - Math.sin(yaw) * east);
+    const catches =
+      !moving &&
+      !actor.sitting &&
+      !actor.mounted &&
+      !actor.action &&
+      !actor.activity &&
+      !actor.warMode &&
+      actor.gear?.[20] &&
+      (!actor.gear[1] || !actor.gear[2]);
+    const gather = quant(
+      settle(
+        state,
+        'gather',
+        catches
+          ? Math.min(0.94, Math.max(0, (rain - 0.42) * 1.64)) * (0.83 + 0.17 * Math.sin(time * 1.03))
+          : 0,
+        8,
+        dt,
+      ),
+      32,
+    );
+    if (catches && rain > 0.42 && gather > 0) actor.gather = gather;
     const cross = 0.016 * Math.sin(time * 1.72) + 0.011 * Math.cos(time * 2.15) + lateral * 0.073;
     const gust = turn * 0.187 + lift * 0.519 + step * 0.294 + force * 0.092 + cross - (actor.bank ?? 0);
     actor.drape = quant(clamp(settle(state, 'hem', gust, 13, dt), 0.255), 160);
-    actor.drag = quant(clamp(settle(state, 'trail', speed + Math.abs(turn) * 0.13, 10, dt), 1), 32);
+    actor.drag = quant(
+      clamp(
+        settle(
+          state,
+          'trail',
+          speed + Math.abs(turn) * 0.13 + front * 0.22 * (0.85 + 0.15 * Math.sin(time * 2.08)),
+          10,
+          dt,
+        ),
+        1,
+      ),
+      32,
+    );
     actor.lockSway = quant(clamp(settle(state, 'lock', gust * 0.49, 19, dt), 0.113), 200);
     if (actor.gear?.[20] || actor.gear?.[22] || actor.gear?.[23]) {
       const pleat = settle(state, 'pleat', actor.drape, 10, dt);
@@ -244,7 +297,8 @@ export function secondaryMotion(actor, state, now, dt, wind) {
     const load = wornMass(actor);
     // Relative motion of the hands only. Solve wrists and gear from
     // the same target so a shield cannot detach from its supporting arm.
-    const drive = step * 0.114 + turn * 0.047 - force * 0.062 + (actor.brace ?? 0) * 0.92;
+    const drive =
+      step * 0.114 + turn * 0.047 - force * 0.062 + (actor.brace ?? 0) * 0.92 + (actor.loadSide ?? 0) * 0.63;
     const held = settle(state, 'held', drive, 16 - load * 5, dt);
     const lag = clamp((held - drive) * 0.81, 0.056);
     if (Math.abs(lag) > 0.002) actor.gripLag = quant(lag, 240);

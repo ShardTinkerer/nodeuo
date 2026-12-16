@@ -23,7 +23,7 @@
     "@uo/protocol": "workspace:*",
     "acorn": "8.16.0",
     "codemirror": "6",
-    "rolldown": "1.2.16",
+    "rolldown": "1.2.19",
     "sharp": "^0.35.5",
     "ws": "^8.23.0"
   },

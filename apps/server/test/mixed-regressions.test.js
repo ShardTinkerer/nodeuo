@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareMixed } from '../../../tools/audit/mixed-regressions.mjs';
+import { compareMixed, compareSeries } from '../../../tools/audit/mixed-regressions.mjs';
 
 function run() {
   const byTransportMs = Object.fromEntries(
@@ -58,6 +58,36 @@ function run() {
 }
 
 describe('local performance comparison', () => {
+  it('refuses to flag speed changes for different counts of issued operations', () => {
+    for (const mismatch of [
+      (r) => r.rounds++,
+      (r) => r.autosaves++,
+      (r) => r.byTransportMs.tcp.move.count--,
+    ]) {
+      const after = run();
+      mismatch(after);
+      after.byTransportMs.ws.status.p95 = 900;
+      const result = compareMixed(run(), after);
+      expect(result.failures.join(' ')).toContain('Different workload');
+      expect(result.rows).toEqual([]);
+      expect(result.regressions).toEqual([]);
+    }
+  });
+  it('uses the majority of matched repeats and distinguishes memory retained after GC', () => {
+    const make = () => ({ ...run(), retainedHeap: [{ after: 50 * 1048576 }, { after: 45 * 1048576 }] });
+    const base = [make(), make(), make()],
+      next = [make(), make(), make()];
+    next[0].scripts.top[0].totalMs = 100;
+    next[1].scripts.top[0].totalMs = 6;
+    next[0].retainedHeap[0].after *= 2;
+    expect(compareSeries(base, next).regressions).toEqual([]);
+    next[1].retainedHeap[0].after *= 1.5;
+    const result = compareSeries(base, next);
+    expect(result.regressions).toEqual(['postGC.heap']);
+    expect(result.scripts[0].delta).toBeCloseTo(0.4);
+    expect(result.rows.find((row) => row.name === 'postGC.heap')).toMatchObject({ after: 75, flags: 2 });
+    expect(() => compareSeries(base, next.slice(1))).toThrow();
+  });
   it('changes releases without mixing workloads or flagging timer noise', () => {
     const before = run(),
       after = run();

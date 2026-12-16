@@ -141,14 +141,18 @@ export function drawFloors(g, floors, style, levels, model) {
       topRight = [x + 0.5, y1 + lift, z - 0.5],
       nearRight = [x + 0.5, y1 + lift, z + 0.5],
       nearLeft = [x - 0.5, y1 + lift, z + 0.5];
+    // A continuous surface treatment over the existing walk plane.
+    // Board seams use world coordinates, independent of source block edges.
+    if (dock) for (const vertex of [topLeft, nearLeft, nearRight, topRight]) vertex[7] = 6;
     g.quad(topLeft, nearLeft, nearRight, topRight, colour, 0.96, material);
+    if (dock) for (const vertex of [topLeft, nearLeft, nearRight, topRight]) vertex.length = 3;
     inlay(g, t, y1 + lift + 0.006);
     const low = ([a, , b]) => [a, y0, b];
     g.quad(low(topLeft), low(topRight), low(nearRight), low(nearLeft), colour, 0.64, material);
     const edge = (dx, dz, a, b) => {
       if (surface.has(pos(x + dx, z + dz, level))) return;
       g.quad(a, b, low(b), low(a), colour, 0.82, material);
-      if (!deck || land == null || y - land < 0.65) return;
+      if (!deck || land == null || (dock ? y - sea < 0.22 : y - land < 0.65)) return;
       const ex = x + 0.455 * dx,
         ez = z + 0.455 * dz;
       // Fascia on the outer face, beams under a balcony and pile caps
@@ -157,9 +161,39 @@ export function drawFloors(g, floors, style, levels, model) {
       g.box(ex, y0 - 0.132, ez, dx ? 0.14 : 1, 0.135, dz ? 0.14 : 1, 0x563925, 1, 3);
       if ((((dx ? z : x) + (dx ? model.oz : model.ox)) & 3) !== 0) return;
       if (bridge) {
-        const h = Math.min(7, y0 - land + 0.15);
+        const h = Math.min(7, y0 - land + (dock ? 0.32 : 0.15));
         g.cone(ex, y0 - h, ez, 0.168, 0.132, h, 0x513728, 7, 0.8, 3);
         g.box(ex, y0 - 0.276, ez, dx ? 0.55 : 0.24, 0.18, dx ? 0.24 : 0.55, 0x4a3223, 1, 3);
+        if (dock && x * x + z * z < 196 && g.remaining > 19000) {
+          // Wet, tarred foot at the actual water level. Corroded strap
+          // bolts sit on the outer face, outside the playable surface.
+          g.cone(ex, sea - 0.101, ez, 0.176, 0.159, 0.152, 0x26301f, 7, 0.9, 3);
+          if (y0 > sea + 0.22)
+            g.cone(
+              ex,
+              sea + 0.042,
+              ez,
+              0.161,
+              0.148,
+              Math.min(0.164, y0 - sea - 0.052),
+              0x433322,
+              7,
+              0.94,
+              3,
+            );
+          g.box(
+            ex + dx * 0.081,
+            y0 - 0.184,
+            ez + dz * 0.081,
+            dx ? 0.024 : 0.119,
+            0.312,
+            dx ? 0.119 : 0.024,
+            0x433931,
+            1,
+            16,
+          );
+          g.box(ex + dx * 0.098, y0 - 0.103, ez + dz * 0.098, 0.039, 0.037, 0.039, 0x8e7962, 1, 16);
+        }
         if (!dock)
           for (const sign of [-1, 1]) {
             const slope = (d, u, v) => [ex + dx * d + dz * u * sign, y0 - v, ez + dz * d + dx * u * sign];

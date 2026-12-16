@@ -145,6 +145,24 @@ Use the travel table below on a shard that allows GM travel. Try the same route 
 - **Yew.** Use Medium or higher. Approach a stand of trees on foot. Ferns, litter and mushrooms favour exposed ground below the canopy. Look for shafts between branches and a brief flight of birds. The flock is decorative, cannot be targeted and rests between flights.
 - **Arena.** Press **T** and compare a practice partner in plate with one in leather. Watch the arms and shoulders at impact. A swing alone produces no hit reaction. Visible gear and body type guide the brief sparks, chips or soft flecks. These cues cannot tell you the server's damage type or the exact piece of equipment struck.
 
+### Harbours, shelter and hardware budgets
+
+- **Britain docks.** Walk along the low boardwalk over water. Compare the staggered plank ends, fastenings and tide marks with the wood on a high bridge. Approach a vessel to hear the rigging. Watch the stays, climbing ropes and canvas from the side. The hull rocks slightly in the swell. A stern wake follows an active UO `0xF6` movement step over exposed water. The renderer keeps interaction targets on the server tiles. Custom model overrides keep their own geometry.
+- **The Pale Meridian.** On GM Land, enter `[gmland tide`, wait for the bell and use `[tide` to board. Examine the torn sail, glowing crest and light at the waterline in daylight and after dark. The special hull follows the event serial supplied by the shard. Regular boats need no extension.
+- **Stone and timber.** At the castle, follow the mortar courses around corners and look under the stone arches. Approach a window in the rain to see runoff and wet timber. Change the viewing angle over stone paving to see grazing reflections. Frost, dirt and drying vary with the surface and weather.
+- **Indoors.** Walk through an inn doorway during rain and close the door. Listen for the change in the rain. Turn from the window towards a lit hearth. Exposure settles over time. Chairs and cabinets cast short shadows away from visible firelight on the same floor. The static shadows refresh with the streamed scene. Embers and ash require a lit graphic.
+- **Yew.** Look for small folded sprays near the canopy, then turn towards the light between the branches. Walk through leaf litter to disturb it. Use **T** and compare the motion of a cloak in strong rain, under cover and while turning. A swinging foot reaches over the lip of a step before the body moves up.
+
+The renderer chooses persistent texture sizes once when opening a WebGL context. The performance readout shows the active resource profile alongside tracked memory. It uses the memory estimate exposed by the browser and the WebGL maximum texture size. These are allocation hints. They do not measure graphics memory. The most conservative applicable row wins.
+
+| Resource profile | Browser hints | Material side | Shadow map side |
+| --- | --- | ---: | ---: |
+| Compact | Up to 2 GB or a texture limit below 4096 | 128 | 768 |
+| Balanced | Up to 4 GB or a texture limit below 8192 | 256 | 1024 |
+| Full | All other devices, including unknown memory with a sufficient texture limit | 256 | 1536 |
+
+The **Auto** quality setting also limits weather instances as frame or memory pressure rises. Changing quality adjusts the effects budget without reallocating the material array. Fine branches and architectural accents yield to the remaining scenery budget. The main walls, decks and ordinary walk planes take priority.
+
 ## Town, travel and building
 
 Try [The Unlit Lantern](game-systems/bridge-watch.md) in a Town lab using `[gmland britain`. Press **F8**. Face northwest towards Elian and use **U** or double-click him. Choose **Accept quest**. Right-click Ida to buy supplies. For the shorter story, use `[gmland lantern` in Lantern Row. Both use server gumps and one reward per character per route.

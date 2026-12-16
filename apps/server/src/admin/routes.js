@@ -30,8 +30,8 @@ import {
 } from './world-authoring.js';
 import * as operational from '../systems/operational-diagnostics.js';
 import { CURRENT_SNAPSHOT_VERSION, migrateSnapshot, planSnapshotMigration } from '../world/persistence-migrations.js';
-import { createWorldDatabaseBackup, verifyWorldDatabaseFileSync } from '../world/sqlite-store.js';
-import { rehearseInWorker } from './backup-rehearsal.js';
+import { verifyWorldDatabaseFileSync } from '../world/sqlite-store.js';
+import { createRehearsedBackup, rehearseInWorker } from './backup-rehearsal.js';
 import { buildServerQualityReport, runtimeGovernor } from '../systems/runtime-governor.js';
 import { runtimeServiceLevels } from '../systems/service-levels.js';
 import {
@@ -729,8 +729,7 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, clientAppD
     run: async () => {
       if (persistence?.requestSave) await persistence.requestSave(world, saveDir);
       const name = `world.sqlite.backup.${Date.now()}`;
-      const result = await createWorldDatabaseBackup(saveDir, path.join(saveDir, name));
-      return { ok: true, name, ...result };
+      return createRehearsedBackup(saveDir, name);
     },
   });
   routes.push({

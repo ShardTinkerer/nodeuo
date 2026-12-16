@@ -20,7 +20,7 @@ export function createGeometry(budget = 170000, reuse = null) {
     data[end++] = p[0];
     data[end++] = p[1];
     data[end++] = p[2];
-    if (m === 26 || m === 27 || m === 38 || m === 39 || m === 41) {
+    if (m === 26 || m === 27 || m === 38 || m === 39 || m === 41 || m === 46 || m === 47) {
       // Animated skins, hair and linked armour carry local UVs in the scalar channels.
       // Bake brightness into RGB so the stride stays at nine floats.
       data[end++] = (((c >>> 16) & 255) * s) / 255;
@@ -40,7 +40,7 @@ export function createGeometry(budget = 170000, reuse = null) {
     data[end++] = ((c >>> 8) & 255) / 255;
     data[end++] = (c & 255) / 255;
     data[end++] = s;
-    data[end++] = p[5] == null ? 1 : -(p[5] + 1);
+    data[end++] = p[5] == null ? (p[7] ?? 1) : -(p[5] + 1);
     data[end++] = m;
   }
   function face(a, b, c, color, s = 1, m = 0, colorB = color, colorC = color) {
@@ -52,6 +52,7 @@ export function createGeometry(budget = 170000, reuse = null) {
       m === 2 ||
       m === 18 ||
       m === 19 ||
+      m === 45 ||
       m === 23 ||
       m === 28 ||
       m === 29 ||
@@ -69,7 +70,7 @@ export function createGeometry(budget = 170000, reuse = null) {
     face(a, b, c, col, s, m);
     face(c, d, a, col, s, m);
   }
-  function box(x, y, z, w, h, d, c, s = 1, m = 0, finish = 1) {
+  function box(x, y, z, w, h, d, c, s = 1, m = 0, finish = 1, runoff = 0) {
     const from = end;
     const u = w / 2,
       v = d / 2;
@@ -88,7 +89,16 @@ export function createGeometry(budget = 170000, reuse = null) {
     quad(f, t, r, g, c, s, m);
     // Material.y has no normal on these rigid boxes. Preserve the same
     // vertex stride for depth, picking, instancing and cached geometry.
-    if (finish > 1 && (m === 4 || m === 3)) for (let k = from + 7; k < end; k += STRIDE) data[k] = finish;
+    if (runoff && (m === 3 || m === 4 || m === 8 || m === 5)) {
+      // Distance below an actual sill or cornice, interpolated on each
+      // upright face. No extra UV stream or facade overlay triangles.
+      for (let k = from + 7; k < end; k += STRIDE)
+        data[k] =
+          k >= from + 24 * STRIDE
+            ? finish
+            : 100 + 8 * finish + (runoff === 1 ? 0 : 4) + Math.min(3, Math.max(0, y + h - data[k - 6]));
+    } else if (finish > 1 && (m === 4 || m === 3))
+      for (let k = from + 7; k < end; k += STRIDE) data[k] = finish;
   }
   function cone(x, y, z, r, top, h, c, n = 7, s = 1, m = 0) {
     let a, b, first;
@@ -135,6 +145,14 @@ export function createGeometry(budget = 170000, reuse = null) {
     },
     get count() {
       return end / TRIANGLE_SIZE;
+    },
+    hungSign(start, pivot, alongZ) {
+      // Only include the suspended board and its chains. Marking each
+      // vertex by height keeps paint, inlay and frame swinging together.
+      for (let k = start * TRIANGLE_SIZE; k < end; k += STRIDE) {
+        data[k + 7] = (alongZ ? 32 : 30) + Math.max(0, Math.min(1, pivot - data[k + 1]));
+      }
+      animated = true;
     },
     get remaining() {
       return (cap - end) / TRIANGLE_SIZE;

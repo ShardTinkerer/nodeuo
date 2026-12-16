@@ -10,7 +10,7 @@ export function verifySector(clients) {
   return { x: clients[0].spawn.x >> 3, y: clients[0].spawn.y >> 3 };
 }
 
-export async function siegeEncounters(clients) {
+export async function siegeEncounters(clients, spellTrace, deferred = false) {
   const sector = verifySector(clients);
   const staff = clients[2];
   const buyers = clients.filter((c) => c.identity.transport === 'tcp');
@@ -27,16 +27,23 @@ export async function siegeEncounters(clients) {
   const pvpSwingsMs = await Promise.all(
     fighters.map((fighter, i) => fighter.swing(buyers[i].identity.serial)),
   );
-  // Start adjacent for the melee probe. The boss can roam while the
-  // caster prepares the spell. War mode is off before the cast starts.
+  const opening = { sector, purchases, pvpSwingsMs };
+  if (!deferred) Object.assign(opening, await dragonEncounter(staff, spellTrace));
+  return opening;
+}
+
+export async function dragonEncounter(staff, spellTrace) {
+  // Start adjacent, then step out of melee range before casting. A dragon
+  // hit can legitimately interrupt the cast before the target cursor.
   const teleportMs = await staff.teleport({ x: 1630, y: 1680, z: 10 });
   staff.received.delete(0x78);
   staff.speak('[mobs crimson-dragon');
   const boss = new DataView((await staff.take(0x78)).packet.buffer).getUint32(3);
   const bossSwingMs = await staff.swing(boss);
-  const spell = await staff.magicArrow(boss);
+  const retreatMs = await staff.teleport({ x: 1624, y: 1680, z: 10 });
+  const spell = await staff.magicArrow(boss, spellTrace);
   const returnMs = await staff.teleport(staff.spawn);
-  return { sector, purchases, pvpSwingsMs, teleportMs, spell, bossSwingMs, returnMs };
+  return { teleportMs, retreatMs, spell, bossSwingMs, returnMs };
 }
 
 // Rotate whole trios so every wave exercises native relay, plain WS and

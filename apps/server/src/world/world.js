@@ -502,18 +502,28 @@ export class World {
     // transfer flows that relocate equipment first. Spawner/admin teardown
     // uses this method and must never leave thousands of items parented to a
     // serial that no longer exists.
+    // An empty bucket is a normal leaf. Falling back to a full scan for
+    // every leaf made despawning an equipped NPC O(world size × inventory).
+    const childrenByParent = this._childrenByParent ?? new Map();
+    if (!this._childrenByParent) {
+      // Legacy fixtures can populate world.items directly without an index.
+      for (const item of this.items.values()) {
+        if (item.parent == null) continue;
+        let children = childrenByParent.get(item.parent);
+        if (!children) childrenByParent.set(item.parent, children = []);
+        children.push(item.serial);
+      }
+    }
     const stack = [root];
     const descendants = [];
     const seen = new Set();
     while (stack.length) {
       const parent = stack.pop();
-      const indexed = this._childrenByParent?.get(parent);
-      const children = indexed
-        ? [...indexed]
-        : [...this.items.values()].filter((item) => item.parent === parent).map((item) => item.serial);
+      const children = childrenByParent.get(parent);
+      if (!children) continue;
       for (const child of children) {
         const itemSerial = child >>> 0;
-        if (!itemSerial || seen.has(itemSerial)) continue;
+        if (!itemSerial || seen.has(itemSerial) || this.items.get(itemSerial)?.parent !== parent) continue;
         seen.add(itemSerial);
         descendants.push(itemSerial);
         stack.push(itemSerial);

@@ -127,6 +127,7 @@ class AssetManager extends FacetAssets {
     this._landTextures   = new Map(); // up to 4096
     this._staticTextures = new Map(); // up to 4096
     this._gumpTextures   = new Map(); // up to 2048
+    this.mobileRevision = 0;
     this._mobileTextures = new Map(); // up to 8192 (packed body/action/dir/frame keys)
     this._texmapTextures = new Map(); // up to 1024
     this._equipAnimCache = new Map(); // packed art set/bodyType/itemId/fallbackHue -> { animBody, hue }
@@ -202,11 +203,19 @@ class AssetManager extends FacetAssets {
 
   async _initWorld(opts = {}) { return loadWorldAssets(this, opts); }
 
-  configureMobileAtlas(atlas) {
+  _invalidateMobileArt() {
+    this.mobileRevision++;
+    for (const value of this._mobileTextures.values()) this._releaseCachedTexture(value);
+    this._mobileTextures.clear();
+    this._customMobileTextureLoads.clear();
+    this._cycleLoads.clear();
     this._equipAnimCache.clear();
+  }
+
+  configureMobileAtlas(atlas) {
+    this._invalidateMobileArt();
     this.mobilesAtlas = atlas ? { ...atlas, bodies: { ...(atlas.bodies ?? {}) } } : null;
     this._mobileShardLoads.clear();
-    this._cycleLoads.clear();
     this._shardRetries.clear();
     this._mobileLoadedShards.clear();
     this._mobileFailedShards.clear();
@@ -945,7 +954,7 @@ class AssetManager extends FacetAssets {
   applyAssetOverrides(manifest) {
     // A reload can change the animation key in TileData without changing
     // the item graphic sent over the wire.
-    this._equipAnimCache.clear();
+    this._invalidateMobileArt();
     return applyAssetOverrideManifest(this, manifest);
   }
 
@@ -1663,9 +1672,9 @@ class AssetManager extends FacetAssets {
 
   async _warmMobileCycle(body, action, direction, equipment) {
     const atlas = this.mobilesAtlas;
-    const pack = this.graphicsVersion;
+    const pack = this.graphicsVersion, revision = this.mobileRevision;
     await this.ensureMobileBody(body, equipment);
-    if (atlas !== this.mobilesAtlas || pack !== this.graphicsVersion) return;
+    if (atlas !== this.mobilesAtlas || pack !== this.graphicsVersion || revision !== this.mobileRevision) return;
     const entry = this._mobileBodyEntry(body, equipment, action);
     const realBody = entry?.realBody;
     const b = entry?.body;
@@ -1694,6 +1703,7 @@ class AssetManager extends FacetAssets {
       customLoads.push(this._loadCustomMobileFrame(info, key));
     }
     if (customLoads.length) await Promise.all(customLoads);
+    if (revision !== this.mobileRevision || pack !== this.graphicsVersion) return;
     await this._runAtlasPreloadQueue(
       pages,
       MOBILE_CYCLE_PREFETCH_CONCURRENCY,
@@ -1706,7 +1716,9 @@ class AssetManager extends FacetAssets {
    *  Returns `{ texture, cx, cy, w, h, frameCount }` or null.
    *  Async — for renderer hot path use `mobileFrameTextureSync`. */
   async mobileFrameTexture(body, action, direction, frame, equipment = false) {
+    const revision = this.mobileRevision, pack = this.graphicsVersion;
     await this.ensureMobileBody(body, equipment);
+    if (revision !== this.mobileRevision || pack !== this.graphicsVersion) return null;
     const info = this._mobileFrameMeta(body, action, direction, frame, equipment);
     if (!info) return null;
     if (info.meta.customFile || this._originalsFromClassic) {
@@ -1716,6 +1728,7 @@ class AssetManager extends FacetAssets {
     // Ensure the page is loaded, then defer to the sync path which
     // handles caching + texture construction.
     await this._loadAtlasPage('mobiles', info.meta.page);
+    if (revision !== this.mobileRevision || pack !== this.graphicsVersion) return null;
     return this.mobileFrameTextureSync(body, action, direction, frame, equipment);
   }
 

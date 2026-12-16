@@ -44,6 +44,7 @@ import {
   saveBazaarSync, saveBazaarAsync, loadBazaarSync,
   saveWorldStateAsync, loadWorldStateSync,
 } from './world/persistence.js';
+import { regionalStorm } from './systems/regional-weather.js';
 import * as boatsSystem from './systems/boats.js';
 import {
   serializeStalls as _bazaarSerialize,
@@ -795,12 +796,11 @@ properties.setProvider(sharedCtx, (serial) => {
 });
 
 // Load gameplay scripts from apps/scripts/src (best-effort; missing dir is fine).
-// Boats subsystem — continuous-sail tick that walks any boat with a
-// non-stop sail-state across water tiles. Independent of the AI loop
-// because boats need a finer cadence and pilot semantics. Exposed to
-// scripts under `api.boats` so the `[boat` command can queue sails.
+// Sailing uses a faster cadence than the AI loop. Pilot commands and
+// server-owned voyages share the same collision checks.
 const boats = boatsSystem.startBoatSystem({
   world, items, protocol, landProvider, scheduler: runtimeScheduler,
+  inStorm: (it, now) => [1, 3].includes(dayNight.weatherKind) || regionalStorm(world, it, now),
 });
 // Packet handlers and scripts share the same live controller. The module
 // namespace in `systems.boats` exposes constructors only and cannot steer a
@@ -1139,9 +1139,7 @@ petHungerTimer.unref();
 // Pet bonding promotion sweep — promotes any tamed creature past the
 // 7-day BondingDelay to `bonded = true`. Cadence is 1 h: precision is
 // fine for a multi-day window and the sweep walks just `world._pets`.
-// Ocean encounters — every 5 min, each boat with riders rolls for a
-// sea-serpent / kraken / undead-pirate / water-elemental spawn. Cheap:
-// walks `world.items` once for boats; spawn factory does the rest.
+// Ocean encounters use the restored hull index, with classic pirate fallback.
 let oceanEncounterTimer = null;
 import('./systems/ocean-encounters.js').then(({ tickOceanEncounters }) => {
   if (shuttingDown) return;
@@ -1149,6 +1147,7 @@ import('./systems/ocean-encounters.js').then(({ tickOceanEncounters }) => {
     try {
       const n = tickOceanEncounters(world, {
         spawnFactory: sharedCtx.spawnFactory,
+        ghostShip: (boat, now) => sharedCtx.tides?.encounter(boat, now),
         landProvider,
         broadcastNear: (w, center, range, text) => {
           const pkt = protocol.unicodeMessage?.({

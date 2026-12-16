@@ -6,7 +6,9 @@ Run from the repository root with the workspace dependencies installed.
 | --- | --- |
 | `node tools/audit/server-pressure.mjs` | CPU timings for a busy and a mostly sleeping synthetic AI population, then a 120,000-serial create/remove burst with no connections and with an idle connection. |
 | `node tools/audit/mixed-shard.mjs --groups 1 --rounds 4` | A real temporary shard, three transports, gameplay, durable inventories, and a fresh server process. |
-| `node tools/audit/mixed-shard.mjs --groups 2 --save` | Six concurrent players, plus enough movement rounds to observe at least one production interval save. |
+| `node tools/audit/mixed-shard.mjs --groups 2 --rounds 70 --save` | Six concurrent players, plus enough movement rounds to observe at least one production interval save. |
+| `node tools/audit/mixed-shard.mjs --groups 2 --rounds 2 --slow` | Real item replication to a bandwidth-limited socket alongside a healthy peer. |
+| `node tools/audit/mixed-capacity.mjs --levels 2,3,6 --seconds 60 --p95 100` | Independent patrols at six, nine and eighteen clients. Stops on the first failed level. |
 | `pnpm --dir apps/server exec vitest run server-pressure nodeuo-replication nodeuo-modern performance-wave3 templates-ai mount-layer native-client-login` | Targeted regressions for lifecycle, deferred delivery, AI and native login. |
 
 ## Reading the results
@@ -33,7 +35,33 @@ Open **Performance lab → Live shard → Position recovery**. Queued positions 
 
 Each enhanced connection keeps at most 512 displaced serials in addition to the 4,096 deferred positions. Larger bursts switch to an incremental walk over its existing visibility sets. Once the socket drains, the server resolves current positions, rechecks visibility, facet, world layer and subscription, and resends at most 32 rows per repair batch. Each callback inspects up to 128 candidates. When a bandwidth limit defers a position frame on an empty socket, the server requeues its serials separately and retries in smaller batches. Repairs wait at least 25 ms between batches, honor slower subscription limits and share turns with live movement. A fresh snapshot cancels pending recovery. Classic clients need no changes.
 
-Run `pnpm --dir apps/server exec vitest run position-backlog mixed-regressions server-pressure performance-lab nodeuo-modern nodeuo-replication` for overflow, visibility, reset, gameplay and comparison tests. Run `node tools/audit/performance-lab-browser.mjs` to check the panel on desktop and narrow viewports with a disposable admin server.
+The `--slow` probe requires at least two groups. Its disposable shard sets up 4,480 temporary items for two enhanced viewers. After both have received the initial scene, the probe limits one connection to 64 KiB/s using the actual token bucket and moves the items through the sector index. One item disappears, a second leaves view and returns at a new position. The healthy viewer must receive the updates while the limited one is still behind, with no healthy-side evictions. Once the normal bandwidth returns, all 4,479 surviving positions, including height and facet, must converge within five seconds. A late position cannot bring back a removed item. The report lists evictions, reliable repairs, time to convergence and the healthy peer's latency. The harness explicitly selects fixture visibility and receives real packets over loopback. This tests server congestion and ordering. It does not simulate WAN packet loss or measure browser rendering.
+
+Run `pnpm --dir apps/server exec vitest run position-backlog mixed-regressions mixed-patrol incident-costs incident-window server-pressure performance-lab nodeuo-modern nodeuo-replication` for overflow, visibility, reset, gameplay and comparison tests. Run `node tools/audit/performance-lab-browser.mjs` to check the panel on desktop and narrow viewports with a disposable admin server.
+
+## Reading a stutter report
+
+Open **Performance lab → Incident timeline**. Pick a captured incident or the last minute. The live area selector displays change counts in 32 × 32 cells for the busiest regions. Each second of a clip keeps the busiest cell from that second. The heat map always shows current activity. A busy region measures simulation changes, not players or CPU time.
+
+The other charts are shard-wide. AI and script times are sums of observed durations since the previous sample. The callback table combines the four highest totals from each sample. Individual peaks come from the bounded slow-call log. World saves show total wall time of saves completed during a sample, including worker time. The WAL chart shows the latest flush in an interval with writes. The two measurements can overlap. **Download report** exports the selected rows, trigger, summary and any selected live area to a local JSON file. Inspect adjacent samples before assigning a cause to a spike. No character names, player serials, addresses or credentials are needed.
+
+## Stepped capacity and sustained traffic
+
+Run the following examples separately. Each level starts a fresh process, world and group of clients. Use increasing group counts from 2 to 26. The duration applies to each level and must be 10 to 1,200 seconds. Use a fresh label per run.
+
+```sh
+node tools/audit/mixed-capacity.mjs --levels 2,3,6,9 --seconds 60 --p95 100 --label crowd
+node tools/audit/mixed-capacity.mjs --levels 2 --seconds 600 --p95 100 --label steady
+node tools/audit/mixed-capacity.mjs --levels 2,3 --seconds 70 --events --p95 100 --label expedition
+```
+
+Each group contributes one TCP, one classic WebSocket and one enhanced WebSocket player. All characters start in a single sector. The encounter phase checks a purchase and PvP attack per trio, one staff encounter with a dragon including Magic Arrow and several teleports, then a short boat trip. The trip uses normal Trammel water at 2000, 3000, -5 and requires the standard map assets. The timed patrol starts after these checks. Each actor has its own schedule, with two movement and ping slots per second, spread over a 500 ms interval. Every fourth slot also requests status and skills. TCP players reopen vendor stock about every 15 seconds. AI remains active throughout. Durations of 35 seconds or more require an interval save during patrol. Relog waves belong to the separate siege scenario.
+
+With `--events`, the first enhanced client has a dedicated role. Its dragon encounter and spell take place while the other clients patrol. It then sails a two-tile leg, alternates north and south every 30 seconds in the same hull, and teleports home after each leg. The last departure needs six seconds of headroom. The initial purchases and PvP attacks still happen during setup. In this mode a six-client stage offers five independent movement streams plus one event actor. Compare only stages with matching roles.
+
+The JSON summary in `artifacts/audit/mixed-runs/NAME.json` lists each attempted level. Its detailed sibling `NAME-gN.json` includes the encounter results, movement percentiles by transport, measured AI and memory use, save times, queuing and restart checks. `--json` prints the summary to stdout. Use `--rss-mib 512` or `--ai-ms 8` to set optional budgets for sampled resident peak or mean measured AI tick duration. The AI, eviction and backlog measurements use the one-second samples inside each patrol. Cumulative counter differences cover the first to last available samples, so they omit partial intervals at either end. Tune these limits to the target hardware.
+
+The first failure stops the sequence with nonzero status. The movement limit is the largest of the three transport p95 values in milliseconds. A client skips a slot when a full period late or less than 410 ms after its last send. This prevents catch-up bursts. A missed slot, or over five percent of starts delayed by more than 50 ms, fails the pace check. Distinguish generator delays from rejected movement. Additional stop conditions include an incomplete scenario, too few samples, missing AI or shop activity, a required save missing, a position eviction or growing queues. Growth requires increasing means in three consecutive windows and a net increase above 4 KiB for bytes, two entries for pending acknowledgements or queued jobs, or zero for deferred positions. A passing level is evidence for that particular loopback workload. Concurrent jobs, generator limits and the available hardware all affect the result.
 
 ## Siege and version comparison
 
@@ -46,8 +74,16 @@ node tools/audit/mixed-compare.mjs before after
 node tools/audit/mixed-compare.mjs before after --threshold 20 --strict --json
 ```
 
-In siege mode, two or more trios share one starting sector. Each TCP player buys an item, and each classic WS player attacks the corresponding buyer. The enhanced staff player teleports out for the dragon encounter, performs a melee swing, casts Magic Arrow and returns. A spell must cause positive damage. During patrol, rotating groups disconnect and rejoin on all three transports while other groups continue playing. Use `--waves` to request up to 12 waves, limited by the round count. The default is two when at least two rounds are requested. With `--save` the patrol continues until the first 30-second interval save, so compare actual round counts as well as requested rounds. For closer workload matching, use at least 70 rounds with this flag.
+In siege mode, two or more trios share one starting sector. Each TCP player buys an item, and each classic WS player attacks the corresponding buyer. The enhanced staff player teleports out for the dragon encounter, performs a melee swing, retreats six tiles, casts Magic Arrow and returns. Retreating keeps the dragon from interrupting the cast at melee range. The report separates cast-to-cursor and target-to-hit timings. A disrupted spell, missing targeting cursor and missing damage are distinct failures. During patrol, rotating groups disconnect and rejoin on all three transports while other groups continue playing. Use `--waves` to request up to 12 waves, limited by the round count. The default is two when at least two rounds are requested. With `--save` the harness waits after the fixed round count if the first 30-second interval save has not occurred yet. Use at least 70 rounds to keep moving through that save.
 
 The harness checks unique serials, reconnect locations, movement acknowledgements, item parentage and the exact contents of worn and nested inventory across a graceful restart. Labeled reports are written once under `artifacts/audit/mixed-runs/NAME.json`. A failed run also reserves its label. The comparison accepts labels or two local JSON paths, which can come from different worktrees. It rejects incomplete runs, differing scenarios, runtime mismatches and failed consistency checks. Release numbers may differ.
 
 The table includes phase durations, per-transport p95 latencies, sampled median and peak resident and heap memory, and per-call mean and maximum AI and script costs. Script detail compares common labels from the twelve most expensive callbacks by cumulative time. The probe reads existing watchdog counters before each shutdown. The default regression threshold is 20 percent. A flag also requires an absolute increase above the measurement floor, which ranges from 0.025 ms for mean callback costs to 50 ms for complete phases, or 8 MiB for memory. With `--strict` any such flag sets a nonzero exit code. Consistency failures always do. Use `--json` for machine-readable results. Repeat flagged runs on idle hardware and inspect activity, sample counts and garbage collection before attributing a difference to a code change.
+
+For repeated trials, pass an equal odd number of labels per build, up to 15. The order determines the trial pairs.
+
+```sh
+node tools/audit/mixed-compare.mjs before1,before2,before3 after1,after2,after3 --strict --json
+```
+
+All pairs must use a common workload. The comparator checks completed movement rounds, samples per issued operation, reconnect waves, purchases, inventories, interval saves and measurement setup. Avoid combining reports collected with different probes. The table shows medians by build. A majority of matched pairs must breach the thresholds to flag a regression. Script detail includes only callbacks present in every pair. Heap after forced garbage collection is collected in the disposable shard once outside each timed phase, before disconnecting clients and again on the restored server. Keep that measure separate from the sampled heap and resident peaks. For the deterministic simulation in Performance lab, pin a run before trying another version. The panel checks the workload dimensions and final state digest before showing a timing delta.

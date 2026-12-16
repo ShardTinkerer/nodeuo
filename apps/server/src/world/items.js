@@ -655,6 +655,17 @@ export function containsAccountBoundItem(world, item) {
  * @param {number} amount
  */
 export function consumeUpTo(world, containerSerial, predicate, amount) {
+  return mutateInventory(world, () => consumeStacks(world, containerSerial, predicate, amount));
+}
+
+/** Keep all rows changed by one synchronous inventory operation together in
+ * the incremental journal. The caller still owns gameplay validation. */
+export function mutateInventory(world, commit) {
+  const journal = world?.mutationJournal;
+  return journal?.withEntities ? journal.withEntities(commit) : commit();
+}
+
+function consumeStacks(world, containerSerial, predicate, amount) {
   let remaining = amount | 0;
   if (remaining <= 0) return 0;
   const matches = [];
@@ -671,6 +682,7 @@ export function consumeUpTo(world, containerSerial, predicate, amount) {
       destroyItem(world, it.serial);
     } else {
       it.amount = have - remaining;
+      world.markEntityProperties?.(it, 'item');
       consumed += remaining;
       remaining = 0;
     }
@@ -733,11 +745,7 @@ export function totalWeight(world, containerSerial) {
 export function wornWeight(world, mobSerial) {
   let w = 0;
   // Reverse parent index — walks ~10 worn layers instead of 110k items.
-  const idx = world._childrenByParent?.get?.(mobSerial);
-  const iter = idx
-    ? Array.from(idx, (s) => world.items.get(s)).filter(Boolean)
-    : [...world.items.values()].filter((it) => it.parent === mobSerial);
-  for (const it of iter) {
+  for (const it of containerChildren(world, mobSerial)) {
     if ((it.layer ?? 0) === 0) continue;     // skip backpack itself (handled separately)
     if (it.layer === 21) continue;
     const per = (it._weight != null) ? (it._weight | 0) : staticWeightFor(it.itemId | 0);
@@ -840,20 +848,7 @@ export function findMergeableStack(world, containerSerial, incoming) {
   const incomingDefinitionId = String(incoming.definitionId ?? incoming.tagId ?? '').trim();
   // BH #12 B1 — use reverse parent index. Was a full 110k items walk
   // for every container drop (gold pickup, ingot stack, …).
-  const idx = world._childrenByParent?.get?.(containerSerial);
-  const iter = idx
-    ? (function* () {
-        for (const s of idx) {
-          const it = world.items.get(s);
-          if (it) yield it;
-        }
-      })()
-    : (function* () {
-        for (const it of world.items.values()) {
-          if (it.parent === containerSerial) yield it;
-        }
-      })();
-  for (const it of iter) {
+  for (const it of containerChildren(world, containerSerial)) {
     if (it === incoming) continue;
     if (it.serial === incoming.serial) continue;
     if ((it.layer ?? 0) > 0) continue;        // worn — never merge
@@ -879,9 +874,12 @@ export function splitStack(world, item, amount) {
   const coinBase = coinBaseItemId(item.itemId);
   if (coinBase) item.itemId = coinBase;
   const remainderData = { ...item, itemId: coinBase || item.itemId, amount: have - take };
-  const remainder = createItem(world, remainderData);
-  item.amount = take;
-  return remainder;
+  return mutateInventory(world, () => {
+    const remainder = createItem(world, remainderData);
+    item.amount = take;
+    world.markEntityProperties?.(item, 'item');
+    return remainder;
+  });
 }
 
 /**
@@ -900,7 +898,11 @@ export function splitStack(world, item, amount) {
 const MAX_STACK = 60000;
 
 export function mergeStacks(world, target, incoming) {
-  if (!isStackableItem(target) || !isStackableItem(incoming)) return null;
+  if (target === incoming || !isStackableItem(target) || !isStackableItem(incoming)) return null;
+  return mutateInventory(world, () => mergeStackAmounts(world, target, incoming));
+}
+
+function mergeStackAmounts(world, target, incoming) {
   const coinBase = coinBaseItemId(target?.itemId) || coinBaseItemId(incoming?.itemId);
   if (coinBase) {
     target.itemId = coinBase;
@@ -909,6 +911,7 @@ export function mergeStacks(world, target, incoming) {
   const want = (target.amount ?? 1) + (incoming.amount ?? 1);
   if (want <= MAX_STACK) {
     target.amount = want;
+    world.markEntityProperties?.(target, 'item');
     destroyItem(world, incoming.serial);
     return target;
   }
@@ -927,6 +930,8 @@ export function mergeStacks(world, target, incoming) {
   const moved = MAX_STACK - (target.amount ?? 1);
   target.amount = MAX_STACK;
   incoming.amount = (incoming.amount ?? 1) - moved;
+  world.markEntityProperties?.(target, 'item');
+  world.markEntityProperties?.(incoming, 'item');
   if ((incoming.amount | 0) <= 0) {
     destroyItem(world, incoming.serial);
   }

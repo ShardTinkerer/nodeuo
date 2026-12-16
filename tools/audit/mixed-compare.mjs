@@ -1,6 +1,6 @@
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { compareMixed } from './mixed-regressions.mjs';
+import { compareSeries } from './mixed-regressions.mjs';
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -12,20 +12,31 @@ const { values, positionals } = parseArgs({
 });
 if (positionals.length !== 2)
   throw Error('Usage: node tools/audit/mixed-compare.mjs BEFORE AFTER [--threshold 20] [--strict] [--json]');
-const runs = positionals.map((id) => {
-  const path = id.endsWith('.json')
-    ? id
-    : /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/.test(id)
-      ? 'artifacts/audit/mixed-runs/' + id + '.json'
-      : null;
-  if (!path) throw Error('Use a saved label or a local JSON path.');
-  return JSON.parse(readFileSync(path, 'utf8'));
+const runs = positionals.map((ids) => {
+  const labels = ids.split(',');
+  const sources = new Set();
+  return labels.map((id) => {
+    const path = id.endsWith('.json')
+      ? id
+      : /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/.test(id)
+        ? 'artifacts/audit/mixed-runs/' + id + '.json'
+        : null;
+    if (!path) throw Error('Use a saved label or a local JSON path.');
+    const source = realpathSync(path);
+    if (sources.has(source)) throw Error('Use separate runs for each sample.');
+    sources.add(source);
+    return JSON.parse(readFileSync(source, 'utf8'));
+  });
 });
-const result = compareMixed(runs[0], runs[1], Number(values.threshold));
+const result = compareSeries(runs[0], runs[1], Number(values.threshold));
 if (values.json) console.log(JSON.stringify(result, null, 2));
 else {
   const fmt = (n) => Number(n.toFixed(3));
   console.log('Mixed shard comparison', ...positionals);
+  if (result.pairs)
+    console.log(
+      'Medians of ' + result.pairs + ' pairs. A majority of threshold breaches flags a regression.',
+    );
   console.table(result.runs);
   console.table(
     result.rows.map((row) => ({
@@ -34,6 +45,7 @@ else {
       before: fmt(row.before),
       after: fmt(row.after),
       change: row.percent == null ? '—' : fmt(row.percent) + '%',
+      ...(result.pairs ? { breaches: row.flags } : {}),
       flag: row.regression ? 'slower or larger' : '',
     })),
   );

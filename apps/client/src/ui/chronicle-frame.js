@@ -16,6 +16,7 @@ const volumes = new Map([
   [0x46524e54, [604, 486, 80, 'seven-ports']],
   [0x41535452, [592, 468, 94, 'astral-archive']],
   [0x474d4c42, [530, 480, 88, 'green-acres']],
+  [0x54494445, [558, 390, 58, 'vesper-night']],
   [0x59415244, [590, 428, 71, 'vesper-night']],
   [0x56455350, [520, 434, 74, 'vesper-night']],
   [0x43495649, [542, 438, 74, 'seven-ports']],
@@ -70,10 +71,17 @@ function decorateArchive(children, base, brass, accent) {
 }
 export function decorateChronicle(gump, info) {
   if (info.gumpSerial === 0x41524353) return decorateArcaneStage(gump, info);
-  const workbench = info.gumpSerial === 0x474d4c42 && gump.children[0]?.width === 610 &&
-    info.textLines?.[0]?.startsWith('GM Land   /   ') && workbenchPage(gump.children);
+  const workbench =
+    info.gumpSerial === 0x474d4c42 &&
+    gump.children[0]?.width === 610 &&
+    info.textLines?.[0]?.startsWith('GM Land   /   ') &&
+    workbenchPage(gump.children);
   const salon = info.gumpSerial === 0x48414952 && isSalon(gump.children, info);
-  const volume = salon ? [560, 452, 90, 'drawing-room'] : workbench ? [610, 500, 82, workbench.art] : volumes.get(info.gumpSerial);
+  const volume = salon
+    ? [560, 452, 90, 'drawing-room']
+    : workbench
+      ? [610, 500, 82, workbench.art]
+      : volumes.get(info.gumpSerial);
   if (!volume) return decorateSilverglass(gump, info);
   const [w, h, header, art] = volume;
   const [back, checker] = gump.children;
@@ -118,7 +126,33 @@ export function decorateChronicle(gump, info) {
     ],
   });
   trim.roundRect(9, 9, w - 18, header - 10, 4).fill(shade);
-  for (const y of [header, h - 66]) {
+  const tide = info.gumpSerial === 0x54494445;
+  if (tide) {
+    for (const child of gump.children)
+      if (child instanceof CroppedText && child.y >= 262) {
+        base
+          .roundRect(child.x - 41, child.y - 5, 241, 30, 4)
+          .fill(panel)
+          .stroke({ color: accent, alpha: 0.42, width: 1 });
+      }
+    for (let i = 0; i < 3; i++) {
+      const r = 21 + i * 12;
+      base.circle(w - 77, 141, r).stroke({ color: accent, alpha: 0.11, width: 1 });
+    }
+    for (let i = 0; i < 16; i++) {
+      const a = (i * Math.PI) / 8,
+        r = i % 4 ? 30 : 49,
+        px = w - 77,
+        py = 141;
+      base
+        .poly(
+          [px + 5 * Math.sin(a), py + 5 * Math.cos(a), px + r * Math.cos(a), py - r * Math.sin(a), px, py],
+          true,
+        )
+        .fill({ color: brass, alpha: 0.13 });
+    }
+  }
+  for (const y of [header, tide ? 210 : h - 66]) {
     trim
       .moveTo(20, y)
       .lineTo(w - 20, y)
@@ -130,7 +164,10 @@ export function decorateChronicle(gump, info) {
     if (!label) continue;
     if (child.y < 35) {
       label.setHue(0xffe6af);
-      if (child.x === 24 && label.width < w * 0.69) label.setTypography(17, 700);
+      if ((child.x === 24 || tide) && label.width < w * 0.69) label.setTypography(17, 700);
+    } else if (tide) {
+      label.setHue(child.y === 68 || child.y === 221 ? accent : child.y >= 262 ? 0xffe6af : 0xe9edec);
+      if (child.y === 68) label.setTypography(15, 700);
     } else if (child.y < header) label.setHue(accent);
     else label.setHue(child.y >= h - 60 ? 0xf2d6a5 : 0xe9edec);
   }
@@ -142,13 +179,14 @@ export function decorateChronicle(gump, info) {
     // All command labels and buttons are drawn above it, including offline.
     field = layer.addChild(new Container());
     field.mask = layer.addChild(new Graphics().roundRect(170, 88, 424, 341, 5).fill(0xffffff));
-    field.alpha = .19;
+    field.alpha = 0.19;
     const surface = layer.addChild(new Graphics());
     decorateWorkbench(gump.children, surface, panel, brass, accent, workbench);
   }
   const token = gump.captureAsyncGeneration();
   const story =
-    !workbench && art === 'astral-archive' &&
+    !workbench &&
+    art === 'astral-archive' &&
     info.textLines?.[2]?.startsWith('Chronicle   /') &&
     gump.children.some(
       (c) => c instanceof CroppedText && c.x === 24 && c.y === 107 && c._rawText === info.textLines[2],
@@ -186,7 +224,7 @@ export function decorateChronicle(gump, info) {
       if (field) {
         const scene = field.addChild(new Sprite(texture));
         scene.scale.set(Math.max(424 / texture.width, 341 / texture.height));
-        scene.position.set(170 + (424 - scene.width) * .66, 88 + (341 - scene.height) / 2);
+        scene.position.set(170 + (424 - scene.width) * 0.66, 88 + (341 - scene.height) / 2);
       }
     })
     .catch(() => {

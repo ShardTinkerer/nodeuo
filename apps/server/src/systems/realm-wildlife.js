@@ -47,6 +47,7 @@ const roles = {
   bat: ['a night bat', 0x13d],
   pack: ['a caravan horse', 0x123],
   courier: ['a travelling factor', 401, outfit],
+  porter: ['a dock porter', 400, [...outfit.slice(0, 3), [6, 0x1540, 0x489], [2, 0xe3c, 0]]],
   guard: ['a watch patrol', 400, outfit],
   mason: ['a guild carpenter', 401, outfit.slice(0, 3)],
   sentry: ['a sentry of the occupying force', 400, [...outfit.slice(0, 3), [20, 0x1515, 0x66d]]],
@@ -93,6 +94,13 @@ export function createWildlife(ctx, lab = false) {
     if (fauna) {
       for (const [id, p] of sites) {
         const grove = id === 'grove';
+        if (!grove && !night && !storm(p) && seen(p)) {
+          const phase = Math.floor(now / 14000) & 1;
+          // A short shuttle between the quay and the warehouses, using
+          // the same six-move budget and collision filters as regular fauna.
+          for (let i = 0; i < 2; i++)
+            want.set(id + '.stevedore.' + i, { p, role: 'porter', x: phase === i ? -3 : 3, y: i * 2 - 1 });
+        }
         add(id, p, grove ? (night ? ['bat', 'bat'] : ['deer', 'hart']) : ['gull', 'gull', 'gull'], storm(p));
       }
       const trader = w.mobiles.get(ledger.freight?.serial);

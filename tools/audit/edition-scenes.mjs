@@ -15,7 +15,8 @@ export async function captureEdition({
 }) {
   const pack = originals ? 'originals' : 'classic';
   const realm = process.argv.includes('--realm');
-  const dir = path.join(out, '..', realm ? 'realm/after' : 'edition', pack);
+  const tide = process.argv.includes('--tide') || process.argv.includes('--sea-only');
+  const dir = path.join(out, '..', tide ? 'tide/after' : realm ? 'realm/after' : 'edition', pack);
   await mkdir(dir, { recursive: true });
   const direct = (op, plan) => lab.request('direction', { op, plan });
   const shot = async (label) => {
@@ -32,6 +33,11 @@ export async function captureEdition({
         { profile } = await import('/src/managers/profile-manager.js');
       return {
         pack: assets.graphicsVersion,
+        ice: scene._terrainAtmosphere?.landscape?.frost?.pixels,
+        caps: [...(scene._terrainAtmosphere?.landscape?.layers?.values() ?? [])].reduce(
+          (n, b) => n + (b.snow?.length ?? 0),
+          0,
+        ),
         season: world.nodeUORegional?.weather?.calendar?.index,
         edges: [...(scene._terrainAtmosphere?.landscape?.layers?.values() ?? [])].reduce(
           (n, b) => n + b.edges,
@@ -62,6 +68,8 @@ export async function captureEdition({
     assert.equal(info.pack, pack);
     if (realm && label === 'britain-2d')
       assert.ok(info.edges > 0, 'Expected paved and unpaved land edges at the bank');
+    if (tide && label === 'winter-2d')
+      assert.ok(info.caps > 0 && info.ice > 0, 'Expected frost on winter foliage');
     if (realm && label === 'autumn-2d')
       assert.ok(info.season === 2 && info.tints > 0, 'Expected autumn woodland');
     if (['moonwell-2d', 'britain-2d', 'shelter-2d'].includes(label)) {
@@ -114,6 +122,42 @@ export async function captureEdition({
     profile.set('video.enhanced2D', true);
     profile.set('video.fieldWeather', 'full');
   });
+  if (tide && !process.argv.includes('--realm-iso')) {
+    await visit('gate', null);
+    const command = async (s) => {
+      const chat = page.locator('.uo-chat-input');
+      await chat.fill(s);
+      await chat.press('Enter');
+    };
+    await lab.request('climate', { hour: 19, weather: 254, intensity: 0 });
+    await command('[gmland tide');
+    await page.waitForFunction(() => window.__uo.world.maritime?.ghostShip?.y === 800, undefined, {
+      timeout: 32000,
+    });
+    await shot('meridian-2d');
+    await view('meridian-3d', 84, -57);
+    await view('watch-3d', 79, -49, 'Night');
+    await command('[tide');
+    await shot('manifest');
+    const select = async (i) => {
+      await page.mouse.click(96 + (i % 2) * 315, 446 + Math.floor(i / 2) * 42);
+      await page.waitForTimeout(900);
+    };
+    await select(0);
+    await shot('aboard');
+    await page.waitForFunction(() => window.__uo.world.player.x > 3080, undefined, { timeout: 4200 });
+    await select(0);
+    await select(1);
+    await select(2);
+    await shot('decision');
+    await select(3);
+    await shot('ending');
+    await select(0);
+    await page.waitForFunction(() => window.__uo.world.player.x === 3076, undefined, { timeout: 6000 });
+    await direct('stop');
+    if (process.argv.includes('--sea-only')) return;
+    await page.keyboard.press('Escape');
+  }
   await visit('gate', null);
   const event = (x, y, kinds) => ({
     title: 'Passing weather',

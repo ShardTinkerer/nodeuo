@@ -6,6 +6,7 @@ const rows = [
   ['dreamwalk','Explore','The sleeping library','Dreamwalking','Recover two runes and fold the path through a mirror.', 'astral-archive'],
   ['delve','Explore','The labyrinth','Dungeons','Enter a new maze and chart a route through its passages.', 'arcane-academy'],
   ['expedition','Explore','The drowned crossing','Guild expeditions','Sign on with two guild accounts and provision three crossings.', 'vesper-night'],
+  ['tide','Explore','The Pale Meridian','Vesper Roads  ·  3076, 800','Carry timber and passengers, rescue sailors or answer a bell beneath the fog.', 'vesper-night'],
   ['vesper','Explore','The last lighthouse','Vesper  ·  2895, 676','Light the beacon before the tide turns. Bring a tinker and a black pearl.', 'vesper-dawn'],
   ['relics','Explore','A family legacy','Coastal archaeology','Trace coastal relics and pass an inheritance down through your family.', 'seven-ports'],
   ['society','Explore','The unmarked door','Secret societies','Find a cipher, attend an initiation or stand watch.', 'gallery-at-dusk'],

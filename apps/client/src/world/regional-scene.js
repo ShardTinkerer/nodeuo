@@ -49,13 +49,27 @@ export function acceptRegionalScene(w, p, now = Date.now()) {
   const skew = p.at - now;
   const sync = w.nodeUOClock?.offsetMs;
   const offset = Number.isFinite(sync) && Math.abs(sync - skew) < 5000 ? sync : skew;
+  const ship = p.ghostShip;
+  w.maritime =
+    point(ship) && ship.map === w.mapId && integer(ship.serial, 1, 0x7fffffff) && bound(ship.intensity, 0, 1)
+      ? {
+          ghostShip: {
+            map: ship.map,
+            x: ship.x,
+            y: ship.y,
+            z: ship.z,
+            serial: ship.serial,
+            intensity: ship.intensity,
+          },
+        }
+      : null;
   s.weather = {
     viewer: p.viewer,
     map: p.map,
     at: p.at,
     until: now + 20000,
     offset,
-    calendar:decodeCalendar(p.calendar),
+    calendar: decodeCalendar(p.calendar),
     fronts: segments(p.fronts, p.map, true),
     scars: segments(p.scars, p.map, false),
   };
@@ -97,7 +111,10 @@ export function regionalScene(w, now = Date.now()) {
   view.emitters = valid(w, audio) && audio.until > now ? audio.emitters : none;
   view.front = null;
   view.scars.length = 0;
-  if (!valid(w, weather) || weather.until <= now) return view;
+  if (!valid(w, weather) || weather.until <= now) {
+    if (w.maritime) w.maritime = null;
+    return view;
+  }
   const at = Math.max(weather.at, now + weather.offset);
   for (const entry of weather.fronts) {
     const p = entry.view;

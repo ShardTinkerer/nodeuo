@@ -1008,6 +1008,7 @@ function spendVendorGold(api, protocol, buyerState, buyer, packSerial, totalCost
       const packet = protocol.removeEntity?.(item.serial);
       if (packet) buyerState.send?.(packet);
     } else {
+      api.world?.markEntityProperties?.(item, 'item');
       const packet = protocol.containerContentUpdate?.({
         serial: item.serial, itemId: item.itemId, amount: item.amount,
         hue: item.hue ?? 0, gridX: item.gridX ?? 0, gridY: item.gridY ?? 0,
@@ -1396,6 +1397,10 @@ export default function (api) {
 
   // New shops and persisted NPCs must quote and settle the same transaction.
   function bindTrade(mob, kind) {
+    // All items and payments must reach the same SQLite transaction, even
+    // when an autosave is working through an unrelated backlog.
+    const settle = (commit) => world.mutationJournal?.withEntities
+      ? world.mutationJournal.withEntities(commit) : commit();
     // BUGFIX #23 (PHASE BG): synthetic vendor-stock serials used to
     // overlap with real item allocations. The original encoding
     // `0x40000000 | mob.serial | ((i+1)<<20)` produced serials like
@@ -1463,7 +1468,7 @@ export default function (api) {
       listStock: () => stockItems,
       quoteStock: buyer => quote(buyer, stockItems),
       listSellable: () => Array.from(sellPrices(), ([itemId, price]) => ({ itemId, price })),
-      onBuy: (buyerState, picks, sessionPrices) => {
+      onBuy: (buyerState, picks, sessionPrices) => settle(() => {
         const buyer = buyerState.mobile;
         // BUGFIX #136 (PHASE JC): the previous code used `buyer.serial`
         // as the parent for spawned items. That's the MOB serial, not
@@ -1638,8 +1643,9 @@ export default function (api) {
           itemCount: adjustedPicks.reduce((s, p) => s + Math.max(0, p.amount), 0),
           gold: totalCost, ts: Date.now(),
         }, api);
-      },
-      onSell: (sellerState, picks) => {
+        world.markEntityProperties?.(mob, 'mobile');
+      }),
+      onSell: (sellerState, picks) => settle(() => {
         const seller = sellerState.mobile;
         const pack = api.game?.inventory?.findBackpack?.(seller);
         if (!pack) return;
@@ -1681,7 +1687,10 @@ export default function (api) {
         }
         for (const { item, amount } of planned) {
           if (amount === (item.amount ?? 1)) destroyItemBySerial(api, item.serial);
-          else item.amount -= amount;
+          else {
+            item.amount -= amount;
+            world.markEntityProperties?.(item, 'item');
+          }
         }
         for (const { item } of planned) {
           sellerState.send?.(itemBySerial(api, item.serial)
@@ -1703,7 +1712,8 @@ export default function (api) {
           type: 'sell', customerSerial: seller.serial, customerName: seller.name,
           itemCount: planned.reduce((count, row) => count + row.amount, 0), gold, ts: Date.now(),
         }, api);
-      },
+        world.markEntityProperties?.(mob, 'mobile');
+      }),
     });
   }
 

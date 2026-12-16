@@ -753,6 +753,9 @@ export class ChunkVisual {
         if (tall?.sprite === sp) tall.isFoliage = true;
         this._foliage.push({ sprite: sp, x: wx, y: wy, z: it.z, tall: tall?.sprite === sp });
       }
+      // Hanging signs have a short arc and share the reduced-motion wind gate.
+      if (sp.anchor && /^(?:a |an )?(?:hanging |shop |tavern |inn )?sign$/i.test(tdEntry?.name ?? ''))
+        this._wind.push({ sprite: sp, phase: (wx + wy * 0.61) * 0.46, strength: 0.013 });
       // Flex leaves and cloth from the base. Trunks may be tagged
       // impassable and share a tile with the foliage, so leave those fixed.
       if (sp.anchor && (flags & FLAG_FOLIAGE || /\b(?:leaves|foliage|banner|pennant|flag|smoke)\b/i.test(tdEntry?.name ?? ''))) {

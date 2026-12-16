@@ -1,4 +1,5 @@
 import { alive, changed, clean, consume, inform, online, transaction } from './frontier-common.js';
+import { createTides } from './haunted-tide.js';
 import { directEvent } from './event-direction.js';
 import { createWildlife } from './realm-wildlife.js';
 import { recoverDistricts, relief } from './realm-recovery.js';
@@ -311,6 +312,7 @@ export function createLivingPlaces(ctx, lab = false) {
       relief(ctx, state.mobile, args?.[0]?.toLowerCase() === 'donate');
     },
   });
+  const tides=ctx.tides=createTides(ctx,lab);
   const wildlife = createWildlife(ctx, lab);
   let sweep = 0;
   function tick(now = Date.now()) {
@@ -343,6 +345,7 @@ export function createLivingPlaces(ctx, lab = false) {
     }
     recoverDistricts(ctx, now);
     wildlife(now);
+    tides.tick(now);
     scenes.tick(now);
   }
   return {
@@ -355,6 +358,8 @@ export function createLivingPlaces(ctx, lab = false) {
       ctx.commands.unregister('relief');
       // Retire temporary actors and traces before the region registry goes away.
       if (ctx.regionalScenes === regions) directEvent(ctx, { op: 'stop' });
+      tides.dispose();
+      if(ctx.tides===tides)delete ctx.tides;
       regions.dispose();
       if (ctx.regionalScenes === regions) delete ctx.regionalScenes;
     },

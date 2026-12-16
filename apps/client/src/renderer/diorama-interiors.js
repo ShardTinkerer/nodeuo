@@ -42,6 +42,7 @@ export function signs(g, objects) {
     block(0.148, 2.278, 0, 1.42, 0.091, 0.102, colour, material);
     link([-0.265, 1.924, 0], [0.09, 2.302, 0], 0.039, 0.028, colour, material, 6);
     const u = 0.312;
+    const hung = g.count;
     for (const s of [-1, 1]) {
       block(u + s * 0.271, 2.092, 0, 0.036, 0.202, 0.048, iron, 16);
       block(u + s * 0.414, 1.449, 0, 0.048, 0.723, 0.116, brass, 16);
@@ -84,6 +85,7 @@ export function signs(g, objects) {
         }
       }
     }
+    g.hungSign?.(hung, y + 2.278, !!yaw);
     if (serial) g.mark(start, serial);
   }
 }
