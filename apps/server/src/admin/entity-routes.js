@@ -113,6 +113,10 @@ export function registerEntityRoutes(routes, {
       // privilege escalation. Whitelist the values + refuse self-edit
       // on accessLevel/banned (no admin can de-Admin themselves or
       // re-Admin themselves silently).
+      if (isCharacterMutationPending(acc)) {
+        return { error: 'A character operation is in progress.', conflict: true };
+      }
+      const previous = { accessLevel: acc.accessLevel, banned: acc.banned };
       const ALLOWED_LEVELS = new Set(['Player', 'Counselor', 'Seer', 'GameMaster', 'GM', 'Admin']);
       const isSelf = String(session?.account ?? '').toLowerCase() === params.name.toLowerCase();
       if (body && 'accessLevel' in body) {
@@ -126,7 +130,8 @@ export function registerEntityRoutes(routes, {
         if (isSelf && body.banned) return { error: 'cannot ban self' };
         acc.banned = !!body.banned;
       }
-      accounts.saveSync();
+      try { accounts.saveSync(acc); }
+      catch (error) { Object.assign(acc, previous); throw error; }
       return { ok: true, account: { username: acc.username, accessLevel: acc.accessLevel, banned: !!acc.banned } };
     },
   });
@@ -150,6 +155,7 @@ export function registerEntityRoutes(routes, {
       if (occupied) {
         return { error: 'This account still has characters. Delete or transfer its characters before deleting the account.', conflict: true };
       }
+      if (accounts.deleteAccountSync) return { ok: accounts.deleteAccountSync(account) };
       const ok = accounts?.accounts?.delete(key);
       if (ok) {
         try { accounts.saveSync(); }

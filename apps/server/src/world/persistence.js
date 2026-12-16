@@ -691,9 +691,18 @@ const ITEM_EXT_KEYS = [
   '_sphynxFortune',
 ];
 
-function copyExtensions(source, keys) {
+const MOBILE_FIELDS = new Set(MOBILE_EXT_KEYS);
+const ITEM_FIELDS = new Set(ITEM_EXT_KEYS);
+
+function copyExtensions(source, keys, dynamic = null) {
   const out = {};
-  for (const k of keys) {
+  // Runtime entities are sparse records. Test only their own field names
+  // against the prebuilt allowlist, including non-enumerable saved fields.
+  // Keep the original lookup path for prototype-backed script entities.
+  const allowed = keys instanceof Set && Object.getPrototypeOf(source) === Object.prototype;
+  const fields = allowed ? Object.getOwnPropertyNames(source) : dynamic?.size ? [...keys, ...dynamic] : keys;
+  for (const k of fields) {
+    if (allowed && !keys.has(k) && !dynamic?.has(k)) continue;
     const v = source[k];
     if (v === undefined) continue;
     // Door payload contains a setTimeout handle (`_closeTimer`); strip
@@ -837,7 +846,7 @@ export function serializeMobile(m) {
     // purchased abilities. A restart must not leave the points spent while
     // silently losing the applied bonuses.
     ...(m.petTrainingAbilities?.length ? copyExtensions(m, ['armor', 'resists', 'attackInterval']) : {}),
-    ...copyExtensions(m, MOBILE_EXT_KEYS),
+    ...copyExtensions(m, MOBILE_FIELDS),
   };
   if (m.effects?.length) stripTimedDeltas(row, m.effects);
   if (row.ghost || row._origBody != null) {
@@ -847,11 +856,9 @@ export function serializeMobile(m) {
 }
 
 export function serializeItem(it) {
-  const dynamicFields = it[PERSISTENT_ITEM_FIELDS] instanceof Set
-    ? [...it[PERSISTENT_ITEM_FIELDS]]
-    : [];
-  const extensions = copyExtensions(it, [...ITEM_EXT_KEYS, ...dynamicFields]);
-  if (dynamicFields.length) extensions._persistentFields = dynamicFields;
+  const dynamicFields = it[PERSISTENT_ITEM_FIELDS] instanceof Set ? it[PERSISTENT_ITEM_FIELDS] : null;
+  const extensions = copyExtensions(it, ITEM_FIELDS, dynamicFields);
+  if (dynamicFields?.size) extensions._persistentFields = [...dynamicFields];
   // Every component of a placed house shares the exact same ACL object at
   // runtime. Persisting that object on hundreds of collision proxies bloats
   // items.json and makes every save/restore do needless JSON work. Canonical
@@ -2110,9 +2117,20 @@ export function loadWorldSync(world, saveDir) {
 
 /** Complete reconciliation for bootstrap, tests and orderly shutdown. */
 export function saveWorldSync(world, saveDir) {
+  const start = performance.now();
   world.mutationJournal?.beginCheckpoint?.();
-  const result = writeWorldBatchSync(saveDir, sqliteFullBatch(world));
+  const prepare = performance.now();
+  const batch = sqliteFullBatch(world);
+  const write = performance.now();
+  const result = writeWorldBatchSync(saveDir, batch);
+  const checkpoint = performance.now();
   sqliteCheckpointSync(saveDir, 'PASSIVE');
+  const end = performance.now();
+  result.stages = {
+    ...result.stages, drainMs: prepare - start, prepareMs: write - prepare,
+    checkpointMs: end - checkpoint, elapsedMs: end - start,
+  };
+  result.ms = Number((end - start).toFixed(3));
   world.events?.emit?.('world:saved', { format:'sqlite-wal', full:true });
   return { ...result, format: 'sqlite-wal' };
 }
@@ -2121,7 +2139,7 @@ export function saveWorldSync(world, saveDir) {
  * the worker boundary. A world without an attached journal (unit/bootstrap)
  * falls back to a complete synchronous reconciliation. */
 export function saveWorldAsync(world, saveDir) {
-  if (world.mutationJournal?.flushAllAsync) {
+  if (world.mutationJournal?.flushAllAsync && world.mutationJournal.enabled !== false) {
     return world.mutationJournal.flushAllAsync({ includeMeta: true })
       .then((result) => {
         world.events?.emit?.('world:saved', { format:'sqlite-wal', full:false });
@@ -2164,10 +2182,13 @@ export function persistenceDiagnostics(saveDir) {
 export async function awaitInFlightSaves(timeoutMs = 5000) {
   const pending = [..._inFlight.values()];
   if (pending.length === 0) return;
-  await Promise.race([
-    Promise.allSettled(pending),
-    new Promise((r) => setTimeout(r, timeoutMs)),
-  ]);
+  let timer;
+  try {
+    await Promise.race([
+      Promise.allSettled(pending),
+      new Promise((resolve) => { timer = setTimeout(resolve, timeoutMs); }),
+    ]);
+  } finally { clearTimeout(timer); }
 }
 
 export function requestSave(world, saveDir) {
@@ -2181,9 +2202,14 @@ export function requestSave(world, saveDir) {
     _trailing.set(key, { world });
     return _inFlight.get(key);
   }
+  return startSave(world, saveDir, key, stats);
+}
+
+function startSave(world, saveDir, key, stats) {
   stats.lastStartedAt = Date.now();
-  const p = saveWorldAsync(world, saveDir).then((result) => {
+  const p = Promise.resolve().then(() => saveWorldAsync(world, saveDir)).then((result) => {
     stats.completed++;
+    stats.lastStages = result?.stages ?? null;
     stats.lastBytes = Math.max(0, Number(result?.bytes) || 0);
     stats.lastMs = Math.max(0, Number(result?.ms) || 0);
     stats.totalBytes += stats.lastBytes;
@@ -2201,7 +2227,8 @@ export function requestSave(world, saveDir) {
     const t = _trailing.get(key);
     if (t) {
       _trailing.delete(key);
-      requestSave(t.world, saveDir);
+      // Keep callers (including shutdown) attached to the trailing commit.
+      return startSave(t.world, saveDir, key, stats);
     }
   });
   _inFlight.set(key, p);

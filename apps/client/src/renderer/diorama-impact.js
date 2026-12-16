@@ -1,3 +1,5 @@
+import { contactProfile, contactSide } from './diorama-contact.js';
+
 // All effects are submitted through a single bounded depth-tested pass.
 // The hot centre is a circular sprite, the halo and embers occupy actual
 // world positions. A closer wall therefore hides each independently.
@@ -54,7 +56,7 @@ export function paintBolt(emit, a, b, at, c, t, fade, ember) {
   }
 }
 
-export function paintSwing(emit, a, b, t, fade, style = 'sweep') {
+export function paintSwing(emit, a, b, t, fade, style = 'sweep', actor) {
   const x = b[0] - a[0],
     z = b[2] - a[2],
     d = Math.hypot(x, z);
@@ -62,7 +64,13 @@ export function paintSwing(emit, a, b, t, fade, style = 'sweep') {
   const overhead = style === 'overhead',
     forwardStrike = style === 'jab' || style === 'punch';
   const fist = style === 'punch' || style === 'hook';
-  const f = Math.min(1, t * (fist ? 1.39 : 1.17));
+  // Accelerate out of the wind-up. The trail fades at the end of the
+  // follow-through and never creates an impact on the receiving actor.
+  const beat = Math.min(1, t * (fist ? 1.39 : overhead ? 1.063 : 1.17));
+  const f = beat * beat * (3 - 2 * beat);
+  const trail = actor?.gear?.[1] ?? actor?.gear?.[2];
+  const tip = trail ? contactProfile(actor, true, trail).tip : pearl;
+  const weight = 0.52 + 0.48 * Math.sin(f * Math.PI);
   for (let i = 0; i < 40; i++) {
     const u = f - i * 0.014;
     if (u < 0) break;
@@ -81,59 +89,62 @@ export function paintSwing(emit, a, b, t, fade, style = 'sweep') {
       a[1] + (b[1] - a[1]) * forward + height,
       a[2] + z * forward + (side * x) / d,
     ];
-    const glow = (1 - i / 40) * fade;
-    emit(p, i < 6 || fist ? pearl : gold, 0.055 + 0.05 * sweep, glow * (fist ? 0.21 : 0.45));
-    if (!fist && i % 3 === 0) emit(p, gold, 0.16, 0.105 * glow);
+    const glow = (1 - i / 40) * fade * weight;
+    emit(p, i < 6 || fist ? pearl : tip, 0.048 + 0.048 * sweep, glow * (fist ? 0.18 : 0.41));
+    if (!fist && i % 3 === 0) emit(p, tip, 0.151, 0.093 * glow);
   }
 }
 
-const steel = [0.61, 0.83, 1];
-const dust = [0.77, 0.59, 0.42];
-const ember = [1, 0.37, 0.094];
-// Damage packets carry no attacker in classic UO. Use the visible body's
-// facing for surface response. Never infer a source, damage type or kill.
+// Only a confirmed hit or a block animation reaches this function. Anchor
+// the response to the defender's pose, including the raised shield hand.
 export function paintContact(emit, [x, y, z], t, fade, m, amount, guard) {
   const yaw = ((4 - (m?.dir ?? 4)) * Math.PI) / 4 + (m?.turn ?? 0);
   const dx = Math.sin(yaw),
     dz = Math.cos(yaw);
-  const plate =
-    guard ||
-    /metal|plate|chain|ringmail|scale/i.test(m?.gear?.[13]?.name) ||
-    m?.species === 'golem' ||
-    m?.species === 'dragon';
-  const energy = guard ? 0.76 : Math.min(1.43, 0.59 + Math.sqrt(amount) * 0.103);
-  const origin = guard ? 0.466 : 0.2;
-  const h = guard ? 0.248 : 0.071;
-  const at = (d, u, v) => [x + dx * (origin + d) + dz * u, y + h + v, z + dz * (origin + d) - dx * u];
-  if (guard) {
-    const spread = 0.11 + 0.18 * Math.sqrt(t);
-    for (let i = 0; i < 27; i++) {
-      const a = (i / 26) * 4.74 + t * 1.4;
-      emit(at(0, spread * Math.cos(a), spread * Math.sin(a)), i % 5 ? steel : pearl, 0.07, 0.51 * fade);
-    }
-  }
-  const f = Math.min(1, t * 3.1);
-  if (f < 1) emit(at(0, 0, 0), plate ? pearl : ember, 0.44 + f * 0.42, (1 - f) * 0.71 * energy);
-  const count = plate ? 14 : 9;
-  for (let i = 0; i < count; i++) {
-    const angle = i * 2.39996;
-    const speed = (0.44 + 0.39 * Math.cos(i * 7.7) ** 2) * energy;
-    const vx = speed * Math.sin(angle),
-      vy = speed * (0.62 + Math.cos(angle));
-    const depth = 0.3 + 0.43 * Math.sin(i * 3.71);
-    const streak = plate ? 3 : 2;
-    for (let k = 0; k < streak; k++) {
-      const u = Math.max(0, t - k * 0.038);
-      const p = at(depth * u, vx * u, vy * u - 1.11 * u * u);
-      const ink = plate ? (i % 2 ? steel : pearl) : i % 3 ? dust : ember;
+  const surface = contactProfile(m, guard);
+  const { tip, grain, speed, gravity, hardness, trail } = surface;
+  const energy = guard ? 0.74 : Math.min(1.43, 0.44 + Math.sqrt(Math.max(0, amount ?? 0)) * 0.124);
+  const side = guard ? -1 : contactSide(m?.serial, amount);
+  const reach = guard ? 0.486 : 0.174 + 0.032 * hardness;
+  const offset = side * (guard ? 0.164 : 0.108);
+  const h = guard ? 0.251 : 0.083;
+  const at = (d, u, v) => [
+    x + dx * (reach + d) + dz * (u + offset),
+    y + h + v,
+    z + dz * (reach + d) - dx * (u + offset),
+  ];
+  const centre = at(0, 0, 0);
+  const snap = Math.max(0, 1 - t * (3.25 + 2.25 * hardness));
+  if (snap > 0) emit(centre, tip, 0.151 + 0.247 * (1 - snap), snap * energy * (0.31 + 0.47 * hardness));
+  if (guard && t < 0.67) {
+    const spread = 0.074 + 0.235 * Math.sqrt(t);
+    for (let i = 0; i < 15; i++) {
+      const a = (i / 14) * 3.48 + t * 0.77;
       emit(
-        p,
-        ink,
-        plate ? 0.067 - 0.015 * k : 0.076 + u * 0.155,
-        (plate ? 0.87 : 0.49) * fade * (1 - k / streak) * (1 - u * 0.67),
+        at(0, spread * Math.cos(a), spread * Math.sin(a)),
+        i % 4 ? tip : grain,
+        0.042,
+        0.417 * fade * (1 - t),
       );
     }
   }
+  const count = guard ? Math.min(10, surface.count) : surface.count;
+  const seed = (m?.serial ?? 0) % 29;
+  for (let i = 0; i < count; i++) {
+    const angle = i * 2.39996 + seed * 0.37;
+    const strength = (0.37 + 0.49 * Math.cos(i * 7.7 + seed) ** 2) * energy * speed;
+    const vx = strength * Math.sin(angle);
+    const vy = strength * (0.62 + Math.cos(angle));
+    const depth = (0.33 + 0.36 * Math.sin(i * 3.71)) * speed;
+    for (let k = 0; k < trail; k++) {
+      const u = Math.max(0, t - k * (0.035 + 0.041 * (1 - hardness)));
+      const p = at(depth * u, vx * u, Math.max(-0.94, vy * u - gravity * u * u));
+      const ink = k === 0 && i % 3 ? tip : grain;
+      const radius = 0.035 + 0.024 * hardness - 0.011 * k + (0.155 - 0.142 * hardness) * u;
+      emit(p, ink, radius, fade * (0.51 + 0.43 * hardness) * (1 - k / trail) * (1 - u * 0.92));
+    }
+  }
+  if (hardness > 0.93 && snap > 0) return { centre, tip, power: snap * energy * 0.57 };
 }
 
 export function paintStorm(emit, at, c, t, fade) {

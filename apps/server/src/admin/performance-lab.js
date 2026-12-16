@@ -56,6 +56,7 @@ function liveView(live, esc) {
       )
       .join('');
   const { levels, eventLoopUtilizationPercent: elu, gcPauseMs: gc, memory, cache, queues } = live;
+  const positions = live.positions;
   const load = cache.hits + cache.misses;
   const health =
     levels.status === 'healthy' && Object.values(levels.metrics).some((m) => m.status === 'warming')
@@ -84,6 +85,13 @@ function liveView(live, esc) {
     <span>Visibility cache hits</span><b>${load ? format((100 * cache.hits) / load) + '%' : '—'}</b>
     <span>Visibility / background queues</span><b>${queues.visibility} / ${queues.background}</b>
   </div>
+  ${positions ? `<div class="pl-line"><strong>Position recovery</strong><small>Active connections</small></div>
+  <div class="pl-pairs" data-position-recovery>
+    <span>Queued / viewers repairing</span><b>${format(positions.pending)} / ${format(positions.repairing)}</b>
+    <span>Oldest / peak wait</span><b>${format(positions.oldestMs)} / ${format(positions.peakAgeMs)} ms</b>
+    <span>Evictions</span><b>${format(positions.evictions)}</b>
+    <span>Positions resent / sweeps</span><b>${format(positions.repaired)} / ${format(positions.scans)}</b>
+  </div>` : ''}
   <div class="pl-line"><strong>Slowest systems</strong><small>p99</small></div>
   <div class="pl-pairs">${live.systems.map((s) => `<span>${esc(s.name)}</span><b>${format(s.p99)} ms</b>`).join('') || '<span>No system samples yet</span>'}</div>
   <div class="pl-line"><strong>Script callbacks & AI</strong><small>${live.scripts?.count ?? 0} sampled · total time</small></div>

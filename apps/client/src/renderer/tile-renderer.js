@@ -8,7 +8,7 @@
 
 import { Graphics, Text } from 'pixi.js';
 import { aheadChunks, checkStream, scorePending, streamSample, strideLead } from './stream-health.js';
-import { prepareMultiTextures } from './chunk-texture-batch.js';
+import { prepareMultiTextures, warmArrival } from './chunk-texture-batch.js';
 import { CHUNK_SIZE } from '../world/map.js';
 import { TILE_W, TILE_H, TILE_HALF_W, TILE_HALF_H, worldToScreenX, worldToScreenY, screenToWorld,
          depthKey, LAYER_ITEM } from './iso.js';
@@ -153,6 +153,7 @@ export class TileRenderer {
      * Three chunks may resolve concurrently and the next group starts on the
      * following animation frame, nearest-to-player first. */
     this._chunkPopulateQueue = [];
+    this._populating = new Set();
     this._chunkPopulateActive = 0;
     this._chunkPopulateRaf = 0; // compatibility diagnostic; streaming uses _streamScheduler
     this._chunkDrainScheduled = false;
@@ -207,6 +208,7 @@ export class TileRenderer {
       // emits this event. Tear down every chunk visual + world-item sprite
       // so the next `update()` rehydrates from the new facet's bins.
       bus.on('facet:changed', () => this._resetForFacetChange()),
+      bus.on('player:teleported', () => { this._arrivalPending = true; }),
       bus.on('debug:tile-selected', ({ x, y } = {}) => {
         this._debugTile = Number.isFinite(x) && Number.isFinite(y) ? { x: x | 0, y: y | 0 } : null;
       }),
@@ -371,6 +373,8 @@ export class TileRenderer {
 
   _clearChunkPopulateQueue() {
     this._chunkPopulateQueue.length = 0;
+    this._populating.clear();
+    this._chunkPopulateActive = 0;
     this._streamScheduler.cancelOwner(this);
     this._chunkDrainScheduled = false;
     this._mountDrainScheduled = false;
@@ -553,7 +557,8 @@ export class TileRenderer {
       if (vis._destroyed || vis.ready || this.visuals.get((vis.cy << 16) | (vis.cx & 0xffff)) !== vis) {
         continue;
       }
-      this._chunkPopulateActive++;
+      this._populating.add(vis);
+      this._chunkPopulateActive = this._populating.size;
       const populateStartedAt = performance.now();
       vis._populateStartedAt = populateStartedAt;
       vis.populate()
@@ -568,7 +573,9 @@ export class TileRenderer {
           console.error('[tile] populate failed', e);
         })
         .finally(() => {
-          this._chunkPopulateActive = Math.max(0, this._chunkPopulateActive - 1);
+          // Old-facet completions cannot consume slots from the new view.
+          if (!this._populating.delete(vis)) return;
+          this._chunkPopulateActive = this._populating.size;
           // Yield to paint even when all atlas promises were already cached.
           this._requestChunkPopulateDrain();
         });
@@ -905,21 +912,29 @@ export class TileRenderer {
         const tallList = [];
         // Keep a house or ship together even when its art lives on many
         // cold atlas pages. Never publish late results after a facet change.
-        const unique = new Set();
-        for (const { t } of prepared) unique.add(t.id);
-        const ids = [...unique].map(id => _profileStaticGraphic(id,
-          staticEntry(assets.tiledata, id)?.flags ?? 0)).filter(Boolean);
-        // The resolver publishes each texture to AssetManager's normal
-        // synchronous cache. Keep the final mount's five-argument contract.
-        await prepareMultiTextures(assets, ids, stale);
+        const graphics = new Map();
+        for (const { t } of prepared) if (!graphics.has(t.id)) {
+          graphics.set(t.id, _profileStaticGraphic(t.id, staticEntry(assets.tiledata, t.id)?.flags ?? 0));
+        }
+        const ready = await prepareMultiTextures(assets, [...graphics.values()].filter(Boolean), stale);
         if (stale()) return;
+        const unavailable = new Set();
         for (const { t, wx, wy, wz } of prepared) {
-          const sp = await this._mountStaticAt(t.id, wx, wy, wz, it.hue);
-          if (!sp) continue;
-          if (stale()) { releaseSprite(sp); return; }
+          const id = graphics.get(t.id);
+          if (!id || unavailable.has(id) || (id !== t.id && isNoDrawStatic(assets.tiledata, id))) continue;
+          const tex = ready.get(id);
+          // The batch already resolved every repeated wall and floor. Mount
+          // cached art in authored order without one microtask per tile.
+          const sp = tex && !tex.destroyed
+            ? this._placeStaticTexture(tex, id, wx, wy, wz, it.hue, {})
+            : await this._mountStaticAt(t.id, wx, wy, wz, it.hue).catch(() => null);
+          if (stale()) { if (sp) releaseSprite(sp); return; }
+          if (!sp) { unavailable.add(id); continue; }
           sp._worldX = wx | 0;
           sp._worldY = wy | 0;
-          if (isFirstSeen) this._playItemSpawnShimmer(sp);
+          // Scaling every wall independently opens seams and schedules
+          // hundreds of animation callbacks during a cold city visit.
+          if (isFirstSeen && prepared.length === 1) this._playItemSpawnShimmer(sp);
           vis.children.push(sp);
           registerFixtureLight(sp, t.id, wx, wy, wz, true);
           const tall = this._classifyTall(t.id, wx, wy, wz, sp, {
@@ -1155,7 +1170,10 @@ export class TileRenderer {
     itemId = _profileStaticGraphic(originalItemId, originalFlags);
     if (!itemId || isNoDrawStatic(assets.tiledata, itemId)) return null;
     const tex = assets.staticTextureSync?.(itemId) ?? await assets.staticTexture(itemId);
-    if (!tex) return null;
+    return tex ? this._placeStaticTexture(tex, itemId, wx, wy, wz, hue, opts) : null;
+  }
+
+  _placeStaticTexture(tex, itemId, wx, wy, wz, hue, opts) {
     const centerX = worldToScreenX(wx, wy);
     const centerY = worldToScreenY(wx, wy, wz);
     const sp = acquireSprite(tex);
@@ -1657,13 +1675,18 @@ export class TileRenderer {
     const lastX = this._lastPlayerX, lastY = this._lastPlayerY;
     this._lastPlayerX = px;
     this._lastPlayerY = py;
-    if (lastX != null && lastY != null) {
-      const jumpDx = Math.abs(px - lastX);
-      const jumpDy = Math.abs(py - lastY);
-      if (jumpDx > 18 || jumpDy > 18) {
-        this._evictDistantChunksHard(centerX, centerY, tileRadius);
-        this._pruneItemOrphans();
-      }
+    const first = lastX == null || lastY == null;
+    const jumped = !first && (Math.abs(px - lastX) > 18 || Math.abs(py - lastY) > 18);
+    if (jumped) {
+      this._evictDistantChunksHard(centerX, centerY, tileRadius);
+      this._pruneItemOrphans();
+    }
+    if (first || jumped || this._arrivalPending) {
+      this._arrivalPending = false;
+      const epoch = this._prefetchEpoch, facet = assets.activeFacet;
+      const arrival = this._arrival = { x: px, y: py };
+      void warmArrival(assets, px, py, () => arrival !== this._arrival
+        || epoch !== this._prefetchEpoch || facet !== assets.activeFacet, _profileStaticGraphic);
     }
 
     // Animate statics (water/fire/smoke) — tick every chunk *currently
@@ -2099,11 +2122,14 @@ export class TileRenderer {
       const dx = Math.abs(vis.cx - cxC);
       const dy = Math.abs(vis.cy - cyC);
       if (dx <= keepRadius && dy <= keepRadius) continue;
+      this._populating.delete(vis);
       vis.destroy();
       this.visuals.delete(key);
       if (this._chunkIdleSince) this._chunkIdleSince.delete(key);
       this._chunkRevision = (this._chunkRevision + 1) >>> 0;
     }
+    this._chunkPopulateActive = this._populating.size;
+    this._chunkPopulateQueue = this._chunkPopulateQueue.filter(chunk => !chunk._destroyed);
   }
 
   // A teleport can leave a building in both visibility windows. The server

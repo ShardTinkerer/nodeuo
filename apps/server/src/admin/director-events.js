@@ -17,6 +17,8 @@ const names = {
   bloom: 'Flowers',
   rubble: 'Rubble',
   clear: 'Clear effects',
+  decision: 'Decision',
+  outcome: 'District fate',
 };
 const palette = [
   '#edc07c',
@@ -41,9 +43,12 @@ const examples = [
       [8, 'gate', 2, 1, 35],
       [12, 'raid', 9, 0, 28],
       [20, 'scorch', 4, 0, 40],
+      [36, 'decision'],
+      [37, 'outcome'],
       [38, 'open'],
       [46, 'clear'],
-      [48, 'herald', 0, 0, 1, 'The road is open again.'],
+      [48, 'herald', 0, 0, 1, 'The watch held! Meet at the market for the fair.', 0, 'win'],
+      [48, 'herald', 0, 0, 1, 'The square fell. Rally the builders and use [relief.', 0, 'loss'],
     ],
   ],
   [
@@ -71,18 +76,23 @@ const examples = [
 const preset = (i) => ({
   title: examples[i][0],
   origin: { map: 1, x: 5760, y: 1152, z: 0 },
-  steps: examples[i][1].map(([at, kind, dx = 0, dy = 0, duration = 1, text = '', drift = 0]) => ({
-    at,
-    kind,
-    dx,
-    dy,
-    duration,
-    text,
-    drift,
-  })),
+  steps: examples[i][1].map(
+    ([at, kind, dx = 0, dy = 0, duration = 1, text = '', drift = 0, when = 'always']) => ({
+      when,
+      test: 'defended',
+      minimum: 2,
+      at,
+      kind,
+      dx,
+      dy,
+      duration,
+      text,
+      drift,
+    }),
+  ),
 });
 const color = (k) => palette[Object.keys(names).indexOf(k)] || '#7ed3a0';
-const instant = (k) => ['herald', 'bell', 'open', 'clear'].includes(k);
+const instant = (k) => ['herald', 'bell', 'open', 'clear', 'decision', 'outcome'].includes(k);
 const length = (s) => (instant(s.kind) ? 1 : s.duration);
 const fronts = ['storm', 'snow', 'rain', 'fog'];
 const drafts = 'nodeuo.director.events.v1';
@@ -103,7 +113,7 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
     <div class="score-grid"><div>
     <div data-origin></div>
     <div class="dir-row"><button data-run>Play preview</button><output data-clock></output><input aria-label="Preview time" data-time type="range" min="0" value="0"></div>
-    <div data-tracks></div><div class="dir-row"><button data-add>+ Add cue</button><button data-check>Validate</button></div>
+    <div data-fork></div><div data-tracks></div><div class="dir-row"><button data-add>+ Add cue</button><button data-check>Validate</button></div>
     </div><aside><div data-plot></div><p data-now></p><div data-cue></div></aside></div>
     <div class="dir-row dir-action"><select aria-label="Destination" data-target><option value="lab">GM Land</option><option value="main">Main shard</option></select>
     <button data-start>Start rehearsal</button><button data-stop>Stop &amp; clear</button><button data-refresh>Read status</button><strong data-progress></strong></div>
@@ -112,6 +122,26 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
     call('POST', '/api/gm-land/direction', { target: $('[data-target]').value, op, ...extra });
   const field = (k, name, v, type = 'number') =>
     `<label>${name}<input data-key="${k}" type="${type}" value="${esc(String(v))}"></label>`;
+  let path = 'win';
+  const tests = { defended: 'All active raiders defeated', crowd: 'Gather players', night: 'After dusk' };
+  const select = (key, label, value, options) =>
+    `<label>${label}<select data-key="${key}">${Object.entries(options)
+      .map(([v, n]) => `<option value="${v}" ${value === v ? 'selected' : ''}>${n}</option>`)
+      .join('')}</select></label>`;
+  function branching(s) {
+    if (s.kind === 'decision')
+      return (
+        select('test', 'Check', s.test ?? 'defended', tests) +
+        (s.test === 'crowd' ? field('minimum', 'Players within 18 tiles', s.minimum ?? 2) : '') +
+        '<p>Sets the path until the next decision. Test defence before the raid expires.</p>'
+      );
+    return (
+      select('when', 'Play on', s.when ?? 'always', { always: 'Both paths', win: 'Yes', loss: 'No' }) +
+      (s.kind === 'outcome'
+        ? '<p>Yes starts a market holiday. No starts an occupation followed by repairs. The district outlives the score.</p>'
+        : '')
+    );
+  }
   function preview() {
     t = Math.min(t, span);
     $('[data-time]').max = span;
@@ -120,6 +150,7 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
     const active = [];
     for (const s of [...plan.steps].sort((a, b) => a.at - b.at)) {
       if (s.at > t) break;
+      if (s.when && s.when !== 'always' && s.when !== path) continue;
       if (s.kind === 'open' || s.kind === 'clear') {
         for (let i = active.length - 1; i >= 0; i--)
           if (
@@ -146,10 +177,16 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
   }
   function bars() {
     span = Math.max(60, ...plan.steps.map((s) => s.at + length(s) + 3));
+    const d = plan.steps.find((s) => s.kind === 'decision');
+    $('[data-fork]').innerHTML = d
+      ? `<span>Preview · ${tests[d.test ?? 'defended']}</span>
+    <svg viewBox="0 0 42 46" aria-hidden="true"><path d="M0 23 H12 C24 23 19 9 39 9 M12 23 C24 23 19 37 39 37" stroke="#719698" stroke-width="2" fill="none"/></svg>
+    <div>${['win', 'loss'].map((b) => `<button data-path="${b}" aria-pressed="${path === b}">${b === 'win' ? 'Yes' : 'No'} · ${plan.steps.filter((s) => s.when === b).length} exclusive</button>`).join('')}</div>`
+      : '';
     $('[data-tracks]').innerHTML = plan.steps
       .map(
         (s, i) =>
-          `<div data-track="${i}"><button data-select="${i}" aria-pressed="${i === selected}">${names[s.kind]} · ${s.at}s</button><div class="lane"><i style="left:${(100 * s.at) / span}%;width:${(100 * length(s)) / span}%;background:${color(s.kind)}"></i></div></div>`,
+          `<div data-track="${i}" data-branch="${s.when || 'always'}" class="${s.when && s.when !== 'always' && s.when !== path ? 'dir-inactive' : ''}"><button data-select="${i}" aria-pressed="${i === selected}">${s.when === 'win' ? 'Y · ' : s.when === 'loss' ? 'N · ' : ''}${names[s.kind]} · ${s.at}s</button><div class="lane"><i style="left:${(100 * s.at) / span}%;width:${(100 * length(s)) / span}%;background:${color(s.kind)}"></i></div></div>`,
       )
       .join('');
     preview();
@@ -163,7 +200,7 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
       .map(([k, n]) => `<option value="${k}" ${s.kind === k ? 'selected' : ''}>${n}</option>`)
       .join(
         '',
-      )}</select><div class="score-fields">${field('at', 'Start (s)', s.at)}${instant(s.kind) ? '' : field('duration', 'Duration (s)', s.duration)}${field('dx', 'East', s.dx)}${field('dy', 'South', s.dy)}${fronts.includes(s.kind) ? field('drift', 'Drift E (tiles/s)', s.drift || 0) : ''}</div>${s.kind === 'herald' ? field('text', 'Message', s.text, 'text') : ''}<button data-remove ${plan.steps.length === 1 ? 'disabled' : ''}>Remove cue</button>`;
+      )}</select><div class="score-fields">${field('at', 'Start (s)', s.at)}${instant(s.kind) ? '' : field('duration', 'Duration (s)', s.duration)}${field('dx', 'East', s.dx)}${field('dy', 'South', s.dy)}${fronts.includes(s.kind) ? field('drift', 'Drift E (tiles/s)', s.drift || 0) : ''}</div>${s.kind === 'herald' ? field('text', 'Message', s.text, 'text') : ''}${branching(s)}<button data-remove ${plan.steps.length === 1 ? 'disabled' : ''}>Remove cue</button>`;
     bars();
   }
   function dirty() {
@@ -222,6 +259,12 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
   tracks.onlostpointercapture = () => {
     tracks.onpointermove = null;
   };
+  $('[data-fork]').onclick = (e) => {
+    if (e.target.dataset.path) {
+      path = e.target.dataset.path;
+      bars();
+    }
+  };
   host.onchange = (e) => {
     const key = e.target.dataset.key;
     if (key) {
@@ -229,10 +272,16 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
         key === 'title' ? plan : e.target.closest('[data-origin]') ? plan.origin : plan.steps[selected];
       o[key] = e.target.type === 'number' ? Number(e.target.value) : e.target.value;
       dirty();
-      bars();
+      if (key === 'test') render();
+      else bars();
     } else if (e.target.matches('[data-kind]')) {
       const s = plan.steps[selected];
       s.kind = e.target.value;
+      if (s.kind === 'decision') {
+        s.when = 'always';
+        s.test ??= 'defended';
+        s.minimum ??= 2;
+      }
       if (!instant(s.kind) && s.duration === 1) s.duration = 20;
       dirty();
       render();
@@ -297,6 +346,10 @@ export async function eventEditor({ host, esc, call, handle, notify, signal, set
       : r.last
         ? `${r.last.title} · ${r.last.reason}`
         : 'Idle';
+    const result = running ? r : r.last;
+    if (result?.branch)
+      $('[data-progress]').textContent +=
+        ' · ' + (result.branch === 'win' ? 'Yes' : 'No') + ' · ' + result.skipped + ' skipped';
     if (running)
       poll = setTimeout(
         handle(() => send('status')),

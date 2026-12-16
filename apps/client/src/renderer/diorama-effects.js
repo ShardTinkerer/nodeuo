@@ -239,7 +239,7 @@ export function createDioramaEffects(world, events = bus, stage = null) {
     events.on('player:map', clear),
     events.on('net:session-reset', clear),
   ];
-  function frame(origin, now, reduced = false, travellers = []) {
+  function frame(origin, now, reduced = false, travellers = [], playerFigure) {
     let size = 0;
     let limit = buffer.length;
     const sceneReserve = hasArcana() ? 160 * 8 : 0;
@@ -327,31 +327,33 @@ export function createDioramaEffects(world, events = bus, stage = null) {
         continue;
       }
       if (e.type === 'swing') {
-        const owner = travellers.find((m) => m.serial === e.caster);
+        const owner =
+          playerFigure?.serial === e.caster ? playerFigure : travellers.find((m) => m.serial === e.caster);
         const style =
           e.action != null
             ? swingStyle(e.action, owner?.gear)
             : (owner?.style ?? swingStyle(null, owner?.gear));
-        paintSwing(emit, a, b, t, fade, style);
+        paintSwing(emit, a, b, t, fade, style, owner);
         continue;
       }
       if (e.type === 'guard' || e.type === 'hit') {
-        const owner = travellers.find((m) => m.serial === e.follow) ?? {
-          dir: e.recipient?.direction ?? e.recipient?.dir,
-        };
-        paintContact(emit, b, t, fade, owner, e.amount, e.type === 'guard');
-        if (e.type === 'guard') continue;
+        const owner =
+          playerFigure?.serial === e.follow
+            ? playerFigure
+            : (travellers.find((m) => m.serial === e.follow) ?? {
+                serial: e.follow,
+                dir: e.recipient?.direction ?? e.recipient?.dir,
+              });
+        const glint = paintContact(emit, b, t, fade, owner, e.amount, e.type === 'guard');
+        if (glint) addBurst(bursts, glint.centre, glint.tip, glint.power);
+        continue;
       }
       if (!light[3] || e.type === 'bolt')
         light = [
           ...at,
-          (e.style === 'fire' || e.style === 'hit' ? 1 : -1) *
+          (e.style === 'fire' ? 1 : -1) *
             fade *
-            (e.type === 'hit'
-              ? 1.5
-              : e.type === 'bolt'
-                ? short * (e.school || e.signature ? 0.68 : 1.55)
-                : 3.1),
+            (e.type === 'bolt' ? short * (e.school || e.signature ? 0.68 : 1.55) : 3.1),
         ];
       if (e.type === 'bolt') {
         paintBolt(emit, a, b, at, c, t, fade, e.style === 'fire');

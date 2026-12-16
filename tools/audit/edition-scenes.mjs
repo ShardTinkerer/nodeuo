@@ -14,12 +14,14 @@ export async function captureEdition({
   close,
 }) {
   const pack = originals ? 'originals' : 'classic';
-  const dir = path.join(out, '..', 'edition', pack);
+  const realm = process.argv.includes('--realm');
+  const dir = path.join(out, '..', realm ? 'realm/after' : 'edition', pack);
   await mkdir(dir, { recursive: true });
   const direct = (op, plan) => lab.request('direction', { op, plan });
   const shot = async (label) => {
     await page.mouse.move(2, 2);
     await page.waitForTimeout(1050);
+    if (realm && label.endsWith('2d')) await page.waitForTimeout(1400);
     const info = await page.evaluate(async () => {
       const { world, gc } = window.__uo,
         { assets } = await import('/src/assets/asset-manager.js');
@@ -30,6 +32,18 @@ export async function captureEdition({
         { profile } = await import('/src/managers/profile-manager.js');
       return {
         pack: assets.graphicsVersion,
+        season: world.nodeUORegional?.weather?.calendar?.index,
+        edges: [...(scene._terrainAtmosphere?.landscape?.layers?.values() ?? [])].reduce(
+          (n, b) => n + b.edges,
+          0,
+        ),
+        layers: scene._terrainAtmosphere?.landscape?.layers?.size,
+        runtime: (await import('/src/shared/runtime-governor.js')).clientPerformanceGovernor.level,
+        tints: [...(scene._terrainAtmosphere?.landscape?.layers?.values() ?? [])].reduce(
+          (n, b) => n + b.tints.length,
+          0,
+        ),
+        camera: [world.player.x, world.player.y, world.player.z],
         front: front?.kind,
         marks: scars.length,
         roof: w.field.roofs.size,
@@ -46,7 +60,11 @@ export async function captureEdition({
     });
     console.log(label, info);
     assert.equal(info.pack, pack);
-    if (label.endsWith('2d')) {
+    if (realm && label === 'britain-2d')
+      assert.ok(info.edges > 0, 'Expected paved and unpaved land edges at the bank');
+    if (realm && label === 'autumn-2d')
+      assert.ok(info.season === 2 && info.tints > 0, 'Expected autumn woodland');
+    if (['moonwell-2d', 'britain-2d', 'shelter-2d'].includes(label)) {
       assert.equal(info.front, 'rain');
       assert.ok(
         info.particles > 0 && info.wet > 0 && info.local,
@@ -75,6 +93,7 @@ export async function captureEdition({
     );
   };
   const view = async (label, deg, tilt, time) => {
+    if (process.argv.includes('--realm-iso')) return;
     await openCamera('[fps');
     await page.locator('.uo-diorama[data-materials]').waitFor();
     if (time) await setClimate(time);
@@ -140,6 +159,27 @@ export async function captureEdition({
   assert.equal(await page.evaluate(gate), false);
   assert.equal((await direct('status')).index, 3);
   assert.equal((await direct('stop')).active, false);
+  if (realm) {
+    const check = async (minimum, branch) => {
+      const s = await direct('start', {
+        title: 'Assembly',
+        origin: siege.origin,
+        steps: [
+          { kind: 'decision', at: 0, test: 'crowd', minimum },
+          { kind: 'outcome', at: 0 },
+          { kind: 'herald', at: 0, when: 'win', text: 'The square holds.' },
+          { kind: 'herald', at: 0, when: 'loss', text: 'The square fell.' },
+          { kind: 'bell', at: 15 },
+        ],
+      });
+      console.log('Rehearsal branch', s.branch, s.decision);
+      assert.equal(s.branch, branch);
+      assert.equal(s.skipped, 1);
+      await direct('stop');
+    };
+    await check(1, 'win');
+    await check(99, 'loss');
+  }
   await go(1444, 1698);
   console.log(
     'Britain',
@@ -165,5 +205,30 @@ export async function captureEdition({
   await view('castle-3d', 270, -28, 'Sunset');
   await go(664, 859);
   await view('yew-3d', 35, -50, 'Day');
+  if (realm) {
+    const climate = async (index) => {
+      const calendar = { start: index, minutes: 60, regions: [], fauna: true };
+      const response = await lab.request('calendar', { op: 'set', calendar });
+      assert.equal(response.calendar.start, index);
+      await page.waitForFunction(
+        (i) => window.__uo.world.nodeUORegional?.weather?.calendar?.index === i,
+        index,
+        { timeout: 10000 },
+      );
+      await page.waitForTimeout(1400);
+    };
+    await lab.request('climate', { hour: 13, weather: 254, intensity: 0 });
+    for (const [index, name] of ['spring', 'summer', 'autumn', 'winter'].entries()) {
+      await climate(index);
+      await shot(name + '-2d');
+      await view(name + '-3d', 35, -32, 'Day');
+    }
+    await go(1488, 1760, -2);
+    await climate(2);
+    await view('docks-3d', 230, -14, 'Sunset');
+    await shot('docks-2d');
+    await lab.request('calendar', { op: 'set', calendar: null });
+    await page.waitForFunction(() => !window.__uo.world.nodeUORegional?.weather?.calendar);
+  }
   assert.deepEqual(errors, []);
 }

@@ -135,6 +135,16 @@ Use **F8** to enter first person, **T** to watch the character over the shoulder
 - Watch a companion stop, climb a straight staircase or turn with a shield. Boots follow the three rendered treads using the current storey. Ambiguous decks and unsupported stair shapes retain ordinary foot placement. The saddle, rider and reins share the mount's gait. Equipment inertia and hit reactions affect presentation only.
 - Shards may send optional regional weather, marks and resident tasks. The renderer follows the local front, draws marks on matching ground and gives visible residents work poses. Classic shards keep standard packet weather and local occupation cues. No effect changes collision, movement, combat or server visibility.
 
+### Streets, rivers and woodland
+
+Use the travel table below on a shard that allows GM travel. Try the same route with Classic and, if installed, Originals. Geometry follows local tile data. The chosen pack supplies the surface grain. Reduced motion suppresses animated effects such as projected window light, wakes and bird flights.
+
+- **Britain bank and courtyard.** Walk up to a wall. Matching tile IDs and names distinguish wood, masonry, marble, sandstone and plaster. The local radar palette contributes to the tone where available. Explicit colours take precedence. Near the camera, look for timber braces, recessed bays, log courses and plinths. Custom tiles keep the general material when their names disagree with the classic IDs.
+- **Window light.** Stand indoors next to an outside window during the day. A shaft follows the pane and the game clock. Watch the projected bars and drifting dust. Return outside at night for warm spill. The renderer uses nearby roof and wall samples to select a side. These are local approximations, so adjoining rooms can suppress the effect.
+- **Bridge and docks.** Look down at the transition from paths to grass and from wet banks to moving foam. Where the map gives no bed height, distance from shore suggests depth. Water motion and wakes are visual. A raised bridge keeps the water beneath it separate from steps on the deck.
+- **Yew.** Use Medium or higher. Approach a stand of trees on foot. Ferns, litter and mushrooms favour exposed ground below the canopy. Look for shafts between branches and a brief flight of birds. The flock is decorative, cannot be targeted and rests between flights.
+- **Arena.** Press **T** and compare a practice partner in plate with one in leather. Watch the arms and shoulders at impact. A swing alone produces no hit reaction. Visible gear and body type guide the brief sparks, chips or soft flecks. These cues cannot tell you the server's damage type or the exact piece of equipment struck.
+
 ## Town, travel and building
 
 Try [The Unlit Lantern](game-systems/bridge-watch.md) in a Town lab using `[gmland britain`. Press **F8**. Face northwest towards Elian and use **U** or double-click him. Choose **Accept quest**. Right-click Ida to buy supplies. For the shorter story, use `[gmland lantern` in Lantern Row. Both use server gumps and one reward per character per route.

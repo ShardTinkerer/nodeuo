@@ -1,6 +1,7 @@
 // Compact world-space data for the weather and ground passes. The object
 // list has already been filtered by the server's view and the scene sampler.
 // Nothing in this layer adds collision, a pick target or a gameplay light.
+import { canopyTree } from './diorama-woodland.js';
 import { classify, noise } from './diorama-ground.js';
 import { FLAG_WALL, FLAG_WINDOW, FLAG_ROOF, FLAG_LIGHT_SRC, FLAG_SURFACE } from '../shared/tiledata-flags.js';
 
@@ -28,12 +29,14 @@ export const atmosphereKinds = {
   cinder: 23,
   gnat: 24,
   firefly: 25,
+  wake: 26,
+  sunbeam: 27,
+  flock: 28,
 };
 const K = atmosphereKinds;
 const axis = 64;
 const cell = (x, z) => ((z + 32) * axis + x + 32) * 4;
 const encode = (h) => Math.max(1, Math.min(255, Math.round(h * 7) + 128));
-const trees = /tree|pine|oak |willow|trunk|cypress|palm|tropical/;
 const floor = /floor|plank|boards|flagstone|paver|platform/;
 const roof = /roof|shingles|thatch/;
 const fungus = /^(?:mushroom|fungus|spore|fungi|toadstool)s?$/;
@@ -85,7 +88,7 @@ export function airField(model, mesh = {}) {
   const ox = model.ox ?? 0,
     oz = model.oz ?? 0;
   const seed = (x, z, s = 0) => noise(x + ox + 73 * s, z + oz - 179 * s);
-  const buckets = Array.from({ length: 26 }, () => []);
+  const buckets = Array.from({ length: 29 }, () => []);
   const add = (kind, x, y, z, phase, extra = 0) => {
     if (
       !Number.isFinite(x + y + z + phase + extra) ||
@@ -149,7 +152,7 @@ export function airField(model, mesh = {}) {
     } else if (flags & FLAG_WINDOW || name.includes('window')) {
       if (!mesh.windows && height > 7) windows.push(o);
       kind = 240;
-    } else if (trees.test(name) && !/leaf|leaves|needles|stump|sapling/.test(name)) {
+    } else if (canopyTree(name)) {
       if (height > 2 || name.includes('tree')) {
         h = y + Math.max(2.65, Math.min(5.83, height / 7 + 1.39));
         canopy.push({ x, y, z, phase });
@@ -173,6 +176,21 @@ export function airField(model, mesh = {}) {
           const i = cell(x + u, z + v) + 3;
           field[i] = Math.max(field[i], 225 - (u * u + v * v) * 21);
         }
+      // Only a gap in the crown with an open, level landing gets a
+      // sunbeam. Dense forests must still leave space for other effects.
+      if (phase > 0.35 && phase < 0.69 && buckets[K.sunbeam].length < 20) {
+        const edge = cell(x + 1, z + 1);
+        const base = at(x + 1, z + 1, null);
+        if (
+          base != null &&
+          Math.abs(base - y) < 0.59 &&
+          !field[edge + 1] &&
+          !mesh.field?.[edge + 2] &&
+          !roofs.has(edge) &&
+          !waterKind(mesh.field?.[edge])
+        )
+          add(K.sunbeam, x + 1, base + 0.058, z + 1, phase);
+      }
       if (phase < 0.44) add(K.mist, x, at(x, z, y) + 0.43, z, phase);
       if (phase > 0.86) add(K.glints, x, y + 1.17, z, seed(x, z, 1));
     }
@@ -206,7 +224,11 @@ export function airField(model, mesh = {}) {
       const x = t.x + (mesh.windows || along ? 0 : 0.5),
         z = t.z + (mesh.windows || !along ? 0 : 0.5);
       const q = seed(x, z);
-      let lighting = along ? 1 : 0;
+      // Only real window panels supply glazing dimensions and tint. The
+      // lower three bits preserve direction and the two roof probes.
+      const pane = ((t.glass ?? 0) & 3) << 3;
+      const aperture = t.glazing ? Math.min(7, Math.max(1, Math.round(t.glazing * 3))) << 5 : 0;
+      let lighting = (along ? 1 : 0) | pane | aperture;
       // Only a covered storey receives interior motes. Check each side
       // independently, including windows in two-sided custom houses.
       for (const side of [-1, 1]) {
@@ -223,7 +245,11 @@ export function airField(model, mesh = {}) {
           const a = seed(u, v, 17 + i),
             b = seed(u, v, 25 + i);
           const height = base + 0.23 + (Math.min(ceiling - 0.22, h + 0.26) - base - 0.23) * b;
-          add(K.sunDust, u + (a - 0.5) * 0.8, height, v + (b - 0.5) * 0.75, a);
+          const reach = 0.28 + 1.12 * seed(u, v, 31 + i);
+          const lateral = (a - 0.5) * 0.622;
+          const px = x + (along ? lateral : side * reach);
+          const pz = z + (along ? side * reach : lateral);
+          add(K.sunDust, px, height, pz, a, pane | (along ? 1 : 0) | (side === 1 ? 2 : 4));
         }
       }
       add(K.shafts, x, h, z, q, lighting);
@@ -242,7 +268,7 @@ export function airField(model, mesh = {}) {
       i = cell(x, z);
     const phase = seed(x, z, 7);
     const material = mesh.field?.[i] ?? classify(t)[1];
-    if ([12, 13, 14, 22, 23].includes(material)) trackable = true;
+    if ([2, 12, 13, 14, 22, 23].includes(material)) trackable = true;
     if (material === 12) wind = true;
     if (mood) {
       // Stay above walkable room floors and below the vaulted ceiling.

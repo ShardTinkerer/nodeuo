@@ -1,3 +1,4 @@
+import {calendarEditor} from './director-calendar.js';
 import {eventEditor} from './director-events.js';
 import {sceneEditor} from './director-scenes.js';
 import {castEditor} from './director-cast.js';
@@ -20,6 +21,7 @@ export function mountDirector({root,signal,api,esc,activate}) {
       <div class="dir-row" role="group" aria-label="Director tools">
         <button data-tool="scene">Cinematics</button>
         <button data-tool="events">World events</button>
+        <button data-tool="calendar">Seasons & wildlife</button>
         <button data-tool="cast">Cast & dialogue</button>
         <button data-tool="checks">World checks</button>
         <button data-tool="player">Player trace</button>
@@ -62,7 +64,7 @@ export function mountDirector({root,signal,api,esc,activate}) {
       catch(error){ if(!local.aborted) notify(error.message,true); }
     };
     try {
-      await ({scene:sceneEditor,events:eventEditor,cast:castEditor,checks:worldChecks,player:playerInspector})[name]({
+      await ({scene:sceneEditor,events:eventEditor,calendar:calendarEditor,cast:castEditor,checks:worldChecks,player:playerInspector})[name]({
         host,esc,call,download,handle,notify,engine,signal:local,
         endWatch:serial=>api('POST','/api/quests/player/'+encodeURIComponent(serial),{watch:false},true,null).catch(()=>{}),
         setDirty:value=>{ if(!local.aborted) dirty=value; },

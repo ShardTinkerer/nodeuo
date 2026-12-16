@@ -1,3 +1,4 @@
+import { contactResponse } from './diorama-contact.js';
 import { saddleRise } from './diorama-saddle.js';
 
 // Body slots are shared with unrelated shard creatures (7 may be a crow,
@@ -159,6 +160,8 @@ export function impact(actor, state, now) {
   const strength = Math.sin(Math.sqrt(u) * Math.PI) * (1 - u) * state.impact.amount;
   actor.flinch = quant(strength, 24);
   actor.impactSide = state.impact.side;
+  const response = contactResponse(u, state.impact.amount, state.impact.hardness ?? 0.23);
+  if (response) actor.contact = response;
 }
 
 function wornMass(actor) {

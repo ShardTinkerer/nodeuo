@@ -925,10 +925,17 @@ function handleAccountLogin(state, pkt) {
     state.close();
     return;
   }
-  const res = state.ctx.laboratory?.access?.authenticate(user, password)
-    ?? accounts.authenticate(user, password, { autoCreate: state.ctx.config.devAutoAccept });
+  const opts = { autoCreate: state.ctx.config.devAutoAccept, isActive: () => !state._closed };
+  const result = state.ctx.laboratory?.access?.authenticate(user, password)
+    ?? (accounts.authenticateAsync ?? accounts.authenticate).call(accounts, user, password, opts);
+  const finish = (res) => finishAccountLogin(state, res, user, limiterKey);
+  return result?.then ? result.then(finish, () => finish({ ok: false, reason: 'busy' })) : finish(result);
+}
+
+function finishAccountLogin(state, res, user, limiterKey) {
+  if (state._closed) return;
   if (!res.ok) {
-    attackLimiter.recordFailure(limiterKey);
+    if (res.reason !== 'busy') attackLimiter.recordFailure(limiterKey);
     const reason = res.reason === 'bad password' ? LoginRejectReason.BadPassword
       : res.reason === 'banned' ? LoginRejectReason.Blocked
       : LoginRejectReason.Invalid;
@@ -1918,7 +1925,7 @@ function finishEnterWorld(state, mob) {
     if (dl?.checkAndGrantDailyReward && state.account) {
       const res = dl.checkAndGrantDailyReward(state.ctx.world, mob, state.account);
       if (res?.granted) {
-        state.ctx.accounts?.saveSync?.();
+        state.ctx.accounts?.saveSync?.(state.account);
       }
     }
   } catch (e) {
@@ -1931,7 +1938,7 @@ function finishEnterWorld(state, mob) {
     const ann = state.ctx?.systems?.anniversary;
     if (ann?.grantPending && state.account) {
       const granted = ann.grantPending(state.ctx.world, mob, state.account);
-      if (granted?.length) state.ctx.accounts?.saveSync?.();
+      if (granted?.length) state.ctx.accounts?.saveSync?.(state.account);
     }
   } catch (e) {
     console.error('[net] anniversary reward failed:', e);

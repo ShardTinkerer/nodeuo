@@ -139,6 +139,45 @@ export function contactPainter(mask) {
 // One texel per UO cell. R = terrain kind, G = depth, B = roof,
 // A = waterfall turbulence (0..220), or a solid deck overhead (255).
 // Shared by shoreline shading, under-pier shadows and rain.
+const edges = [-4, 4, -256, 256];
+const openGround = (m) => m === 11 || m === 12 || m === 13 || m === 14 || m === 22 || m === 23;
+
+// G stores depth on water. On land its four low bits tell the shader
+// where a compatible neighbour exists. No extra texture or world query.
+function finishBanks(model, field) {
+  for (const t of model.ground) {
+    const { x, z } = t;
+    if (!t.known || Math.abs(x) > 27 || Math.abs(z) > 27) continue;
+    const k = 4 * ((z + 32) * 64 + x + 32),
+      m = field[k];
+    if (m === 2) {
+      // Only estimate banks on water land tiles without a measured bed.
+      // Keep genuine static-over-ground depths, falls and decks untouched.
+      if (field[k + 1] !== 205 || field[k + 3] || classify(t)[1] !== 2) continue;
+      let distance = 5;
+      for (const d of edges) {
+        for (let i = 1; i < distance; i++) {
+          const next = field[k + i * d];
+          if (!next) break;
+          if (next !== 2 && next !== 23) {
+            distance = i;
+            break;
+          }
+        }
+      }
+      field[k + 1] = Math.min(205, 27 + distance * 37);
+    } else if (openGround(m) && field[k + 3] !== 255) {
+      let mask = 0;
+      for (let i = 0; i < 4; i++) {
+        const adjacent = k + edges[i],
+          n = field[adjacent];
+        if (n !== m && (openGround(n) || n === 2) && field[adjacent + 3] !== 255) mask |= 1 << i;
+      }
+      field[k + 1] = mask;
+    }
+  }
+}
+
 export function terrainField(model, exposure = false) {
   const field = new Uint8Array(64 * 64 * 4);
   const offset = (x, z) => ((z + 32) * 64 + x + 32) * 4;
@@ -155,6 +194,17 @@ export function terrainField(model, exposure = false) {
       const t = model.ground[(x + model.half) * (2 * model.half + 2) + z + model.half];
       field[k] = 2;
       field[k + 1] = Math.min(255, Math.max(field[k + 1], Math.max(0, y - (t?.y ?? y)) * 143));
+    }
+    // On-grade pavers replace land visually. A suspended walkway
+    // must not turn its river or lower storey into a road.
+    if (
+      exposure &&
+      field[k] !== 2 &&
+      field[k] !== 23 &&
+      /paver|cobblestone|flagstone|stone floor|stone tile/.test(o.name)
+    ) {
+      const t = model.ground[(x + model.half) * (2 * model.half + 2) + z + model.half];
+      if (t?.known && Math.abs(t.y - y) < 0.26) field[k] = 11;
     }
     if (o.name === 'waterfall' && Math.abs(x) < 30 && Math.abs(z) < 30) {
       // Repeated spray statics must not accumulate into a brighter pool.
@@ -182,6 +232,7 @@ export function terrainField(model, exposure = false) {
   }
   for (const o of model.objects) add(o);
   for (const house of model.houses) for (const o of house.tiles ?? []) add(o);
+  if (exposure) finishBanks(model, field);
   return field;
 }
 

@@ -1,4 +1,7 @@
 import { alive, changed, clean, consume, inform, online, transaction } from './frontier-common.js';
+import { directEvent } from './event-direction.js';
+import { createWildlife } from './realm-wildlife.js';
+import { recoverDistricts, relief } from './realm-recovery.js';
 import { remember } from './living-legends.js';
 import { resourceStack } from './living-markets.js';
 import { requireThat } from './arcane-stage-light.js';
@@ -300,6 +303,15 @@ export function createLivingPlaces(ctx, lab = false) {
       open(state);
     },
   });
+  ctx.commands.register({
+    name: 'relief',
+    access: 'Player',
+    help: '[relief tracks local repairs. Use [relief donate to supply five logs.',
+    run({ state, args }) {
+      relief(ctx, state.mobile, args?.[0]?.toLowerCase() === 'donate');
+    },
+  });
+  const wildlife = createWildlife(ctx, lab);
   let sweep = 0;
   function tick(now = Date.now()) {
     const ledger = world._livingWorld?.places;
@@ -329,6 +341,8 @@ export function createLivingPlaces(ctx, lab = false) {
         }
       }
     }
+    recoverDistricts(ctx, now);
+    wildlife(now);
     scenes.tick(now);
   }
   return {
@@ -338,6 +352,9 @@ export function createLivingPlaces(ctx, lab = false) {
     dispose() {
       for (const cancel of listeners.splice(0)) cancel();
       ctx.commands.unregister('living');
+      ctx.commands.unregister('relief');
+      // Retire temporary actors and traces before the region registry goes away.
+      if (ctx.regionalScenes === regions) directEvent(ctx, { op: 'stop' });
       regions.dispose();
       if (ctx.regionalScenes === regions) delete ctx.regionalScenes;
     },

@@ -1,3 +1,4 @@
+import { positionBacklogMetrics } from '../net/position-backlog.js';
 import { incidents } from '../systems/incident-window.js';
 import { PerformanceLab } from '../systems/performance-lab.js';
 import { runtimeGovernor } from '../systems/runtime-governor.js';
@@ -28,12 +29,13 @@ export function scriptCosts(runtime, ai) {
   };
 }
 
-function liveMetrics(world, now, scriptRuntime, ai) {
+function liveMetrics(world, now, scriptRuntime, ai, connections) {
   const { gcPauseMs, eventLoopUtilizationPercent, memory, systems } = runtimeProfiler.snapshot();
   return {
     at: now,
     incidents: incidents.snapshot(now),
     scripts: scriptCosts(scriptRuntime, ai),
+    positions: positionBacklogMetrics(connections, now),
     online: world?._onlineMobilesAuthoritative ? world._onlineMobiles.size : null,
     levels: runtimeServiceLevels.snapshot(now),
     gcPauseMs,
@@ -64,7 +66,7 @@ export function registerPerformanceLabRoutes(
   let live;
   const snapshot = () => {
     const now = Date.now();
-    if (!live || now - live.at >= 4000) live = liveMetrics(world, now, scriptRuntime, ai);
+    if (!live || now - live.at >= 4000) live = liveMetrics(world, now, scriptRuntime, ai, connections);
     return { ...lab.status(), live };
   };
   routes.push({ method: 'GET', path: '/api/performance-lab/status', run: snapshot });

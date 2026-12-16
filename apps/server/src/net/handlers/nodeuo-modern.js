@@ -30,6 +30,7 @@ import {
 } from '@uo/nodeuo-protocol';
 import { nearbyClients, inRange, clientUpdateRange, inWorldLayer } from '../../world/visibility.js';
 import { EntityDirty } from '../../world/interest-management.js';
+import { PositionBacklog } from '../position-backlog.js';
 import { dispatchNodeUORpc } from './nodeuo-rpc.js';
 import {
   currentNodeUORequestContext,
@@ -497,35 +498,68 @@ function positionBatchLimit(subscription) {
 }
 
 function schedulePositionFlush(state) {
-  if (state._nodeUOReplicationTimer || !state._nodeUOReplicationPending?.size) return;
+  const backlog = state._nodeUOReplicationPending;
+  if (state._nodeUOReplicationTimer || !backlog?.active) return;
   const flush = () => {
     state._nodeUOReplicationTimer = null;
-    const queue = state._nodeUOReplicationPending;
-    if (state._closed || !queue?.size) return;
-    if ((state._nodeUOReplicationNextAt ?? 0) > Date.now()) {
+    if (state._closed || !backlog.active) return;
+    if (!state._nodeUOWorld?.ready || !state.supportsNodeUO?.(NodeUOFeature.WorldDelta)) {
+      backlog.clear();
+      return;
+    }
+    const now = Date.now();
+    backlog.peakAgeMs = Math.max(backlog.peakAgeMs, backlog.ageMs(now));
+    if ((state._nodeUOReplicationNextAt ?? 0) > now) {
       schedulePositionFlush(state);
       return;
     }
     if ((state.ws?.bufferedAmount ?? 0) > (state.backpressureLimits?.soft ?? Infinity)) {
-      state._nodeUOReplicationNextAt = Date.now() + 50;
+      state._nodeUOReplicationNextAt = now + 50;
       schedulePositionFlush(state);
       return;
     }
-    const limit = Math.min(128, positionBatchLimit(worldSubscription(state)));
-    const batch = [];
-    // Re-check the viewer after the delay. A teleport, stealth change or
-    // removal can invalidate a previously visible position.
-    let taken = 0;
-    for (const [serial, change] of queue) {
-      queue.delete(serial);
-      const kind = state.ctx.world.mobiles.has(serial) ? 'mobile' : 'item';
-      if (visibleTo(state, serial, kind)) batch.push(change);
-      if (++taken >= limit) break;
+    const subscription = worldSubscription(state);
+    const limit = positionBatchLimit(subscription);
+    // Keep serving live changes during a recovery. Only repair after the
+    // reliable backlog drains, with at most one repair turn per four flushes.
+    const repair = backlog.repairing && (!backlog.size || !(backlog.turn++ % 4))
+      && now >= backlog.nextRepairAt
+      && !(state._nodeUOJsonReliableQueue?.length > (state._nodeUOJsonReliableHead ?? 0));
+    if (repair) {
+      const peerRate = state.ctx.globalTrafficGovernor?.minimumPeerRate ?? 32768;
+      const repairLimit = Math.min(32, limit, Math.max(1, Math.floor(peerRate / 256)));
+      const batch = backlog.takeRepairs(state, repairLimit, (serial) => {
+        const mobile = state.ctx.world.mobiles.get(serial);
+        if (!visibleTo(state, serial, mobile ? 'mobile' : 'item')) return null;
+        const entity = mobile ?? visibleItem(state, serial);
+        if (!entity || !subscriptionAllowsEntity(subscription, entity, state.mobile)) return null;
+        const anchor = entity.parent ? state.ctx.world.mobiles.get(entity.parent) : entity;
+        if (!anchor || !inWorldLayer(state.mobile, anchor)
+            || (anchor.map != null && state.mobile?.map != null && anchor.map !== state.mobile.map)) return null;
+        return { serial, mask: NodeUOWorldField.Position, entity };
+      });
+      if (batch.length) {
+        if (sendEntityChunk(state, batch, subscription, true)) backlog.repaired += batch.length;
+        else for (const { serial } of batch) backlog.remember(serial, now);
+      }
+      backlog.nextRepairAt = now + 25;
+    } else if (backlog.size) {
+      const batch = [];
+      let taken = 0;
+      for (const [serial, change] of backlog) {
+        backlog.delete(serial);
+        const kind = state.ctx.world.mobiles.has(serial) ? 'mobile' : 'item';
+        if (visibleTo(state, serial, kind)) batch.push(change);
+        if (++taken >= Math.min(backlog.retryLimit, limit)) break;
+      }
+      if (batch.length) trySendNodeUOEntityBatch(state, batch);
+    } else {
+      backlog.nextRepairAt = Math.max(backlog.nextRepairAt, now + 25);
     }
-    if (batch.length) trySendNodeUOEntityBatch(state, batch);
     schedulePositionFlush(state);
   };
-  const delay = Math.max(1, (state._nodeUOReplicationNextAt ?? 0) - Date.now());
+  const delay = Math.max(1, Math.max(state._nodeUOReplicationNextAt ?? 0,
+    backlog.size ? 0 : backlog.nextRepairAt) - Date.now());
   state._nodeUOReplicationTimer = state.ctx.scheduler?.once
     ? state.ctx.scheduler.once(`nodeuo-replication:${state.id}`, delay, flush)
     : setTimeout(flush, delay);
@@ -533,20 +567,13 @@ function schedulePositionFlush(state) {
 }
 
 function deferPositionBatch(state, changes) {
-  const queue = state._nodeUOReplicationPending ??= new Map();
-  // Keep the latest value per serial, in first-dirty order. Never retain
-  // world entities or serialized component trees between flushes.
-  for (const { serial, mask } of changes) queue.set(serial, { serial, mask });
-  // Bound stale positions on a persistently slow link. A normal viewport
-  // is much smaller. Reliable updates and removals bypass this queue.
-  while (queue.size > 4096) {
-    queue.delete(queue.keys().next().value);
-    state._nodeUOPositionEvictions = (state._nodeUOPositionEvictions ?? 0) + 1;
-  }
+  const queue = state._nodeUOReplicationPending ??= new PositionBacklog();
+  queue.defer(changes, Date.now());
+  state._nodeUOPositionEvictions = queue.evictions;
   schedulePositionFlush(state);
 }
 
-function sendEntityChunk(state, subscribed, subscription) {
+function sendEntityChunk(state, subscribed, subscription, repair = false) {
   const sync = state._nodeUOWorld;
   const positionOnly = subscribed.every((entry) => entry.mask === NodeUOWorldField.Position);
   // Defer before encoding. The transport's generic 'world.positions'
@@ -569,8 +596,8 @@ function sendEntityChunk(state, subscribed, subscription) {
     state._nodeUOReplicationNextAt = Date.now() + Math.ceil(1000 / Math.max(1, subscription.rateHz));
   }
   const sequence = sync.sequence++;
-  const delivery = positionOnly ? NodeUODelivery.Latest : NodeUODelivery.Reliable;
-  sendNodeUOFeature(state, {
+  const delivery = positionOnly && !repair ? NodeUODelivery.Latest : NodeUODelivery.Reliable;
+  const sent = sendNodeUOFeature(state, {
     feature: componentFeature(state), kind: NodeUOJsonKind.Delta, seq: sequence, delivery,
     ttlMs: delivery === NodeUODelivery.Latest ? 1000 : undefined,
     replace: delivery === NodeUODelivery.Latest ? 'world.positions' : undefined,
@@ -579,7 +606,26 @@ function sendEntityChunk(state, subscribed, subscription) {
       componentEntityRow(entityDeltaRow(entity, mask),
         state.ctx.world?.interest?.revision?.(serial) ?? 0, subscription, state.mobile)) },
   });
-  sync.sent += subscribed.length;
+  // The token bucket can also defer a frame on a completely empty socket.
+  // Reclaim this exact frame before a later actor can replace it under
+  // the same transport key. Rebuild the positions from live state on retry.
+  if (delivery === NodeUODelivery.Latest &&
+      state._nodeUOJsonDeferred?.get('world.positions')?.message.seq === sequence) {
+    state._nodeUOJsonDeferred.delete('world.positions');
+    state._nodeUOReplicationNextAt = Math.max(state._nodeUOReplicationNextAt ?? 0, Date.now() + 50);
+    deferPositionBatch(state, subscribed);
+    // A constrained viewer may never have enough tokens for a full batch.
+    const pending = state._nodeUOReplicationPending;
+    pending.blockedAt ??= Date.now();
+    pending.retryLimit = Math.max(1, Math.min(pending.retryLimit, subscribed.length >> 1));
+    return;
+  }
+  if (sent && positionOnly && !repair && state._nodeUOReplicationPending?.blockedAt != null) {
+    state._nodeUOReplicationPending.blockedAt = null;
+    state._nodeUOReplicationPending.retryLimit = 128;
+  }
+  if (sent) sync.sent += subscribed.length;
+  return !!sent;
 }
 
 /** Send bounded deltas without truncating later rows of a negotiated batch. */

@@ -1,5 +1,7 @@
 # Rehearsals, performance and local release checks
 
+See [A year in Trammel](realm-cycle.md) for conditional events, district repairs, wildlife, seasons and the two-pack comparison gallery.
+
 ## Run a rehearsal
 
 1. Start a **Town** instance from the **GM Land** tab and join the test world. Enter `[gmland gate` to visit Moonwell. The preset origin is Trammel, 5760, 1152, Z 0.

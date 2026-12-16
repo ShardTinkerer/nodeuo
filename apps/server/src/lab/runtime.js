@@ -1,3 +1,4 @@
+import { calendarRequest } from '../systems/realm-calendar.js';
 import { directEvent } from '../systems/event-direction.js';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -228,6 +229,7 @@ export function createLabRuntime(ctx) {
     };
   }
   function action(op, data, location) {
+    if (op === 'calendar') return calendarRequest(world,data);
     if (op === 'direction') return directEvent(ctx,data);
     if (op === 'atelier') return ctx.atelier.request(data);
     if (op === 'scenario') {
@@ -389,7 +391,7 @@ export function createLabRuntime(ctx) {
       if (state.labGrant) state.account.labPlayRole = data.role;
       const acc = accounts.accounts.get(state.account.username.toLowerCase());
       if (acc) acc.accessLevel = data.role;
-      accounts.saveSync();
+      if (acc) accounts.saveSync(acc);
       state.sendSystemMessage('GM Land / access ' + data.role + '. Reconnect to refresh the command list.');
       return;
     }
@@ -581,7 +583,7 @@ export async function attachLaboratory(ctx, servers) {
   const account = ctx.accounts.accounts.get('architect');
   if (!account) throw Error('Missing lab operator.');
   account.hash = hashPassword(process.env.UO_BOOTSTRAP_ADMIN_PASSWORD);
-  ctx.accounts.saveSync();
+  ctx.accounts.saveSync(account);
   ctx.laboratory = createLabRuntime(ctx);
   const marker = path.join(ctx.saveDir, 'green-acres.json');
   const layout = process.env.UO_LAB_LAYOUT;

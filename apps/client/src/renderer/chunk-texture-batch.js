@@ -1,4 +1,37 @@
-import { staticArtEntry } from '../shared/tiledata.js';
+import { staticArtEntry, staticEntry, isNoDrawStatic } from '../shared/tiledata.js';
+
+// Warm the four 8x8 blocks closest to the player's feet on a cold login
+// or teleport. Their shared slope corners need a 3x3 sample. Range loaders
+// coalesce adjacent requests submitted in the same turn; never create
+// off-screen sprites here or block the first terrain reveal on decoration.
+export function warmArrival(assets, x, y, stale, remap) {
+  const { blocksWide, blocksTall } = assets.mapMeta;
+  const cx = Math.floor(x / 8), cy = Math.floor(y / 8);
+  const x0 = cx - ((x & 7) < 4 ? 1 : 0), y0 = cy - ((y & 7) < 4 ? 1 : 0);
+  const jobs = [];
+  for (let i = 0; i < 3; i++) {
+    for (let j = 0; j < 3; j++) {
+      const bx = x0 + i, by = y0 + j;
+      if (bx < 0 || by < 0 || bx >= blocksWide || by >= blocksTall) continue;
+      jobs.push(assets.fetchBlock(bx, by));
+      if (i === 2 || j === 2) continue;
+      const statics = assets.fetchStatics(bx, by);
+      if (bx !== cx || by !== cy) jobs.push(statics);
+      else jobs.push(Promise.resolve(statics).then((tiles) => {
+        if (stale() || !tiles?.length) return;
+        const ids = new Set();
+        for (const tile of tiles) {
+          if (isNoDrawStatic(assets.tiledata, tile.id)) continue;
+          const id = remap(tile.id, staticEntry(assets.tiledata, tile.id)?.flags ?? 0);
+          if (id) ids.add(id);
+          if (ids.size >= 8) break;
+        }
+        return prepareMultiTextures(assets, ids, stale);
+      }));
+    }
+  }
+  return Promise.allSettled(jobs);
+}
 
 // A multi can contain hundreds of repeated wall, roof and floor pieces.
 // Load the distinct art in a bounded window before attaching any of them.

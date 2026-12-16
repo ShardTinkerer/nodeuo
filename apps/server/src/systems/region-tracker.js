@@ -1,3 +1,5 @@
+import { calendarAt } from './realm-calendar.js';
+
 // Region-entry music, season, and achievement tracking.
 
 // Region tracker — detect when each player crosses into a new named
@@ -43,7 +45,7 @@ function resolveMusicId(name) {
   return MUSIC_NAME_TO_ID[name.toLowerCase()] ?? 0xFFFF;
 }
 
-export function startRegionTracker({ world, regions, achievementsSystem, protocol, scheduler = null }) {
+export function startRegionTracker({ world, regions, achievementsSystem, protocol, dayNight, scheduler = null }) {
   const tick = () => {
   const online = typeof world.onlineMobiles === 'function'
     ? world.onlineMobiles()
@@ -81,6 +83,23 @@ export function startRegionTracker({ world, regions, achievementsSystem, protoco
         }
       } catch { /* advisory */ }
     }
+    // Authored regions (including Desolation in dungeons) take precedence.
+    // Only the web client can interpolate a negotiated calendar. Keep
+    // palette state on the connection so a relog never inherits the cache.
+    const client = m.client;
+    const standard = !(client.nodeUOJsonTransport && client.supportsNodeUO?.('world.environment'));
+    const override = top?.season ?? (standard && world._livingWorld?.calendar
+      ? calendarAt(world, m, Date.now())?.index : undefined);
+    if (override !== client._regionPalette) {
+      try {
+        const season = override ?? dayNight?.season ?? 1;
+        const packet = protocol.seasonChange(season, 1);
+        if (client.sendCosmetic) client.sendCosmetic(packet, 'season');
+        else client.send(packet);
+        client._regionPalette = override;
+        m._lastSeason = season;
+      } catch { /* Retry on the next region tick if the socket is still open. */ }
+    }
     if (lastName === newName) continue;
     m._lastRegion = newName;
     // ServUO `Region.OnEnter` falls back to the parent region's music
@@ -99,21 +118,6 @@ export function startRegionTracker({ world, regions, achievementsSystem, protoco
     try {
       m.client.send(protocol.playMusic(musicId));
     } catch { /* ignore — disconnect race */ }
-    // Region seasonal override — Spring/Summer/Fall/Winter/Desolation.
-    // ServUO `Region.GetSeason`: a dungeon region carries Desolation
-    // (4), Ilshenar uses Fall (2), Trammel/Felucca cycle naturally.
-    // Region authors set `season: 0..4` to pin the value on entry;
-    // unset means "no change" and the client keeps the prior season.
-    const wantSeason = top?.season;
-    if (wantSeason != null && wantSeason !== m._lastSeason) {
-      m._lastSeason = wantSeason;
-      try {
-        const packet = protocol.seasonChange(wantSeason | 0, 1);
-        if (m.client.sendCosmetic) m.client.sendCosmetic(packet, 'season');
-        else m.client.send(packet);
-      }
-      catch { /* socket race */ }
-    }
     if (newName) m.client.sendSystemMessage?.(`You have entered ${newName}.`);
   }
   };

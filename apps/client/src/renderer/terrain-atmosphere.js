@@ -18,6 +18,8 @@ import { Wake } from './wake.js';
 import { Habitat } from './habitat.js';
 import { FieldTracks } from './field-tracks.js';
 import { groundStories } from './ground-stories.js';
+import { wearWeather } from '../world/garment-weather.js';
+import { Landscape } from './realm-landscape.js';
 import { FieldVeil } from './field-veil.js';
 
 export function surfaceKind(id, meta) {
@@ -44,6 +46,7 @@ export class TerrainAtmosphere {
     this.cover = 0;
     this.pass = tiles && mobiles ? new SurfacePass(tiles, mobiles) : null;
     this.echo = tiles?.parent ? new EchoReplay(tiles.parent) : null;
+    this.landscape = tiles?.parent ? new Landscape(tiles) : null;
     this.fixtures = tiles?.parent ? new Fixtures(tiles) : null;
     this.habitat = this.pass ? new Habitat(tiles,mobiles) : null;
     this.tracks = this.pass ? new FieldTracks(tiles,mobiles) : null;
@@ -88,6 +91,13 @@ export class TerrainAtmosphere {
       && !isWeatherSheltered(world.playerIndoors && !field?.roofs.size,world.lastRegionKind);
     this.fixtures?.tick(document.hidden?null:p,tier,lightPoints.visibleLights,now,
       world.playerIndoors,weather===0||weather===1);
+    // Still landscapes stay in place when the motion governor sheds particles.
+    if (p && !document.hidden && profile.get('video.enhanced2D')) {
+      this.landscape?.tick(p, tier, now);
+      if (profile.get('video.fieldWeather') === 'full')
+        wearWeather(p, now, weather === 0 || weather === 1 ? 1 : 0, weather === 2 ? 1 : 0,
+          world.playerIndoors || field?.covered(p.x, p.y, p.z));
+    } else if (this.landscape?.layers.size) this.landscape.clear();
     const g = this.gfx;
     if (!enabled) {
       if (g.visible) g.clear();
@@ -212,6 +222,7 @@ export class TerrainAtmosphere {
     }
   }
   destroy() {
+    this.landscape?.destroy();
     this.veil?.destroy();
     this.tracks?.destroy();
     this.wake?.destroy();

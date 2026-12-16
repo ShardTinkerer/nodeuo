@@ -39,6 +39,10 @@ uniform vec4 climate; // precipitation, snow, ground fog and sunset
 uniform float gust;
 uniform vec2 breeze;
 uniform vec2 weatherDrift;
+uniform vec2 uSeason;
+uniform vec4 coats[8];
+uniform int coatCount;
+uniform float dayArc;
 uniform float bolt;
 vec4 cell(vec2 at){return textureLod(cells,(at+32.5)/64.,0.);}
 vec4 terrainAt(vec2 at){return textureLod(terrainDetail,(at+32.5)/64.,0.);}
@@ -298,6 +302,20 @@ vec3 soilTint(int id){
  if(id==2||id==23)return vec3(.155,.222,.132);
  return vec3(.47,.344,.222);
 }
+// Sample a neighbouring material in its own world projection. Preserve
+// the installed pack's grain and tint on both sides of the transition.
+vec3 vergeTone(int id,vec2 wp,float lod,float grit){
+ vec3 soil=soilTint(id)*(.76+.41*grit);
+ if(economy!=0||id==13||id==2||id==23)return soil;
+ int layer=id==11?5:id==12?6:id==22?9:8;
+ vec2 uv=wp*(id==11?vec2(.45,.475):id==12?vec2(.39):id==22?vec2(.35):vec2(.38));
+ vec4 detail=textureLod(sheets,vec3(uv,layer),lod);
+ return soil*(.24+.913*detail.r)*vec3(1.+.42*(detail.b-.5),1.+.38*(1.-detail.a),1.-.53*(detail.b-.5));
+}
+float channelDepth(vec4 sampleAt,float fallback){
+ int id=int(sampleAt.r*255.+.5);
+ return id==2?sampleAt.g:id==0?fallback:0.;
+}
 // Trace a few columns of the visible terrain field. This also reflects
 // silhouettes outside the camera, without a second world pass. The field
 // deliberately omits characters, mobile lights and small objects.
@@ -408,7 +426,11 @@ void main(){
  float wear=.48*coast+.31*noise2(raw*3.1)+.21*noise2(raw*11.);
  int layer=0;
  float rise=.66;
- if(kind==3){layer=1;uv*=vec2(.185,.39);}
+ float finish=1.;
+#ifndef RIG_PASS
+ if(kind==3||kind==4)finish=skin.y;
+#endif
+ if(kind==3){layer=1;uv*=vec2(.185,.39);if(finish>3.5)uv*=vec2(.71,1.03);}
  if(kind==20){
    // The bark follows the trunk through bends. Cross-fade projections
    // around the circumference instead of swapping planes at 45 degrees.
@@ -418,7 +440,10 @@ void main(){
    albedo*=vec3(.92,.9,.84)*(.45+.93*bark+.24*grit);
    n=normalize(n+vec3(grooves.x-.5,.09*(bark-.5),grooves.y-.5)*.53);
  }
- if(kind==4){layer=2;uv*=.46;}
+ if(kind==4){
+   layer=2;
+   uv*=finish>2.5?vec2(.329,.468):finish>1.5?vec2(.28,.317):vec2(.46);
+ }
  if(kind==8){layer=3;uv*=vec2(.48,.44);}
  if(kind==6||kind==7){layer=4;uv*=vec2(.42,.38);}
  if(kind==11){layer=5;uv=uv*vec2(.45,.475)+vec2(coast-.5,wear-.5)*.022;}
@@ -455,6 +480,23 @@ void main(){
      float tone=noise2(floor(block)*vec2(7.,19.)+.5)-.5;
      float grain=layer==1?.038*sin(raw.x*3.1+raw.y*91.+coast*7.):0.;
      albedo*=1.+fine*body*(tone*vec3(.39,.306,.19)+grain);
+   }
+   if(economy==0&&finish>1.5&&fine>.02){
+     if(finish<2.5){
+       // Marble seams follow a slowly warped diagonal through each slab.
+       float vein=noise2(raw*vec2(.83,1.24)+wear*.425);
+       float line=abs(sin(raw.x*4.34+raw.y*2.39+vein*6.92+.84*coast));
+       albedo*=1.-fine*vec3(.225,.151,.093)*(1.-smoothstep(.0,.165,line));
+     }else if(finish<3.5){
+       float strata=noise2(raw*vec2(.79,19.71)+coast*.471)-.5;
+       albedo*=1.+fine*vec3(.153,.216,.247)*strata;
+     }else if(finish<4.5){
+       float bark=noise2(raw*vec2(.946,43.72)+wear*.518);
+       albedo*=1.+fine*.274*(bark-.5);
+     }else{
+       vec2 reeds=(raw.xy+vec2(.643,-.613)*raw.yx)*51.;
+       albedo*=1.+fine*.137*sin(reeds.x)*sin(reeds.y);
+     }
    }
    // Broad deposits across many masonry courses mask repetition without
    // fracturing the alignment of the joints at tile boundaries.
@@ -501,31 +543,32 @@ void main(){
  float aboveBed=p.y-bed;
  bool walking=floorFace&&n.y>.65&&(kind==3||kind==4||kind==8||kind==11||kind==12||kind==13||kind==14||kind==21||kind==22||kind==23);
  float snow=walking?air.z*(1.-sheltered)*smoothstep(.67,.921,absn.y):0.;
- if(economy==0&&kind==11&&walking&&fine>.01&&abs(aboveBed)<.38&&int(ground.r*255.+.5)==11){
+ // Dry G stores a cardinal-neighbour mask computed by the scenery worker.
+ if(walking && ground.g>0. && abs(aboveBed)<.61 && kind==int(ground.r*255.+.5)){
+   int mask=int(ground.g*255.+.5);
    vec2 edge=fract(p.xz+.5)-.5;
-   vec2 fade=smoothstep(vec2(.11),vec2(.55),abs(edge)+.206*(grit-.5)+.22*(wear-.5));
-   int east=int(cell(p.xz+vec2(sign(edge.x),0.)).r*255.+.5);
-   int north=int(cell(p.xz+vec2(0.,sign(edge.y))).r*255.+.5);
-   if(east!=12&&east!=14&&east!=22)fade.x=0.;
-   if(north!=12&&north!=14&&north!=22)fade.y=0.;
-   float edgeFade=fade.x+fade.y;
-   vec3 mulch=(soilTint(east)*fade.x+soilTint(north)*fade.y)/max(.001,edgeFade);
-   albedo=mix(albedo,mulch*(.493+.74*grit),fine*min(1.,edgeFade)*(.78-.42*smoothstep(.35,.68,rise)));
- }
- if(floorFace && (kind==12||kind==14||kind==22||kind==23)){
-   // Weight both neighbours at a corner so the blend never abruptly
-   // changes along the tile diagonal. Keep water and buildings distinct.
-   vec2 edge=fract(p.xz+.5)-.5;
-   vec2 fuzz=vec2(wear-.5,coast-.5)*.216+.12*(grit-.5);
-   vec2 fade=smoothstep(vec2(.165),vec2(.598),abs(edge)+sign(edge)*fuzz);
-   if(max(fade.x,fade.y)>.001){
-     int east=int(cell(p.xz+vec2(sign(edge.x),0.)).r*255.+.5);
-     int north=int(cell(p.xz+vec2(0.,sign(edge.y))).r*255.+.5);
-     if(east==kind || east==0)fade.x=0.;
-     if(north==kind || north==0)fade.y=0.;
+   vec2 signEdge=sign(edge);
+   vec2 disturbance=(vec2(wear,coast)-.5)*.226+.15*(grit-.5);
+   vec2 fade=smoothstep(vec2(.161),vec2(.83),abs(edge)+signEdge*disturbance);
+   if((mask&(edge.x>0.?2:1))==0)fade.x=0.;
+   if((mask&(edge.y>0.?8:4))==0)fade.y=0.;
+   if(max(fade.x,fade.y)>.005){
+     float lod=clamp(log2(max(1.,max(footprint.x,footprint.y)*108.)),0.,8.);
+     int ex=fade.x>.001?int(cell(p.xz+vec2(signEdge.x,0.)).r*255.+.5):0;
+     int ez=fade.y>.001?int(cell(p.xz+vec2(0.,signEdge.y)).r*255.+.5):0;
+     // Sand darkens along the advancing waterline. Keep upper decks dry.
+     vec2 waterline=vec2(ex==2||ex==23?1.:0.,ez==2||ez==23?1.:0.);
+     float soaked=dot(waterline,fade)*(.75+.19*sin(time*1.72+coast*4.4)+wet*.28);
+     albedo*=1.-min(1.,soaked)*vec3(.62,.44,.28);
+     fade*=1.-waterline;
+     vec3 under=vec3(0.);
+     if(fade.x>.001)under+=fade.x*vergeTone(ex,wp.xz,lod,grit);
+     if(fade.y>.001)under+=fade.y*vergeTone(ez,wp.xz,lod,grit);
      float sum=fade.x+fade.y;
-     vec3 blend=soilTint(east)*fade.x+soilTint(north)*fade.y;
-     albedo=mix(albedo,blend*(.65+.65*grit)/max(.001,sum),min(.68,.57*sum));
+     float mixWeight=min(.76,sum);
+     // Debris settles into the mortar before covering the crown of the road.
+     if(kind==11)mixWeight*=1.17-.37*smoothstep(.35,.68,rise);
+     albedo=mix(albedo,under/max(.001,sum),mixWeight);
    }
  }
  if(kind==4||kind==8||kind==3||kind==21||kind==24||kind==25){
@@ -574,6 +617,41 @@ void main(){
    n=normalize(n+(tangent*weave.x+bitan*weave.y)*bump*fine);
    albedo*=1.+fine*(weave.x*(kind==16?.019:.054)-patina*(kind==16?.135:.103));
    if(kind==16)albedo=mix(albedo,albedo*vec3(1.09,.73,.49),patina*fine*.38);
+ }
+ if(uSeason.y>0. && cavern==0){
+   vec3 months=max(vec3(0.),1.-abs(uSeason.x-vec3(1.,2.,3.)))*uSeason.y;
+   float bud=max(0.,1.-min(uSeason.x,4.-uSeason.x))*uSeason.y;
+   bool leaves=kind==19||kind==10;
+   if(kind==12||leaves){
+     float v=dot(albedo,vec3(.29,.57,.14));
+     vec3 copper=mix(vec3(1.09,.39,.166),vec3(1.72,1.08,.32),smoothstep(.31,.72,coast));
+     albedo=mix(albedo,v*vec3(.89,1.31,.49),bud*.48);
+     albedo=mix(albedo,v*vec3(1.37,1.17,.54),months.x*(.18+.41*wear));
+     albedo=mix(albedo,v*copper,months.y*(leaves?.91:.39+.38*wear));
+     albedo=mix(albedo,v*vec3(.84,.9,.91),months.z*.74);
+   }
+   if(leaves||kind==6||kind==7||kind==12||kind==14||kind==11){
+     float crown=leaves?.52:smoothstep(.35,.91,n.y);
+     float flakes=smoothstep(.19,.62,wear+.215*(coast-.5));
+     float settle=(kind==11?.34:.95)*months.z*crown*flakes*(1.-sheltered);
+     albedo=mix(albedo,vec3(.78,.84,.91)*(.77+.31*wear),settle);
+   }
+ }
+ if(coatCount>0 && (kind==15||kind==27||kind==16||kind==38||kind==39||kind==40)){
+   float best=.59;
+   vec2 film=vec2(0.);
+   if(riding!=0) film=coats[0].zw;
+   else for(int i=0;i<8;i++){
+     if(i>=coatCount)break;
+     vec2 offset=coats[i].xy-p.xz;
+     float d=dot(offset,offset);
+     if(d<best){best=d;film=coats[i].zw;}
+   }
+   wet=max(wet,film.x);
+   float hem=riding==0?1.-smoothstep(.06,.68,aboveBed+.13*(wear-.5)):0.;
+   albedo*=1.-film.x*(.065+.18*hem);
+   float ice=film.y*smoothstep(.24,.91,n.y)*smoothstep(.16,.71,wear);
+   albedo=mix(albedo,vec3(.85,.89,.92),ice*.87);
  }
  if(kind==15||kind==27)albedo*=1.-wet*.224;
  if(armour){
@@ -659,6 +737,25 @@ void main(){
  }
  if(kind==2||kind==23){
    float phase=time*.68;
+   float channel=ground.g;
+   vec2 flow=vec2(.66,.27);
+   if(economy==0&&kind==2&&range<23.){
+     float west=channelDepth(cell(p.xz-vec2(1.,0.)),channel);
+     float east=channelDepth(cell(p.xz+vec2(1.,0.)),channel);
+     float north=channelDepth(cell(p.xz-vec2(0.,1.)),channel);
+     float south=channelDepth(cell(p.xz+vec2(0.,1.)),channel);
+     vec2 at=fract(p.xz+.5)-.5;
+     channel=mix(channel,at.x>0.?east:west,abs(at.x));
+     channel=mix(channel,at.y>0.?south:north,abs(at.y));
+     vec2 alongBank=vec2(north-south,east-west);
+     if(dot(alongBank,flow)<0.)alongBank=-alongBank;
+     flow=normalize(flow+alongBank*2.35);
+   }
+   // Blend two short advection cycles. Currents can change across
+   // neighbouring cells without accumulating hours of phase error.
+   float driftPhase=fract(time*.177);
+   vec2 drift=wp.xz-flow*(driftPhase-.5)*.844;
+   vec2 second=wp.xz-flow*(fract(driftPhase+.5)-.5)*.844;
    float w=noise2(wp.xz*vec2(3.2,10.)+phase)+.42*noise2(wp.xz*vec2(17.,31.)-phase);
    vec2 ripple=vec2(w-.71,noise2(wp.zx*vec2(6.,16.)-phase)-.5);
    vec2 longWave=cos(vec2(dot(wp.xz,vec2(1.46,.697))+time*1.54,dot(wp.xz,vec2(-.841,1.63))+time*2.16));
@@ -672,7 +769,17 @@ void main(){
    float rim=pow(1.-clamp(dot(view,n),0.,1.),3.);
    if(kind==2){
      vec3 bed=vec3(.32,.44,.32)*(.64+.46*wear+.22*grit);
-     albedo=mix(bed,vec3(.045,.209,.231),smoothstep(.02,.84,ground.g));
+     albedo=mix(bed,vec3(.045,.209,.231),smoothstep(.02,.84,channel));
+     if(economy==0&&range<18.&&ground.a<.01){
+       float refractA=noise2(wp.xz*12.18+ripple*1.61);
+       float refractB=noise2(wp.zx*8.92-ripple*1.845);
+       float glint=1.-smoothstep(.017,.107,abs(refractA-refractB));
+       float streak=mix(noise2(second*vec2(4.,12.)),noise2(drift*vec2(4.,12.)),
+          1.-abs(2.*driftPhase-1.))+.365*noise2(wp.zx*vec2(9.,6.)-phase);
+       float shallows=1.-smoothstep(.19,.664,channel);
+       albedo+=vec3(.156,.183,.104)*glint*shallows*(1.-night);
+       albedo+=vec3(.098,.161,.152)*smoothstep(.938,1.205,streak)*(.21+.79*shallows);
+     }
      albedo=mix(albedo,reflectedDetail(reflectedWorld(reflect(-view,n),range),ripple*vec2(.016,.039))*vec3(.77,.94,1.04),.27+.63*rim);
      if(ground.a>.99)albedo*=.33;
      else if(ground.a>0.){
@@ -693,7 +800,10 @@ void main(){
        if(shore<.47){
          float wave=.115+.068*sin(phase*2.7+coast*4.4)+.139*wet;
          float line=abs(shore-wave+.07*ripple.x);
-         float froth=(1.-smoothstep(.018,.083,line))*(.36+.56*grit);
+         float bubbles=noise2(wp.xz*18.7+ripple*.865);
+         float retreat=abs(shore-wave-.121+.059*ripple.y);
+         float froth=(1.-smoothstep(.013,.083,line))*(.31+.46*grit+.29*bubbles);
+         froth+=(1.-smoothstep(.006,.057,retreat))*.53*smoothstep(.36,.79,bubbles);
          float wash=(1.-smoothstep(.012,.35,shore))*(.12+.72*wear);
          albedo=mix(albedo,vec3(.81,.914,.881),clamp(.687*froth+wash*.641,0.,1.));
        }
@@ -1146,6 +1256,11 @@ flat out int effect;
 out vec2 uv;
 out vec4 light;
 flat out vec2 variation;
+vec3 windowTone(int code){
+  int pigment=(code>>3)&3;
+  return pigment==2?vec3(.69,.904,1.14):pigment==3?vec3(1.16,.727,.482):
+    pigment==1?vec3(1.03,.928,.81):vec3(1.);
+}
 void main(){
  int token=int(emitter.w);
  effect=token&63;
@@ -1185,7 +1300,9 @@ void main(){
  }else if(effect==21){
    p+=vec3(sin(t*.583),sin(t*.411),cos(t*.72))*.156;
    size=vec2(.004+.008*phase);
-   c=mix(vec3(1.,.87,.59),vec3(.63,.403,.141),night);
+   bool along=(int(aux)&1)==1;
+   p.xz+=(along?vec2(1.,0.):vec2(0.,1.))*dayArc*.21;
+   c=mix(vec3(1.,.87,.59)*windowTone(int(aux)),vec3(.63,.403,.141),night);
    f=(.45+.32*sin(t*3.16))*(1.-.64*climate.z);
  }else if(effect==24||effect==25){
    bool glows=effect==25;
@@ -1228,21 +1345,45 @@ void main(){
    vec3 tangent=along?vec3(1.,0.,0.):vec3(0.,0.,1.);
    vec3 normal=along?vec3(0.,0.,1.):vec3(1.,0.,0.);
    vec3 dir=dot(eye-p,normal)<0.?-normal:normal;
-   bool sheltered=(int(aux)&(dot(dir,normal)>.5?2:4))!=0;
-   if(!sheltered)fade*=night*.728;
+   int flags=int(aux);
+   bool positive=dot(dir,normal)>.5;
+   bool inside=(flags&(positive?2:4))!=0;
+   bool opposite=(flags&(positive?4:2))!=0;
+   // A through-window needs a real roof on the receiving side during
+   // daylight, or a lit room behind it on the exterior during the night.
+   vec2 sunlight=normalize(vec2(-.61+dayArc*1.41,-.57));
+   float incidence=max(0.,dot(dir.xz,-sunlight));
+   float daylight=(inside&&!opposite?.13+.87*incidence:0.)*(1.-night);
+   float lamplight=!inside&&opposite?night:0.;
    float v=.5-.5*uv.y;
-   float extent=mix(2.87,1.77,night);
-   float travel=effect==17?extent*(.743+.662*v):extent*v;
-   vec3 at=p+dir*(.187+travel)-vec3(.293*v,0.,0.);
-   vec4 hit=terrainAt(p.xz+dir.xz*1.352);
+   float aperture=(flags>>5)==0?1.:clamp(float(flags>>5)*.25,.39,1.52);
+   float extent=mix(1.76+1.19*abs(dayArc),1.46,night)*aperture;
+   vec4 hit=terrainAt(p.xz+dir.xz*.748);
    float h=coverHeight(hit.r);
-   if(p.y-h<.54||p.y-h>3.1)fade=0.;
-   at.y=effect==17?h+.021:mix(p.y,h+.074,v);
-   p=at;
+   if(p.y-h<.54||p.y-h>3.1||p.y>cutawayY)fade=0.;
+   if(hit.b>.705&&hit.b<.9&&coverHeight(hit.g)>h+.711)fade=0.;
+   vec2 drift=-tangent.xz*dot(sunlight,tangent.xz)*.42*(1.-night);
+   vec2 forward=dir.xz+drift;
+   if(economy==0){
+     for(int i=1;i<=3;i++){
+       float d=.53+float(i)*.78;
+       if(d>=extent*1.34)break;
+       vec4 obstacle=terrainAt(p.xz+forward*d);
+       if((obstacle.b>.705&&coverHeight(obstacle.g)>h+.282)||abs(coverHeight(obstacle.r)-h)>.346){
+         extent=min(extent,(d-.535)*.71);
+         break;
+       }
+     }
+   }
+   float travel=effect==17?extent*(.67+.653*v):extent*v;
+   p.xz+=forward*(.174+travel);
+   p.y=effect==17?h+.019:mix(p.y,h+.062,v);
    right=tangent;
-   size=vec2(.285+v*.48,0.);
-   c=mix(vec3(1.37,1.07,.694),vec3(1.5,.84,.27),night);
-   f=(effect==17?.365:.294)*(1.-climate.z*.51);
+   size=vec2((effect==17?.508:.297)+v*.208,0.);
+   vec3 sunTint=mix(vec3(1.11,1.056,.86),vec3(1.47,.69,.27),climate.w);
+   c=mix(sunTint*windowTone(flags),vec3(1.48,.748,.278),night);
+   f=(effect==17?.522:.247)*(daylight*(1.-climate.z*.71)+lamplight*.72);
+   fade*=smoothstep(.38,.93,extent);
  }else if(effect==5){
    p.x+=sin(t*.325)*1.165;
    p.y+=cos(t*.367)*.137;
@@ -1278,6 +1419,37 @@ void main(){
    size=effect==8?vec2(.349,.151):vec2(.438,.186);
    c=vec3(.021,.017,.024);
    f=effect==8?.938:.34;
+ }else if(effect==27){
+   float h=.5+.5*uv.y;
+   float gap=1.-smoothstep(.143,.641,climate.z);
+   float summerShade=uSeason.y*(1.-smoothstep(0.,1.,abs(uSeason.x-1.)));
+   p.y+=h*(3.28+phase*1.41);
+   p.xz+=h*vec2(-.82+.67*dayArc,-.73)+.041*sin(.72*time+a)*breeze;
+   vec2 side=vec2(basis[0].x,basis[0].z);
+   right=vec3(side.x,0.,side.y);
+   size=vec2(.483-.239*h,0.);
+   c=mix(vec3(.964,1.056,.713),vec3(1.34,.769,.391),climate.w);
+   f=(economy==0?.136:0.)*(1.-night)*gap*(1.-.26*summerShade);
+ }else if(effect==28){
+   age=phase;
+   float bearing=aux*6.2831853/256.;
+   float rise=1.-(1.-age)*(1.-age);
+   vec2 route=vec2(cos(bearing),sin(bearing));
+   p.xz+=route*(1.71*rise+5.33*age)+breeze*.362*gust*age;
+   p.y+=rise*2.88+age*1.51+.068*sin(37.37*age);
+   a=bearing;
+   c=mix(vec3(.086,.073,.049),vec3(.039,.042,.054),phase);
+   f=.94*smoothstep(.0,.112,age)*(1.-smoothstep(.67,1.,age));
+   size=vec2(.256,.138);
+ }else if(effect==26){
+   age=phase;
+   float direction=aux*6.2831853/256.;
+   right=vec3(-sin(direction),0.,cos(direction));
+   up=vec3(cos(direction),0.,sin(direction));
+   p-=up*.28*age;
+   size=vec2(.093+.41*age,.156+.386*age);
+   c=vec3(.781,.929,.96)*(1.-night*.715);
+   f=(1.-age)*.74;
  }else if(effect==10||effect==13){
    bool rain=effect==13;
    age=fract(phase+time*(rain?1.32:.38));
@@ -1335,7 +1507,11 @@ void main(){
    vec2 glass=abs(uv);
    float rim=max(glass.x,glass.y);
    float bar=min(glass.x,abs(uv.y-.16));
-   alpha*=smoothstep(.045,.127,bar)*(1.-smoothstep(.613,.963,rim));
+   // The projected main mullion and the smaller lead diamonds share
+   // the proportions of the panel drawn in diorama-joinery.
+   vec2 lead=abs(fract(vec2(uv.x*2.+uv.y*2.,uv.x*2.-uv.y*2.))-.5);
+   float lattice=smoothstep(.011,.082,min(lead.x,lead.y));
+   alpha*=smoothstep(.042,.114,bar)*(1.-smoothstep(.706,.978,rim))*(.47+.53*lattice);
  }else if(effect==22){
    float flap=.23+.77*abs(sin(time*16.36+a));
    vec2 v=vec2(abs(uv.x)/flap,uv.y);
@@ -1350,8 +1526,24 @@ void main(){
    return;
  }else if(effect==4){
    vec2 q=uv*vec2(8.,3.)+vec2(a,.052*time);
-   float streak=.48+.52*noise2(q);
+   float streak=(.48+.52*noise2(q))*(.45+.55*smoothstep(.03,.143,abs(uv.x)));
    alpha*=streak*(.65+.35*uv.y)*(1.-smoothstep(.374,1.,abs(uv.x)))*smoothstep(-1.,-.39,uv.y);
+ }else if(effect==27){
+   float lobe=(1.-smoothstep(.32,.998,abs(uv.x)))*(1.-smoothstep(.552,1.,abs(uv.y)));
+   float streak=noise2(vec2(uv.x*9.1+a,uv.y*.43+.091*time));
+   alpha*=lobe*(.26+.73*streak);
+ }else if(effect==28){
+   float x=abs(uv.x);
+   float flap=sin(39.2*age+a)*.651;
+   float wing=uv.y-x*flap-.216*sin(x*3.141593);
+   float body=length(vec2(x*4.3,uv.y+.04))-.409;
+   float feather=abs(wing)-(.226-.174*x+.017*sin(35.*x));
+   alpha*=1.-smoothstep(-.037,.048,min(body,max(feather,x-.998)));
+ }else if(effect==26){
+   float radius=sqrt(r)+.042*sin(uv.x*13.+age*3.);
+   float ring=1.-smoothstep(.009,.108,abs(radius-.785));
+   float inner=1.-smoothstep(.016,.09,abs(radius-.47));
+   alpha*=(ring+inner*.412)*(.67-.27*uv.y);
  }else if(effect==10||effect==13||effect==16){
    alpha*=1.-smoothstep(.014,.162,abs(sqrt(r)-.837));
  }else if(effect==8||effect==15){

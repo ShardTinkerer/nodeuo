@@ -196,7 +196,7 @@ export function createTrails() {
     for (let i = marks.length - 1; i >= 0 && count < max; i--) {
       const m = marks[i],
         age = (now - m.at) / 440;
-      if (age >= 1) break;
+      if (age >= 2.4) break;
       const x = m.x - ox,
         z = m.z - oz,
         y = m.y - ground;
@@ -204,6 +204,9 @@ export function createTrails() {
       if (Math.abs(x) > 30 || Math.abs(z) > 30 || !floor[k] || Math.abs(y - (floor[k] - 128) / 7) > 0.49)
         continue;
       const soil = field[k];
+      const wake = (soil === 2 || soil === 23) && field[k + 3] !== 255;
+      if (age >= 1 && !wake) continue;
+      if ((soil === 2 || soil === 23) && field[k + 3] === 255) continue;
       const kind =
         soil === 2 || soil === 23 || rain > 0.48
           ? 19
@@ -213,7 +216,7 @@ export function createTrails() {
               ? 18
               : 0;
       if (!kind) continue;
-      const samples = kind === 19 ? 5 : 2;
+      const samples = age >= 1 ? 0 : kind === 19 ? 5 : 2;
       for (let j = 0; j < samples && count < max; j++) {
         const n = count++ * 4;
         out[n] = x;
@@ -223,6 +226,16 @@ export function createTrails() {
           kind +
           64 *
             (Math.floor(Math.max(0, age) * 1023) + 1024 * ((j * 67 + Math.round(m.at) + m.side * 39) & 255));
+      }
+      if (wake && count < max) {
+        // A widening ring drifts behind the foot. The final byte stores
+        // travel direction for the local wake, independent of the camera.
+        const n = count++ * 4;
+        out[n] = x;
+        out[n + 1] = y + 0.051;
+        out[n + 2] = z;
+        const facing = Math.round((Math.atan2(m.dz, m.dx) * 128) / Math.PI) & 255;
+        out[n + 3] = 26 + 64 * (Math.floor(Math.max(0, age / 2.4) * 1023) + 1024 * facing);
       }
     }
     return count;

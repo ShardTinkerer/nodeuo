@@ -131,10 +131,10 @@ export function release(world, m, kind) {
   showTraveller(world, m, undefined, true);
   world.destroyMobile(m.serial);
 }
-export function stand(x, y, z = 0) {
-  const top = findStandingZ(1, x, y, z);
-  if (top == null || Math.abs(top - z) > 8 || resolveStep(1, x, y, top, x, y) == null) return null;
-  return point(x, y, top);
+export function stand(x, y, z = 0, map = 1) {
+  const top = findStandingZ(map, x, y, z);
+  if (top == null || Math.abs(top - z) > 8 || resolveStep(map, x, y, top, x, y) == null) return null;
+  return {x,y,z:top,map};
 }
 const delta = [
   [0, -1],
@@ -155,7 +155,7 @@ export function approach(world, m, target, avoid = null) {
     d === 1
       ? [delta.findIndex(([a, b]) => m.x + a === target.x && m.y + b === target.y)]
       : findPath({
-          facet: 1,
+          facet: m.map,
           sx: m.x,
           sy: m.y,
           sz: m.z,
@@ -168,9 +168,9 @@ export function approach(world, m, target, avoid = null) {
   const [dx, dy] = delta[path[0]];
   const x = m.x + dx,
     y = m.y + dy;
-  const z = resolveStep(1, m.x, m.y, m.z, x, y);
+  const z = resolveStep(m.map, m.x, m.y, m.z, x, y);
   if (z == null || avoid?.(x, y)) return false;
-  const prev = point(m.x, m.y, m.z);
+  const prev = { x:m.x, y:m.y, z:m.z, map:m.map };
   Object.assign(m, { x, y, z, direction: path[0] });
   world.sectors.moveMobile(m);
   showTraveller(world, m, prev);

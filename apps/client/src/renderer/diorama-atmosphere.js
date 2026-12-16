@@ -1,11 +1,13 @@
 // The scene owns these resources through mountMesh. No framebuffers, scene
 // copies or readbacks are needed for weather, footprints or reflections.
 import { airField, moodNames } from './diorama-air-field.js';
+import { woodlandFlight } from './diorama-woodland.js';
 import { createTrails } from './diorama-trails.js';
 import { airVertex, airFragment } from './diorama-shaders.js';
 const strength = (v) => (Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 0);
 export function createAtmosphere(gl, { own, program, stats }) {
   const trails = createTrails();
+  const birds = woodlandFlight();
   const pass = program(airVertex, airFragment);
   const air = new Float32Array(4);
   const bursts = new Float32Array(32 * 4);
@@ -52,6 +54,7 @@ export function createAtmosphere(gl, { own, program, stats }) {
     air[0] = patch.mood;
     stats.airGroup = moodNames[air[0]];
     trails.rebase(model);
+    birds.rebase(model);
     total = patch.instances.length / 4;
     gl.activeTexture(gl.TEXTURE5);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, patch.field);
@@ -94,13 +97,17 @@ export function createAtmosphere(gl, { own, program, stats }) {
       view.still || !trails.active
         ? 0
         : trails.puffs(bursts, now, soil, surface, air[1], air[2], quality.weather < 0.5 ? 8 : 32);
+    if (!air[0] && quality.weather >= 0.5)
+      burstCount = birds.sample(view, surface, soil, bursts, burstCount, 32);
+    else birds.reset();
     if (burstCount) {
       gl.bindBuffer(gl.ARRAY_BUFFER, stream);
       gl.bufferSubData(gl.ARRAY_BUFFER, total * 16, bursts, 0, burstCount * 4);
       stats.uploadBytes += burstCount * 16;
     }
     stats.atmosphereActive =
-      !view.still && !!(always || trails.active || air[1] || air[2] || (count && view.night > 0.3));
+      !view.still &&
+      !!(always || birds.active || trails.active || air[1] || air[2] || (count && view.night > 0.3));
     stats.airInstances = count + burstCount;
     stats.imprints = trails.count;
   }

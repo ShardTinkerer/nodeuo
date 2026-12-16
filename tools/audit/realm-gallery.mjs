@@ -1,0 +1,147 @@
+import { access, mkdir, writeFile } from 'node:fs/promises';
+import { resolve } from 'node:path';
+
+const out = resolve('artifacts/realm');
+await mkdir(out, { recursive: true });
+const seasons = ['spring', 'summer', 'autumn', 'winter'];
+const scenes = [
+  [
+    'britain-2d',
+    'Bank street',
+    '2D',
+    'Trammel · Britain / 1444, 1698',
+    'A shower over cobbles, earth and turf. Look along the edge of the road.',
+  ],
+  [
+    'britain-3d',
+    'Stone and rain',
+    '3D',
+    'Trammel · Britain / 1444, 1698',
+    'Evening rain from the same crossing, facing northwest.',
+  ],
+  [
+    'castle-3d',
+    'The castle bridge',
+    '3D',
+    'Trammel · 1406, 1626, 28',
+    'The high timber deck at sunset, facing west.',
+  ],
+  [
+    'shelter-2d',
+    'Taking shelter',
+    '2D',
+    'Trammel · 1439, 1691',
+    'The bank roof is cut away. The rain stays outside.',
+  ],
+  [
+    'yew-3d',
+    'Ancient roots',
+    '3D',
+    'Trammel · Yew / 664, 859',
+    'The original woodland camera, tilted down toward the forest floor.',
+  ],
+  [
+    'moonwell-2d',
+    'The watch',
+    '2D',
+    'GM Land · 5760, 1152',
+    'A passing rain front, fresh tracks and a pair of sentries.',
+  ],
+  ['moonwell-3d', 'Lantern square', '3D', 'GM Land · 5760, 1152', 'Evening rain at the public waygate.'],
+];
+const original = scenes.length;
+for (const mode of ['3D', '2D'])
+  for (const name of seasons)
+    scenes.push([
+      name + '-' + mode.toLowerCase(),
+      name[0].toUpperCase() + name.slice(1) + ' in Yew',
+      mode,
+      'Trammel · Yew / 664, 859',
+      'The same woodland in daylight with the server calendar enabled.',
+    ]);
+scenes.push(
+  ['docks-2d', 'The quays', '2D', 'Trammel · Britain / 1488, 1760', 'The riverfront in autumn.'],
+  ['docks-3d', 'The waterfront', '3D', 'Trammel · Britain / 1488, 1760', 'Shallows and open water at dusk.'],
+);
+const packs = [
+  ['classic', 'Classic'],
+  ['originals', 'NodeUO Originals'],
+];
+const present = (p) =>
+  access(resolve(out, p)).then(
+    () => true,
+    () => false,
+  );
+const html = [];
+for (const [i, [file, title, mode, location, detail]] of scenes.entries()) {
+  const figures = [];
+  for (const [folder, pack] of packs) {
+    const src = 'after/' + folder + '/' + file + '.png',
+      before = 'before/' + folder + '/' + file + '.png';
+    await access(resolve(out, src));
+    const compare = i < original && (await present(before));
+    figures.push(`<figure><figcaption><span>${pack}</span><a href="${src}" target="_blank" rel="noopener">Full size ↗</a></figcaption>
+    <div class="frame"><img src="${src}" alt="${pack}, ${title}" width="1440" height="940" loading="${i === 0 ? 'eager' : 'lazy'}">
+    ${
+      compare
+        ? `<img class="before" src="${before}" loading="lazy" alt="Earlier view">
+    <i></i><input aria-label="Reveal earlier ${pack} ${title}" type="range" min="0" max="100" value="0">`
+        : ''
+    }</div>
+    ${compare ? `<div class="actions"><a href="${before}" target="_blank" rel="noopener">Before ↗</a><button data-pos="50">Compare</button><button data-pos="0">After</button></div>` : ''}</figure>`);
+  }
+  html.push(`<section data-mode="${mode}" id="${file}"><p class="meta">${String(i + 1).padStart(2, '0')} &nbsp; / &nbsp; ${mode} &nbsp; · &nbsp; ${location}</p><h2>${title}</h2><p>${detail}</p>
+   <div class="pair">${figures.join('')}</div></section>`);
+}
+const admin = [];
+for (const [file, title] of [
+  ['event-score', 'World events'],
+  ['seasons', 'Seasons & wildlife'],
+]) {
+  const href = '../director/' + file + '.png';
+  if (await present(href)) admin.push(`<a href="${href}" target="_blank" rel="noopener">${title} ↗</a>`);
+}
+await writeFile(
+  resolve(out, 'index.html'),
+  `<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NodeUO • A year in Trammel</title>
+<style>
+*{box-sizing:border-box}body{max-width:2100px;margin:auto;background:radial-gradient(ellipse at 75% -5%,#1b3938,transparent 58vh),#0b1214;color:#f5e7cc;font:16px/1.45 system-ui,sans-serif;padding:42px 3.2vw}
+header{margin-bottom:20px}h1,h2{font:normal clamp(38px,5vw,81px)/1.1 Georgia,serif;margin:7px 0 16px}
+h2{font-size:clamp(28px,3vw,42px);margin-bottom:0}p{margin:8px 0;color:#afc0c6;max-width:77ch}
+.meta,figcaption{color:#eec381;text-transform:uppercase;letter-spacing:1.75px;font-size:12px}
+a{color:#94dbcc;text-transform:none;text-decoration:none;letter-spacing:.3px}a:hover{text-decoration:underline}
+section{padding:32px 0;border-top:1px solid #5b5141;scroll-margin-top:70px}
+nav,.actions,figcaption{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+nav{position:sticky;z-index:3;top:0;background:#0b1315ed;padding:12px 0;font-size:14px;border-bottom:1px solid #324342}
+button{color:#e2d5c2;border:1px solid #50544d;border-radius:4px;padding:7px 15px;background:#1a2526;cursor:pointer;font:inherit}
+button:hover,button[aria-pressed=true]{color:#fff3ca;border-color:#bc9556;background:#25403e}
+.pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:18px}
+figure{margin:12px 0 0}figcaption{justify-content:space-between;margin-bottom:8px}.actions{font-size:13px;margin-top:8px}.actions a{margin-right:auto}
+.frame{position:relative;overflow:hidden;border:1px solid #776448;border-radius:5px;--split:0%}img{width:100%;height:auto;display:block}
+.before{position:absolute;inset:0;clip-path:inset(0 calc(100% - var(--split)) 0 0)}
+input{position:absolute;inset:0;width:100%;height:100%;cursor:ew-resize;opacity:0;margin:0}
+.frame:focus-within{outline:2px solid #76ccbd}i{position:absolute;left:var(--split);top:0;bottom:0;border-left:2px solid #ffe4a9;transform:translateX(-2px)}
+@media(max-width:850px){.pair{grid-template-columns:1fr}nav{gap:7px;position:static}body{padding-top:25px}}
+</style>
+<header><div class="meta">NodeUO &nbsp; / &nbsp; Field journal</div><h1>A year in Trammel</h1>
+<p>Two art sets, one journey. Drag across a comparable image to reveal the earlier build on the left. Weather, animation timing and passers-by vary between runs.</p></header>
+<nav><button data-filter="All" aria-pressed="true">All</button><button data-filter="2D">2D</button><button data-filter="3D">3D</button>
+<a href="#spring-3d" data-seasons>Four seasons ↓</a>${admin.join(' ')}</nav>
+<main>${html.join('')}</main>
+<script>
+for(const f of document.querySelectorAll('figure')){
+ const input=f.querySelector('input');if(!input)continue;
+ input.oninput=()=>input.parentElement.style.setProperty('--split',input.value+'%');
+ for(const b of f.querySelectorAll('button'))b.onclick=()=>{input.value=b.dataset.pos;input.oninput()};
+}
+for(const btn of document.querySelectorAll('[data-filter]'))btn.onclick=()=>{
+ const mode=btn.dataset.filter;
+ for(const b of document.querySelectorAll('[data-filter]'))b.setAttribute('aria-pressed',String(btn===b));
+ for(const section of document.querySelectorAll('section'))section.hidden=mode!=='All'&&section.dataset.mode!==mode;
+ document.querySelector('[data-seasons]').href=mode==='2D'?'#spring-2d':'#spring-3d';scrollTo(0,0);
+};
+</script></html>`,
+);
+console.log('Gallery written to', out);

@@ -106,6 +106,8 @@ class AssetManager extends FacetAssets {
     this.mobilesAtlas = null;
     /** Lazy, immutable mobile metadata shards keyed by their content-addressed file. */
     this._mobileShardLoads = new Map();
+    this._cycleLoads = new Map();
+    this._shardRetries = new Map();
     this._mobileLoadedShards = new Set();
     this._mobileFailedShards = new Set();
     this.mobileShardStats = { requested: 0, loaded: 0, failed: 0, bytes: 0 };
@@ -129,7 +131,7 @@ class AssetManager extends FacetAssets {
     this._texmapTextures = new Map(); // up to 1024
     this._equipAnimCache = new Map(); // packed art set/bodyType/itemId/fallbackHue -> { animBody, hue }
     this.mobileFrameStats = {
-      calls: 0, hits: 0, misses: 0, pageMisses: 0, created: 0,
+      calls: 0, hits: 0, misses: 0, pageMisses: 0, created: 0, cycles: 0, sharedCycles: 0,
       sampled: 0, totalSampleMs: 0, lastSampleMs: 0, maxSampleMs: 0,
       buckets: new Uint32Array(5),
     };
@@ -204,6 +206,8 @@ class AssetManager extends FacetAssets {
     this._equipAnimCache.clear();
     this.mobilesAtlas = atlas ? { ...atlas, bodies: { ...(atlas.bodies ?? {}) } } : null;
     this._mobileShardLoads.clear();
+    this._cycleLoads.clear();
+    this._shardRetries.clear();
     this._mobileLoadedShards.clear();
     this._mobileFailedShards.clear();
     this.mobileShardStats = { requested: 0, loaded: 0, failed: 0, bytes: 0 };
@@ -220,6 +224,7 @@ class AssetManager extends FacetAssets {
     const atlas = this.mobilesAtlas;
     const row = this._mobileShardRow(body);
     if (!row?.file || this._mobileLoadedShards.has(row.file)) return !!row;
+    if ((this._shardRetries.get(row.file) ?? 0) > performance.now()) return false;
     let job = this._mobileShardLoads.get(row.file);
     if (!job) {
       this.mobileShardStats.requested++;
@@ -237,12 +242,16 @@ class AssetManager extends FacetAssets {
         Object.assign(this.mobilesAtlas.bodies, shard.bodies);
         this._mobileLoadedShards.add(row.file);
         this._mobileFailedShards.delete(row.file);
+        this._shardRetries.delete(row.file);
         this.mobileShardStats.loaded++;
         this.mobileShardStats.bytes += Number(row.bytes) || 0;
         return true;
       }).catch((error) => {
         if (atlas !== this.mobilesAtlas) return false;
         this._mobileFailedShards.add(row.file);
+        // Keep a missing shard from generating a request for every sprite
+        // on every frame. Successful reload and atlas replacement reset it.
+        this._shardRetries.set(row.file, performance.now() + 1500);
         this.mobileShardStats.failed++;
         console.warn('[assets] mobile shard load failed:', row.file, error?.message ?? error);
         return false;
@@ -1293,7 +1302,7 @@ class AssetManager extends FacetAssets {
    *  rat/cat frame is valid art, not a broken UOP stub. The
    *  remap table below is hand-curated — extend it as new broken
    *  bodies surface. */
-  _mobileFrameMeta(body, action, direction, frame, equipment = false) {
+  _mobileFrameMeta(body, action, direction, frame, equipment = false, wearerFrames = 0) {
     if (!this.mobilesAtlas) return null;
     if (this.mobilesAtlas.shards && !this.mobilesAtlas.bodies?.[body | 0]
         && !this.isMobileBodyMetadataReady(body, equipment)) {
@@ -1301,7 +1310,7 @@ class AssetManager extends FacetAssets {
       // its normal next-frame retry consume the body once the shard lands.
       void this.ensureMobileBody(body, equipment);
     }
-    const meta = this._tryMobileFrame(body, action, direction, frame, equipment);
+    const meta = this._tryMobileFrame(body, action, direction, frame, equipment, wearerFrames);
     const isPlaceholder = meta && meta.meta.w <= 2 && meta.meta.h <= 2;
     // Never flash another creature while the requested creature's own art
     // metadata is in its first load, even if the substitute is already cached.
@@ -1331,7 +1340,7 @@ class AssetManager extends FacetAssets {
 
   /** Clothing must match the body's action and facing. A whole mobile may
    *  fall back to a safe idle or walk pose in the same animation bank. */
-  _tryMobileFrame(body, action, direction, frame, equipment = false) {
+  _tryMobileFrame(body, action, direction, frame, equipment = false, wearerFrames = 0) {
     // Broken/partial Body.def files occasionally point at a body that was
     // not extracted even though the requested body has complete frames
     // (notably Gibberling 307 -> Gorilla 29). Prefer the alias only when its
@@ -1379,9 +1388,12 @@ class AssetManager extends FacetAssets {
       }
     }
     const frameCount = dirFrames.length;
-    const actualFrame = frameCount > 0
-      ? (((frame | 0) % frameCount) + frameCount) % frameCount
-      : 0;
+    // Hair, clothing and armor can have a different number of authored
+    // poses to the wearer. Sample one cycle per body cycle, never wrap a
+    // shorter overlay in the middle of a stride. Preserve exact native keys.
+    const cycle = equipment !== false && wearerFrames > 1 ? wearerFrames : frameCount;
+    const phase = (((frame | 0) % cycle) + cycle) % cycle;
+    const actualFrame = cycle === frameCount ? phase : Math.floor(phase * frameCount / cycle);
     const meta = dirFrames[actualFrame] ?? dirFrames[0];
     if (!meta) return null;
     return {
@@ -1521,7 +1533,7 @@ class AssetManager extends FacetAssets {
    *  This is the primary entry point for the per-frame renderer hot path
    *  — the async variant is kept for one-off uses (corpse render, drag
    *  preview) where blocking on the texture load is acceptable. */
-  mobileFrameTextureSync(body, action, direction, frame, equipment = false) {
+  mobileFrameTextureSync(body, action, direction, frame, equipment = false, wearerFrames = 0) {
     const stats = this.mobileFrameStats;
     stats.calls = (stats.calls + 1) >>> 0;
     const t0 = ((stats.calls & 63) === 0 && typeof performance !== 'undefined')
@@ -1536,7 +1548,7 @@ class AssetManager extends FacetAssets {
     // keys against the BODY WE ACTUALLY RENDER. Without this every
     // tick re-ran the substitution path because cache misses on the
     // alias-only key.
-    const info = this._mobileFrameMeta(body, action, direction, frame, equipment);
+    const info = this._mobileFrameMeta(body, action, direction, frame, equipment, wearerFrames);
     if (!info) {
       stats.misses++;
       this._recordMobileFrameSample(t0);
@@ -1628,9 +1640,32 @@ class AssetManager extends FacetAssets {
    *  changes so the very next tick has all textures ready. Returns a
    *  promise that resolves when all frames in this cycle are cached.
    */
-  async prefetchMobileCycle(body, action, direction, equipment = false) {
-    if (!this.mobilesAtlas) return;
+  prefetchMobileCycle(body, action, direction, equipment = false) {
+    if (!this.mobilesAtlas) return Promise.resolve();
+    // Metadata, native pages and individual Originals frames are all shared.
+    // Keep wearer objects distinct from numbers and from creature lookups.
+    let jobs = this._cycleLoads.get(equipment);
+    if (!jobs) this._cycleLoads.set(equipment, jobs = new Map());
+    const key = `${this.graphicsVersion}:${body}:${action}:${direction}`;
+    let pending = jobs.get(key);
+    if (pending) {
+      this.mobileFrameStats.sharedCycles++;
+      return pending;
+    }
+    this.mobileFrameStats.cycles++;
+    pending = this._warmMobileCycle(body, action, direction, equipment).finally(() => {
+      jobs.delete(key);
+      if (!jobs.size && this._cycleLoads.get(equipment) === jobs) this._cycleLoads.delete(equipment);
+    });
+    jobs.set(key, pending);
+    return pending;
+  }
+
+  async _warmMobileCycle(body, action, direction, equipment) {
+    const atlas = this.mobilesAtlas;
+    const pack = this.graphicsVersion;
     await this.ensureMobileBody(body, equipment);
+    if (atlas !== this.mobilesAtlas || pack !== this.graphicsVersion) return;
     const entry = this._mobileBodyEntry(body, equipment, action);
     const realBody = entry?.realBody;
     const b = entry?.body;

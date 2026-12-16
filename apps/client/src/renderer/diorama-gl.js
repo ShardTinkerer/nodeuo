@@ -12,6 +12,7 @@ import { flightCamera } from './diorama-passage.js';
 import { gpuEnvelope } from './diorama-residency.js';
 import { createAtmosphere } from './diorama-atmosphere.js';
 import { createSkinPass } from './diorama-skin-pass.js';
+import { sampleCoats } from '../world/garment-weather.js';
 import { carriedShadows, MAX_CARRIED, STATIC_SLICES } from './diorama-light-field.js';
 
 // The lens uses the same north (+UO X east, +UO Y south) as movement.
@@ -126,6 +127,9 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       'gust',
       'breeze',
       'weatherDrift',
+      'uSeason',
+      'coats[0]', 'coatCount',
+      'dayArc',
       'bolt',
       'economy',
       'occlusion',
@@ -331,6 +335,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       lastCutaway = Infinity,
       shadowDue = 0,
       shadowChanged = false;
+    const coats = new Float32Array(32);
     const lampData = new Float32Array(12 * 4);
     const slices = new Float32Array(12);
     let mobileShadow;
@@ -439,15 +444,15 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         canvas.height = height;
       }
     }
-    function render(view) {
+    function render(view,actorWorld) {
       const measured = timer?.begin();
       try {
-        drawFrame(view);
+        drawFrame(view,actorWorld);
       } finally {
         if (measured) timer.end();
       }
     }
-    function drawFrame(view) {
+    function drawFrame(view,actorWorld) {
       const { first, night, eye, time = 0, dead } = view;
       stats.frames++;
       const cutaway = Number.isFinite(view.cutawayY) ? view.cutawayY : 10000;
@@ -541,6 +546,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       }
       let reflected = null,
         plane = null;
+      const coatCount = sampleCoats(coats,view,shelter,underground,actorWorld);
       const exposure = adaptEyes(adaptation, view, shelter, underground);
       stats.exposure = exposure;
       const vistaRange = vista?.frame(view, low || view.horizon === false ? 0 : quality.pixels) ?? 0;
@@ -574,11 +580,15 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         gl.uniform4fv(pass.climate, values);
         gl.uniform1f(pass.gust, gust);
         gl.uniform2f(pass.weatherDrift, driftX, driftZ);
+        gl.uniform2f(pass.uSeason, view.climate?.seasonPhase??0, view.climate?.seasonStrength??0);
+        gl.uniform1f(pass.dayArc, view.climate?.dayArc ?? 0);
         gl.uniform2f(pass.breeze, bx, bz);
         gl.uniform1f(pass.bolt, bolt);
         gl.uniform1f(pass.night, night);
         gl.uniform1f(pass.time, view.still ? 0 : time / 1000);
         atmosphere.bind(pass);
+        gl.uniform1i(pass.coatCount, coatCount);
+        if(coatCount && pass['coats[0]']) gl.uniform4fv(pass['coats[0]'],coats,0,coatCount*4);
         gl.uniform1i(pass.burstCount, burstCount);
         if (burstCount) {
           gl.uniform4fv(pass['burst[0]'], bursts);

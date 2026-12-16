@@ -26,3 +26,28 @@ The first group buys an item, enters PvP, teleports, spawns a crimson dragon, at
 When no connections exist, the enhanced replication queue stays empty. New players receive a baseline. With connected viewers, a drain takes up to 1,024 entities. Removals, mobile motion and vitals are served first. A saturated turn reserves 256 entries for ordinary changes when both queues have a backlog. Promoting a queued mobile preserves its accumulated fields.
 
 For a separate look at the movement phase use `node tools/audit/mixed-shard.mjs --groups 2 --rounds 60 --save`. The `walkingIntervals` section summarizes the p99 delays in individual profiler intervals after the combat sequence and before restart. The first interval overlapping setup is skipped. A count of zero means that the run was too short to collect complete intervals. Keep this measure separate from the rolling `profiler.eventLoopP99Ms` and the per-packet `byTransportMs` latencies.
+
+## Position recovery
+
+Open **Performance lab → Live shard → Position recovery**. Queued positions and viewers repairing are current counts. The oldest wait includes both deferred positions and outstanding repairs. Peak wait, evictions, positions resent and sweeps are totals or high-water marks for connections that are still open. These counters contain no character identities. Evictions count entries displaced locally. Resends count rows submitted for reliable delivery. The two counts can differ when a character leaves view, sends another update, or triggers a visibility sweep.
+
+Each enhanced connection keeps at most 512 displaced serials in addition to the 4,096 deferred positions. Larger bursts switch to an incremental walk over its existing visibility sets. Once the socket drains, the server resolves current positions, rechecks visibility, facet, world layer and subscription, and resends at most 32 rows per repair batch. Each callback inspects up to 128 candidates. When a bandwidth limit defers a position frame on an empty socket, the server requeues its serials separately and retries in smaller batches. Repairs wait at least 25 ms between batches, honor slower subscription limits and share turns with live movement. A fresh snapshot cancels pending recovery. Classic clients need no changes.
+
+Run `pnpm --dir apps/server exec vitest run position-backlog mixed-regressions server-pressure performance-lab nodeuo-modern nodeuo-replication` for overflow, visibility, reset, gameplay and comparison tests. Run `node tools/audit/performance-lab-browser.mjs` to check the panel on desktop and narrow viewports with a disposable admin server.
+
+## Siege and version comparison
+
+Run the first command on the reference build. Run the second with the same runtime and workload on the candidate build. Use fresh labels for repeats.
+
+```sh
+node tools/audit/mixed-shard.mjs --siege --groups 3 --rounds 12 --save --label before
+node tools/audit/mixed-shard.mjs --siege --groups 3 --rounds 12 --save --label after
+node tools/audit/mixed-compare.mjs before after
+node tools/audit/mixed-compare.mjs before after --threshold 20 --strict --json
+```
+
+In siege mode, two or more trios share one starting sector. Each TCP player buys an item, and each classic WS player attacks the corresponding buyer. The enhanced staff player teleports out for the dragon encounter, performs a melee swing, casts Magic Arrow and returns. A spell must cause positive damage. During patrol, rotating groups disconnect and rejoin on all three transports while other groups continue playing. Use `--waves` to request up to 12 waves, limited by the round count. The default is two when at least two rounds are requested. With `--save` the patrol continues until the first 30-second interval save, so compare actual round counts as well as requested rounds. For closer workload matching, use at least 70 rounds with this flag.
+
+The harness checks unique serials, reconnect locations, movement acknowledgements, item parentage and the exact contents of worn and nested inventory across a graceful restart. Labeled reports are written once under `artifacts/audit/mixed-runs/NAME.json`. A failed run also reserves its label. The comparison accepts labels or two local JSON paths, which can come from different worktrees. It rejects incomplete runs, differing scenarios, runtime mismatches and failed consistency checks. Release numbers may differ.
+
+The table includes phase durations, per-transport p95 latencies, sampled median and peak resident and heap memory, and per-call mean and maximum AI and script costs. Script detail compares common labels from the twelve most expensive callbacks by cumulative time. The probe reads existing watchdog counters before each shutdown. The default regression threshold is 20 percent. A flag also requires an absolute increase above the measurement floor, which ranges from 0.025 ms for mean callback costs to 50 ms for complete phases, or 8 MiB for memory. With `--strict` any such flag sets a nonzero exit code. Consistency failures always do. Use `--json` for machine-readable results. Repeat flagged runs on idle hardware and inspect activity, sample counts and garbage collection before attributing a difference to a code change.

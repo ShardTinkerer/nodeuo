@@ -69,7 +69,8 @@ export function createGeometry(budget = 170000, reuse = null) {
     face(a, b, c, col, s, m);
     face(c, d, a, col, s, m);
   }
-  function box(x, y, z, w, h, d, c, s = 1, m = 0) {
+  function box(x, y, z, w, h, d, c, s = 1, m = 0, finish = 1) {
+    const from = end;
     const u = w / 2,
       v = d / 2;
     const a = [x - u, y, z - v],
@@ -85,6 +86,9 @@ export function createGeometry(budget = 170000, reuse = null) {
     quad(q, r, t, e, c, s, m);
     quad(e, t, f, a, c, s, m);
     quad(f, t, r, g, c, s, m);
+    // Material.y has no normal on these rigid boxes. Preserve the same
+    // vertex stride for depth, picking, instancing and cached geometry.
+    if (finish > 1 && (m === 4 || m === 3)) for (let k = from + 7; k < end; k += STRIDE) data[k] = finish;
   }
   function cone(x, y, z, r, top, h, c, n = 7, s = 1, m = 0) {
     let a, b, first;

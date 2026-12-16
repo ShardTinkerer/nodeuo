@@ -730,6 +730,7 @@ class LightPoints {
     const maxVisible = this._maxVisible || LIGHT_MAX_VISIBLE;
     const candidateSlots = this._collectCandidateSourceSlots(playerX, playerY, cullTiles, daylight);
     const candidateCount = candidateSlots.length;
+    const protectExposure = profile.get('video.enhanced2D') === true && !daylight;
     const probe = this.inspectedTile;
     if (probe) probe.result = 'no-source';
     for (let i = 0; i < candidateSlots.length; i++) {
@@ -853,6 +854,17 @@ class LightPoints {
       }
       alpha = Math.max(0, Math.min(1, alpha * (streetLamp ? streetFactor : darknessFactor)));
 
+      if(protectExposure && !shade && !isPersonalAttached && apertureCount) {
+        // Compress additive bloom only where several bright pools coincide.
+        let overlap=0;
+        for(let j=apertureCount-1;j>=Math.max(0,apertureCount-8);j--){
+          const a=apertures[j];
+          if(Math.abs(a.tileZ-z)>7)continue;
+          const d2=(a.tileX-x)**2+(a.tileY-y)**2;
+          if(d2<10)overlap+=a.strength*(1-d2*.1);
+        }
+        alpha/=1+.32*Math.min(3,overlap);
+      }
       if (!daylight && !shade && (apertureCount < LIGHT_MAX_APERTURES || isPersonalAttached)) {
         const aperture = {
           x: sx,

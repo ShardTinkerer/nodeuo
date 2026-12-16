@@ -7,6 +7,7 @@ import { sceneEmitters } from './regional-audio.js';
 import { visibleRegion } from './regional-scenes.js';
 import { partItem } from './living-yards.js';
 
+import { calendarAt } from './realm-calendar.js';
 export const negotiated = (state) => !!state?.nodeUOJsonTransport && !!state.supportsNodeUO?.('world.living');
 
 export function homeOf({ houses, wards }, m) {
@@ -179,7 +180,11 @@ const sameSound = (a, b) =>
   samePoint(a, b);
 const sameAudio = (a, b) => sameList(a.emitters, b.emitters, sameSound);
 const sameId = (a, b) => a.id === b.id;
-const sameRegion = (a, b) => sameList(a.fronts, b.fronts, sameId) && sameList(a.scars, b.scars, sameId);
+const sameRegion = (a, b) =>
+  a.calendar?.index === b.calendar?.index &&
+  a.calendar?.at === b.calendar?.at &&
+  a.calendar?.span === b.calendar?.span &&
+  sameList(a.fronts, b.fronts, sameId) && sameList(a.scars, b.scars, sameId);
 function publicEffect(r) {
   const { id, kind, map, x, y, z, startedAt, expiresAt, intensity, radius, dx, dy } = r;
   return { id, kind, map, x, y, z, startedAt, expiresAt, intensity, radius, dx, dy };
@@ -249,18 +254,22 @@ export function createSceneSender(ctx) {
     } else life.forget(state);
     if (state.supportsNodeUO?.('world.environment')) {
       const region = visibleRegion(state, pulse);
+      let calendar = calendarAt(ctx.world, actor, now);
+      // Authored UO regions retain their own season (including Desolation).
+      if (calendar && ctx.regions?.at?.(actor.map, actor.x, actor.y)?.at(-1)?.season != null) calendar = undefined;
       weather.publish(
         state,
         now,
         {
           regional: true,
+          ...(calendar && {calendar}),
           viewer,
           map,
           at: now,
           fronts: region?.fronts.map(publicEffect) ?? [],
           scars: region?.scars.map(publicEffect) ?? [],
         },
-        !!region,
+        !!(region||calendar),
       );
     } else weather.forget(state);
     if (state.supportsNodeUO?.('world.audio-scene')) {

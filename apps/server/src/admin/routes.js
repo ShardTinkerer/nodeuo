@@ -461,7 +461,9 @@ export function buildHandlers({ sharedCtx, scriptRuntime, scriptsDir, clientAppD
   routes.push({ method: 'GET', path: '/api/health/ready', run: () => runtimeGovernor.health.snapshot() });
   routes.push({ method: 'GET', path: '/api/operations/profile', run: ({ query }) => operational.runtimeSnapshot(queryInt(query, 'windowMs', 60_000, 1000, 300_000)) });
   routes.push({ method: 'GET', path: '/api/operations/profiler', run: () => operational.profilerSnapshot() });
-  routes.push({ method: 'GET', path: '/api/operations/admission', run: () => operational.admissionSnapshot() });
+  routes.push({ method: 'GET', path: '/api/operations/admission', run: () => ({
+    ...operational.admissionSnapshot(), authentication: accounts?.loginWork?.snapshot?.() ?? null,
+  }) });
   routes.push({ method: 'GET', path: '/api/operations/replay', run: ({ query }) => operational.replaySnapshot(queryInt(query, 'limit', 256, 1, 5000)) });
   routes.push({ method: 'GET', path: '/api/operations/simulation-replay', run: ({ query }) => operational.simulationReplaySnapshot(queryInt(query, 'limit', 256, 1, 5000)) });
   routes.push({ method: 'GET', path: '/api/operations/simulation-replay/export', run: ({ query }) => operational.exportSimulationReplay(queryInt(query, 'limit', 5000, 1, 50_000)) });

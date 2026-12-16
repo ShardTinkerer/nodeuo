@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import net from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,18 +10,32 @@ import { setTimeout as sleep } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { loadWorldSnapshotSync } from '../../apps/server/src/world/sqlite-store.js';
 import { Participant, waitFor } from './mixed-shard-clients.mjs';
+import { siegeEncounters, relogWave, inspectPossessions } from './mixed-siege.mjs';
 
 const { values } = parseArgs({
   options: {
-    groups: { type: 'string', default: '1' },
+    groups: { type: 'string' },
     rounds: { type: 'string', default: '12' },
     save: { type: 'boolean' },
+    siege: { type: 'boolean' },
+    waves: { type: 'string' },
+    label: { type: 'string' },
   },
 });
-const groups = Number(values.groups),
+const groups = Number(values.groups ?? (values.siege ? 3 : 1)),
   rounds = Number(values.rounds);
+const waves = Number(values.waves ?? (values.siege ? Math.min(rounds, 2) : 0));
 assert.ok(Number.isInteger(groups) && groups >= 1 && groups <= 26, '--groups must be 1..26');
 assert.ok(Number.isInteger(rounds) && rounds >= 1 && rounds <= 255, '--rounds must be 1..255');
+assert.ok(Number.isInteger(waves) && waves >= 0 && waves <= Math.min(rounds, 12), 'invalid wave count');
+if (values.siege) assert.ok(groups >= 2 && waves >= 1, '--siege requires at least two groups and one wave');
+else assert.equal(waves, 0, '--waves requires --siege');
+const { label } = values;
+if (label !== undefined) assert.match(label, /^[a-zA-Z0-9][a-zA-Z0-9_-]{0,62}$/);
+const reportPath = label
+  ? 'artifacts/audit/mixed-runs/' + label + '.json'
+  : 'artifacts/audit/mixed-shard.json';
+if (label) assert.ok(!existsSync(reportPath), 'Choose a fresh label to preserve earlier reports');
 const host = '127.0.0.1';
 const controlToken = randomBytes(32).toString('hex');
 const saveDir = mkdtempSync(join(tmpdir(), 'nodeuo-mixed-shard-'));
@@ -37,8 +51,22 @@ const identities = Array.from({ length: groups }, (_, i) =>
 const metrics = Object.fromEntries(
   kinds.map((kind) => [kind, { create: [], reconnect: [], ping: [], move: [], status: [], skills: [] }]),
 );
+const startedAt = performance.now();
 const samples = [];
+const phaseCosts = new Map();
 const report = {
+  schema: 2,
+  label,
+  runtime: {
+    node: process.version,
+    platform: process.platform,
+    arch: process.arch,
+    release: JSON.parse(readFileSync('package.json', 'utf8')).version,
+  },
+  scenario: { mode: values.siege ? 'siege' : 'mixed', groups, waves, rounds, save: !!values.save },
+  phasesMs: {},
+  waves: [],
+  checks: {},
   ok: false,
   groups,
   clients: identities.length,
@@ -91,6 +119,7 @@ async function start() {
   });
   child.on('message', (message) => {
     if (message.type === 'telemetry') samples.push(message.sample);
+    if (message.type === 'costs') current.costs = message.rows;
   });
   function capture(chunk) {
     current.output = (current.output + chunk.toString()).slice(-256000);
@@ -129,16 +158,27 @@ async function encounters() {
   encounters.bossSwingMs = await staff.swing(new DataView(boss.buffer).getUint32(3));
   encounters.returnMs = await staff.teleport(staff.spawn);
 }
+function accountFor(client) {
+  if (client.identity.transport === 'nodeuo')
+    assert.ok(client.worldAcks > 0, 'Missing negotiated world updates');
+  report.worldAcks += client.worldAcks;
+  report.worldDeltas += client.worldDeltas;
+  report.rejected += client.rejected;
+}
 async function stop() {
-  for (const client of clients) {
-    if (client.identity.transport === 'nodeuo')
-      assert.ok(client.worldAcks > 0, 'Missing negotiated world updates');
-    report.worldAcks += client.worldAcks;
-    report.worldDeltas += client.worldDeltas;
-    report.rejected += client.rejected;
+  for (const client of clients) accountFor(client);
+  server.child.send({ type: 'costs' });
+  await waitFor(() => server.costs, 'AI and script counters');
+  for (const { label, calls, totalMs, maxMs } of server.costs) {
+    const row = phaseCosts.get(label) ?? { label, calls: 0, totalMs: 0, maxMs: 0 };
+    row.calls += calls;
+    row.totalMs += totalMs;
+    row.maxMs = Math.max(row.maxMs, maxMs);
+    phaseCosts.set(label, row);
   }
   await Promise.all(clients.map((client) => client.close()));
   clients = [];
+  const shutdownStart = performance.now();
   const response = await fetch(`http://${host}:${server.port}/internal/shutdown`, {
     method: 'POST',
     headers: { Authorization: 'Bearer ' + controlToken },
@@ -148,18 +188,16 @@ async function stop() {
   await waitFor(() => server.child.exitCode != null || server.child.signalCode != null, 'shutdown', 30000);
   assert.equal(server.child.exitCode, 0);
   assert.ok(server.output.includes('[uo-node] final save written'));
+  report.phasesMs[server.restarted ? 'secondShutdown' : 'firstShutdown'] = performance.now() - shutdownStart;
   server = undefined;
 }
 function inventory() {
   const { snapshot } = loadWorldSnapshotSync(saveDir);
-  const purchase = report.encounters.purchase;
-  const item = snapshot.items.find((row) => row.serial === purchase.serial);
-  assert.equal(item?.itemId, purchase.itemId);
-  assert.ok(
-    snapshot.items.some((row) => row.serial === item.parent && row.parent === identities[0].serial),
-    'buyer must retain delivery in backpack',
-  );
-  return identities.map(({ serial, name }) => {
+  const purchases = report.encounters.purchases ?? [
+    { ...report.encounters.purchase, owner: identities[0].serial },
+  ];
+  const nested = inspectPossessions(snapshot, identities, purchases);
+  const worn = identities.map(({ serial, name }) => {
     const mob = snapshot.mobiles.find((m) => m.serial === serial);
     assert.equal(mob?.name, name);
     const items = snapshot.items
@@ -169,31 +207,83 @@ function inventory() {
     assert.ok(items.length >= 3, 'equipped inventory not persisted');
     return { serial, items };
   });
+  return {
+    worn,
+    nested,
+    positions: identities.map(({ serial }) => {
+      const actor = snapshot.mobiles.find((m) => m.serial === serial);
+      return { x: actor.x, y: actor.y, z: actor.z };
+    }),
+  };
 }
 try {
   await start();
+  report.phasesMs.startup = performance.now() - startedAt;
+  const loginAt = performance.now();
   await connect(false);
-  await encounters();
+  report.phasesMs.login = performance.now() - loginAt;
+  const encounterAt = performance.now();
+  if (values.siege) report.encounters = await siegeEncounters(clients);
+  else await encounters();
+  report.phasesMs.encounters = performance.now() - encounterAt;
+  report.checks.encounters = true;
   const walkingAt = Date.now();
   const deadline = walkingAt + 50000;
   while (report.rounds < rounds || (values.save && !report.autosaves)) {
     if (report.rounds >= rounds && Date.now() > deadline) throw new Error('Expected interval save');
     await sleep(450);
-    await Promise.all(clients.map((client) => client.step(report.rounds)));
+    if (
+      report.waves.length < waves &&
+      report.rounds === Math.floor(((report.waves.length + 1) * rounds) / (waves + 1))
+    ) {
+      report.waves.push(
+        await relogWave(clients, server, metrics, accountFor, report.waves.length, report.rounds),
+      );
+    } else await Promise.all(clients.map((client) => client.step(report.rounds)));
     report.rounds++;
     report.autosaves = (server.output.match(/auto-saved \(interval;/g) ?? []).length;
   }
   // Skip the first report after the encounters; it also covers setup.
-  const walking = samples.filter(s=>s.at>=walkingAt && Number.isFinite(s.intervalP99Ms)).slice(1);
-  report.walkingIntervals = stats(walking.map(s=>s.intervalP99Ms));
+  const walking = samples.filter((s) => s.at >= walkingAt && Number.isFinite(s.intervalP99Ms)).slice(1);
+  report.walkingIntervals = stats(walking.map((s) => s.intervalP99Ms));
+  assert.equal(report.waves.length, waves);
+  report.checks.relog = true;
+  report.phasesMs.movement = Date.now() - walkingAt;
   await stop();
   const saved = inventory();
+  const restartAt = performance.now();
   await start();
+  server.restarted = true;
   await connect(true);
+  for (const [index, client] of clients.entries()) {
+    const { x, y, z } = client.spawn;
+    assert.deepEqual({ x, y, z }, saved.positions[index], 'saved coordinates changed at restart');
+  }
+  report.checks.positions = true;
+  report.phasesMs.restart = performance.now() - restartAt;
   await sleep(450);
   await Promise.all(clients.map((client) => client.step(0)));
   await stop();
-  assert.deepEqual(inventory(), saved);
+  const restored = inventory();
+  assert.deepEqual(restored.worn, saved.worn);
+  assert.deepEqual(restored.nested, saved.nested);
+  report.checks.inventory = true;
+  report.inventoryItems = saved.nested.length;
+  report.phasesMs.total = performance.now() - startedAt;
+  const rows = [...phaseCosts.values()].filter((row) => row.calls);
+  const summarize = (entries) => {
+    const calls = entries.reduce((n, r) => n + r.calls, 0);
+    const totalMs = entries.reduce((n, r) => n + r.totalMs, 0);
+    return {
+      calls,
+      totalMs,
+      maxMs: Math.max(0, ...entries.map((r) => r.maxMs)),
+      meanMs: calls ? totalMs / calls : 0,
+    };
+  };
+  report.ai = summarize(rows.filter((row) => row.label === 'ai'));
+  const scripts = rows.filter((row) => row.label !== 'ai');
+  report.scripts = { ...summarize(scripts), top: scripts.sort((a, b) => b.totalMs - a.totalMs).slice(0, 12) };
   report.byTransportMs = Object.fromEntries(
     kinds.map((kind) => [
       kind,
@@ -208,6 +298,13 @@ try {
   );
   assert.ok(report.worldDeltas > 0, 'Missing negotiated world deltas');
   assert.equal(report.rejected, 0, 'Unexpected movement rejection');
+  const expectedMoves =
+    identities.length * (report.rounds + 1) - report.waves.reduce((n, row) => n + row.count, 0);
+  assert.equal(
+    kinds.reduce((n, k) => n + metrics[k].move.length, 0),
+    expectedMoves,
+  );
+  report.checks.movement = true;
   report.ok = true;
 } catch (error) {
   if (server)
@@ -227,7 +324,7 @@ try {
     await waitFor(() => server.child.exitCode != null || server.child.signalCode != null, 'child cleanup');
   }
   rmSync(saveDir, { recursive: true, force: true, maxRetries: 4 });
-  mkdirSync('artifacts/audit', { recursive: true });
-  writeFileSync('artifacts/audit/mixed-shard.json', JSON.stringify(report, null, 2) + '\n');
+  mkdirSync('artifacts/audit/mixed-runs', { recursive: true });
+  writeFileSync(reportPath, JSON.stringify(report, null, 2) + '\n', { flag: label ? 'wx' : 'w' });
   console.log(report);
 }

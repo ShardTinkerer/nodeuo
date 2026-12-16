@@ -128,3 +128,23 @@
 .director .score .lane:after{content:'';position:absolute;left:var(--pos);height:100%;width:1px;background:#ffe5bd}
 .director .score [data-now]{min-height:40px;color:var(--dir-teal);overflow-wrap:anywhere}
 @media(max-width:850px){.director .score-grid{grid-template-columns:1fr}.director .score [data-plot] svg{max-height:175px}.director .score [data-origin]{grid-template-columns:repeat(2,1fr)}.director .score [data-origin] label:first-child{grid-column:span 2}}
+
+.director [data-fork]:not(:empty){display:flex;align-items:center;gap:12px;padding:12px 0;color:var(--dir-teal)}
+.director [data-fork] svg{width:46px;flex-shrink:0}
+.director [data-fork] button{display:block;width:100%;margin:3px 0;font-size:12px}
+.director .score [data-branch="win"] [data-select]{border-left:3px solid #63cbaa}
+.director .score [data-branch="loss"] [data-select]{border-left:3px solid #db8367}
+.director .score .dir-inactive .lane i{opacity:.32}
+.director [data-season-form] fieldset{border:0;min-width:0;padding:0}
+.director [data-season-form] input:is([type=checkbox],[type=radio]){width:auto;accent-color:var(--dir-teal)}
+.director .dir-seasons{display:grid;grid-template-columns:repeat(auto-fit,minmax(158px,1fr));gap:10px}
+.director .dir-seasons label{display:block;background:linear-gradient(150deg,var(--leaf),#12232a 85%);border:1px solid #34454a;padding:20px 14px;border-radius:10px;cursor:pointer;color:#f8efd8}
+.director .dir-seasons label:has(input:checked){outline:2px solid #dcb879;outline-offset:1px}
+.director .dir-seasons label:nth-child(1){--leaf:#376456}
+.director .dir-seasons label:nth-child(2){--leaf:#886b35}
+.director .dir-seasons label:nth-child(3){--leaf:#893e24}
+.director .dir-seasons label:nth-child(4){--leaf:#486985}
+.director .dir-seasons strong{font:23px Georgia,serif;margin-left:8px}
+.director .dir-seasons span{display:block;margin-top:12px;font-size:12px}
+.director .dir-zone{display:grid;grid-template-columns:repeat(auto-fit,minmax(99px,1fr));gap:12px;align-items:center;border-top:1px solid #334149}
+.director [data-season-form] input[type=number]{max-width:170px}

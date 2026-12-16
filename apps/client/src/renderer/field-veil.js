@@ -203,6 +203,10 @@ export class FieldVeil {
             const leaf = t.canopy ?? t;
             if (!leaf?.sprite?.visible || !spriteLeaseValid(leaf.sprite, leaf.lease)) continue;
             const phase = t.phase * 22 + now * 0.0011;
+            const sun = world.sun;
+            // Keep the cool moving shadow behind the warm gaps in the canopy.
+            this.draw(t,LAYER_LAND,17*sun.skew+Math.sin(phase*.6)*4,
+              -8+sun.height*12,102,54,density*(.28+.05*Math.sin(phase)),0x112224);
             this.draw(
               t,
               LAYER_LAND,

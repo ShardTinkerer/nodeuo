@@ -377,7 +377,8 @@ export class NetState {
       return;
     }
 
-    for (const pkt of packets) {
+    for (let index = 0; index < packets.length; index++) {
+      const pkt = packets[index];
       // A handler may reject the session and close it. Remaining packets
       // coalesced into the same TCP/WS read must never run after cleanup.
       if (this._closed) break;
@@ -404,9 +405,26 @@ export class NetState {
       try {
         const result = handler(this, pkt);
         if (result && typeof result.then === 'function') {
-          Promise.resolve(result).then(() => {
-            diagnostics.packet('rx', op, pkt.length, performance.now() - startedAt, false, this);
-          }, reportFailure);
+          const reportSuccess = () => diagnostics.packet('rx', op, pkt.length, performance.now() - startedAt, false, this);
+          if (op === 0x80 || op === 0xcf) {
+            // A pipelined 0xA0 must see the authenticated stage. Keep the
+            // original byte cap and replay only the valid, undispatched tail.
+            this._rxDrainScheduled = true;
+            if (index + 1 < packets.length) {
+              this._rx = Buffer.concat([...packets.slice(index + 1), this._rx]);
+              this._packetWindowCount -= packets.length - index - 1;
+            }
+            Promise.resolve(result).then(() => {
+              reportSuccess();
+              this._rxDrainScheduled = false;
+              if (!this._closed && this._rx.length) this._feed(new Uint8Array(0));
+            }).catch((error) => {
+              reportFailure(error);
+              this.close('authentication unavailable');
+            });
+            return;
+          }
+          Promise.resolve(result).then(reportSuccess, reportFailure);
         } else diagnostics.packet('rx', op, pkt.length, performance.now() - startedAt, false, this);
       } catch (e) {
         // Gameplay handlers can throw on edge-case data (mis-formed packets,

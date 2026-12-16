@@ -458,7 +458,7 @@ export class MobileAnimation {
       this._frameCount = 0;
       // Warm the new (action × direction × group) cycle so the next
       // tick's sync resolve is a guaranteed hit.
-      this.prefetch();
+      this._queueWarm();
     }
   }
 
@@ -480,7 +480,7 @@ export class MobileAnimation {
     this._staticFrame = null;
     this._currentTex = null;
     this._frameCount = 0;
-    this.prefetch();
+    this._queueWarm();
   }
 
   /** Switch the screen-space direction. UO direction byte is 0..7
@@ -521,7 +521,7 @@ export class MobileAnimation {
     // Preserving the gait phase removes the leg snap on every corner.
     this._currentTex = null;
     this._frameCount = 0;
-    this.prefetch();
+    this._queueWarm();
   }
 
   /** Begin / change the active action. `oneShot` plays it once and falls back
@@ -593,8 +593,31 @@ export class MobileAnimation {
       this.frame = this._staticFrame;
       this._frameAt = 0;
     }
-    this.prefetch();
+    this._queueWarm();
     return true;
+  }
+
+  // A body, direction and mounted/war context usually change together in
+  // one packet. Warm the final pose once, without fetching transient banks.
+  _queueWarm() {
+    if (this._warmingPose) return;
+    this._warmingPose = true;
+    queueMicrotask(() => {
+      this._warmingPose = false;
+      this.prefetch();
+    });
+  }
+
+  /** Drive a running mount from the rider's displayed cycle, including on
+   * the first frame after streaming, freeze, a turn or a dropped frame. */
+  followStride(rider) {
+    const source = rider._frameCount | 0;
+    const target = this._frameCount | 0;
+    let frame = rider.frozen ? 0 : rider.frame;
+    if (source > 1 && target > 0) frame = Math.floor((frame % source) * target / source);
+    if (frame !== this.frame) this._currentTex = null;
+    this.frame = frame;
+    this._frameAt = rider._frameAt;
   }
 
   /** Advance the frame timer. */
@@ -609,6 +632,7 @@ export class MobileAnimation {
     // Idle frame. Without this, frozen mobs still played the Walk
     // latch and Fidget cycle as if unaffected.
     if (this.frozen) {
+      if (this.frame !== 0) this._currentTex = null;
       this.frame = 0;
       this._frameAt = 0;
       return;
@@ -751,7 +775,8 @@ export class MobileAnimation {
   _readCurrentTexture() {
     // The native frame can be evicted while an Originals fit is drawing a
     // different texture. A later return to native art must load it again.
-    if (this._currentTex?.destroyed) {
+    if (this._currentTex?.destroyed || (this._currentTex &&
+        (this._currentPack !== assets.graphicsVersion || this._currentAtlas !== assets.mobilesAtlas))) {
       this._currentTex = null;
       this._currentMeta = null;
     }
@@ -784,10 +809,12 @@ export class MobileAnimation {
       // We don't await; the call returns immediately, the load runs
       // in the background, and we keep `_currentTex` null so the
       // caller knows to skip the swap this frame.
-      assets.prefetchMobileCycle?.(this.body, groupId, this.direction);
+      assets.prefetchMobileCycle?.(this.body, groupId, this.direction)?.catch?.(() => {});
       return null;
     }
     this._currentTex = tex.texture;
+    this._currentPack = assets.graphicsVersion;
+    this._currentAtlas = assets.mobilesAtlas;
     this._currentMeta = { cx: tex.cx, cy: tex.cy, w: tex.w, h: tex.h };
     this._currentGroupId = groupId;
     this._frameCount = tex.frameCount;
@@ -802,12 +829,16 @@ export class MobileAnimation {
     if (current) return current;
     const { body, action, direction, frame } = this;
     const groupId = resolveRenderableGroup(body, action, this._context(), direction);
+    const atlas = assets.mobilesAtlas, pack = assets.graphicsVersion;
     const tex = await assets.mobileFrameTexture(body, groupId, direction, frame);
+    if (atlas !== assets.mobilesAtlas || pack !== assets.graphicsVersion) return null;
     // A turn, movement or body change can finish while the atlas is loading.
     if (body !== this.body || action !== this.action || direction !== this.direction || frame !== this.frame
         || groupId !== this.currentGroupId()) return null;
     if (tex?.texture && !tex.texture.destroyed) {
       this._currentTex = tex.texture;
+      this._currentPack = assets.graphicsVersion;
+      this._currentAtlas = assets.mobilesAtlas;
       this._currentMeta = { cx: tex.cx, cy: tex.cy, w: tex.w, h: tex.h };
       this._currentGroupId = groupId;
       this._frameCount = tex.frameCount;

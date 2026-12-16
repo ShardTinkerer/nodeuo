@@ -25,7 +25,6 @@ export function openWorldDatabase(saveDir) {
     timeout: Math.max(1000, Number(process.env.UO_SQLITE_BUSY_TIMEOUT_MS) || 5000),
   });
   db.exec(`
-    PRAGMA application_id = ${APPLICATION_ID};
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = ${process.env.UO_SQLITE_SYNCHRONOUS === 'FULL' ? 'FULL' : 'NORMAL'};
     PRAGMA foreign_keys = ON;
@@ -75,9 +74,17 @@ export function openWorldDatabase(saveDir) {
     db.close();
     throw new Error(`world.sqlite schema ${schema.value} is newer than supported ${WORLD_DATABASE_SCHEMA_VERSION}`);
   }
-  db.prepare(`INSERT INTO schema_info(key, value) VALUES('schema_version', ?)
-    ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(String(WORLD_DATABASE_SCHEMA_VERSION));
-  db.exec(`PRAGMA user_version = ${WORLD_DATABASE_SCHEMA_VERSION}`);
+  // Opening a read connection must not compete with an active WAL writer.
+  if (!schema || Number(schema.value) !== WORLD_DATABASE_SCHEMA_VERSION) {
+    db.prepare(`INSERT INTO schema_info(key, value) VALUES('schema_version', ?)
+      ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run(String(WORLD_DATABASE_SCHEMA_VERSION));
+  }
+  if (db.prepare('PRAGMA application_id').get().application_id !== APPLICATION_ID) {
+    db.exec(`PRAGMA application_id = ${APPLICATION_ID}`);
+  }
+  if (db.prepare('PRAGMA user_version').get().user_version !== WORLD_DATABASE_SCHEMA_VERSION) {
+    db.exec(`PRAGMA user_version = ${WORLD_DATABASE_SCHEMA_VERSION}`);
+  }
   return db;
 }
 
@@ -138,6 +145,9 @@ export function applyWorldBatch(db, {
   const started = performance.now();
   const now = Date.now();
   let changes = 0;
+  let bytes = 0;
+  let maxMobile = 0, maxItem = 0;
+  let writeMs, commitMs;
   const upsert = db.prepare(`
     INSERT INTO entities(serial, kind, revision, parent, map, x, y, z, player_owned, payload, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -161,7 +171,9 @@ export function applyWorldBatch(db, {
       payload=excluded.payload,
       updated_at=excluded.updated_at
   `);
+  const beforeLock = performance.now();
   db.exec('BEGIN IMMEDIATE');
+  const writing = performance.now();
   try {
     if (replaceAll) {
       changes += Number(db.prepare('DELETE FROM entities').run().changes) || 0;
@@ -171,7 +183,12 @@ export function applyWorldBatch(db, {
     }
     for (const row of rows) {
       const entity = row.data;
-      if (!entity || !Number(entity.serial)) continue;
+      const serial = Number(entity?.serial);
+      if (!serial) continue;
+      if (serial > 0 && serial < 0x40000000) maxMobile = Math.max(maxMobile, serial);
+      else if (serial >= 0x40000000 && serial < 0x80000000) maxItem = Math.max(maxItem, serial);
+      const payload = jsonStringify(entity);
+      bytes += Buffer.byteLength(payload);
       changes += Number(upsert.run(
         Number(entity.serial) >>> 0,
         row.kind === 'mobile' ? 0 : 1,
@@ -182,7 +199,7 @@ export function applyWorldBatch(db, {
         entity.y == null ? null : Number(entity.y) | 0,
         entity.z == null ? null : Number(entity.z) | 0,
         row.playerOwned ? 1 : 0,
-        jsonStringify(entity),
+        payload,
         now,
       ).changes) || 0;
     }
@@ -191,8 +208,11 @@ export function applyWorldBatch(db, {
       jsonStringify(meta),
       now,
     );
-    writeSerialHighWater(db, meta?.serials, [...rows.map((row) => row.data?.serial), ...removals]);
+    writeSerialHighWater(db, meta?.serials, [maxMobile, maxItem, ...removals]);
+    const committing = performance.now();
+    writeMs = committing - writing;
     db.exec('COMMIT');
+    commitMs = performance.now() - committing;
   } catch (error) {
     try { db.exec('ROLLBACK'); } catch { /* preserve original failure */ }
     throw error;
@@ -201,7 +221,8 @@ export function applyWorldBatch(db, {
     rows: rows.length,
     removals: removals.length,
     changes,
-    bytes: rows.reduce((total, row) => total + Buffer.byteLength(jsonStringify(row.data)), 0),
+    bytes,
+    stages: { lockMs: writing - beforeLock, writeMs, commitMs },
     ms: Number((performance.now() - started).toFixed(3)),
   };
 }
@@ -325,6 +346,28 @@ export function loadAccountsSync(saveDir) {
   } finally {
     db.close();
   }
+}
+
+// Use insert on registration and update for existing users. An upsert here
+// could silently overwrite a duplicate registration or resurrect a deletion.
+export function writeAccountRowSync(saveDir, account, { insert = false } = {}) {
+  const key = String(account?.username ?? '').trim().toLowerCase();
+  if (!key) throw new Error('Invalid account name');
+  const payload = jsonStringify(account);
+  const db = openWorldDatabase(saveDir);
+  try {
+    const sql = insert ? 'INSERT INTO accounts(payload, updated_at, username_key) VALUES(?, ?, ?)'
+      : 'UPDATE accounts SET payload = ?, updated_at = ? WHERE username_key = ?';
+    if (!db.prepare(sql).run(payload, Date.now(), key).changes) throw new Error('Missing account');
+  } finally { db.close(); }
+}
+
+export function deleteAccountRowSync(saveDir, username) {
+  const db = openWorldDatabase(saveDir);
+  try {
+    const key = String(username).trim().toLowerCase();
+    if (!db.prepare('DELETE FROM accounts WHERE username_key = ?').run(key).changes) throw new Error('Missing account');
+  } finally { db.close(); }
 }
 
 export function replaceAccountsSync(saveDir, accounts) {

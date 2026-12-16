@@ -37,7 +37,9 @@ const world=new World();
 const actor={serial:12,name:'Mira',isPlayer:true,x:1495,y:1625,z:0,map:0,activeQuests:[{id:'cave',progress:{0:0}}]};
 world.mobiles.set(12,actor);
 actor.client={};
-const sharedCtx={world,nodeUOSettings,landProvider,quests,questDialogs:createDialogStore(saveDir),connections:[],systems:{
+const previewWorld=new World();
+const {calendarRequest}=await import('../../apps/server/src/systems/realm-calendar.js');
+const sharedCtx={world,gmLand:{request:async(op,input)=>{assert.equal(op,'calendar');return calendarRequest(previewWorld,input)}},nodeUOSettings,landProvider,quests,questDialogs:createDialogStore(saveDir),connections:[],systems:{
   questChains:{unavailableObjectives},
   gameSystems:{telemetrySnapshot:()=>({rows:[{systemId:'test',started:3,completed:2}]})},
 }};
@@ -84,11 +86,25 @@ try{
   await click('[data-save]');
   await page.waitForFunction(()=>document.querySelector('.score [data-status]')?.textContent.includes('saved'));
   await page.locator('[data-time]').fill('14');
+  await click('[data-select="7"]');
+  assert.equal(await page.inputValue('[data-key=test]'),'defended');
+  await click('[data-path=loss]');
+  assert.equal(await page.locator('[data-branch=win].dir-inactive').count(),1);
   const originalViewport=page.viewportSize();
   await page.setViewportSize({width:1440,height:1320});
   await page.evaluate(()=>window.scrollTo(0,0));
   await page.locator('.score').screenshot({path:join(out,'event-score.png')});
   await page.setViewportSize(originalViewport);
+  await click('[data-tool=calendar]');
+  await click('[data-add-zone]');
+  await click('[name=start][value="2"]');
+  await click('[name=fauna]');
+  await click('[data-apply]');
+  await page.waitForFunction(()=>document.querySelector('.score [data-status]')?.textContent.includes('Cycle started'));
+  assert.equal(previewWorld._livingWorld.calendar.regions[0].season,3);
+  assert.equal(previewWorld._livingWorld.calendar.start,2);
+  assert.equal(world._livingWorld?.calendar,undefined);
+  await page.locator('.score').screenshot({path:join(out,'seasons.png')});
   await click('[data-tool=cast]');
   await click('[data-choice]');
   await click('[data-goal]');

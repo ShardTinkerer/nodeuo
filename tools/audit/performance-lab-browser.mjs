@@ -59,6 +59,8 @@ try {
   incidents.sample([],now);
   for(let i=0;i<80;i++)incidents.touch({location:{map:1,x:1430+(i%7)*32,y:1650+(i%5)*32}},now);
   await page.goto(base + '/#performance');
+  await page.waitForSelector('[data-position-recovery]');
+  assert.match(await page.innerText('[data-position-recovery]'), /Evictions/);
   const clips=page.locator('[data-pl=incidents] select');
   await clips.selectOption({index:1});
   assert.match(await page.innerText('[data-pl=incidents]'),/Client frame 136/);

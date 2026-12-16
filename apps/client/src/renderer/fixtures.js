@@ -102,6 +102,7 @@ export class Fixtures {
     this.beams=[];
     this.windows=[];
     this.mist=[];
+    this.shade=[];
     this.nextDoor=0;
     this.nextMist=0;
   }
@@ -111,6 +112,44 @@ export class Fixtures {
     g.zIndex=depth;
     g.visible=true;
     return g.clear();
+  }
+  // Paint only the foot of an exposed wall. Intersections receive a
+  // second, shorter contact shadow. Roof cuts and door swings invalidate it.
+  corners(p,tier,lights,enabled) {
+    let used=0;
+    const r=Math.min(tier.radius,10),cap=tier.id==='cinematic'?42:21;
+    const wall=(x,y,t)=>blocked(this.tiles,x,y,t);
+    const scan=entries=>{
+      for(const t of entries??[]){
+        if(used>=cap)break;
+        if(!t.isWall||t.isOpenDoor||t.isTransparent||!t.sprite?.visible||t.sprite.destroyed||
+          Math.abs(t.z-p.z)>5||Math.max(Math.abs(t.x-p.x),Math.abs(t.y-p.y))>r)continue;
+        const along=wall(t.x+1,t.y,t)||wall(t.x-1,t.y,t);
+        const across=wall(t.x,t.y+1,t)||wall(t.x,t.y-1,t);
+        if(!along&&!across)continue;
+        let level=world.lightLevel>15?.76:1;
+        for(const a of lights??[]){
+          if(Math.abs(a.tileZ-t.z)>8)continue;
+          level=Math.min(level,1-.58*a.strength/(1+(t.x-a.tileX)**2+(t.y-a.tileY)**2));
+        }
+        const g=this.stamp(this.shade,used++,depthKey(t.x,t.y,t.z,LAYER_STATIC)-.04);
+        g.position.set(worldToScreenX(t.x,t.y),worldToScreenY(t.x,t.y,t.z));
+        g.rotation=along?Math.PI/4:-Math.PI/4;
+        g.ellipse(0,0,20,9).fill({color:0x171421,alpha:level*.18});
+        g.ellipse(0,0,16,5).fill({color:0x120f16,alpha:level*.24});
+        if(along&&across)g.ellipse(0,0,7,17).fill({color:0x100e13,alpha:level*.22});
+      }
+    };
+    if(enabled&&profile.get('experimental.enableShadows')!==false&&profile.get('experimental.shadowsStatics')!==false){
+      scan(this.tiles._dynamicTallsInBox?.(p.x-r,p.y-r,p.x+r,p.y+r));
+      const cx=p.x>>3,cy=p.y>>3;
+      for(let d=0;d<=2&&used<cap;d++)for(let y=-d;y<=d;y++)for(let x=-d;x<=d;x++){
+        if(Math.max(Math.abs(x),Math.abs(y))!==d)continue;
+        const chunk=this.tiles.visuals?.get(((cy+y)<<16)|(cx+x));
+        if(chunk?._active)scan(chunk._tallStatics);
+      }
+    }
+    for(let i=used;i<this.shade.length;i++)this.shade[i].visible=false;
   }
   glazing(p,tier,lights,now,indoor,rain) {
     const {tiles}=this;
@@ -130,6 +169,7 @@ export class Fixtures {
         const {alongX,z}=opening;
         const {sign}=light, power=Math.sqrt(Math.min(1,light.strength))*(rain?.48:1);
         const drift=(world.sun?.skew||0)*sign*4;
+        const scatter=enhanced?Math.min(.55,Math.abs(drift)*.15+(rain?.14:0)):0;
         // The three panes project onto separate floor tiles. Stop at
         // the first wall, even if an adjacent room is also sunlit.
         for(let i=1;i<=3;i++) {
@@ -146,6 +186,12 @@ export class Fixtures {
             const color=opening.glass ? [0x98dafc,0xffcd85,0xf5a7c3][j+1] : light.color;
             g.poly([-d,a-width*.36,d,b-width*.4,d,b+width*.4,-d,a+width*.36],true)
               .fill({color,alpha});
+            if(enhanced){
+              // Penumbra widens away from the aperture, never crossing a blocked tile.
+              const blur=width*(.43+.06*i+scatter*.27);
+              g.poly([-d,a-blur,d,b-blur-.6,d,b+blur+.6,-d,a+blur],true)
+                .fill({color,alpha:alpha*(.24+.17*scatter)});
+            }
           }
           const mote=now*.0017+i*47+t.x+t.y;
           g.circle(12*Math.sin(mote),drift*i+7*Math.cos(mote*.7),.9).fill({color:0xfffae7,alpha:alpha*2.5});
@@ -173,6 +219,7 @@ export class Fixtures {
       let used=0;
       const r=Math.min(9,tier.radius);
       const enhanced=profile.get('video.enhanced2D')===true;
+      this.corners(p,tier,lights,enhanced);
       const near=this.tiles._dynamicTallsInBox?.(p.x-r,p.y-r,p.x+r,p.y+r)??[];
       for (const t of near) {
         if(Math.abs(t.z-p.z)>8 || !t.id) continue;
@@ -190,6 +237,10 @@ export class Fixtures {
           g.position.set(worldToScreenX(x,y),worldToScreenY(x,y,door.z));
           g.rotation=door.alongX ? Math.PI/4 : Math.PI*.75;
           const s=sign*15.56, width=11+i*2;
+          if(enhanced&&!i){
+            for(const side of [-1,1])g.poly([-s,side*width,s,side*(width+2),s,side*(width+6),-s,side*(width+3)],true)
+              .fill({color:0x191319,alpha:.31*strength});
+          }
           if(enhanced)g.ellipse(0,0,21,width+7).fill({color,alpha:strength*(.12-i*.04)});
           g.poly([-s,-width,s,-width-2,s,width+2,-s,width],true)
             .fill({color,alpha:strength*(.29-i*.085)});
@@ -224,12 +275,13 @@ export class Fixtures {
   }
   clear() {
     this.nextMist=this.nextDoor=this.litSegments=this.windowSegments=0;
+    for(const g of this.shade) g.visible=false;
     for(const g of this.windows) g.visible=false;
     for(const g of this.beams) g.visible=false;
     for(const g of this.mist) g.visible=false;
   }
   destroy() {
-    for(const g of [...this.beams,...this.mist,...this.windows]) g.destroy();
-    this.beams.length=this.mist.length=this.windows.length=0;
+    for(const g of [...this.beams,...this.mist,...this.windows,...this.shade]) g.destroy();
+    this.beams.length=this.mist.length=this.windows.length=this.shade.length=0;
   }
 }

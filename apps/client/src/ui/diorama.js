@@ -828,7 +828,7 @@ export function openDiorama(scene, eyes = false) {
         }
         effectsDue = now + (still ? 100 : limited ? 32 : 15);
         animationDue = now + (limited ? 132 : climate.rain || climate.snow ? 33 : 84);
-        const fx = effects.active || dragonFire ? effects.frame(model, now, still, travellers) : null;
+        const fx = effects.active || dragonFire ? effects.frame(model, now, still, travellers, playerFigure) : null;
         const gestureMotion = fx?.motion ?? (!still && director.gesture(now));
         if (first && eye.mounted && !bodyVisible) {
           const moving = eye.moving && !still;
@@ -881,7 +881,7 @@ export function openDiorama(scene, eyes = false) {
           gesture: gesture ?? (first && !eye.dead && !bodyVisible ? idleHands : null),
           horse: first && eye.mounted && !bodyVisible ? lastHorse : null,
         };
-        gpu.render(liveView);
+        gpu.render(liveView,world);
         cpuMs = performance.now() - cpuStart;
         if (replay.recording) replay.capture(liveView);
         // Stop drawing the map as soon as the incoming flight fully covers it.

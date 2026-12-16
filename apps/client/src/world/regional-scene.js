@@ -1,5 +1,6 @@
 // Negotiated presentation only. Never change weather packets or authoritative
 // entity tables. All allocations are made at snapshot time, not per draw.
+import { decodeCalendar } from './realm-cycle.js';
 const fronts = new Set(['rain', 'storm', 'snow', 'fog']);
 const scars = new Set(['ash', 'scorch', 'bloom', 'frost', 'rubble', 'rut', 'tracks']);
 const none = Object.freeze([]);
@@ -54,6 +55,7 @@ export function acceptRegionalScene(w, p, now = Date.now()) {
     at: p.at,
     until: now + 20000,
     offset,
+    calendar:decodeCalendar(p.calendar),
     fronts: segments(p.fronts, p.map, true),
     scars: segments(p.scars, p.map, false),
   };

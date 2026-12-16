@@ -5,6 +5,7 @@ import { serializeMobile } from '../world/persistence.js';
 import { inspectNpc, npcProfile } from '../lab/npc-trace.js';
 import { projectMarket } from '../lab/market-trial.js';
 import { getTemplate } from '../world/templates.js';
+import { calendarRequest } from '../systems/realm-calendar.js';
 import { directEvent } from '../systems/event-direction.js';
 import { unpackProject } from '../systems/atelier.js';
 
@@ -64,6 +65,17 @@ export function registerLabRoutes(routes, ctx, { saveDir, scriptsDir, signal }) 
     }
   };
   signal?.addEventListener('abort',()=>directEvent(ctx,{op:'stop'}),{once:true});
+  routes.push({
+    method:'POST',path:'/api/gm-land/calendar',
+    run:safe(async ({body,session})=>{
+      if(session?.accessLevel!=='Admin')throw Error('Admin access required.');
+      const {target,...input}=body;
+      if(target==='lab')return isLaboratory ? calendarRequest(ctx.world,input) : await controller().request('calendar',input);
+      if(target!=='main'||isLaboratory)throw Error('Choose a valid server.');
+      if(input.op==='set'&&input.confirm!=='APPLY CALENDAR')throw Error('Live calendars require explicit confirmation.');
+      return calendarRequest(ctx.world,input);
+    }),
+  });
   routes.push({
     method:'POST',path:'/api/gm-land/direction',
     run:safe(async ({body,session})=>{

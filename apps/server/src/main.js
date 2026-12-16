@@ -1119,7 +1119,7 @@ const regenTimer = every('regen', REGEN_INTERVAL_MS, () => {
 });
 regenTimer.unref();
 
-const regionTimer = startRegionTracker({ world, regions, achievementsSystem, protocol, scheduler: runtimeScheduler });
+const regionTimer = startRegionTracker({ world, regions, achievementsSystem, protocol, dayNight, scheduler: runtimeScheduler });
 
 // Timed status effects (poison DoT, bless/curse, etc). 500ms is frequent
 // enough for a 2s poison tick to feel responsive and still cheap even

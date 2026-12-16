@@ -1,4 +1,5 @@
 import { stepDirection, stepRise } from './diorama-steps.js';
+import { facade, panelFinish, recessedBay, finishCode } from './diorama-facade.js';
 import { joinery } from './diorama-joinery.js';
 import { localStone, plinth } from './diorama-weathering.js';
 // UO coordinates are ground tile centres. In a multi a north wall is
@@ -72,6 +73,8 @@ export function buildingHints(id, assets) {
             ? 'z'
             : undefined;
   const hints = {};
+  const ink = id <= 0x3ed && assets.radarcol?.statics?.[id];
+  if (ink) hints.radarTone = ink;
   if (role) hints.role = role;
   if (axis) hints.axis = axis;
   if (role === 'stair') hints.stair = stairTable(assets)?.get(id);
@@ -200,6 +203,8 @@ const pos = (t) => key(t.x, t.z) + ',' + level(t);
 function style(t) {
   const district = districtMaterial(t);
   if (district) return district;
+  const stock = facade(t);
+  if (stock) return stock;
   if (/dungeon/.test(t.name)) return [0x716d65, STONE];
   if (/paver|cobblestone|flagstone/.test(t.name)) return [/dark/.test(t.name) ? 0x786f65 : 0xaba18f, 11];
   if (/log|wood|boards|timber|plank|hide|bamboo|^deck$/.test(t.name)) return [timber, WOOD];
@@ -357,18 +362,35 @@ function panel(
   // Use only adjacent walls on this storey when filling the gable.
   const adjacent = (u) => neighbours.get(pos({ x: t.x + (along ? u : 0), y, z: t.z + (along ? 0 : u) }));
   const adjacentWall = (part === 'door' || part === 'window') && (adjacent(-1) ?? adjacent(1));
-  const [base, material] = style(adjacentWall || t);
+  const [base, material, pattern, glass = 0] = style(adjacentWall || t);
   const skin = stone(t, base, along);
-  const colour = material === STONE || material === BRICK ? skin.tone : base;
+  const finish = finishCode(pattern);
+  const colour = (adjacentWall || t).color ?? (material === STONE || material === BRICK ? skin.tone : base);
   const h = (t.height === 19 ? 20 : t.height || 20) / 7;
   const point = (u, v, w) => [x + (along ? u : w), y + v, z + (along ? w : u)];
   const block = (u, v, w, width, height, depth, c, m, s = 1) => {
-    if (height > 0) g.box(...point(u, v, w), along ? width : depth, height, along ? depth : width, c, s, m);
+    if (height > 0)
+      g.box(
+        ...point(u, v, w),
+        along ? width : depth,
+        height,
+        along ? depth : width,
+        c,
+        s,
+        m,
+        m === material && c === colour ? finish : 1,
+      );
   };
   const plaster = material === PLASTER;
   const wood = plaster || material === WOOD;
   const brick = material === BRICK;
-  const trim = brick ? 0xc1aa87 : 0x9e9789;
+  const trim = brick
+    ? 0xc1aa87
+    : pattern === 'sandstone' || pattern === 'lime'
+      ? 0xc79762
+      : pattern === 'marble'
+        ? 0xdbd6c6
+        : 0x9e9789;
   const detailed = t.x * t.x + t.z * t.z < 529;
   const close = t.x * t.x + t.z * t.z < 144 && g.remaining > 56000;
   // Fill both gable ends under pitched roofs, including the back face
@@ -440,7 +462,7 @@ function panel(
   if (framed) {
     const sill = h * 0.33,
       glazing = h * 0.47;
-    windows?.push({ x, y: y + sill + glazing * 0.5, z, along });
+    windows?.push({ x, y: y + sill + glazing * 0.5, z, along, glass, glazing });
     block(0, 0, 0, 1, sill, wood ? 0.2 : 0.295, colour, material);
     block(0, sill + glazing, 0, 1, h - sill - glazing, wood ? 0.2 : 0.295, colour, material);
     for (const u of [-0.44, 0.44]) block(u, sill, 0, 0.125, glazing, 0.22, beam, WOOD);
@@ -492,7 +514,16 @@ function panel(
   } else {
     const foundation = t.height === 5 && part === 'wall';
     const masonry = !wood && (material === STONE || material === BRICK);
-    block(0, 0, 0, 1, h, foundation ? 0.34 : masonry ? 0.295 : 0.2, colour, material);
+    const depth = foundation ? 0.34 : masonry ? 0.295 : 0.2;
+    const finished = close && !foundation && part === 'wall' && h > 2.1 && skin.outside;
+    if (
+      finished &&
+      skin.seed > 0.79 &&
+      (pattern === 'sandstone' || pattern === 'lime' || pattern === 'marble')
+    )
+      recessedBay(block, skin.outside, h, depth, colour, material, trim);
+    else block(0, 0, 0, 1, h, depth, colour, material);
+    if (finished) panelFinish(g, point, pattern, skin.outside, h, colour, trim, skin.seed);
     if (foundation)
       block(0, h - 0.09, 0, 1, 0.09, 0.433, brick ? trim : colour, brick ? PLASTER : material, 1.12);
     if (masonry && part === 'wall' && (foundation || h >= 2) && !/dungeon/.test(t.name))
@@ -536,7 +567,13 @@ function panel(
   if (wood) {
     block(0, 0, 0, 1, 0.14, 0.27, beam, WOOD);
     block(0.47, 0, 0, 0.11, h, 0.25, beam, WOOD);
-    if (plaster && !framed && ((t.x + t.z + originPhase) & 3) === 0) {
+    if (
+      plaster &&
+      !framed &&
+      pattern !== 'halfTimber' &&
+      pattern !== 'lime' &&
+      ((t.x + t.z + originPhase) & 3) === 0
+    ) {
       for (const w of [-0.11, 0.11]) {
         g.quad(
           point(-0.47, h * 0.5, w),

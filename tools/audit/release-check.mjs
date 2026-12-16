@@ -31,7 +31,7 @@ add('Workspace dependencies', node, [pkg, 'audit']);
 test(
   'server',
   2,
-  ...'incident-window event-direction admin-routes performance-lab nodeuo-wave7 nodeuo-wave6 nodeuo-wave4 templates-ai native-client-login performance-wave3 mount-layer regional-scenes server-pressure ai-step ai-graphs nodeuo-replication nodeuo-modern operational-diagnostics sqlite-persistence persistence.test corpse-decay-broadcast'.split(
+  ...'incident-window event-direction realm-cycle async-login position-backlog mixed-regressions save-stages admin-routes performance-lab nodeuo-wave7 nodeuo-wave6 nodeuo-wave4 templates-ai native-client-login performance-wave3 mount-layer regional-scenes server-pressure ai-step ai-graphs nodeuo-replication nodeuo-modern operational-diagnostics sqlite-persistence persistence.test corpse-decay-broadcast'.split(
     ' ',
   ),
 );

@@ -1,3 +1,4 @@
+import { contactSide, contactProfile } from './diorama-contact.js';
 import { townActivity } from './diorama-town.js';
 import { mountingPose } from './diorama-saddle.js';
 import { landingSlope } from './diorama-fall.js';
@@ -63,7 +64,8 @@ export function actorDirector(world, bus) {
       if (!state || state.last.ghost || !Number.isFinite(amount) || amount <= 0) return;
       state.impact = {
         start: performance.now(),
-        side: (serial ^ Math.floor(amount)) & 1 ? 1 : -1,
+        side: contactSide(serial, amount),
+        hardness: contactProfile(state.last, false).hardness,
         amount: Math.min(1, 0.42 + Math.sqrt(amount) * 0.081),
       };
     }),
@@ -83,6 +85,7 @@ export function actorDirector(world, bus) {
         sitting: false,
         footing: undefined,
         flinch: undefined,
+        contact: undefined,
         talking: undefined,
         lips: undefined,
         drape: undefined,

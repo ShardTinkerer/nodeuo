@@ -17,9 +17,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { promisify } from 'node:util';
+import { LoginWork } from './login-work.js';
 import { normalizeAccountCharacters } from './account-characters.js';
 import { isLabStaffLogin, isReservedLabLogin } from './lab-identities.js';
 import {
+  deleteAccountRowSync,
+  writeAccountRowSync,
   getSchemaValueSync,
   loadAccountsSync,
   replaceAccountsSync,
@@ -31,16 +35,19 @@ const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 const KEY_LEN = 32;
+const SCRYPT = { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P };
+const derive = promisify(crypto.scrypt);
 
-/** @returns {string}  scrypt password hash encoding */
-export function hashPassword(plaintext) {
-  const salt = crypto.randomBytes(16);
-  const key = crypto.scryptSync(plaintext, salt, KEY_LEN, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P });
+function encodePassword(salt, key) {
   return `scrypt:${SCRYPT_N}:${SCRYPT_R}:${SCRYPT_P}:${salt.toString('base64')}:${key.toString('base64')}`;
 }
 
-/** @returns {boolean} */
-export function verifyPassword(plaintext, stored) {
+export function hashPassword(plaintext) {
+  const salt = crypto.randomBytes(16);
+  return encodePassword(salt, crypto.scryptSync(plaintext, salt, KEY_LEN, SCRYPT));
+}
+
+function parsePassword(stored) {
   if (typeof stored !== 'string') return false;
   const parts = stored.split(':');
   if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
@@ -54,9 +61,15 @@ export function verifyPassword(plaintext, stored) {
   const salt = Buffer.from(parts[4], 'base64');
   const expected = Buffer.from(parts[5], 'base64');
   if (salt.length !== 16 || expected.length !== KEY_LEN) return false;
+  return { salt, expected };
+}
+
+export function verifyPassword(plaintext, stored) {
+  const record = parsePassword(stored);
+  if (!record) return false;
   try {
-    const actual = crypto.scryptSync(plaintext, salt, KEY_LEN, { N, r, p });
-    return crypto.timingSafeEqual(expected, actual);
+    const actual = crypto.scryptSync(plaintext, record.salt, KEY_LEN, SCRYPT);
+    return crypto.timingSafeEqual(record.expected, actual);
   } catch { return false; }
 }
 
@@ -76,8 +89,8 @@ export function verifyPassword(plaintext, stored) {
  */
 
 export class AccountDB {
-  /** @param {string} saveDir */
-  constructor(saveDir) {
+  constructor(saveDir, loginOptions = {}) {
+    this.loginWork = new LoginWork(loginOptions);
     this.saveDir = saveDir;
     this.file = worldDatabasePath(saveDir);
     this.legacyFile = path.join(saveDir, 'accounts.json');
@@ -124,7 +137,23 @@ export class AccountDB {
     if (rosterChanged && !(importPending && list.length > 0)) this.saveSync();
   }
 
-  saveSync() {
+  saveAccountSync(account) {
+    if (!account || this.accounts.get(account.username.toLowerCase()) !== account) {
+      throw new Error('Cannot save a detached account');
+    }
+    writeAccountRowSync(this.saveDir, account);
+  }
+
+  deleteAccountSync(account) {
+    const key = account.username.toLowerCase();
+    if (this.accounts.get(key) !== account) return false;
+    deleteAccountRowSync(this.saveDir, key);
+    return this.accounts.delete(key);
+  }
+
+  saveSync(account = null, { insert = false } = {}) {
+    if (insert) return writeAccountRowSync(this.saveDir, account, { insert });
+    if (account) return this.saveAccountSync(account);
     replaceAccountsSync(this.saveDir, this.accounts.values());
   }
 
@@ -144,67 +173,59 @@ export class AccountDB {
     return this.createAccount(String(username).trim() || 'admin', String(password), 'Admin');
   }
 
-  /**
-   * Authenticate a username/password pair, auto-creating the account if
-   * `autoCreate` is true and the username is new (dev convenience).
-   *
-   * @param {string} username
-   * @param {string} password
-   * @param {{ autoCreate?: boolean }} [opts]
-   * @returns {{ ok: true, account: Account } | { ok: false, reason: string }}
-   */
-  authenticate(username, password, opts = {}) {
-    if (!username || username.length > 30) return { ok: false, reason: 'invalid username' };
+  _loginRequest(username, opts) {
+    if (!username || username.trim() !== username || username.length > 30) return { ok: false, reason: 'invalid username' };
     const key = username.toLowerCase();
-    let acc = this.accounts.get(key);
-    if (!acc) {
-      // Entering GM Land credentials on a dev shard must never register a
-      // local account, especially when the first login would become Admin.
-      if (!opts.autoCreate || isReservedLabLogin(key)) return { ok: false, reason: 'no such account' };
-      // First ever user becomes Admin. Beyond that, any username listed in
-      // the UO_ADMINS env var (comma-separated) also auto-promotes — handy
-      // for solo dev shards where the operator keeps re-creating the same
-      // "admin" login but the literal first-ever account was a one-off test.
-      const envAdmins = String(process.env.UO_ADMINS ?? 'admin')
-        .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-      const isFirst = this.accounts.size === 0;
-      const isPromoted = envAdmins.includes(key);
-      acc = {
-        username,
-        hash: hashPassword(password),
-        created: new Date().toISOString(),
-        accessLevel: (isFirst || isPromoted) ? 'Admin' : 'Player',
-        banned: false,
-        characters: [],
-        characterRosterVersion: 1,
-        characterRosterReconciled: true,
-      };
-      this.accounts.set(key, acc);
-      this.saveSync();
-    } else {
-      if (acc.banned) return { ok: false, reason: 'banned' };
-      // Delegated staff must redeem a ticket via the GM Land login handler.
-      if (process.env.UO_LAB_CHILD === '1' && isLabStaffLogin(key)) return { ok: false, reason: 'bad password' };
-      if (!verifyPassword(password, acc.hash)) return { ok: false, reason: 'bad password' };
-      // Idempotent re-promote: existing accounts created BEFORE the
-      // auto-promote rule (or after the UO_ADMINS env was widened)
-      // would stay on accessLevel='Player' forever otherwise. User
-      // report 2026-05-17: logged in as "admin", saw the Player badge
-      // in the Commands panel + an empty command catalogue because the
-      // The negotiated command-catalogue push filters by ACCESS_ORDER. Re-evaluating the
-      // env list at every login keeps the listed names in lock-step
-      // with their intended privilege.
-      const envAdminsRecheck = String(process.env.UO_ADMINS ?? (opts.autoCreate ? 'admin' : ''))
-        .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
-      if (envAdminsRecheck.includes(key)
-          && acc.accessLevel !== 'Admin'
-          && acc.accessLevel !== 'Administrator') {
-        acc.accessLevel = 'Admin';
-        this.saveSync();
-      }
+    const account = this.accounts.get(key);
+    if (!account && (!opts.autoCreate || isReservedLabLogin(key))) return { ok: false, reason: 'no such account' };
+    if (account?.banned) return { ok: false, reason: 'banned' };
+    // Delegated staff must redeem a ticket via the GM Land login handler.
+    if (process.env.UO_LAB_CHILD === '1' && isLabStaffLogin(key)) return { ok: false, reason: 'bad password' };
+    return { key, username, account, hash: account?.hash, opts };
+  }
+
+  _completeLogin({ key, username, account, hash, opts }, createdHash) {
+    if (opts.isActive && !opts.isActive()) return { ok: false, reason: 'cancelled' };
+    // Check the original identity as well as the hash. Never sign into a
+    // replacement account or re-create a deleted user during a queued job.
+    if (this.accounts.get(key) !== account || account?.hash !== hash) return { ok: false, reason: 'bad password' };
+    if (account?.banned) return { ok: false, reason: 'banned' };
+    const envAdmins = String(process.env.UO_ADMINS ?? (opts.autoCreate ? 'admin' : ''))
+      .split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+    const promote = envAdmins.includes(key);
+    if (!account) {
+      // Elect the first local administrator inside the synchronous commit.
+      const level = this.accounts.size === 0 || promote ? 'Admin' : 'Player';
+      account = this._register(username, createdHash, level);
+    } else if (promote && account.accessLevel !== 'Admin' && account.accessLevel !== 'Administrator') {
+      writeAccountRowSync(this.saveDir, { ...account, accessLevel: 'Admin' });
+      account.accessLevel = 'Admin';
     }
-    acc.lastLogin = new Date().toISOString();
-    return { ok: true, account: acc };
+    account.lastLogin = new Date().toISOString();
+    return { ok: true, account };
+  }
+
+  /** Synchronous compatibility path for offline scripts and bootstrap. */
+  authenticate(username, password, opts = {}) {
+    const request = this._loginRequest(username, opts);
+    if (request.ok === false) return request;
+    if (request.account && !verifyPassword(password, request.hash)) return { ok: false, reason: 'bad password' };
+    return this._completeLogin(request, request.account ? null : hashPassword(password));
+  }
+
+  /** The game and panel share a bounded queue and the same credential format. */
+  async authenticateAsync(username, password, opts = {}) {
+    const request = this._loginRequest(username, opts);
+    if (request.ok === false) return request;
+    const record = request.account && parsePassword(request.hash);
+    if (request.account && !record) return { ok: false, reason: 'bad password' };
+    return this.loginWork.run(async () => {
+      if (opts.isActive && !opts.isActive()) return { ok: false, reason: 'cancelled' };
+      const salt = record ? record.salt : crypto.randomBytes(16);
+      const key = await derive(password, salt, KEY_LEN, SCRYPT);
+      if (record && !crypto.timingSafeEqual(record.expected, key)) return { ok: false, reason: 'bad password' };
+      return this._completeLogin(request, record ? null : encodePassword(salt, key));
+    });
   }
 
   /** Recheck the UO_ADMINS env list and re-promote `username` to Admin
@@ -226,19 +247,23 @@ export class AccountDB {
         && acc.accessLevel !== 'Admin'
         && acc.accessLevel !== 'Administrator') {
       acc.accessLevel = 'Admin';
-      try { this.saveSync(); } catch { /* advisory */ }
+      try { this.saveAccountSync(acc); } catch { /* advisory */ }
     }
     return acc;
   }
 
   /** Create a fresh account; throws if the username already exists. */
   createAccount(username, password, accessLevel = 'Player') {
+    return this._register(username, hashPassword(password), accessLevel);
+  }
+
+  _register(username, hash, accessLevel) {
     const key = username.toLowerCase();
     if (this.accounts.has(key)) throw new Error(`account exists: ${username}`);
     /** @type {Account} */
     const acc = {
       username,
-      hash: hashPassword(password),
+      hash,
       created: new Date().toISOString(),
       accessLevel,
       banned: false,
@@ -246,8 +271,8 @@ export class AccountDB {
       characterRosterVersion: 1,
       characterRosterReconciled: true,
     };
+    this.saveSync(acc, { insert: true });
     this.accounts.set(key, acc);
-    this.saveSync();
     return acc;
   }
 }

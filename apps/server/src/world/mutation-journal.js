@@ -87,7 +87,7 @@ export class WorldMutationJournal {
     this.metaDirty = false;
     this.stats = {
       queued: 0, coalesced: 0, written: 0, removed: 0, bytes: 0, flushes: 0,
-      checkpoints: 0, lastFlushMs: 0, lastError: null,
+      checkpoints: 0, lastFlushMs: 0, lastError: null, lastStages: null,
     };
     journalsByDirectory.set(this.saveDir, this);
   }
@@ -100,6 +100,7 @@ export class WorldMutationJournal {
   attach(world, scheduler = null) {
     this._stopTimer();
     this.world = world;
+    journalsByDirectory.set(this.saveDir, this);
     this.scheduler = scheduler;
     this._closed = false;
     world.mutationJournal = this;
@@ -108,9 +109,10 @@ export class WorldMutationJournal {
       this.queue(serial, mask, kind, revision);
     });
     const flush = () => {
-      this.flushAsync(this.batchSize).catch((error) => {
-        this.stats.lastError = String(error?.message ?? error).slice(0, 1000);
-      });
+      if (this._autoFlush || (!this.pending.size && !this.metaDirty)) return;
+      this._autoFlush = this.flushAsync(this.batchSize)
+        .catch((error) => { this.stats.lastError = String(error?.message ?? error).slice(0, 1000); })
+        .finally(() => { this._autoFlush = null; });
     };
     this._timer = scheduler?.every
       ? scheduler.every('world-sqlite-wal', this.flushIntervalMs, flush)
@@ -181,12 +183,15 @@ export class WorldMutationJournal {
       if (message.ok) pending.resolve(message.result ?? {});
       else pending.reject(new Error(message.error ?? 'SQLite persistence worker failed'));
     });
-    worker.on('error', (error) => {
+    const failWorker = (error) => {
+      if (this._worker !== worker) return;
       this.stats.lastError = String(error?.message ?? error).slice(0, 1000);
       for (const pending of this._rpcPending.values()) pending.reject(error);
       this._rpcPending.clear();
       this._worker = null;
-    });
+    };
+    worker.on('error', failWorker);
+    worker.on('exit', (code) => failWorker(new Error(`SQLite persistence worker exited (${code})`)));
     worker.unref();
     this._worker = worker;
     return worker;
@@ -199,11 +204,19 @@ export class WorldMutationJournal {
     return new Promise((resolve, reject) => {
       this._rpcPending.set(id, { resolve, reject });
       try { worker.postMessage({ id, operation, saveDir: this.saveDir, ...extra }); }
-      catch (error) { this._rpcPending.delete(id); reject(error); }
+      catch (error) {
+        this._rpcPending.delete(id);
+        if (!this._rpcPending.size) worker.unref();
+        reject(error);
+      }
     });
   }
 
-  _takeBatch(limit) {
+  _takeBatch(limit, { slice = false, includeMeta = false } = {}) {
+    // Limit both capture time and structured-clone size. Metadata-coupled
+    // entities are always committed together, even above this soft budget.
+    const deadline = slice && !this._domainKeys.size ? performance.now() + 4 : Infinity;
+    if (slice) limit = Math.min(limit, 768);
     const rows = [];
     const removals = [];
     const keys = [];
@@ -244,9 +257,12 @@ export class WorldMutationJournal {
       }
       keys.push(key);
       if (keys.length >= limit) break;
+      if ((keys.length & 63) === 0 && deadline !== Infinity && performance.now() >= deadline) break;
     }
     const batch = { rows, removals, keys };
-    if (this._domainKeys.size > 0) {
+    // Finish serialization before removing any pending entries. A throwing
+    // metadata producer must leave the entire transaction available to retry.
+    if (this._domainKeys.size > 0 || includeMeta) {
       batch.generation = Math.max(1, (this.world._saveGeneration | 0) + 1);
       this.world._saveGeneration = batch.generation;
       batch.meta = this._meta();
@@ -297,63 +313,68 @@ export class WorldMutationJournal {
   }
 
   flushAsync(limit = this.batchSize) {
-    if (!this.enabled || !this.world || (this.pending.size === 0 && !this.metaDirty)) {
-      return Promise.resolve({ rows: 0, removals: 0, bytes: 0, ms: 0 });
-    }
+    if (!this.pending.size && !this.metaDirty) return Promise.resolve({ rows: 0, removals: 0, bytes: 0, ms: 0 });
+    return this._flush(Math.max(1, limit | 0), false);
+  }
+
+  flushAllAsync({ includeMeta = true } = {}) {
+    return this._flush(Infinity, includeMeta);
+  }
+
+  _flush(limit, includeMeta) {
+    if (!this.enabled || !this.world) return Promise.resolve({ rows: 0, removals: 0, bytes: 0, ms: 0 });
+    const requested = performance.now();
     return this._enqueue(async () => {
       const started = performance.now();
-      const batch = this._takeBatch(Math.max(1, limit | 0));
-      const writesMeta = this.metaDirty;
-      if (writesMeta) {
-        this.metaDirty = false;
-        batch.generation = Math.max(1, (this.world._saveGeneration | 0) + 1);
-        this.world._saveGeneration = batch.generation;
-        batch.meta = this._meta();
-      }
-      if (!batch.keys.length && !batch.meta) return { rows: 0, removals: 0, bytes: 0, ms: 0 };
-      try {
-        const result = await this._rpc('write', { batch });
+      const stages = {
+        queueMs: started - requested, prepareMs: 0, maxPrepareMs: 0,
+        dispatchMs: 0, workerMs: 0, lockMs: 0, writeMs: 0, commitMs: 0, transactions: 0,
+      };
+      const total = { rows: 0, removals: 0, changes: 0, bytes: 0, ms: 0, stages };
+      const drain = limit === Infinity;
+      let inFlight;
+      const write = async (batch, prepareStart) => {
+        inFlight = batch;
+        const { rows, removals, meta, generation } = batch;
+        const dispatch = performance.now();
+        const prepareMs = dispatch - prepareStart;
+        stages.prepareMs += prepareMs;
+        stages.maxPrepareMs = Math.max(stages.maxPrepareMs, prepareMs);
+        // Retry bookkeeping stays on the main thread.
+        const sent = this._rpc('write', { batch: { rows, removals, meta, generation } });
+        const waiting = performance.now();
+        stages.dispatchMs += waiting - dispatch;
+        const result = await sent;
+        inFlight = null;
+        stages.workerMs += performance.now() - waiting;
+        stages.transactions++;
+        for (const key of ['lockMs', 'writeMs', 'commitMs']) stages[key] += result.stages?.[key] ?? 0;
+        for (const key of ['rows', 'removals', 'changes', 'bytes']) total[key] += result[key] ?? 0;
         this.stats.written += result.rows ?? 0;
         this.stats.removed += result.removals ?? 0;
         this.stats.bytes += result.bytes ?? 0;
         this.stats.flushes++;
-        this.stats.lastFlushMs = Number((performance.now() - started).toFixed(3));
-        this.stats.lastError = null;
-        return result;
-      } catch (error) {
-        this._restoreBatch(batch);
-        if (writesMeta) this.metaDirty = true;
-        this.stats.lastError = String(error?.message ?? error).slice(0, 1000);
-        throw error;
-      }
-    });
-  }
-
-  flushAllAsync({ includeMeta = true } = {}) {
-    if (!this.enabled || !this.world) return Promise.resolve({ rows: 0, removals: 0, bytes: 0, ms: 0 });
-    return this._enqueue(async () => {
-      const started = performance.now();
-      const total = { rows: 0, removals: 0, bytes: 0, ms: 0 };
-      let inFlight = null;
+      };
       try {
-        do {
-          inFlight = this._takeBatch(this.batchSize);
-          if (!inFlight.keys.length && !inFlight.meta) break;
-          const result = await this._rpc('write', { batch: inFlight });
-          total.rows += result.rows ?? 0;
-          total.removals += result.removals ?? 0;
-          total.bytes += result.bytes ?? 0;
-          this.stats.written += result.rows ?? 0;
-          this.stats.removed += result.removals ?? 0;
-          this.stats.flushes++;
-          inFlight = null;
+        let remaining = limit;
+        while (remaining > 0 && (this.pending.size || (!drain && this.metaDirty))) {
+          const prepareStart = performance.now();
+          const batch = this._takeBatch(drain ? this.batchSize : remaining, {
+            slice: true, includeMeta: !drain && this.metaDirty,
+          });
+          if (!batch.keys.length && !batch.meta) break;
+          remaining -= batch.keys.length;
+          await write(batch, prepareStart);
+          if (!remaining || !this.pending.size) break;
           await new Promise((resolve) => setImmediate(resolve));
-        } while (this.pending.size > 0);
+        }
         if (includeMeta) {
+          const prepareStart = performance.now();
           const generation = Math.max(1, (this.world._saveGeneration | 0) + 1);
           this.world._saveGeneration = generation;
+          const meta = this._meta();
           this.metaDirty = false;
-          await this._rpc('write', { batch: { meta: this._meta(), generation } });
+          await write({ meta, generation, keys: [] }, prepareStart);
         }
       } catch (error) {
         this._restoreBatch(inFlight);
@@ -362,7 +383,8 @@ export class WorldMutationJournal {
         throw error;
       }
       total.ms = Number((performance.now() - started).toFixed(3));
-      this.stats.bytes += total.bytes;
+      for (const key in stages) stages[key] = Number(stages[key].toFixed(3));
+      this.stats.lastStages = stages;
       this.stats.lastFlushMs = total.ms;
       this.stats.lastError = null;
       return total;
@@ -371,18 +393,12 @@ export class WorldMutationJournal {
 
   flushSync(limit = Infinity, { includeMeta = false } = {}) {
     if (!this.enabled || !this.world) return { rows: 0, removals: 0, bytes: 0, ms: 0 };
-    const batch = this._takeBatch(Number.isFinite(limit) ? Math.max(1, limit | 0) : Number.MAX_SAFE_INTEGER);
-    if (includeMeta && !batch.meta) {
-      const generation = Math.max(1, (this.world._saveGeneration | 0) + 1);
-      this.world._saveGeneration = generation;
-      batch.meta = this._meta();
-      batch.generation = generation;
-    }
+    const batch = this._takeBatch(Number.isFinite(limit) ? Math.max(1, limit | 0) : Number.MAX_SAFE_INTEGER, { includeMeta });
     if (!batch.keys.length && !batch.meta) return { rows: 0, removals: 0, bytes: 0, ms: 0 };
     let result;
     try { result = writeWorldBatchSync(this.saveDir, batch); }
     catch (error) { this._restoreBatch(batch); throw error; }
-    if (batch.meta) this.metaDirty = false;
+    this.stats.lastStages = result.stages;
     this.stats.written += result.rows ?? 0;
     this.stats.removed += result.removals ?? 0;
     this.stats.bytes += result.bytes ?? 0;
@@ -419,9 +435,11 @@ export class WorldMutationJournal {
       if (this._worker) await this._rpc('checkpoint', { mode: 'TRUNCATE' });
       if (this._worker) await this._rpc('close');
     } finally {
-      await this._worker?.terminate?.();
+      const worker = this._worker;
       this._worker = null;
+      await worker?.terminate?.();
       this._closed = true;
+      if (journalsByDirectory.get(this.saveDir) === this) journalsByDirectory.delete(this.saveDir);
     }
   }
 
@@ -431,6 +449,7 @@ export class WorldMutationJournal {
       this.flushSync(Infinity, { includeMeta: true });
     }
     this._closed = true;
+    if (journalsByDirectory.get(this.saveDir) === this) journalsByDirectory.delete(this.saveDir);
   }
 
   snapshot() {

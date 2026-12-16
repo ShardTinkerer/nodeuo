@@ -1,3 +1,4 @@
+import { cycleAt } from '../world/realm-cycle.js';
 import { regionalScene } from '../world/regional-scene.js';
 import { gameHour } from '../world/sky.js';
 
@@ -11,6 +12,7 @@ export function skyConditions(world, night, underground, now = Date.now()) {
   let storm = kind === 1 ? power : kind === 3 || kind === 4 ? 0.42 : 0;
   if (underground) return { rain: 0, snow: 0, storm: 0, haze: 0.2, sunset: 0 };
   const { front } = regionalScene(world, now);
+  const season = cycleAt(world,now);
   let fog = 0;
   if (front) {
     const { intensity, kind } = front;
@@ -21,10 +23,13 @@ export function skyConditions(world, night, underground, now = Date.now()) {
   }
   return {
     ...(front && { windX: front.windX, windY: front.windY, wetness: front.wetness }),
+    ...(season.strength && {seasonPhase:Math.round(season.phase*64)/64,seasonStrength:season.strength}),
     rain,
     snow,
     storm,
     haze: Math.max(fog, storm * 0.73, rain * 0.48, snow * 0.62),
+    // Quantise the window projection so an otherwise idle room can sleep.
+    dayArc: hour==null?0:Math.round(Math.sin((hour-12)*Math.PI/12)*32)/32,
     sunset: (Math.round(sunset * 32) / 32) * (1 - night),
   };
 }

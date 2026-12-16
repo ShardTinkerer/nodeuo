@@ -274,7 +274,7 @@ export function startAdminServer(opts) {
     for (const [tok, s] of sessions) if (s.expires < now) sessions.delete(tok);
     for (const [key, entry] of idempotency) if (entry.expires < now) idempotency.delete(key);
     for (const [ip, bucket] of _loginBuckets) {
-      if (bucket.until < now && now - bucket.windowStart > 5 * 60_000) _loginBuckets.delete(ip);
+      if (!bucket.pending && bucket.until < now && now - bucket.windowStart > 5 * 60_000) _loginBuckets.delete(ip);
     }
   };
   const sessionSweep = opts.sharedCtx?.scheduler?.every
@@ -297,14 +297,15 @@ export function startAdminServer(opts) {
   });
 
   /** Auth: try env credential first, then shard account; require Admin. */
-  function tryLogin(username, password) {
+  async function tryLogin(username, password, isActive) {
     if (envPass && username === envUser && password === envPass) {
       return { ok: true, account: username, accessLevel: 'Admin', source: 'env' };
     }
     // Staff roles used to rehearse gameplay must never grant the web console.
     if (process.env.UO_LAB_CHILD === '1') return { ok:false, reason:'Use the GM Land operator login.' };
-    if (accountsApi?.authenticate) {
-      const r = accountsApi.authenticate(username, password, { autoCreate: false });
+    const authenticate = accountsApi?.authenticateAsync ?? accountsApi?.authenticate;
+    if (authenticate) {
+      const r = await authenticate.call(accountsApi, username, password, { autoCreate: false, isActive });
       if (!r.ok) return { ok: false, reason: r.reason };
       if (accessRank(r.account.accessLevel) < 1) {
         return { ok: false, reason: `account "${username}" has no panel role` };
@@ -312,6 +313,41 @@ export function startAdminServer(opts) {
       return { ok: true, account: username, accessLevel: r.account.accessLevel, source: 'account' };
     }
     return { ok: false, reason: 'invalid credentials' };
+  }
+
+  // Reserve a slot before yielding to scrypt. Parallel POSTs share the same
+  // five-attempt budget, including fresh-auth confirmation. Capacity errors
+  // are temporary and do not count as password failures.
+  async function verifyRequest(req, res, username, password) {
+    const ip = (req.socket?.remoteAddress ?? 'unknown').replace(/^::ffff:/, '');
+    const now = Date.now();
+    const bucket = _loginBuckets.get(ip) ?? { count: 0, pending: 0, windowStart: now, until: 0 };
+    if (bucket.until <= now && (bucket.until || now - bucket.windowStart > 5 * 60_000)) {
+      bucket.windowStart = now;
+      bucket.until = bucket.count = 0;
+    }
+    if (bucket.until > now || bucket.pending + bucket.count >= 5) {
+      res.setHeader('retry-after', Math.max(1, Math.ceil((bucket.until - now) / 1000)));
+      json(res, 429, { error: 'too many attempts, try again later' });
+      return null;
+    }
+    bucket.pending++;
+    _loginBuckets.set(ip, bucket);
+    const isActive = () => !req.aborted && !res.destroyed;
+    try {
+      const result = await tryLogin(username, password, isActive);
+      if (!isActive()) return null;
+      if (result.reason === 'busy') {
+        res.setHeader('retry-after', 1);
+        json(res, 503, { error: 'login temporarily unavailable' });
+        return null;
+      }
+      if (result.ok) bucket.until = bucket.count = 0;
+      else if (++bucket.count >= 5) bucket.until = Date.now() + 60_000;
+      return result;
+    } finally {
+      if (--bucket.pending === 0 && !bucket.count) _loginBuckets.delete(ip);
+    }
   }
 
   /** Issue a fresh session token + return cookie value. */
@@ -482,7 +518,7 @@ export function startAdminServer(opts) {
       if (req.method === 'GET' && req.url?.startsWith('/admin-assets/')) {
         const name = decodeURIComponent(new URL(req.url, 'http://x').pathname.replace('/admin-assets/', ''));
         if (!DIRECTOR_MEDIA.has(name) && !new Set(['admin.css', 'admin-core.js', 'map-worker.js', 'studio-workbenches.js',
-          'director.js', 'director.css', 'director-cast.js', 'director-events.js', 'director-checks.js', 'director-scenes.js', 'director-player.js',
+          'director.js', 'director.css', 'director-cast.js', 'director-events.js', 'director-calendar.js', 'director-checks.js', 'director-scenes.js', 'director-player.js',
           'gm-land.js', 'gm-land.css', 'encounter-studio.js', 'npc-lens.js',
           'atelier.js', 'atelier.css', 'model-studio.js', 'model-studio.css', 'model-library.js', 'model-library.css',
           'movement-core.js', 'quest-playthrough.js', 'dialog-registry.js', 'walk-preview.js', 'walk-preview.css', 'landscape-brush.js',
@@ -642,36 +678,17 @@ export function startAdminServer(opts) {
         if (req.headers.origin && !sameOrigin(req, req.headers.origin)) {
           json(res, 403, { error: 'cross-origin login rejected' }); return;
         }
-        // Admin audit #3 — per-IP login rate limit. 5 failed attempts
-        // in a 5-min window → 60s lockout. scrypt is ~70ms so brute
-        // force on a weak pass over LAN would still complete in hours.
-        const ip = (req.socket?.remoteAddress ?? 'unknown').replace(/^::ffff:/, '');
-        const now = Date.now();
-        const bucket = _loginBuckets.get(ip) ?? { count: 0, windowStart: now, until: 0 };
-        if (bucket.until > now) {
-          res.setHeader('retry-after', Math.ceil((bucket.until - now) / 1000));
-          json(res, 429, { error: 'too many attempts, try again later' });
-          return;
-        }
-        if (now - bucket.windowStart > 5 * 60_000) {
-          bucket.windowStart = now;
-          bucket.count = 0;
-        }
         const body = await readBody(req);
         const { username, password } = body || {};
         if (!username || !password) {
           json(res, 400, { error: 'username + password required' }); return;
         }
-        const r = tryLogin(String(username), String(password));
+        const r = await verifyRequest(req, res, String(username), String(password));
+        if (!r) return;
         if (!r.ok) {
-          bucket.count += 1;
-          if (bucket.count >= 5) bucket.until = now + 60_000;
-          _loginBuckets.set(ip, bucket);
           json(res, 401, { error: 'unauthorized', reason: r.reason });
           return;
         }
-        // Success — clear bucket.
-        _loginBuckets.delete(ip);
         const tok = makeSession(r.account, r.source, r.accessLevel);
         res.setHeader('set-cookie',
           `${COOKIE_NAME}=${tok}; ${cookieAttributes}; Max-Age=${SESSION_TTL_MS / 1000}`);
@@ -718,8 +735,9 @@ export function startAdminServer(opts) {
           json(res, 403, { error: 'same-origin reauthentication required' }); return;
         }
         const body = await readBody(req);
-        const verified = tryLogin(sess.account, String(body?.password ?? ''));
-        if (!verified.ok || verified.source !== sess.source || verified.account.toLowerCase() !== sess.account.toLowerCase()) {
+        const verified = await verifyRequest(req, res, sess.account, String(body?.password ?? ''));
+        if (!verified) return;
+        if (readSession(req)?.token !== sess.token || !verified.ok || verified.source !== sess.source || verified.account.toLowerCase() !== sess.account.toLowerCase()) {
           json(res, 401, { error: 'reauthentication failed' }); return;
         }
         const stored = sessions.get(sess.token);

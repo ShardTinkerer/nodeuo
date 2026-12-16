@@ -1,5 +1,6 @@
 // Marks belong to the walked surface. A bridge deck and the water below
 // share x/y, so neither land ID nor precipitation alone can decide the mark.
+import {wearWeather,takePrint} from '../world/garment-weather.js';
 import { Graphics } from 'pixi.js';
 import { world } from '../world/world.js';
 import { assets } from '../assets/asset-manager.js';
@@ -113,6 +114,8 @@ export class FieldTracks {
     const { serial, x, y, z, body } = mob;
     const mounted = mob.isMounted || hooves.has(body);
     if (!mounted && !boots.has(body)) return;
+    const coat=wearWeather(mob,now,weather===0||weather===1?1:0,weather===2?1:0,
+      pass.field?.covered(x,y,z)||mob===world.player&&world.playerIndoors);
     let foot = this.walkers.get(serial);
     if (!foot) {
       this.walkers.set(serial, { x, y, z, at: now, sign: 1 });
@@ -137,7 +140,8 @@ export class FieldTracks {
     const outside=!field?.covered(ox,oy,oz);
     const residual=surface&&field?.damp(ox,oy,oz,surface,now)>.14;
     const kind = markKind(surface, outside?weather:0xff, outside&&puddle&&Math.abs(puddle.z-oz)<3);
-    const wetStep=outside&&residual&&kind!=='splash'&&kind!=='snow';
+    const wetBoot=surface&&!outside?takePrint(coat):0;
+    const wetStep=wetBoot>0||outside&&residual&&kind!=='splash'&&kind!=='snow';
     foot.sign *= -1;
     if (!kind && !wetStep) return;
     const len = Math.hypot(dx - dy, dx + dy),
@@ -162,6 +166,7 @@ export class FieldTracks {
         g,
         born: now,
         life,
+        wetBoot,
         kind,
         u,
         v,
@@ -196,7 +201,7 @@ export class FieldTracks {
         continue;
       }
       this.marks[count++] = m;
-      if (m.print) m.g.alpha = 0.9 * (1 - t * t);
+      if (m.print) m.g.alpha = (m.wetBoot ? .69*m.wetBoot : .9) * (1 - t * t);
       else kick(m.g.clear(), m, t);
     }
     this.marks.length = count;

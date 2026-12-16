@@ -7,6 +7,8 @@ import { UOHuffmanStreamDecoder } from '../../apps/server/node_modules/@uo/proto
 import { NetClient } from '../../apps/client/src/net/net-client.js';
 import { frameServerStream } from '../../apps/client/src/net/incoming-table.js';
 import {
+  decodeMovementRej,
+  decodeTargetCursor,
   decodeBuyList,
   decodeContainerContents,
   decodeContainerContentUpdate,
@@ -17,6 +19,8 @@ import {
   decodePlayServerAck,
 } from '../../apps/client/src/net/incoming.js';
 import {
+  buildTargetResponse,
+  buildCastSpellModern,
   buildAttackReq,
   buildWarMode,
   buildUnicodeSpeech,
@@ -48,13 +52,14 @@ export async function waitFor(check, label, timeout = 15000) {
 
 const observed = new Set([
   0x1b, 0x55, 0x82, 0x85, 0x8c, 0xa8, 0xa9, 0x11, 0x21, 0x22, 0x73, 0x20, 0x78, 0x25, 0x3c, 0x74, 0x6e, 0x72,
-  0x3a,
+  0x3a, 0x0b, 0x6c,
 ]);
 export class Participant {
   constructor(identity, timing) {
     this.identity = identity;
     this.timing = timing;
     this.received = new Map();
+    this.nextSequence = 0;
     this.worldAcks = 0;
     this.worldDeltas = 0;
     this.rejected = 0;
@@ -63,6 +68,12 @@ export class Participant {
   receive(packet) {
     const opcode = packet[0];
     if (!observed.has(opcode)) return;
+    if (opcode === 0x0b) {
+      const damage = new DataView(packet.buffer, packet.byteOffset);
+      if (damage.getUint32(1) === this.spellTarget && damage.getUint16(5) > 0)
+        this.spellDamage = { at: performance.now(), amount: damage.getUint16(5) };
+      return;
+    }
     if (opcode === 0x25) {
       const row = decodeContainerContentUpdate(packet);
       this.delivery.set(row.itemId, row);
@@ -119,6 +130,15 @@ export class Participant {
     const client = (this.client = new NetClient());
     for (const opcode of observed) client.on(opcode, (packet) => this.receive(packet));
     client.setNodeUOJsonHandler((message) => {
+      const hit = message.payload;
+      if (
+        message.feature === 'combat.timeline' &&
+        hit?.event === 'damage' &&
+        hit.target === this.spellTarget &&
+        hit.source === this.identity.serial &&
+        hit.amount > 0
+      )
+        this.spellDamage = { at: performance.now(), amount: hit.amount };
       if (!['world.components', 'world.delta', 'world.progressive-snapshot'].includes(message.feature))
         return true;
       const { baseline, sequence = message.seq } = message.payload ?? {};
@@ -163,6 +183,9 @@ export class Participant {
     this.send(reconnect ? buildPlayCharacter(name, 0) : buildCreateCharacter({ slot: 0, name }));
     const { packet } = await this.take(0x1b);
     this.spawn = decodeLoginConfirm(packet);
+    this.identity.home ??= { x: this.spawn.x, y: this.spawn.y };
+    this.x = this.spawn.x;
+    this.facing = this.spawn.direction & 7;
     const serial = this.spawn.serial;
     if (reconnect) assert.equal(serial, this.identity.serial);
     else this.identity.serial = serial;
@@ -175,18 +198,42 @@ export class Participant {
       );
     else assert.ok(!this.client?.nodeUONegotiated);
   }
+  async ping() {
+    this.send(buildPing(191));
+    const response = await this.take(0x73);
+    assert.equal(response.packet[1], 191);
+  }
   async step(i) {
-    const seq = i & 255;
+    const seq = this.nextSequence;
+    this.nextSequence = seq === 255 ? 1 : seq + 1;
     const start = performance.now();
     this.send(buildPing(seq));
-    this.send(buildMovementReq([2, 2, 6, 6][i % 4], seq));
+    // Keep an identical two-tile patrol after a relog skips a turn.
+    const outward = (this.identity.home.x & 7) === 7 ? 6 : 2;
+    const direction = this.x === this.identity.home.x ? outward : outward === 2 ? 6 : 2;
+    this.send(buildMovementReq(direction, seq));
     const ping = await this.take(0x73);
     assert.equal(ping.packet[1], seq);
     this.timing.ping.push(ping.at - start);
     const move = await this.take(0x21, 0x22);
     assert.equal(move.packet[1], seq);
-    if (move.packet[0] === 0x21) this.rejected++;
-    else this.timing.move.push(move.at - start);
+    if (move.packet[0] === 0x21) {
+      this.rejected++;
+      const correction = decodeMovementRej(move.packet);
+      if (this.rejected === 1)
+        console.error('First movement rejection', {
+          round: i,
+          transport: this.identity.transport,
+          direction,
+          correction,
+        });
+      this.x = correction.x;
+      this.facing = correction.direction & 7;
+    } else {
+      this.timing.move.push(move.at - start);
+      if (direction === this.facing) this.x += direction === 2 ? 1 : -1;
+      this.facing = direction;
+    }
     if (i % 4 === 0) {
       this.received.delete(0x11);
       const statusStart = performance.now();
@@ -231,6 +278,20 @@ export class Participant {
     this.send(buildBuyRequest(prices.vendor, [{ serial: line.serial, amount: 1 }]));
     const received = await waitFor(() => this.delivery.get(line.itemId), 'purchased item', 5000);
     return { durationMs: performance.now() - start, serial: received.serial, itemId: line.itemId };
+  }
+  async magicArrow(serial) {
+    this.received.delete(0x6c);
+    const start = performance.now();
+    this.send(buildCastSpellModern(5));
+    const { packet } = await this.take(0x6c);
+    const cursor = decodeTargetCursor(packet);
+    assert.equal(cursor.cursorType, 0);
+    this.spellDamage = undefined;
+    this.spellTarget = serial;
+    this.send(buildTargetResponse({ ...cursor, serial }));
+    const hit = await waitFor(() => this.spellDamage, 'magic arrow damage on boss', 5000);
+    this.spellTarget = undefined;
+    return { durationMs: hit.at - start, damage: hit.amount };
   }
   async swing(serial) {
     this.send(buildWarMode(true));

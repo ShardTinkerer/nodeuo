@@ -7,6 +7,7 @@ import { childrenOf, destroyItem } from '../world/items.js';
 import { resolveBackpack, notifyInventory } from './economy/market-delivery.js';
 import { createCitizens } from './living-citizens.js';
 import { regionalStorm } from './regional-weather.js';
+import { residentResponse,districtState } from './realm-district.js';
 import { residentPlan } from './living-routines.js';
 import { travelRoad, roadReport } from './living-courier.js';
 
@@ -147,6 +148,8 @@ function reasons(world, npc, row, hour, now, dayNight) {
   } else if (hour >= 6 && hour < 22) {
     if (([1, 3].includes(dayNight?.weatherKind) && dayNight.weatherIntensity > 20) || regionalStorm(world, npc, now)) {
       [activity, reason, dx, dy] = ['Taking shelter', 'A storm has stopped deliveries.', 0, 0];
+    } else if (world._livingWorld?.lastDelivery?.until>now && world._livingWorld.lastDelivery.town===row.town && world._livingWorld.lastDelivery.resource===row.resource) {
+      [activity, reason, dx, dy] = ['Unpacking freight', 'Tomas has just delivered '+row.resource+'.', 1, 0];
     } else if (row.stock <= SHORT) {
       [activity, reason, dx, dy] = ['Collecting supplies', 'A shortage of ' + row.resource + ' interrupted work.', 3, 3];
     }
@@ -185,6 +188,11 @@ function relationship(npc, actor, now) {
 }
 function discount(relation) {
   return relation === 'Patron' ? 10 : relation === 'Supplier' ? 5 : 0;
+}
+
+function localLevy(world,npc,tariff,relation,now) {
+  const phase=districtState(world,npc,now)?.phase;
+  return phase==='festival'?0:Math.max(0,tariff+(phase==='occupied'?8:0)-discount(relation));
 }
 
 export function resourceStack(world, actor, index, serial) {
@@ -233,6 +241,7 @@ export function createMarkets({ world, dayNight }) {
       if (!cargo) return 'Tomas arrived from ' + from + ' with trade papers.';
       const count = Math.min(cargo.amount, CAPACITY - supply(world, to, cargo.index));
       change(world, to, cargo.index, count, now);
+      if(count)book(world).lastDelivery={town:to,resource:GOODS[cargo.index].name,until:now+90_000};
       if (count < cargo.amount) change(world, from, cargo.index, cargo.amount - count, now);
       return 'Tomas from ' + from + ' delivered ' + count + ' ' + GOODS[cargo.index].name + '.';
     },
@@ -248,7 +257,7 @@ export function createMarkets({ world, dayNight }) {
     const row = stockView(world, town, TRADES.get(npc.vendorKind), simulatedStock);
     const plan = citizens.adapt(reasons(world, npc, row, hour, now, dayNight), npc, town, now, hour, row);
     return { serial: npc.serial, name: npc.name, kind: npc.vendorKind, hour, ...row,
-      ...residentPlan(world, npc, plan, hour, now), ...(brief ? {} : { resident: citizens.portrait(npc, town, now) }) };
+      ...residentResponse(world,npc,residentPlan(world, npc, plan, hour, now),now), ...(brief ? {} : { resident: citizens.portrait(npc, town, now) }) };
   }
 
   function tick(now = Date.now()) {
@@ -394,13 +403,15 @@ export function createMarkets({ world, dayNight }) {
     restock(npc) {
       const town = townOf(npc);
       if (!town || !eligible(npc)) return 1;
-      return stockView(world, town, TRADES.get(npc.vendorKind)).restockPct / 100;
+      const phase=districtState(world,npc)?.phase;
+      return stockView(world, town, TRADES.get(npc.vendorKind)).restockPct / 100 *
+        (phase==='occupied'?.65:phase==='festival'?1.25:1);
     },
     quote(npc, actor, rows, now = Date.now()) {
       const town = townOf(npc);
       if (!town || !eligible(npc)) return rows;
       const tariff = quote(supply(world, town, TRADES.get(npc.vendorKind))).pricePct;
-      const pct = Math.max(0, tariff - discount(relationship(npc, actor, now)));
+      const pct = localLevy(world,npc,tariff,relationship(npc,actor,now),now);
       return !pct ? rows : rows.map(r => ({ ...r, price: r.price + Math.ceil(r.price * pct / 100) }));
     },
     town(actor, selected, now = Date.now()) {
@@ -416,7 +427,7 @@ export function createMarkets({ world, dayNight }) {
       if (profile) {
         const index = TRADES.get(npc.vendorKind);
         profile.relation = relationship(npc, actor, now);
-        profile.levy = Math.max(0, profile.pricePct - discount(profile.relation));
+        profile.levy = localLevy(world,npc,profile.pricePct,profile.relation,now);
         profile.revision = world._livingWorld?.markets?.[marketKey(town, index)]?.revision ?? 0;
         profile.quantity = DELIVERY_SIZE;
         profile.near = canServe(world, actor, npc);

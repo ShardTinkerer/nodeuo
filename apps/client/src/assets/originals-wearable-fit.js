@@ -35,6 +35,13 @@ export function originalsFitDescriptor(manager, wearer, equipment) {
   return selectOriginalsFit(manager, wearer, equipment)?.file ?? null;
 }
 
+/** Start the optional outfit manifest while the native body is streaming. */
+export function warmOriginalWearableFit(manager, wearer, equipment) {
+  const file = originalsFitDescriptor(manager, wearer, equipment);
+  if (file) return requestFitManifest(manager, wearer, file).promise;
+  return null;
+}
+
 export function originalsPaperdollFitDescriptor(manager, wearer, equipment) {
   return canonicalPaperdollFitDescriptor(manager, wearer) ?? legacyPaperdollFitDescriptor(manager, wearer, equipment);
 }

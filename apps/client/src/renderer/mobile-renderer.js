@@ -24,18 +24,19 @@ import { camera } from './camera.js';
 import { world } from '../world/world.js';
 import { assets } from '../assets/asset-manager.js';
 import { applyHueTo, applyMountHueTo } from './hue-filter.js';
-import { MobileAnimation, Action, ANIMATION_PRIORITY } from './mobile-animation.js';
+import { MobileAnimation, Action, ANIMATION_PRIORITY, resolveRenderableGroup } from './mobile-animation.js';
 import { bus } from '../core/event-bus.js';
 import { audio } from '../managers/audio-manager.js';
 import { lightPoints } from './light-points.js';
 import { atmosphere, shadowVector } from './atmosphere-settings.js';
 import { auraManager } from '../managers/aura-manager.js';
 import { macroManager } from '../managers/macro-manager.js';
+import { garmentState } from '../world/garment-weather.js';
 import { profile } from '../managers/profile-manager.js';
 import { acquireSprite, releaseSprite, retainTexture, releaseTexture } from './sprite-pool.js';
 import { mountInfoForItem } from '../shared/mount-data.js';
 import { originalTribalPaintReferenceBody } from '../assets/originals-creature-animations.js';
-import { originalMobileFit, originalSupplementalMobileFit, originalsFitDescriptor } from '../assets/originals-wearable-fit.js';
+import { originalMobileFit, originalSupplementalMobileFit, originalsFitDescriptor, warmOriginalWearableFit } from '../assets/originals-wearable-fit.js';
 import { GARGOYLE_FLIGHT_FRAME_COUNT, originalsGargoyleFlightAction } from '../assets/originals-fit-supplemental-actions.js';
 import { pickLayerOrder, worldLayerOrder, isLayerCovered } from './mobile-layer-order.js';
 import { LAYER_BACKPACK, LAYER_MOUNT, LAYER_HAIR, LAYER_HELM, LAYER_ROBE, isHeadCoveredByRobe } from '../shared/layers.js';
@@ -516,6 +517,14 @@ class MobileSprite {
     if (fitted && (!resolved || !tribalPaint)) {
       resolved = { texture: fitted.body.texture, meta: fitted.body, mirror: this._anim.mirror };
     }
+    if (!resolved) {
+      this._handleColdPose(mob, renderBody, wearsGear, riding ? mountBody : 0);
+    } else {
+      this._warmingPose = null;
+      this._drawnBody = renderBody;
+      this._drawnPack = assets.graphicsVersion;
+      this._drawnRiding = riding;
+    }
     if (resolved) {
       this._originalWearableBodyMeta = fitted ? resolved.meta : null;
       if (!this._sprite) {
@@ -638,6 +647,15 @@ class MobileSprite {
         visualTint = 0x8c8c8c;
       }
       this._setVisualTint(visualTint);
+      if (visualTint === 0xffffff && !mob.isDead) {
+        const coat = garmentState(mob);
+        if (coat && now - coat.time < 1200 && profile.get('video.enhanced2D') && profile.get('video.fieldWeather') === 'full') {
+          for (const [layer, sp] of this._equipSprites) {
+            if (layer === 20 || layer === 22 || layer === 23 || layer === 3 || layer === 5) sp.tint = coat.fabric;
+            else if (layer === 6 || layer === 13 || layer === 19) sp.tint = coat.metal;
+          }
+        }
+      }
 
       // Drop shadow + aura — both sit BELOW the body sprite. CUO
       // ShadowsEnabled+ShadowsMobile and PartyAura/Notoriety toggles
@@ -764,6 +782,53 @@ class MobileSprite {
     this._riderOffsetY = 0;
   }
 
+  _handleColdPose(mob, body, wearsGear, mountBody) {
+    // Don't retain the previous form or a rider without a mount while a
+    // transformation is cold. A turn in the same form keeps its intact pose.
+    const incompatible = this._drawnBody !== body || this._drawnPack !== assets.graphicsVersion
+      || this._drawnRiding !== !!mountBody;
+    if (incompatible) {
+      if (this._sprite) this._sprite.visible = false;
+      if (this._shadow) this._shadow.visible = false;
+      this._originalWearableBodyMeta = null;
+      this._readyLayers = 0;
+    }
+    if (this._mountSprite && (incompatible || this._drawnMount !== mountBody)) this._clearMount();
+    for (const [layer, sp] of this._equipSprites) {
+      const current = wearsGear && mob.equipment?.get(layer);
+      if (!current || current.itemId !== sp._uoMobileItem || current.hue !== sp._uoMobileDye) {
+        releaseSprite(sp);
+        this._equipSprites.delete(layer);
+        this._readyLayers &= ~(1 << layer);
+        this._stackDirty = true;
+      } else if (incompatible) sp.visible = false;
+    }
+    if (!wearsGear || !mob.equipment?.size) return;
+    const { direction, action } = this._anim;
+    const group = this._anim.currentGroupId();
+    const key = `${assets.graphicsVersion}:${body}:${direction}:${group}:${mountBody}:${mob._equipmentRevision}`;
+    if (this._warmingPose === key) return;
+    this._warmingPose = key;
+    // Start dependencies now instead of waiting for the body to resolve.
+    if (assets.graphicsVersion === 'originals') {
+      void warmOriginalWearableFit(assets, assets.mobileRenderBody(body), mob.equipment);
+    }
+    if (mountBody) {
+      const gait = action === Action.Run || action === Action.Walk ? action : Action.Idle;
+      const mountGroup = resolveRenderableGroup(mountBody, gait, { run: gait === Action.Run }, direction);
+      assets.prefetchMobileCycle(mountBody, mountGroup, direction).catch(() => {});
+    }
+    for (const [layer, item] of mob.equipment) {
+      if (layer <= 0 || layer === LAYER_BACKPACK || layer >= LAYER_MOUNT) continue;
+      const { animBody } = assets.resolveEquipAnim(mob.body, item.itemId, item.hue);
+      if (!animBody) continue;
+      const context = assets.equipmentArtContext?.(animBody, mob.body, item.itemId) ?? mob.body;
+      const gargoyle = mob.body === BODY_GARGOYLE_FEMALE || mob.body === BODY_GARGOYLE_MALE;
+      const bank = gargoyle && !mountBody ? this._anim.currentGroupId(animBody, context) : group;
+      assets.prefetchMobileCycle(animBody, bank, direction, context).catch(() => {});
+    }
+  }
+
   _refreshMount(mob, dt, eq, mountBody, riderOffsetY) {
     this._riderOffsetY = riderOffsetY;
     // (Re)compute frame parameters whenever body or direction changes.
@@ -785,9 +850,9 @@ class MobileSprite {
         ? this._moveDurationMs
         : 0,
     });
-    // Client perf round 2 #6: pass real dt so the mount leg-cycle stays
-    // in phase with the rider under throttle (was hardcoded 1/60).
-    this._mountAnim.tick(dt);
+    this._mountAnim.frozen = this._anim.frozen;
+    if (wantAct === Action.Idle) this._mountAnim.tick(dt);
+    else this._mountAnim.followStride(this._anim);
     const resolved = this._mountAnim.resolveTextureSync();
     if (!resolved) {
       // Only a nearby frame from this mount and facing is safe to retain.
@@ -869,21 +934,24 @@ class MobileSprite {
     const gargoyle = mob.body === BODY_GARGOYLE_FEMALE || mob.body === BODY_GARGOYLE_MALE;
     const group = gargoyle && !this._anim.isMounted
       ? this._anim.currentGroupId(body, context) : this._anim._currentGroupId;
-    let tex = assets.mobileFrameTextureSync(body, group, direction, frame, context);
+    const count = this._anim._frameCount;
+    let tex = count > 1
+      ? assets.mobileFrameTextureSync(body, group, direction, frame, context, count)
+      : assets.mobileFrameTextureSync(body, group, direction, frame, context);
     if (tex?.texture && !tex.texture.destroyed) return tex;
     if (!assets.isMobileBodyMetadataReady(body, context)) {
       void assets.ensureMobileBody(body, context);
       return null;
     }
     if (assets.mobileActionExists(body, group, direction, context)) {
-      void assets.prefetchMobileCycle(body, group, direction, context);
+      assets.prefetchMobileCycle(body, group, direction, context).catch(() => {});
       return null;
     }
     const fallback = WAR_TO_PEACE_FALLBACK[group];
     if (fallback == null || !assets.mobileActionExists(body, fallback, direction, context)) return null;
-    tex = assets.mobileFrameTextureSync(body, fallback, direction, frame, context);
+    tex = assets.mobileFrameTextureSync(body, fallback, direction, frame, context, count);
     if (tex?.texture && !tex.texture.destroyed) return tex;
-    void assets.prefetchMobileCycle(body, fallback, direction, context);
+    assets.prefetchMobileCycle(body, fallback, direction, context).catch(() => {});
     return null;
   }
 
@@ -929,7 +997,7 @@ class MobileSprite {
       const tex = fitted ? fitted.layers.get(layer) : animBody && this._equipmentFrame(mob, item, animBody);
       const bit = 1 << layer;
       if (!tex?.texture || tex.texture.destroyed) {
-        if (sp && !poseChanged && !fitted && (this._readyLayers & bit)) {
+        if (sp && !sp.texture?.destroyed && !poseChanged && !fitted && (this._readyLayers & bit)) {
           ready |= bit;
           if (sp.y !== riderY) sp.y = riderY;
         }

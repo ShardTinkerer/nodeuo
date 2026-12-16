@@ -460,6 +460,10 @@ Open **Director → World events** to rehearse a sequence in GM Land, or
 **Performance lab** to compare replay times, examine recorded stalls and
 inspect busy regions. The [operator guide](docs/operations/field-release.md)
 covers the timeline, testing, local diagnostics and rollback boundaries.
+Use **Director → Seasons & wildlife** to try a short year in Yew or pin a
+climate to a district. [A year in Trammel](docs/operations/realm-cycle.md)
+covers the two siege outcomes, player-led repairs and a local comparison
+gallery for both graphics sets.
 See [regional scenes](docs/regional-scenes.md) for client features and weather,
 and [2D travel](docs/architecture/travel-camera.md) for camera controls and streaming.
 
@@ -470,6 +474,9 @@ Browser audits need local game data and the browser specified by the audit.
 
 | Scope | Command |
 | --- | --- |
+| [Login and world saves](docs/architecture/login-and-save.md) | `node tools/audit/auth-save-budget.mjs` |
+| [Siege and position recovery](docs/architecture/server-pressure.md) | `node tools/audit/mixed-shard.mjs --siege --groups 3 --save` |
+| [First arrival and movement](docs/architecture/arrival-streaming.md) | `pnpm --dir apps/client exec vitest run arrival-streaming` |
 | [Local release checks and recovery](docs/operations/field-release.md) | `pnpm release:check` |
 | [Mixed client pressure test](docs/architecture/server-pressure.md) | `node tools/audit/mixed-shard.mjs --groups 2 --save` |
 | [Regional weather and events](docs/regional-scenes.md) | `node tools/audit/diorama-browser.mjs --edition` and repeat with `--originals` |

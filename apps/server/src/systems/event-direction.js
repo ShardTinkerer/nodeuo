@@ -1,3 +1,4 @@
+import { districtOutcome, retireDistrict } from './realm-recovery.js';
 import { playSound, removeEntity } from '@uo/protocol';
 import { nearbyMobiles, nearbyClients, MAX_UPDATE_RANGE } from '../world/visibility.js';
 import { findStandingZ, resolveStep } from '../world/movement.js';
@@ -21,6 +22,8 @@ const cues = [
   'gate',
   'open',
   'clear',
+  'decision',
+  'outcome',
 ];
 const managers = new WeakMap();
 function number(n, lo, hi) {
@@ -48,7 +51,7 @@ export function eventPlan(data) {
         dy = number(s.dy ?? 0, -32, 32);
       number(x + dx, 0, 7167);
       number(y + dy, 0, 4095);
-      const duration = ['bell', 'herald', 'open', 'clear'].includes(kind)
+      const duration = ['bell', 'herald', 'open', 'clear', 'decision', 'outcome'].includes(kind)
         ? 1
         : number(s.duration ?? 45, 1, 600);
       const text = kind === 'herald' ? s.text : '';
@@ -64,9 +67,32 @@ export function eventPlan(data) {
       if (kind === 'gate' && ++gates > 4) throw Error('Use up to four barricades.');
       const drift = fronts.includes(kind) ? number(s.drift ?? 0, -4, 4) : 0;
       length = Math.max(length, at + duration);
-      return { kind, at, duration, dx, dy, text, drift };
+      const when = s.when ?? 'always',
+        test = kind === 'decision' ? (s.test ?? 'defended') : 'defended';
+      if (!['always', 'win', 'loss'].includes(when) || !['defended', 'crowd', 'night'].includes(test))
+        throw Error('Unknown condition.');
+      const minimum = test === 'crowd' ? number(s.minimum ?? 2, 1, 100) : 1;
+      return { kind, at, duration, dx, dy, text, drift, when, test, minimum };
     })
     .sort((a, b) => a.at - b.at);
+  let decision = false,
+    outcome = false;
+  for (const s of timeline) {
+    if (s.when !== 'always' && !decision) throw Error('Place a decision before conditional cues.');
+    if (s.kind === 'decision') {
+      if (s.when !== 'always') throw Error('A decision must run on both paths.');
+      if (
+        s.test === 'defended' &&
+        !timeline.some((r) => r.kind === 'raid' && r.at < s.at && r.at + r.duration > s.at)
+      )
+        throw Error('Check the defence during a raid.');
+      decision = true;
+    }
+    if (s.kind === 'outcome') {
+      if (outcome || !decision) throw Error('Use one district outcome after a decision.');
+      outcome = true;
+    }
+  }
   return { title: title.trim(), origin: { x, y, map, z }, steps: timeline, length };
 }
 
@@ -101,7 +127,7 @@ function stage(ctx) {
       ctx.handlers?.refreshSurroundings?.(m.client);
   }
   function release(r) {
-    if (r.effect) return ctx.regionalScenes.remove(r.effect);
+    if (r.effect) return ctx.regionalScenes?.remove(r.effect);
     const { entity: e } = r;
     if (r.kind === 'gate') {
       if (world.items.get(e.serial) !== e || !e.eventBarrier || e.parent != null) return;
@@ -125,6 +151,37 @@ function stage(ctx) {
     const { x, y, z, map } = run.plan.origin,
       p = { x: x + s.dx, y: y + s.dy, z, map };
     const { kind } = s;
+    if (kind === 'decision') {
+      const now = Date.now();
+      let count = 0,
+        total = 0;
+      if (s.test === 'defended') {
+        for (const entry of run.owned)
+          if (entry.kind === 'raid') {
+            total++;
+            if (entry.entity.hp <= 0) count++;
+          }
+        run.result = total > 0 && count === total;
+      } else if (s.test === 'crowd') {
+        for (const m of nearbyClients(world, p, null, 18)) {
+          if (m.isPlayer && !m.hidden && !m.ghost && m.hp > 0 && !(m.flags & 0x80) && !m.client?._closed)
+            count++;
+        }
+        total = s.minimum;
+        run.result = count >= total;
+      } else {
+        const hour = ctx.dayNight?.hourOfDay?.(now) ?? 12;
+        run.result = hour >= 20 || hour < 6;
+      }
+      run.branch = run.result ? 'win' : 'loss';
+      run.decision = { test: s.test, count, total, at: s.at };
+      return;
+    }
+    if (kind === 'outcome') {
+      if (!run.branch) throw Error('Missing decision.');
+      run.district = districtOutcome(ctx, p, run.result);
+      return;
+    }
     if (kind === 'open') return clear((r) => r.kind === 'gate');
     if (kind === 'clear') return clear((r) => r.effect);
     if (kind === 'bell' || kind === 'herald') {
@@ -181,6 +238,9 @@ function stage(ctx) {
       title: plan.title,
       started,
       index,
+      branch: run.branch,
+      decision: run.decision,
+      skipped: run.skipped,
       total: plan.steps.length,
       seconds: Math.floor((Date.now() - started) / 1000),
       length: plan.length,
@@ -190,6 +250,7 @@ function stage(ctx) {
     clearTimeout(timer);
     if (run) {
       last = { ...status(), reason };
+      if (reason !== 'complete' && run.district) retireDistrict(ctx, run.district);
       clear(() => true);
       run = null;
     }
@@ -203,7 +264,18 @@ function stage(ctx) {
       while (run.index < plan.steps.length && started + plan.steps[run.index].at * 1000 <= now) {
         const cue = plan.steps[run.index++],
           expires = started + (cue.at + cue.duration) * 1000;
-        if (expires > now) play(cue, expires);
+        if (cue.when !== 'always' && cue.when !== run.branch) {
+          run.skipped++;
+          continue;
+        }
+        if (
+          expires > now ||
+          cue.kind === 'decision' ||
+          cue.kind === 'outcome' ||
+          cue.kind === 'open' ||
+          cue.kind === 'clear'
+        )
+          play(cue, expires);
       }
       if (now >= started + plan.length * 1000) return stop('complete');
       let due = started + (plan.steps[run.index]?.at ?? plan.length) * 1000;
@@ -221,7 +293,7 @@ function stage(ctx) {
     const plan = eventPlan(input.plan);
     if (input.op === 'preview') return { plan };
     if (run) throw Error('Stop the current event first.');
-    run = { plan, index: 0, started: Date.now(), owned: new Set() };
+    run = { plan, index: 0, started: Date.now(), owned: new Set(), skipped: 0 };
     tick();
     if (!run) throw Error(last.reason);
     return status();

@@ -291,7 +291,8 @@ function humanoid(g, m, stone = false) {
     0.012 * relax +
     0.003 * hero +
     0.026 * strain +
-    (m.pitchForward ?? 0) +
+    (m.pitchForward ?? 0) -
+    (m.contact ?? 0)*(m.mounted?.033:.057) +
     pose.attack * (m.mounted ? 0.104 : 0.071) -
     pose.recoil * 0.102 -
     pose.guard * 0.034 -

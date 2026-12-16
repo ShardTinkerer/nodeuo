@@ -1,3 +1,4 @@
+import { woodlandSeeds } from './diorama-woodland.js';
 import { head } from './diorama-shaders.js';
 import { noise, classify } from './diorama-ground.js';
 
@@ -7,6 +8,7 @@ export function meadowSeeds(model, field) {
   const result = [];
   if (model.underground || !model.half || !field) return result;
   const side = model.half * 2 + 2;
+  woodlandSeeds(model, field, result);
   for (let i = 0; i < model.ground.length; i++) {
     const t = model.ground[i],
       { x, z, y } = t;
@@ -17,14 +19,6 @@ export function meadowSeeds(model, field) {
     const b = noise((z + model.oz) * 7, x + model.ox);
     if (a > 0.45) result.push(x + b - 0.5, y, z + a - 0.65, b > 0.81 ? 2 : 1);
     if (a < 0.055) result.push(x, y, z, 3);
-  }
-  for (const o of model.objects ?? []) {
-    if (
-      o.x * o.x + o.z * o.z < 225 &&
-      /oak|trunk|willow|tree/.test(o.name) &&
-      !/dead|bare|burnt|pine|potted|stump|blossom|sapling|leaves|needles/.test(o.name)
-    )
-      result.push(o.x, o.y, o.z, 4);
   }
   return result.slice(0, 3200);
 }
@@ -85,7 +79,46 @@ void main(){
   float span=distance(p,eye);
   float fade=immersed==0?1.:1.-smoothstep(10.,17.,span);
   if(fade==0.||p.y>cutawayY){gl_Position=vec4(0.,0.,2.,1.);return;}
-  if(motif<=2||motif==7){
+  float autumn=uSeason.y*(1.-smoothstep(.0,.97,abs(uSeason.x-2.)));
+  float winter=uSeason.y*(1.-smoothstep(.0,.91,abs(uSeason.x-3.)));
+  if(motif>=10&&motif<=12){
+    vec2 axis=vec2(cos(a),sin(a));
+    vec2 across=vec2(-axis.y,axis.x);
+    float size=fade* (.71+.43*n);
+    spot=vec2(side*2.,height);
+    if(motif==10){
+      leaf=2;
+      float lifted=.62+.34*sin(b*5.+n);
+      float bend=pressure(p);
+      p.xz+=size*(axis*(.029+height*(.385-.154*lifted))+
+        across*side*(.067+.083*height));
+      p.xz+=height*size*breeze*gust*.048*exposure(p)*breezePulse(p+anchor);
+      p.y+=size*height*(.163+.152*lifted)*(1.-.56*bend);
+      rgb=mix(vec3(.089,.146,.039),vec3(.409,.542,.172),height)*(.89+.139*lifted);
+      rgb=mix(rgb,vec3(.489,.295,.073),.63*autumn);
+    }else if(motif==11){
+      leaf=3;
+      float width=(.051+.047*fract(a*.47))*size;
+      p.xz+=axis*(.052+.245*fract(a*.67))+(axis*(height-.5)*1.76+across*side)*width;
+      p.y+=.003*b+width*height*.184;
+      rgb=mix(vec3(.19,.132,.047),vec3(.468,.263,.077),fract(a*.373));
+      rgb=mix(rgb,vec3(.711,.302,.061),.45*autumn);
+    }else{
+      // Two crossed pairs per mushroom share the eight meadow quads.
+      float second=step(4.,b);
+      float cap=step(2.,mod(b,4.));
+      float angle=n*6.28+mod(b,2.)*1.5708;
+      size*=1.-second*.31;
+      p.xz+=vec2(second-.53,.7*second-.28)*.18;
+      p.xz+=vec2(sin(angle),cos(angle))*side*size*mix(.042,.169,cap);
+      p.y+=size*mix(height*.112,.092+height*.082,cap);
+      leaf=cap>.5?4:0;
+      rgb=cap>.5?mix(vec3(.399,.136,.049),vec3(.736,.367,.114),height):vec3(.694,.578,.327);
+      if(cap<.5)spot=vec2(0.);
+    }
+    rgb*=1.-night*.79;
+    rgb=mix(rgb,vec3(.579,.648,.697)*(1.-night*.73),.47*winter+.42*air.z);
+  }else if(motif<=2||motif==7){
     float bent=pressure(p);
     vec2 dir=vec2(cos(a),sin(a));
     float meadowTone=noise2((p.xz+anchor.xz)*.287);
@@ -97,6 +130,8 @@ void main(){
     p.xz+=breeze*sway*height*h;
     p.y+=height*h;
     vec3 tip=mix(vec3(.386,.536,.251),vec3(.682,.592,.243),.7*meadowTone+.3*n);
+    tip=mix(tip,vec3(.617,.391,.113),.51*autumn);
+    tip=mix(tip,vec3(.641,.597,.463),.62*winter);
     rgb=mix(vec3(.119,.157,.066),tip,height)*(.8+.34*n);
     if((motif==2||motif==7)&&blade>=3){
       p=seed.xyz+vec3(breeze.x*sway,1.,breeze.y*sway)*size;
@@ -128,7 +163,9 @@ void main(){
       vec2 off=turn*side*.619+vec2(-turn.y,turn.x)*(height-.5)*(1.+.47*sin(spin*.719));
       p+=.109*fade*min(1.3,gust)*sin(cycle*3.14)*(basis[0]*off.x+basis[1]*off.y);
       scale=0.;
-      rgb=mix(vec3(.518,.341,.129),vec3(.377,.413,.12),fract(n+b*.742))*(1.-night*.8);
+      rgb=mix(vec3(.518,.341,.129),vec3(.377,.413,.12),fract(n+b*.742));
+      rgb=mix(rgb,vec3(.773,.316,.065),autumn);
+      rgb*=1.-night*.8;
     }else if(motif==5){
       float index=round(fract(seed.w)*64.);
       float arc=index*3.141593/44.;
@@ -170,6 +207,23 @@ flat in int leaf;
 out vec4 colour;
 void main(){
   float radius=dot(spot,spot);
+  if(leaf==2||leaf==3){
+    float rib=abs(spot.x);
+    float edge=pow(max(0.,sin(spot.y*3.141593)),.668);
+    float veins=fract(spot.y*9.4-.433*rib);
+    float teeth=leaf==2?.594+.395*sin(veins*3.141593):.944;
+    if(rib>edge*teeth+.027)discard;
+    vec3 surface=rgb*(.84+.137*sin(veins*3.141593)+.17*spot.x);
+    colour=vec4(surface+.36*rgb*(1.-smoothstep(.0,.067,rib)),1.);
+    return;
+  }
+  if(leaf==4){
+    float y=spot.y;
+    if(y>1.-spot.x*spot.x*.83||y<.162*spot.x*spot.x)discard;
+    float fleck=sin(spot.x*16.4)*cos(y*14.);
+    colour=vec4(rgb*(.89+.44*smoothstep(.807,.974,fleck)+.138*spot.x),1.);
+    return;
+  }
   if(leaf==1){
     if(abs(spot.x)>.947*(1.-pow(abs(spot.y),1.46)))discard;
     colour=vec4(rgb*(.85+.22*spot.x+.27*(1.-smoothstep(.0,.162,abs(spot.x)))),1.);
