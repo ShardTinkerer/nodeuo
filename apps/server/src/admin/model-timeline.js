@@ -1,5 +1,6 @@
 import { RIG_ACTIONS, RIG_LICENCES, rigCost } from '../../../client/src/shared/model-rig.js';
 import { defaultMotion } from '../../../client/src/renderer/diorama-rig.js';
+import { attachMotionGraph } from './model-motion-graph.js';
 
 const $ = (id) => document.getElementById(id);
 const option = (text, value) => new window.Option(text, String(value));
@@ -101,6 +102,7 @@ export function attachTimeline({ edit, redraw, live, reset }) {
     settings = {},
     offsets = {};
   const socket = () => record?.sockets?.[$('socket').value];
+  const graph = attachMotionGraph({ edit, redraw, slider, option });
   const setSocket = (value) => edit({ sockets: { ...record.sockets, [$('socket').value]: value } });
   for (const [name, [label, min, max]] of Object.entries(attributes)) {
     settings[name] = slider(
@@ -138,10 +140,7 @@ export function attachTimeline({ edit, redraw, live, reset }) {
     $('seek').value = String(u);
     $('clock').value = elapsed.toFixed(2) + ' / ' + current.seconds.toFixed(2) + ' s';
     let action = 'idle';
-    if (visible && show2D)
-      action =
-        RIG_ACTIONS.find((name) => (record.motion?.[name] ?? automatic[name]) === Number($('clip').value)) ??
-        'idle';
+    if (visible && show2D) action = graph.action(Number($('clip').value)) ?? 'idle';
     sprite(visible && show2D, record.id, action, u);
   }
   function tick(time) {
@@ -201,7 +200,9 @@ export function attachTimeline({ edit, redraw, live, reset }) {
         const motion = { ...record.motion };
         if (select.value === '') delete motion[action];
         else motion[action] = Number(select.value);
-        edit({ motion });
+        const choreography = { ...record.choreography };
+        delete choreography[action];
+        edit({ motion, choreography });
         if (select.value !== '') {
           $('clip').value = select.value;
           $('clip').onchange();
@@ -225,6 +226,7 @@ export function attachTimeline({ edit, redraw, live, reset }) {
       $('rigging').hidden = $('finish').hidden = !enabled;
       if (!enabled) return;
       if (geometry !== model.mesh) load(model.mesh);
+      graph.sync(model);
       for (const [name, update] of Object.entries(settings)) update(model[name] ?? attributes[name][3]);
       for (const action of RIG_ACTIONS) $('map-' + action).value = model.motion?.[action] ?? '';
       updateSocket();
@@ -246,14 +248,15 @@ export function attachTimeline({ edit, redraw, live, reset }) {
         ? {
             previewClip: Number($('clip').value),
             previewU: elapsed / current.seconds,
-            marker: $('attachment').open ? socket() : null,
+            ...graph.pose($('attachment').open ? socket() : null),
           }
         : {};
     },
     report(result) {
       if (!visible) return;
+      graph.report(result);
       $('gpu').textContent =
-        `${result.accelerated ? 'GPU skinning' : 'CPU fallback'} · ${result.cost} KiB geometry & texture`;
+        `${result.joints ? 'Joint cloud' : result.accelerated ? 'GPU skinning' : 'CPU fallback'} · ${result.cost} KiB geometry & texture`;
       $('clipping').textContent =
         result.depth > 0.035 ? 'Below floor by ' + result.depth.toFixed(2) + ' tiles' : '';
     },

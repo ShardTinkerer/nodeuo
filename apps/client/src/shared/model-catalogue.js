@@ -40,11 +40,12 @@ export const MODEL_MATERIALS = {
   iron: [16, 'Iron'],
   glow: [18, 'Arcane glow'],
   cloth: [15, 'Cloth'],
+  leather: [37, 'Leather'],
   scales: [26, 'Scales'],
   fur: [27, 'Fur'],
 };
 export const OUTFIT_LAYERS = [3, 4, 5, 7, 10, 13, 17, 19, 20, 22, 23, 24];
-export const OUTFIT_SURFACES = ['plain', 'cloth', 'iron', 'glow'];
+export const OUTFIT_SURFACES = ['plain', 'cloth', 'leather', 'iron', 'glow'];
 export const MAX_MODEL_BYTES = 1024 * 1024;
 export const MAX_FACES = 2400;
 export const MAX_GRIP_FACES = 450;

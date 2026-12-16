@@ -34,11 +34,38 @@ export function revenant(r, m, pose, low, kind, skull) {
     gold = lich ? 0x99713d : edge,
     flame = lich ? 0xd8ae6b : wraith ? 0x75b9b6 : 0xb5ab65;
   const hover = robe ? 0.121 + 0.087 * wave : 0;
-  const root = rootJoint(0, 0.847 + hover, 0);
+  const lurch = robe || mummy ? 0 : step * pose.side + 0.32 * pose.breathe;
+  const root = rootJoint(lurch * 0.116, 0.847 + hover - Math.abs(lurch) * 0.088, 0);
   const belly = bone(root, 0.26, 1.394 + 0.232 * recoil + 0.117 * step);
-  const chest = bone(belly, 0.351, robe ? 0.04 : -0.247 - 0.271 * attack, 0.167 * step);
+  const chest = bone(belly, 0.351, robe ? 0.04 : -0.247 - 0.271 * attack - 0.31 * lurch, 0.167 * step);
   const head = bone(chest, 0.214, -0.465 + 0.239 * wave, (mummy ? 0.098 : 0.293) * wave);
-  if (!low && robe) insignia(r, m, kind, head.p, chest.p, belly.p, 0.22, pose);
+  if (!low && robe) {
+    insignia(r, m, kind, head.p, chest.p, belly.p, 0.22, pose);
+    for (let j = 0; j < (lich ? 7 : 4); j++) {
+      const a = pose.seethe + (2 * Math.PI * j) / (lich ? 7 : 4);
+      let last;
+      for (let k = 0; k < (lich ? 4 : 11); k++) {
+        const b = a - k * 0.181;
+        const d = 0.5 + 0.077 * Math.cos(a) + attack * 0.27;
+        const point = pos(
+          chest.p,
+          d * Math.cos(b),
+          (lich ? 0.296 : -0.07 - k * 0.134) + 0.19 * Math.sin(b + pose.wave),
+          d * Math.sin(b),
+        );
+        if (lich && !last) {
+          const peak = pos(point, 0, 0.079, 0);
+          link(pos(point, 0, -0.04, 0), peak, 0.049, 0, gold, 16, 5);
+          link(pos(point, 0, -0.04, 0), pos(point, 0, -0.127, 0), 0.049, 0, 0x67cbb3, 18, 5);
+        }
+        if (last) {
+          tri(last, point, pos(point, 0, 0.046, 0), flame, 18);
+          if (!lich) tri(last, point, pos(last, 0, -0.098, 0), 0x4d736a, 15);
+        }
+        last = point;
+      }
+    }
+  }
   const n = low ? 5 : 7;
   link(root.p, belly.p, 0.183, 0.143, c, robe ? 15 : 17, n);
   link(belly.p, chest.p, 0.161, 0.233, c, robe ? 15 : 17, n);

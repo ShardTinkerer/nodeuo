@@ -11,6 +11,14 @@ const iron = 0x3e3736,
 const velvet = 0x732f37;
 const brazierHeight = (id) => (id === 0x19aa ? 1.91 : id === 0x19bb || id === 0x1f2b ? 0.36 : 0.893);
 const chandelier = /candelabra|candlabra/; // Unlit 0xa27 and 0xa29 use the short tiledata spelling.
+const handLantern = /^(?:(?:red|blue|green|purple) )?lantern(?:_on|_off)?$/;
+const handTorch = /^(?:torch|torch%es%)$/;
+const enamel = {
+  'red lantern': 0x9f4338,
+  'blue lantern': 0x426e98,
+  'green lantern': 0x477358,
+  'purple lantern': 0x885380,
+};
 const holderHeight = (id, height) => (id === 0xa29 ? 15 / 7 : Math.max(0.69, (height || 5) / 7));
 
 // The lit frames of a UO sconce are separate graphics. Unlit holders
@@ -27,7 +35,8 @@ export function furnishingLight({ x, y, z, id, name, flags, height, exhibit }) {
     lift = brazierHeight(id) + 0.163;
   else if (name === 'oven' || name === 'fireplace') lift = 0.734;
   else if (chandelier.test(name)) lift = holderHeight(id, height);
-  else if (name === 'hanging lantern' || name === 'lantern') lift = 0.31;
+  else if (name === 'hanging lantern' || handLantern.test(name)) lift = 0.31;
+  else if (handTorch.test(name)) lift = 0.68;
   else if (name === 'paper lantern') lift = height >= 10 ? 1.123 : 0.31;
   else if (name === 'holiday candle' || name === 'candle of love') lift = 0.379;
   else return null;
@@ -60,10 +69,11 @@ function candles(r, o, near) {
 }
 function lantern({ taper, block, link }, o, near) {
   const lit = !!(o.flags & FLAG_LIGHT_SRC);
+  const finish = o.color ?? enamel[o.name];
   const paper = o.name === 'paper lantern';
   const h = paper && o.height >= 10 ? 0.812 : 0;
   if (h) block(0, 0, 0, 0.063, h, 0.063, wood, 3);
-  taper(0, h, 0, 0.164, 0.164, 0.143, 0.143, 0.082, iron, 16, 6);
+  taper(0, h, 0, 0.164, 0.164, 0.143, 0.143, 0.082, finish ?? iron, 16, 6);
   taper(
     0,
     h + 0.078,
@@ -77,7 +87,7 @@ function lantern({ taper, block, link }, o, near) {
     lit ? 30 : 31,
     6,
   );
-  taper(0, h + 0.391, 0, 0.186, 0.186, 0.059, 0.059, 0.116, brass, 16, 6);
+  taper(0, h + 0.391, 0, 0.186, 0.186, 0.059, 0.059, 0.116, finish ?? brass, 16, 6);
   if (!near) return;
   for (let i = 0; i < 6; i++) {
     const a = ((i + 0.5) * Math.PI) / 3;
@@ -86,13 +96,25 @@ function lantern({ taper, block, link }, o, near) {
       [0.149 * Math.sin(a), h + 0.396, 0.149 * Math.cos(a)],
       0.014,
       0.014,
-      iron,
+      finish ?? iron,
       16,
       4,
     );
   }
   for (const s of [-1, 1]) link([0.058 * s, h + 0.49, 0], [0, h + 0.613, 0], 0.013, 0.014, iron, 16, 5);
   if (o.name === 'hanging lantern') link([0, h + 0.601, 0], [0, h + 0.993, 0], 0.014, 0.014, iron, 16, 5);
+}
+
+// Only the handle takes dye. A dropped cold torch has a charred head,
+// independent of whether the shard assigned it a hue.
+function torch({ taper }, o, near) {
+  const n = near ? 7 : 4;
+  taper(0, 0, 0, 0.037, 0.037, 0.054, 0.054, 0.474, o.color ?? wood, 3, n);
+  taper(0, 0.471, 0, 0.059, 0.059, 0.09, 0.09, 0.14, iron, 16, n);
+  if (near) taper(0, 0.483, 0, 0.069, 0.069, 0.076, 0.076, 0.033, brass, 16, n);
+  if (!(o.flags & FLAG_LIGHT_SRC)) return;
+  taper(0, 0.611, 0, 0.083, 0.083, 0, 0, 0.265, 0xe97729, 30, n, 0.031);
+  if (near) taper(0.028, 0.627, 0.031, 0.05, 0.05, 0, 0, 0.179, 0xffd464, 30, 5);
 }
 
 function flames({ taper }, y, near) {
@@ -306,8 +328,9 @@ export function drawFurnishings(g, o, near) {
     chandelier.test(name)
   )
     candles(rig(g, x, y, z), o, near);
-  else if (name === 'lantern' || name === 'hanging lantern' || name === 'paper lantern')
+  else if (handLantern.test(name) || name === 'hanging lantern' || name === 'paper lantern')
     lantern(rig(g, x, y, z), o, near);
+  else if (handTorch.test(name)) torch(rig(g, x, y, z), o, near);
   else if (name === 'oven' || name === 'fireplace') hearth(g, o, near);
   else if (name === 'throne' || name === 'stone chair' || name === 'ornate elven chairs')
     throne(rig(g, x, y, z, id === 0xb33 || id === 0x1219 || id === 0x2de4 ? east : 0), o, near);

@@ -218,12 +218,13 @@ export function drawProp(g, o, leaves, cache) {
       iron,
     );
   } else if ((id >= 0xf06 && id <= 0xf0e) || /\bbottles?\b|\bpotion$|^flask$/.test(name)) {
-    if (o.serial || d <= 256) bottle(g, o, near);
+    if (o.serial || d <= 256 || g.remaining > 1600) bottle(g, o, near);
   } else if (id >= 0xeed && id <= 0xef2) {
-    if (o.serial || d <= 225) coins(g, o, near);
+    if (o.serial || d <= 225 || g.remaining > 1600) coins(g, o, near);
   } else if (id === 0x1011 || (id >= 0x1769 && id <= 0x176b) || /\bkey$/.test(name)) {
     if (!near) {
-      if (o.serial) g.box(x, y + 0.012, z, 0.225, 0.044, 0.074, o.color ?? brass, 1, 16);
+      if (o.serial || g.remaining > 1600)
+        g.box(x, y + 0.012, z, 0.225, 0.044, 0.074, o.color ?? brass, 1, 16);
       return true;
     }
     const ring = name === 'key ring' || id === 0x1011 || (id >= 0x1769 && id <= 0x176b);
@@ -238,8 +239,29 @@ export function drawProp(g, o, leaves, cache) {
   } else if (near && /^(?:plate|platter of food|food|cooked bird%s%|roast pig%s%)$/.test(name)) {
     const food = name !== 'plate';
     kit(g, food ? 'plate_food_B' : 'plate', rig(g, x, y, z, 0.36, food ? 0.704 : 0.46).point);
+  } else if (name === 'roast pig%s%' || name === 'cooked bird%s%') {
+    g.cone(x, y, z, 0.31, 0.314, 0.032, 0xba946c, 7, 1, 15);
+    g.cone(x, y + 0.032, z, 0.246, 0.126, 0.213, 0xae562f, 6, 1, 15);
   } else if (near && name === 'candle' && o.flags & 0x800000) {
-    kit(g, 'candle_lit', rig(g, x, y, z, 0.15, 0.43).point);
+    // The candle kit shares material zero between wick and wax. Remap
+    // its four wax swatches only. The flame keeps its emissive surface.
+    const surface =
+      o.color == null
+        ? g
+        : {
+            face(a, b, c, base, brightness, mat) {
+              const wax = waxTone.get(base);
+              const color = mat === 0 && wax != null ? tint(o.color, wax) : base;
+              g.face(a, b, c, color, brightness, mat);
+            },
+          };
+    kit(surface, 'candle_lit', rig(g, x, y, z, 0.15, 0.43).point);
   } else return drawCurio(g, o, near) || provisions(g, o, near) || smallGoods(g, o, near);
   return true;
 }
+const waxTone = new Map([
+  [0xbda48c, 0.79],
+  [0xdccfc1, 1],
+  [0xe3d9cf, 1.04],
+  [0xf6f3ef, 1.17],
+]);

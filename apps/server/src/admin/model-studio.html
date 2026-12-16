@@ -125,6 +125,7 @@
             <button id="compare-toggle" aria-pressed="false" title="Show the matching UO animation">
               2D
             </button>
+            <button type="button" id="motion-toggle" aria-pressed="false">Graph</button>
           </div>
           <input
             type="range"
@@ -207,6 +208,67 @@
         <section id="rigging" hidden>
           <h2>Animation</h2>
           <small id="summary"></small>
+          <details id="motion-graph">
+            <summary>Motion graph · <span id="mapped"></span></summary>
+            <div class="state-lane" id="gait-states"></div>
+            <small class="lane-caption">↓ Server action · resume movement ↑</small>
+            <div class="state-lane" id="event-states"></div>
+            <div class="state-lane" id="end-states"></div>
+            <div id="state-card">
+              <div class="row">
+                <strong id="active-motion"></strong><button id="next-take" type="button">Next take</button>
+              </div>
+              <small id="state-note"></small>
+              <button id="fallback-pose" type="button" aria-pressed="false">Rehearse response</button>
+              <div id="take-options"></div>
+              <div id="motion-timing">
+                <select id="transition-from" aria-label="Blend from state"></select>
+              </div>
+              <button id="auto-takes" type="button">Reset this action</button>
+            </div>
+            <small
+              >Checked takes rotate on consecutive actions. Contact aligns the selected point with the action
+              midpoint. Single-action mapping below replaces this set.</small
+            >
+          </details>
+          <details id="rig-profile">
+            <summary>Motion profile</summary>
+            <small
+              >Keep a copy in this tab, then open a compatible model. Match actions and sockets by name
+              without copying geometry or publication rights.</small
+            >
+            <div class="row">
+              <button id="copy-rig" type="button">Remember</button>
+              <button id="paste-rig" disabled type="button">Apply profile</button>
+            </div>
+            <small id="profile-status" role="status"></small>
+          </details>
+          <details id="pose-lab">
+            <summary>Joints and stride</summary>
+            <label for="bone-inspector">Inspect a joint</label>
+            <select id="bone-inspector"></select>
+            <small id="bone-position"></small>
+            <label class="toggle"><input id="show-joints" type="checkbox" /> Show joint cloud</label>
+            <label class="toggle"><input id="preview-lod" type="checkbox" /> Preview distant mesh</label>
+            <small id="lod-budget"></small>
+            <label class="toggle"><input id="plant-feet" type="checkbox" /> Lock feet during travel</label>
+            <div id="gait-control"></div>
+            <button type="button" id="auto-stride">Use automatic stride</button>
+            <small id="chain-count"></small>
+            <button id="scan-pose" type="button">Scan current clip</button>
+            <small id="scan-results" role="status"></small>
+          </details>
+          <details>
+            <summary>Transfer from another GLB</summary>
+            <small
+              >Use a matching bind skeleton and compatible joint names. Review redistribution rights for both
+              sources.</small
+            >
+            <input id="donor-file" type="file" accept=".glb" />
+            <select id="donor-clip" aria-label="Source movement"></select>
+            <button id="add-take" type="button" disabled>Append clip</button>
+            <small id="donor-status" role="status"></small>
+          </details>
           <div id="motion-settings"></div>
           <details>
             <summary>Match clips to actions</summary>
@@ -273,6 +335,7 @@
         <select id="body-filter" aria-label="Model coverage">
           <option value="">All models</option>
           <option value="rig">Animated GLB</option>
+          <option value="anatomy">Native rig</option>
           <option value="custom">Other overrides</option>
           <option value="auto">Procedural</option>
           <option value="missing">Generic fallback</option>

@@ -33,6 +33,7 @@ const activities = [
   ['market', 'carnival', 'Carnival'],
   ['gate', 'wonders', 'Wonders'],
   ['gate', 'legends', 'Legends'],
+  ['gate', 'bestiary', 'Bestiary Island'],
   ['market', 'council', 'City government'],
   ['market', 'commission', 'Player commissions'],
   ['market', 'mentor', 'Apprenticeship'],
@@ -253,7 +254,7 @@ export function openWorkbench(ctx, state, options = {}) {
     pair(12, 'Previous', () => guide(zones.at(n - 1).id));
     pair(13, 'Next', () => guide(zones[(n + 1) % zones.length].id));
   } else if (tab === 'travel') {
-    put(176,99,225,'Travel to a district',53);
+    button(176,99,220,'Bestiary Island',()=>run('gmland','bestiary'),68);
     button(412,99,178,'Studios',()=>open('travel',{studio:'studio'}),65);
     zones.forEach((zone, i) => pair(i, zone.name, () => move(zone.id)));
     pair(13, 'Field guide', () => guide());

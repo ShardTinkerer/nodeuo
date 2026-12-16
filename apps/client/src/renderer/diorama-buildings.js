@@ -13,9 +13,10 @@ import {
   FLAG_NOSHOOT,
 } from '../shared/tiledata-flags.js';
 import { drawArches, masonryAxis, merlon, openingTrim } from './diorama-masonry.js';
-import { drawFloors } from './diorama-floors.js';
+import { drawFloors, districtPiece, districtMaterial, drawCorner } from './diorama-floors.js';
 import { doorHints, threshold, doorStyle } from './diorama-door-catalogue.js';
 import { drawDoor } from './diorama-doors.js';
+import { drawAttachment } from './diorama-attachments.js';
 import { collectFountain, drawFountains, drawWell } from './diorama-fountains.js';
 import { exterior, drawExterior } from './diorama-outdoors.js';
 import { crossing, drawCrossings } from './diorama-crossings.js';
@@ -194,6 +195,8 @@ const level = (t) => Math.round(t.y * 7);
 const pos = (t) => key(t.x, t.z) + ',' + level(t);
 
 function style(t) {
+  const district = districtMaterial(t);
+  if (district) return district;
   if (/dungeon/.test(t.name)) return [0x716d65, STONE];
   if (/paver|cobblestone|flagstone/.test(t.name)) return [/dark/.test(t.name) ? 0x786f65 : 0xaba18f, 11];
   if (/log|wood|boards|timber|plank|hide|bamboo|^deck$/.test(t.name)) return [timber, WOOD];
@@ -220,6 +223,8 @@ function kind(t, house, surface) {
   // must be laid horizontally, even when they are one Z unit thick.
   if (/^(?:wooden (?:bridge|planks?|logs)|deck|gang plank)$/.test(n) && t.height <= 3) return 'floor';
   if (crossing(t)) return 'crossing';
+  const piece = districtPiece(t);
+  if (piece) return piece;
   // The number of corners differs between staircase families. The
   // final solid block is not always the thirteenth piece in stairs.txt.
   if (
@@ -317,7 +322,12 @@ function stair(g, t) {
   // The first four pieces in stairs.txt rise N/E/S/W. Examples in
   // multi.mul also contain flared stair ends on a south entrance.
   // Without stairs.txt, the two high tiledata bits encode N/E/W/S.
-  const side = t.stair >= 0 && t.stair < 4 ? t.stair : [0, 1, 3, 2][t.flags >>> 30];
+  // Gargish steps have only two combinations of the flag bits. Their
+  // four consecutive graphics face east, north, south and west.
+  const side = t.stair >= 0 && t.stair < 4 ? t.stair
+    : /^(gargstair|gragstair)/.test(t.name) ? [1, 0, 2, 3][(t.id - 0x435a) & 3]
+    : !t.name && t.exhibit === 'district' && t.id >= 0x360a && t.id <= 0x360d ? [1, 2, 0, 3][t.id - 0x360a]
+    : [0, 1, 3, 2][t.flags >>> 30];
   const length = Math.max(2, t.height || 5) / 7;
   for (let i = 0; i < 3; i++) {
     const across = side & 1;
@@ -535,6 +545,12 @@ export function drawBuildings(g, model, doorLeaves, windows) {
   const levels = new Map(model.ground.map((t) => [key(t.x, t.z), t.y]));
   const sorted = new Set();
   function visit(t, house) {
+    // Exports mark some wall decorations as masonry. They must be thin
+    // and independently pickable even when a wall shares the same tile.
+    if (!house && drawAttachment(g, t)) {
+      handled.add(t);
+      return;
+    }
     const part = kind(t, house, levels.get(key(t.x, t.z)) ?? 0);
     if (!part) {
       if (house && !fixture(g, t)) props.push(t);
@@ -646,6 +662,10 @@ export function drawBuildings(g, model, doorLeaves, windows) {
   };
   for (const t of doors.values()) panel(g, t, orientation(t, walls), 'door', context);
   for (const { t, part, house } of parts) {
+    if (part === 'corner') {
+      drawCorner(g, t, style(t));
+      continue;
+    }
     if (part === 'support') {
       const [color, material] = style(t);
       g.box(t.x, t.y, t.z, 1, t.height / (t.flags & FLAG_BRIDGE ? 14 : 7) - 0.003, 1, color, 0.93, material);

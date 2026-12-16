@@ -313,7 +313,7 @@ export function drawCurio(g, o, near) {
   if (!kind || (!o.serial && !o.name)) return false;
   const { x, y, z } = o;
   if (!near) {
-    if (o.serial || o.height > 3) {
+    if (o.serial || o.height > 3 || g.remaining > 1600) {
       const tall = kind === 'scarecrow' || kind === 'dress';
       g.cone(x, y, z, 0.174, 0.121, tall ? 1.32 : 0.151, o.color ?? 0x957958, 6, 1, 15);
     }

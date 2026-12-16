@@ -1,3 +1,35 @@
+// Re-score only pending work. A tile that just came into view must overtake
+// old edge requests even when their populate jobs were queued first.
+export function scorePending(queue, stamp, centerX, centerY, dx, dy) {
+  for (const chunk of queue) {
+    const x = chunk.cx + 0.5 - centerX / 8;
+    const y = chunk.cy + 0.5 - centerY / 8;
+    const visible = chunk._visibleStamp === stamp;
+    const tier = !visible ? 2 : chunk._leadStamp === stamp ? 1 : 0;
+    chunk._populateTier = tier;
+    chunk._populatePriority = tier * 1e6 + (x * x + y * y) * 100 - (dx * x + dy * y) * 35;
+  }
+}
+
+export function streamSample(tiles, now) {
+  let waiting = 0,
+    max = 0;
+  for (const key of tiles._visibleChunkKeys ?? []) {
+    const chunk = tiles.visuals.get(key);
+    if (!chunk || chunk.ready || (chunk._leadStamp === tiles._visibleChunkStamp && chunk._leadStamp))
+      continue;
+    waiting++;
+    max = Math.max(max, now - (chunk._queuedAt ?? now));
+  }
+  return {
+    waiting,
+    oldest: Math.round(max),
+    pending: tiles._chunkPopulateQueue.length,
+    active: tiles._chunkPopulateActive,
+    frame: Math.round(tiles._streamFrameEma * 10) / 10,
+  };
+}
+
 // Only extrapolate real steps, never a camera pan, facet jump or teleport.
 export function aheadChunks(prev, x, y, facet, reach, width, height) {
   if (!prev || prev.facet !== facet) return [];

@@ -184,9 +184,9 @@ function bellows({ block, taper, link }, near, frame) {
   }
 }
 
-function hammer({ block, link }, near, long) {
+function hammer({ block, link }, near, long, color) {
   link([-0.164, 0.062, 0], [long ? 0.447 : 0.265, 0.036, 0], 0.024, 0.028, oak, 3, 6);
-  block(-0.144, 0, 0, 0.112, 0.128, 0.241, iron, 16);
+  block(-0.144, 0, 0, 0.112, 0.128, 0.241, color ?? iron, 16);
   if (near) {
     for (const s of [-1, 1]) block(-0.144, 0.001, s * 0.128, 0.121, 0.134, 0.031, steel, 16);
     block(-0.141, 0.127, 0, 0.045, 0.009, 0.037, oak, 3);
@@ -418,6 +418,7 @@ export function drawWorkshop(g, o, near = true, index) {
       at(id === 0x13e3 || id === 0xfb4 || id === 0x102a ? -0.371 : east - 0.371),
       near,
       id === 0xfb4 || id === 0xfb5,
+      color,
     );
   } else if (id === 0xfbb || id === 0xfbc) {
     // At Britain the tongs are at z=3 on a five-unit anvil. Only raise

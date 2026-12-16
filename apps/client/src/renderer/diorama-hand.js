@@ -31,7 +31,10 @@ export function hand(r, p, side, pose, skin, mat, detail, reach = 0) {
       ? (u, v, w) => local(u - w * 0.16, v + w * (0.36 + reach * 0.19), w)
       : (u, v, w) => local(v, -w, -u + 0.19 * w);
   const close = detail === 2;
-  const n = close ? 6 : 4;
+  // Nearby full figures also feed the offline rig compiler. Keep their
+  // knuckle, pad and nail topology identical in every hand pose.
+  const sculpt = detail === 3;
+  const n = close || sculpt ? 6 : 4;
   if (!detail) {
     const end = grip ? local(0.002, 0, 0.044) : point(0, -0.006, 0.105);
     r.sweep(
@@ -71,7 +74,7 @@ export function hand(r, p, side, pose, skin, mat, detail, reach = 0) {
         [point(0, 0, 0.038), 0.046, 0.015],
         [point(-0.004, 0, 0.048), 0],
       ];
-  r.sweep(palm, width, skin, mat, close ? 9 : 6);
+  r.sweep(palm, width, skin, mat, close || sculpt ? 9 : 6);
   const armour = mat === 16;
   const nail = mat === 17 ? tint(skin, 1.14) : tint(skin, 0.87);
   for (let i = 0; i < 4; i++) {
@@ -87,13 +90,16 @@ export function hand(r, p, side, pose, skin, mat, detail, reach = 0) {
       c = local(fist ? -0.012 : -0.029, y - 0.004, 0.022 - h);
       end = local(fist ? 0.014 : -0.029, y - 0.006, 0.019 - (span - 0.051));
     } else {
-      const fan = cast ? 0.29 + 0.67 * reach : 0.087;
-      const curl = cast ? 0.054 * (1 - reach) + 0.006 * (i - 1) ** 2 + 0.009 : 0.036 + i * 0.006;
+      // The index finger extends first, followed by the smaller ones.
+      // Blend joint angles smoothly as the spell passes the raised palm.
+      const release = cast ? Math.max(0, Math.min(1, (reach - i * 0.055) * (1 + i * 0.063))) : 0;
+      const fan = cast ? 0.29 + 0.67 * release : 0.087;
+      const curl = cast ? 0.054 * (1 - release) + 0.006 * (i - 1) ** 2 + 0.009 : 0.036 + i * 0.006;
       const root = 0.041 - (i - 1) ** 2 * 0.0022;
       const f = (t) =>
         point(
           u * (1 + t * fan),
-          -curl * t * t + (cast ? 0.038 * t * reach + Math.sin(t * Math.PI) * 0.008 : 0),
+          -curl * t * t + (cast ? 0.038 * t * release + Math.sin(t * Math.PI) * 0.008 : 0),
           root + t * (span - 0.54 * curl),
         );
       a = f(-0.22);
@@ -107,9 +113,29 @@ export function hand(r, p, side, pose, skin, mat, detail, reach = 0) {
       [b, radius],
       [c, radius * 0.88],
     ];
-    if (close) rows.push([pad, radius * 0.72]);
+    if (close || sculpt) rows.push([pad, radius * 0.72]);
     rows.push([end, 0]);
     r.sweep(rows, width, skin, mat, n);
+    if (sculpt) {
+      // The tapered nail sits on the distal phalanx. Derive the dorsal
+      // direction from the local bend to keep it flush as the finger curls.
+      const direction = grip ? [-side, 0, 0] : cast ? [0, 1, -0.37] : [side, 0, 0];
+      const v = pad.map((x, j) => x - c[j]);
+      const projection =
+        direction.reduce((d, x, j) => d + x * v[j], 0) / (v[0] ** 2 + v[1] ** 2 + v[2] ** 2 || 1);
+      const normal = direction.map((x, j) => x - v[j] * projection);
+      const k = radius / (Math.hypot(...normal) || 1);
+      const nailPoint = (p, edge, d) =>
+        p.map((x, j) => x + d * (k * normal[j] + radius * 0.46 * edge * width[j]));
+      r.quad(
+        nailPoint(c, -1, 0.91),
+        nailPoint(c, 1, 0.91),
+        nailPoint(pad, 1, 0.754),
+        nailPoint(pad, -1, 0.754),
+        nail,
+        mat,
+      );
+    }
     if (armour && grip && close) {
       // A dark flexure under each finger plate, with a bright lip on
       // its leading edge. The pads stay aligned when the fist closes.
@@ -129,7 +155,16 @@ export function hand(r, p, side, pose, skin, mat, detail, reach = 0) {
         mat,
       );
       const root = point(u * 0.44, 0.022, -0.026);
-      r.tri(root, shift(a, -0.003, 0.017, -0.008), shift(a, 0.003, 0.017, -0.008), tint(skin, 1.07), mat);
+      const high = at(a, 0, 0.018);
+      for (const edge of [-1, 1]) {
+        const mid = at(a, edge * 0.008, 0.013);
+        r.tri(root, mid, high, tint(skin, edge > 0 ? 1.07 : 0.93), mat);
+        r.tri(high, mid, at(b, 0, radius), tint(skin, edge > 0 ? 1.04 : 0.9), mat);
+      }
+      if (armour) {
+        const bend = b.map((v, k) => v * 0.86 + a[k] * 0.14);
+        r.link(bend, b, radius * 1.17, radius * 1.13, tint(skin, 0.53), 16, 5);
+      }
     }
   }
   const thumb = grip
@@ -144,8 +179,8 @@ export function hand(r, p, side, pose, skin, mat, detail, reach = 0) {
         [point(-0.013, -0.003, -0.044), 0.022],
         [point(-0.036, -0.008, -0.025), 0.021],
         [point(-0.055, -0.014, -0.001), 0.016],
-        [point(cast ? -0.076 : -0.056, -0.019, 0.024), 0.012],
-        [point(cast ? -0.082 : -0.056, -0.019, 0.036), 0],
+        [point(cast ? -0.055 - reach * 0.021 : -0.056, -0.019, 0.024), 0.012],
+        [point(cast ? -0.052 - reach * 0.03 : -0.056, cast ? -0.032 + reach * 0.02 : -0.019, 0.036), 0],
       ];
   r.sweep(thumb, grip ? Y : cast ? Y : X, skin, mat, n);
   if (armour && grip) {
@@ -172,7 +207,18 @@ export function hand(r, p, side, pose, skin, mat, detail, reach = 0) {
 
 // A shaped cuff surrounds the wrist. Its two seams share the same centre
 // line as the sleeve, including when a camera-space gesture crosses the view.
-export function sleeve(r, elbow, wrist, base, leather, material, detail, metal = false, cast = false) {
+export function sleeve(
+  r,
+  elbow,
+  wrist,
+  base,
+  leather,
+  material,
+  detail,
+  metal = false,
+  cast = false,
+  cuffMaterial = metal ? 16 : 3,
+) {
   const f = (t) => [
     elbow[0] + (wrist[0] - elbow[0]) * t,
     elbow[1] + (wrist[1] - elbow[1]) * t,
@@ -201,7 +247,7 @@ export function sleeve(r, elbow, wrist, base, leather, material, detail, metal =
     ],
     X,
     leather,
-    metal ? 16 : 3,
+    cuffMaterial,
     n,
   );
   for (const k of [0.49, 0.92]) {
@@ -247,8 +293,8 @@ export function sleeve(r, elbow, wrist, base, leather, material, detail, metal =
     r.tri(crest, corner, top, tint(border, 0.87), 16);
     const inset = onCuff(0.746, 0.294 * s, 0.009);
     const apex = onCuff(0.745, 0, 0.016);
-    r.tri(onCuff(0.616, 0, 0.007), inset, apex, tint(leather, 1.42), metal ? 16 : 3);
-    r.tri(apex, inset, onCuff(0.859, 0, 0.008), tint(leather, 0.83), metal ? 16 : 3);
+    r.tri(onCuff(0.616, 0, 0.007), inset, apex, tint(leather, 1.42), cuffMaterial);
+    r.tri(apex, inset, onCuff(0.859, 0, 0.008), tint(leather, 0.83), cuffMaterial);
     const edge = (t, w) => onCuff(t, (0.73 + w) * s, 0.002);
     r.quad(edge(0.54, 0), edge(0.91, 0), edge(0.91, 0.072), edge(0.54, 0.072), border, 16);
     for (let j = 0; j < 3; j++) {

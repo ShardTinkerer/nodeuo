@@ -1,5 +1,7 @@
 # Playing in 3D
 
+**Bestiary Island.** Enter `[gmland bestiary` in GM Land and look north. Use `[bestiary` on the 2D map to compare actions, or inspect a figure in 3D. The [island guide](3d-island.md) covers the wardrobe, stage selection, performance counters and links to the animation tools.
+
 **Quick tour.** Enter `[gmland legends` on the GM Land map and press **F8**. The private cast appears to the west for 26 seconds. Read the [field guide](3d-legends.md) to reproduce the scenes, try the visual spell editor and inspect the performance counters.
 
 ## Your first walk
@@ -74,7 +76,7 @@ Use an isolated GM Land session for these examples. The travel and item commands
 
 ## Characters and equipment
 
-Open the expanded paperdoll with **P** and choose **3D**. Drag the portrait to see the back of a cloak or pack. In the world, use **F8** to enter first person and **T** to look over the shoulder. Equip a book, staff, ring or lantern. Look for changes to wrist details, the grip, the outer layer of a sleeve and the free hand during an attack. The camera clears both hands for casting. The server still owns the item and determines which layers can be occupied together.
+Open the expanded paperdoll with **P** and choose **3D**. Drag the portrait to see the back of a cloak or pack. In the world, use **F8** to enter first person and **T** to look over the shoulder. Equip a book, staff, ring or lantern. Look for changes to wrist details, the grip, the outer layer of a sleeve and the free hand during an attack. During a cast an equipped spellbook can stay open while the free hand traces the school's seal. The server still owns the item and determines which layers can be occupied together. See [Riders, portraits and spell gestures](3d-riders.md).
 
 The character renderer uses articulated limbs, shaped sleeves, fingers, faces, hair, headwear, outer garments and accessories. The portrait uses the same outfit without its mount. A partial set of clothes can cover inner layers. The first-person camera draws what falls within the hand view. Ghosts and transformations keep their own silhouettes.
 

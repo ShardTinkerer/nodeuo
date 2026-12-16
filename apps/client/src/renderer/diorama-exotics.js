@@ -67,17 +67,35 @@ function legs(r, pose, low, coat, quad, h, z, width, fur = false) {
         step = f * pose.step * (quad ? 0.78 : 1);
       const lift = Math.max(0, f * pose.lift);
       const hip = [x * 0.81, h, d * z];
-      const knee = [x * 1.14, 0.59 * h + lift * 0.5, d * z + 0.252 + step * 0.42];
+      const knee = [x * 1.14, 0.59 * h + lift * 0.5, d * z + (d > 0 && !fur ? -0.115 : 0.252) + step * 0.42];
       const hock = [x * 1.19, 0.32 * h + lift * 0.62, d * z - 0.108 + step * 0.77];
       const heel = [x * 1.24, 0.071 + lift, d * z + step];
       const mat = fur ? 27 : 26;
-      r.link(hip, knee, width * 0.84, width * 0.5, coat, mat, n);
-      r.link(knee, hock, width * 0.49, width * 0.31, coat, mat, n);
-      r.link(hock, heel, width * 0.31, width * 0.221, tint(coat, 0.81), mat, n);
-      if (!low) {
-        const k = width * 0.52;
-        r.oval(...knee, k, k * 1.04, k, coat, mat, 6);
-        r.oval(...hock, k * 0.621, k * 0.72, k * 0.672, tint(coat, 0.93), mat, 5);
+      if (!low && !fur) {
+        const muscle = [x, 0.8 * h + lift * 0.27, (hip[2] + knee[2]) * 0.5];
+        r.sweep(
+          [
+            [[hip[0], hip[1] + h * 0.24, hip[2]], 0],
+            [hip, width * 0.761, width * 0.886],
+            [muscle, width * 0.719, width * 0.79],
+            [knee, width * 0.5, width * 0.57],
+            [hock, width * 0.311, width * 0.381],
+            [heel, 0.069, 0.064],
+          ],
+          [1, 0, 0],
+          coat,
+          mat,
+          7,
+        );
+      } else {
+        r.link(hip, knee, width * 0.84, width * 0.5, coat, mat, n);
+        r.link(knee, hock, width * 0.49, width * 0.31, coat, mat, n);
+        r.link(hock, heel, width * 0.31, width * 0.221, tint(coat, 0.81), mat, n);
+        if (!low) {
+          const k = width * 0.52;
+          r.oval(...knee, k, k * 1.04, k, coat, mat, 6);
+          r.oval(...hock, k * 0.621, k * 0.72, k * 0.672, tint(coat, 0.93), mat, 5);
+        }
       }
       r.link(heel, [heel[0], heel[1] - 0.012, heel[2] + 0.18], 0.068, 0.052, coat, mat, n);
       if (!low)
@@ -110,21 +128,44 @@ function dinosaur(r, m, p, low) {
   const n = low ? 5 : 8;
   const hip = rootJoint(0, h + Math.abs(p.step) * 0.17, -0.36);
   const spine = bone(hip, 0.86, (quad ? 0 : 0.21) - 0.125 * p.attack + p.recoil * 0.17, p.step * 0.27);
-  r.oval(...hip.p, 0.39, 0.436, 0.49, c, 26, n);
-  r.link(hip.p, spine.p, 0.419, quad ? 0.409 : 0.29, c, 26, n + 1);
-  r.oval(...spine.p, 0.362, 0.383, 0.389, c, 26, n);
+  if (low) {
+    r.oval(...hip.p, 0.39, 0.436, 0.49, c, 26, n);
+    r.link(hip.p, spine.p, 0.419, quad ? 0.409 : 0.29, c, 26, n + 1);
+    r.oval(...spine.p, 0.362, 0.383, 0.389, c, 26, n);
+  }
   r.link(at(hip, 0, -0.32), at(spine, 0, -0.259), 0.11, 0.135, light, 26, n);
   legs(r, p, low, c, quad, h, 0.357, quad ? 0.297 : 0.245);
   const neck = bone(
     spine,
     long ? 1.174 : 0.46,
     (long ? 1.12 : trike ? 0.209 : 0.291) - (quad ? 0.147 : 0.361) * p.attack,
-    p.wave * 0.07,
+    p.wave * 0.07 + p.look * 0.368,
   );
   const head = bone(neck, 0.25, (long ? -1.27 : quad ? -0.26 : -0.58) + 0.357 * p.attack);
   const skull = carnivore ? 0.293 : trike ? 0.275 : 0.192;
-  r.link(spine.p, neck.p, 0.29, skull * 0.769, c, 26, n);
-  r.link(neck.p, head.p, skull * 0.792, skull, c, 26, n);
+  if (low) {
+    r.link(spine.p, neck.p, 0.29, skull * 0.769, c, 26, n);
+    r.link(neck.p, head.p, skull * 0.792, skull, c, 26, n);
+  } else {
+    const chest = quad ? 0.406 : 0.34;
+    r.sweep(
+      [
+        [at(hip, 0, 0, -0.509), 0],
+        [at(hip, 0, -0.038, -0.269), 0.313, 0.328],
+        [hip.p, 0.416, 0.455],
+        [at(spine, 0, -0.045, -0.417), 0.412 + 0.023 * p.wave, 0.459],
+        [spine.p, chest, chest * 1.06],
+        [at(neck, 0, 0, long ? -0.747 : -0.211), 0.267, 0.291],
+        [at(neck, 0, 0, long ? -0.287 : -0.098), skull * 0.813, skull * 0.872],
+        [neck.p, skull * 0.748, skull * 0.809],
+        [head.p, skull * 0.769, skull * 0.76],
+      ],
+      [1, 0, 0],
+      c,
+      26,
+      m.bindSkin ? 12 : 8,
+    );
+  }
   r.oval(...head.p, skull, skull * 1.061, skull * 1.137, c, 26, n);
   const nose = at(head, 0, 0.013, skull * 1.98);
   const jaw = bone(head, skull * 1.91, -0.152 - (carnivore ? 0.432 : 0.103) * p.attack);
@@ -209,11 +250,19 @@ function dinosaur(r, m, p, low) {
     last = [base, tip];
   }
   let tail = bone(hip, 0, -0.31, Math.PI - p.step * 0.3);
+  const rows = [[hip.p, 0.291, 0.301]];
   for (let i = 0; i < 7; i++) {
-    const tip = bone(tail, quad ? 0.209 : 0.303, 0.054, 0.08 * Math.sin(i + p.wave * 1.4) + 0.224 * p.step);
-    r.link(tail.p, tip.p, 0.286 - i * 0.039, 0.247 - i * 0.039, i % 2 ? c : tint(c, 0.874), 26, n);
+    const tip = bone(
+      tail,
+      quad ? 0.209 : 0.303,
+      0.054,
+      0.11 * (Math.sin(i * 0.82) * p.turn - Math.cos(i * 0.82) * p.wave) + 0.142 * p.step,
+    );
+    if (low) r.link(tail.p, tip.p, 0.286 - i * 0.039, 0.247 - i * 0.039, i % 2 ? c : tint(c, 0.874), 26, n);
+    else rows.push([tip.p, i === 6 ? 0 : 0.247 - i * 0.039]);
     tail = tip;
   }
+  if (!low) r.sweep(rows, [1, 0, 0], c, 26, m.bindSkin ? 11 : 7);
 }
 
 function shell(r, m, p, low) {
@@ -265,7 +314,11 @@ function flyer(r, m, p, low) {
   for (const s of sides) {
     const arm = [s * 0.668, h + 0.136, 0.168];
     const wrist = [s * 1.216, h + 0.228 + p.wave * 0.378, 0.281];
-    const tip = [s * 2.151, h + 0.297 + p.wave * 0.707, -0.397];
+    const tip = [
+      s * (2.151 - 0.09 * p.attack),
+      h + 0.297 + p.wave * 0.707 - 0.19 * p.turn,
+      -0.397 - p.attack * 0.182,
+    ];
     const claw = [s * 0.172, h - 0.174, -0.746];
     const root = [0, h, 0.218];
     for (const [a, b] of [
@@ -274,21 +327,43 @@ function flyer(r, m, p, low) {
       [wrist, tip],
     ]) {
       r.link(a, b, 0.048, 0.032, c, 26);
-      r.tri(a, b, claw, tint(c, 0.841), 15);
+      if (low) r.tri(a, b, claw, tint(c, 0.841), 15);
     }
     r.link(root, claw, 0.074, 0.019, c, 26);
     r.oval(s * 0.106, h + 0.391, 0.426, 0.024, 0.035, 0.041, 0xe0bb61, 18, 4);
-    if (!low)
-      for (let j = 0; j < 4; j++)
-        r.link(
-          wrist,
-          [s * (0.352 + j * 0.294), h - 0.115, -0.623 + j * 0.084],
-          0.024,
-          0.006,
-          tint(c, 0.696),
+    if (!low) {
+      const panel = [];
+      const trailing = [
+        claw,
+        [s * 0.661, h - 0.064 + p.wave * 0.17, -0.551],
+        [s * 1.128, h + 0.062 + p.wave * 0.361, -0.418],
+        tip,
+      ];
+      for (let j = 0; j <= 4; j++) {
+        const t = j / 4;
+        const row = [root, arm, wrist].map((point, i) => {
+          const end = trailing[i];
+          return [
+            point[0] + t * (end[0] - point[0]),
+            point[1] + t * (end[1] - point[1]) + 0.084 * Math.sin(t * Math.PI),
+            point[2] + t * (end[2] - point[2]),
+          ];
+        });
+        if (j) r.tri(panel[j - 1][2], row[2], tip, tint(c, 0.905), 15);
+        panel.push(row);
+      }
+      r.surface(panel, tint(c, 0.847), 15);
+      for (let k = 1; k < 3; k++) {
+        r.sweep(
+          panel.map((row, j) => [row[k], 0.027 - j * 0.004]),
+          [1, 0, 0],
+          tint(c, 0.691),
           26,
-          4,
+          5,
         );
+      }
+      r.link(wrist, [s * 1.249, wrist[1] + 0.12, wrist[2] + 0.115], 0.034, 0, ivory, 0, 5);
+    }
   }
 }
 

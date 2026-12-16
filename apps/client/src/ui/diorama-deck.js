@@ -1,8 +1,7 @@
-import { createDioramaActions, MAGERY } from '../renderer/diorama-actions.js';
+import { createDioramaActions, schools } from '../renderer/diorama-actions.js';
 import { spellIconId } from './gumps/spell-data.js';
 import { bus } from '../core/event-bus.js';
 import { party as partyManager } from '../managers/party-manager.js';
-const quick = [4, 5, 18, 30];
 const keys = {
   KeyV: 'war',
   KeyX: 'attack',
@@ -39,7 +38,8 @@ export function createDeck(root, scene, world, assets, prepare, placementRay) {
   bar.innerHTML = `<button data-act="war" title="Toggle war mode (V)"><kbd>V</kbd>${sigil('war')}<b>Peace</b></button>
  <button data-act="attack" title="Attack the character under the reticle (X)"><kbd>X</kbd>${sigil('attack')}<b>Attack</b></button>
  <div class="d-grimoire"><div class="d-quick"></div>
- <select aria-label="Magery spell"></select></div>
+ <select aria-label="Magery spell" class="d-spell"></select>
+ <select aria-label="Spell school" class="d-school"></select></div>
  <button data-act="cast" title="Cast selected spell (C)"><kbd>C</kbd>${sigil('cast')}<b>Cast</b></button>
  <button data-act="use" title="Use a character, mount or dismount (U)"><kbd>U</kbd>${sigil('use')}<b>Use</b></button>`;
   root.querySelector('.d-lower').insertBefore(bar, root.querySelector('.d-tools'));
@@ -57,38 +57,55 @@ export function createDeck(root, scene, world, assets, prepare, placementRay) {
   root.querySelector('footer').prepend(ui);
   const $ = (s) => root.querySelector(s),
     select = bar.querySelector('select');
-  for (let i = 1; i <= 8; i++) {
-    const circle = document.createElement('optgroup');
-    circle.label = 'Circle ' + i;
-    for (const spell of MAGERY.filter((s) => s.circle === i)) {
-      const option = document.createElement('option');
-      option.value = String(spell.id);
-      option.textContent = spell.name + ' · ' + spell.mana + ' mana';
-      circle.append(option);
+  const school = bar.querySelector('.d-school');
+  for (const name of schools.keys()) school.append(new window.Option(name, name));
+  const saved = new Map([['Magery', 18]]);
+  let quick = [],
+    quickButtons = [],
+    spells = [];
+  function populate() {
+    select.replaceChildren();
+    $('.d-quick').replaceChildren();
+    select.setAttribute('aria-label', school.value + ' spell');
+    const magery = school.value === 'Magery';
+    spells = schools.get(school.value);
+    for (let i = 1; i <= (magery ? 8 : 1); i++) {
+      const circle = document.createElement('optgroup');
+      circle.label = magery ? 'Circle ' + i : school.value;
+      for (const spell of spells.filter((s) => !magery || s.circle === i)) {
+        const option = document.createElement('option');
+        option.value = String(spell.id);
+        option.textContent = spell.name + ' · ' + spell.mana + ' mana';
+        circle.append(option);
+      }
+      select.append(circle);
     }
-    select.append(circle);
+    quick = magery ? [4, 5, 18, 30] : spells.slice(0, 4).map((s) => s.id);
+    quickButtons = quick.map((id, i) => {
+      const spell = spells.find((s) => s.id === id);
+      const button = document.createElement('button');
+      button.innerHTML = '<i></i><kbd>' + (i + 1) + '</kbd>';
+      button.title = 'Select ' + spell.name + ' (' + (i + 1) + ')';
+      button.setAttribute('aria-label', button.title);
+      button.querySelector('i').textContent = spell.name[0];
+      icon(button.querySelector('i'), assets, spell);
+      button.onclick = () => choose(id);
+      $('.d-quick').append(button);
+      return button;
+    });
+    choose(saved.get(school.value) ?? quick[0]);
   }
-  const quickButtons = quick.map((id, i) => {
-    const spell = MAGERY.find((s) => s.id === id);
-    const button = document.createElement('button');
-    button.innerHTML = '<i></i><kbd>' + (i + 1) + '</kbd>';
-    button.title = 'Select ' + spell.name + ' (' + (i + 1) + ')';
-    button.setAttribute('aria-label', button.title);
-    button.querySelector('i').textContent = spell.name[0];
-    icon(button.querySelector('i'), assets, spell);
-    button.onclick = () => choose(id);
-    $('.d-quick').append(button);
-    return button;
-  });
   function choose(id) {
+    saved.set(school.value, id);
     select.value = String(id);
     quickButtons.forEach((b, i) => b.setAttribute('aria-pressed', String(quick[i] === id)));
-    select.title = MAGERY.find((s) => s.id === id)?.reagents || 'Magery';
-    if (root.contains(document.activeElement) && document.activeElement === select)
+    select.title = spells.find((s) => s.id === id)?.reagents || school.value;
+    if (document.activeElement === select || document.activeElement === school)
       root.focus({ preventScroll: true });
   }
   select.onchange = () => choose(+select.value);
-  choose(18);
+  school.onchange = populate;
+  populate();
   let expires = 0,
     stamp = '',
     last = null,
@@ -129,7 +146,7 @@ export function createDeck(root, scene, world, assets, prepare, placementRay) {
       api.aim(line.eye, line.yaw, line.pitch, prepare()?.origin);
     }
     if (kind === 'use' && state.mounted && !state.target) kind = 'dismount';
-    tell(api.perform(kind, +select.value));
+    tell(api.perform(kind, +select.value, school.value));
   }
   for (const button of root.querySelectorAll('[data-act]')) button.onclick = () => act(button.dataset.act);
   function update(now) {

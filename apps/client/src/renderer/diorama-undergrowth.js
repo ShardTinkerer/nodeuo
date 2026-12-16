@@ -5,6 +5,7 @@ const flora =
   /^(?:grasses|grass|weed|rushes|bulrushes|pampas grass|cattails|brambles|sapling|tuscany pine|vines|decorative vines|grapevines|morning glories|snowdrops|.*poppies|flax|wheat|cotton|hops|lilypads?|lilly pads?|water lilly|seaweed|sea coral.*|sea sponge.*|bamboo|yucca|stump|sunken log|twigs?|fallen branch|rose of trinsic|leaves|.* leaves|.* needles)$/;
 export function drawUndergrowth(g, o, seed, canopy) {
   const { name = '', x, y, z, id } = o;
+  if (name === 'cherry blossoms' || name === 'plum blossoms') return canopy.has(x * 128 + z);
   if (!flora.test(name)) return false;
   const d = x * x + z * z,
     near = d <= 115 && g.count < 162000;

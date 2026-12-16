@@ -101,6 +101,22 @@ if (process.argv.includes('--gallery')) {
     await page.goto('http://preview.local/');
 
     const groups = {
+      collection: [
+        [0x1810, 0x4c3e, 0x2124, 0x9bc7],
+        [0x225e, 0x185d, 0x428c, 0x2afd],
+      ],
+      feast: [
+        [0x98d, 0x1ad4, 0x2d4f, 0x995],
+        [0x1041, 0x98c, 0x283e, 0x1040],
+      ],
+      aquarium: [
+        [0x3b0d, 0x3b0e, 0x3afc, 0x3b10],
+        [0x3b00, 0x3b03, 0x3b04, 0x3b15],
+      ],
+      miniatures: [
+        [0x20dd, 0x2764, 0x457c, 0x2cfd],
+        [0x20e1, 0x25c4, 0x12ca, 0x428c],
+      ],
       gardens: [
         [0x4c41, 0x4514, 0x4c45, 0x4c53],
         [0x491b, 0x9967, 0x4960, 0x30e2],
@@ -133,6 +149,7 @@ if (process.argv.includes('--gallery')) {
       const objects = rows.flatMap((row, j) =>
         row.map((id, i) => ({
           ...assets[id],
+          exhibit: localExhibit(id, assets[id]),
           id,
           name: assets[id]?.name?.toLowerCase() ?? '',
           x: (i - 1.5) * (elevated ? 1.36 : 0.647),

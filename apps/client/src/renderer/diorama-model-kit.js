@@ -2,11 +2,13 @@ import { MODEL_CREATURES, MODEL_MATERIALS } from '../shared/model-catalogue.js';
 import { drawBestiary } from './diorama-bestiary.js';
 import { rig, tint } from './diorama-craft.js';
 import { prepareRig, drawRig } from './diorama-rig.js';
+import { FLAG_PARTIAL_HUE } from '../shared/tiledata-flags.js';
+import { dyePaint, liveDye, multiplyColor } from './diorama-dye.js';
 
 const bronze = 0xb4894c,
   iron = 0x343e45,
   glow = 0x69e4cd;
-function imported(r, mesh, color, material) {
+function imported(r, mesh, color, material, dye, partial) {
   const { vertices, faces } = mesh;
   const points = [];
   for (let i = 0; i < vertices.length; i += 3)
@@ -16,8 +18,7 @@ function imported(r, mesh, color, material) {
   for (let i = 0; i < faces.length; i += 4) {
     const base = faces[i + 3];
     if (last !== base) {
-      const blend = (bits) => Math.round((((base >> bits) & 255) * ((color >> bits) & 255)) / 255);
-      paint = (blend(16) << 16) | (blend(8) << 8) | blend(0);
+      paint = dye == null ? multiplyColor(base,color) : dyePaint(base,dye,partial);
       last = base;
     }
     r.tri(points[faces[i]], points[faces[i + 1]], points[faces[i + 2]], paint, material);
@@ -152,10 +153,11 @@ export function drawModel(g, record, o) {
     record.scale,
     !!MODEL_CREATURES[record.shape],
   );
-  const c = parseInt(record.color.slice(1), 16),
+  const dye = liveDye(record, o),
+    c = dye ?? parseInt(record.color.slice(1), 16),
     m = MODEL_MATERIALS[record.material][0];
   const creature = MODEL_CREATURES[record.shape];
   if (creature) sculpture(r, creature[0], o, c, m);
-  else if (record.shape === 'glb') imported(r, record.mesh, c, m);
+  else if (record.shape === 'glb') imported(r, record.mesh, c, m, dye, !!(o.flags & FLAG_PARTIAL_HUE));
   else shapes[record.shape](r, c, m, o);
 }

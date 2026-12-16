@@ -149,6 +149,104 @@ body {
 }
 #timeline .row {
   justify-content: space-between;
+  flex-wrap: wrap;
+}
+#timeline select {
+  min-width: 90px;
+}
+#motion-graph .lane-caption {
+  display: block;
+  text-align: center;
+  font-size: 11px;
+  margin-block: 4px;
+}
+.state-lane {
+  margin-top: 8px;
+  display: grid;
+  gap: 5px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.state-lane button {
+  font:
+    600 12px/1.5 'Segoe UI',
+    sans-serif;
+  padding: 6px 0;
+  text-transform: capitalize;
+}
+.state-lane button[data-missing] {
+  color: #e9b698;
+  border-style: dashed;
+}
+.state-lane button[aria-pressed='true'] {
+  border-color: var(--glow);
+  color: #a4ffea;
+  background: #204840;
+}
+#state-card {
+  background: #091517;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  margin-block: 9px;
+  padding: 10px;
+}
+#state-card .row {
+  justify-content: space-between;
+  text-transform: capitalize;
+  color: var(--brass);
+}
+#state-card button,
+#scan-pose,
+#add-take {
+  font-size: 12px;
+  padding: 5px 9px;
+}
+#take-options {
+  margin: 8px 0;
+  max-height: 151px;
+  overflow: auto;
+  border-block: 1px solid var(--line);
+}
+#take-options label,
+#rigging .toggle {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+  text-transform: none;
+  line-height: 1.4;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  padding-block: 3px;
+  margin: 0;
+}
+#take-options input,
+#rigging .toggle input {
+  flex: 0 0 14px;
+  width: 14px;
+  accent-color: var(--glow);
+}
+#take-options label:has(input:checked) {
+  color: var(--glow);
+}
+#rigging small {
+  display: block;
+  margin-block: 6px;
+  overflow-wrap: anywhere;
+}
+#bone-position,
+#scan-results,
+#donor-status {
+  color: var(--brass);
+  font-variant-numeric: tabular-nums;
+}
+#donor-file {
+  width: 100%;
+  margin-bottom: 5px;
+}
+@media (max-width: 510px) {
+  #timeline #clock {
+    order: 6;
+  }
 }
 #clock {
   font-family: Consolas, monospace;

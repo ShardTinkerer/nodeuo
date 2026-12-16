@@ -1,6 +1,7 @@
 // Particle overlays for already projected, negotiated NodeUO effects.
-// Their only output is a span of the existing depth-tested glow buffer.
+// Share the existing depth-tested glow buffer and the four local lights.
 // Leave combat its full allocation, then spend at most 900 points here.
+import { addBurst } from './diorama-sorcery.js';
 const TAU = Math.PI * 2;
 const glass = [
   [0.4, 0.93, 0.9],
@@ -50,7 +51,7 @@ export function phaseChange(payload, player, map, previous) {
   };
 }
 
-export function paintArcana(stage, phase, origin, now, reduced, buffer, start) {
+export function paintArcana(stage, phase, origin, now, reduced, buffer, start, bursts = []) {
   const end = Math.min(buffer.length, start + 900 * 8);
   let offset = start;
   const dot = (x, y, z, ink, width, opacity) => {
@@ -128,6 +129,13 @@ export function paintArcana(stage, phase, origin, now, reduced, buffer, start) {
     }
     const gate = row.kind === 'portal';
     const passage = gate || row.kind === 'guide';
+    if (!reduced && passage)
+      addBurst(
+        bursts,
+        [x, y + 0.61, z],
+        teal,
+        Math.min(1, (row.expires - now) / 650) * (1.14 + 0.11 * Math.cos(t * 3)),
+      );
     circle(x, y + (gate ? 0.38 : 0.09), z, passage ? 0.65 : 0.46, 28, passage ? teal : amber, 0.74, t * 0.18);
     if (passage) {
       // Interlocking lunar arcs remain legible when seen edge-on.
@@ -165,6 +173,7 @@ export function paintArcana(stage, phase, origin, now, reduced, buffer, start) {
       y = (row.z - origin.height) / 7 + 0.086;
     const fade = Math.min(1, (row.expires - now) / 700);
     const colour = glass[row.colour];
+    if (!reduced && colour && bursts.length < 4) addBurst(bursts, [x, y + 0.39, z], colour, fade * 0.71);
     dot(x, y, z, colour, 0.78, fade * 0.62);
     for (let i = 0; i < 24; i++) {
       const a = (TAU * i) / 24;
@@ -173,6 +182,20 @@ export function paintArcana(stage, phase, origin, now, reduced, buffer, start) {
     }
     if (row.kind) {
       circle(x, y + 0.04, z, 0.45, 28, ivory, fade, reduced ? 0 : now * 0.0007);
+      // Keep every course of the glasswork within its validated tile.
+      if (!reduced)
+        for (let i = 0; i < 32; i++) {
+          const a = (i * TAU) / 32 + now * 0.00047;
+          const r = 0.31 + 0.084 * Math.cos(4 * a + now * 0.002);
+          dot(
+            x + Math.sin(a) * r,
+            y + 0.11 + 0.088 * Math.sin(4 * a),
+            z + Math.cos(a) * r,
+            colour,
+            0.132,
+            fade,
+          );
+        }
       if (!reduced)
         for (let i = 0; i < 9; i++) {
           const f = (now * 0.00062 + i * 0.618) % 1;

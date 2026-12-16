@@ -65,7 +65,8 @@ export function drawReagent(g, o, near) {
   const c = o.color ?? base;
   const { x, y, z } = o;
   if (!near) {
-    if (o.serial) g.cone(x, y + 0.01, z, 0.174, 0.096, 0.138, c, 6, 1, id === 0xf7a ? 31 : 15);
+    if (o.serial || g.remaining > 1600)
+      g.cone(x, y + 0.01, z, 0.174, 0.096, 0.138, c, 6, 1, id === 0xf7a ? 31 : 15);
     return true;
   }
   const r = rig(g, x, y + 0.008, z, id % 2 ? -0.5 : 0.322);

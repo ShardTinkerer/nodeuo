@@ -7,7 +7,7 @@
 // back-to-front draw order.
 
 import { Graphics, Text } from 'pixi.js';
-import { aheadChunks, checkStream } from './stream-health.js';
+import { aheadChunks, checkStream, scorePending, streamSample } from './stream-health.js';
 import { CHUNK_SIZE } from '../world/map.js';
 import { TILE_W, TILE_H, TILE_HALF_W, TILE_HALF_H, worldToScreenX, worldToScreenY, screenToWorld,
          depthKey, LAYER_ITEM } from './iso.js';
@@ -389,6 +389,7 @@ export class TileRenderer {
       maxChunkPopulates: this._maxChunkPopulates,
       mountBatchSize: this._mountBatchSize,
       frameEmaMs: Number(this._streamFrameEma.toFixed(2)),
+      stream: streamSample(this, performance.now()),
       revision: this._chunkRevision >>> 0,
       scheduler: { ...this._streamScheduler.stats, budgetMs: this._streamScheduler.budgetMs },
       landMeshes: landMeshPool.stats(),
@@ -520,6 +521,7 @@ export class TileRenderer {
   _resetForFacetChange() {
     this._healthSamples = [];
     this._lastStride = null;
+    this._streamLead = null;
     this.retentionWarning = null;
     this._roofTransitions.pending.clear();
     this._facetGeneration++;
@@ -1572,6 +1574,10 @@ export class TileRenderer {
         for (const [cx, cy] of aheadChunks(this._lastStride, px, py, assets.activeFacet,
           reach, meta.blocksWide, meta.blocksTall)) this._scheduleDataPrefetch(cx, cy, 2);
       }
+      const step = this._lastStride;
+      if (step && step.facet === assets.activeFacet && Math.max(Math.abs(px - step.x), Math.abs(py - step.y)) <= 2) {
+        this._streamLead = { dx: Math.sign(px - step.x), dy: Math.sign(py - step.y), until: now + 310 };
+      } else this._streamLead = null;
       this._lastStride = { x: px, y: py, facet: assets.activeFacet };
     }
     if (Number.isFinite(viewport?.centerScreenX) && Number.isFinite(viewport?.centerScreenY)) {
@@ -1801,14 +1807,25 @@ export class TileRenderer {
     this._visibleChunkStamp = visibleStamp;
     const visibleChunkKeys = this._visibleChunkKeys ?? (this._visibleChunkKeys = new Set());
     visibleChunkKeys.clear();
+    const lead = this._streamLead?.until > now ? this._streamLead : null;
+    // At most two extra chunks per update and only with spare frame time.
+    // Keep the entire existing viewport. Extend only the leading edge and
+    // let the normal idle and eviction rules reclaim it after a turn.
+    let spare = lead && this._streamFrameEma < 20 && this._chunkPopulateQueue.length < 3 &&
+      this.visuals.size < clientRuntimeProfile.chunkSoftLimit ? 2 : 0;
     for (let cy = cy0; cy <= cy1; cy++) {
       for (let cx = cx0; cx <= cx1; cx++) {
         if (cx < 0 || cy < 0) continue;
         if (cx >= assets.mapMeta.blocksWide)  continue;
         if (cy >= assets.mapMeta.blocksTall)  continue;
-        if (!_chunkIntersectsViewport(cx, cy, centerX, centerY, viewport, 48)) continue;
         const key = (cy << 16) | (cx & 0xffff);
         let vis = this.visuals.get(key);
+        const entering = !_chunkIntersectsViewport(cx, cy, centerX, centerY, viewport, 48);
+        if (entering) {
+          if (!lead || (!vis && !spare) || !_chunkIntersectsViewport(cx, cy,
+            centerX + lead.dx * 2, centerY + lead.dy * 2, viewport, 48)) continue;
+          if (!vis) spare--;
+        }
         if (!vis) {
           vis = new ChunkVisual(cx, cy, this.parent);
           this.visuals.set(key, vis);
@@ -1820,9 +1837,14 @@ export class TileRenderer {
           );
         }
         vis._visibleStamp = visibleStamp;
+        vis._leadStamp = entering ? visibleStamp : 0;
         vis.setActive(true);
         visibleChunkKeys.add(key);
       }
+    }
+
+    if (this._chunkPopulateQueue.length) {
+      scorePending(this._chunkPopulateQueue, visibleStamp, centerX, centerY, lead?.dx ?? 0, lead?.dy ?? 0);
     }
 
     // Idle prefetch: warm map and static data one ring past the viewport.

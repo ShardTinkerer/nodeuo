@@ -115,6 +115,8 @@ export function openDiorama(scene, eyes = false) {
   let horseColor,
     horseId,
     lastHorse,
+    horseTick,
+    handsBusy,
     moveHorse = false;
   let gpu,
     stream,
@@ -193,6 +195,11 @@ export function openDiorama(scene, eyes = false) {
     housing,
     camera: cameraView,
     model: () => model,
+    inspect(id) {
+      import('./field-glass.js').then(({ openGlass }) => {
+        if (root.isConnected && world.mobiles.has(id)) openGlass(id);
+      });
+    },
   });
   // Interactive windows are managed by Pixi. Never leave a server prompt
   // hidden beneath a modal canvas after using an NPC or casting a spell.
@@ -244,6 +251,7 @@ export function openDiorama(scene, eyes = false) {
   const offs = ['cinema:open', 'world-inspector:open', 'ui:admin:open', 'net:session-reset'].map((event) =>
     bus.on(event, close),
   );
+  offs.push(bus.on('bestiary:open', pause));
   offs.push(
     bus.on('walker:rewind', () => {
       scene._cancelAutowalk?.();
@@ -472,7 +480,9 @@ export function openDiorama(scene, eyes = false) {
     });
   }
   function actorUpdate(now) {
-    const people = samplePeople(scene, world, assets, model, now, still ? null : effects.pose);
+    const fullCrowd = !limited && (options.quality === 'high' || options.quality === 'ultra');
+    const people = samplePeople(scene, world, assets, model, now, still ? null : effects.pose,
+      fullCrowd ? 100 : 79, Number(root.dataset.aim) || 0);
     director.update(people, model, now, still);
     budgetRigs(
       people,
@@ -481,6 +491,7 @@ export function openDiorama(scene, eyes = false) {
       still,
       limited || options.quality === 'low',
       first && !bodyVisible,
+      Number(root.dataset.aim) || 0,
     );
     travellers = people.slice(1);
     dragonFire = !still && travellers.some((m) => m.enrage);
@@ -505,6 +516,7 @@ export function openDiorama(scene, eyes = false) {
     ]);
     if (heldKey !== handKey) {
       handKey = heldKey;
+      lastHorse = null;
       idleHands = drawHeld(createGeometry(2300), playerFigure);
       changed = true;
     }
@@ -522,7 +534,7 @@ export function openDiorama(scene, eyes = false) {
     const key = (model.overrides?.rigRevision ?? 0) + '/' + JSON.stringify(visible);
     if (key !== actorKey) {
       coverage.actors(people, model.overrides);
-      const actors = figures(visible, false, model.overrides);
+      const actors = figures(visible, false, model.overrides, fullCrowd);
       gpu.setActors(actors, visible);
       if (first) deck.api.setActors(visible, actors);
       status(people, actors.count);
@@ -718,18 +730,22 @@ export function openDiorama(scene, eyes = false) {
         }
         effectsDue = now + (still ? 100 : limited ? 32 : 15);
         animationDue = now + (limited ? 132 : climate.rain || climate.snow ? 33 : 84);
+        const fx = effects.active || dragonFire ? effects.frame(model, now, still, travellers) : null;
+        const gestureMotion = fx?.motion ?? (!still && director.gesture(now));
         if (first && eye.mounted && !bodyVisible) {
           const moving = eye.moving && !still;
-          if (!lastHorse || moving || moveHorse) {
+          const busy = !!(gestureMotion || playerFigure?.action);
+          const tick = still || limited ? undefined : playerFigure?.wildTick;
+          if (!lastHorse || moving || moveHorse || handsBusy !== busy || horseTick !== tick) {
             mount.reset();
-            drawHorseView(mount, moving ? now : 0, horseColor, playerFigure?.gear?.[25], playerFigure);
+            drawHorseView(mount, moving ? now : 0, horseColor, playerFigure?.gear?.[25], playerFigure, busy || limited);
             lastHorse = mount.finish();
             moveHorse = moving;
+            horseTick = tick;
+            handsBusy = busy;
           }
         }
-        const fx = effects.active || dragonFire ? effects.frame(model, now, still, travellers) : null;
         hands.reset();
-        const gestureMotion = fx?.motion ?? (!still && director.gesture(now));
         const gesture =
           first && !bodyVisible && !eye.dead && gestureMotion
             ? drawGesture(hands, playerFigure, gestureMotion)
@@ -794,6 +810,7 @@ export function openDiorama(scene, eyes = false) {
     if (d && world.items.has(d.serial)) scene._sendWorldUse(d.serial);
   }
   function keys(e) {
+    if (e.target?.closest?.('dialog.uo-glass')) return;
     if (chat.owns(e.target) || overlay.key(e) || routeAdventureKey(e)) return;
     e.stopImmediatePropagation();
     const down = e.type === 'keydown';

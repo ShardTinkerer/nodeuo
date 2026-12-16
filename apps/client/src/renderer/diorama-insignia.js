@@ -32,6 +32,23 @@ export function visualTrait(species, name) {
     if (/phoenix/i.test(name)) return 'sunbird';
     if (/macaw|parrot/i.test(name)) return 'macaw';
   }
+  // Shards reuse the same wire body for different creatures. Keys and
+  // ordinary English names share these tests. A bare ID keeps its old rig.
+  if (species === 'serpent') {
+    if (/\bparasitic eel\b/i.test(name)) return 'lamprey';
+    if (/\bcoral snake\b/i.test(name)) return 'coral';
+    if (/\bdeath adder\b/i.test(name)) return 'adder';
+  }
+  if (species === 'slime') {
+    if (/\bacid slug\b/i.test(name)) return 'slug';
+    if (/\bnature(?:['’]?s)? fury\b/i.test(name)) return 'swarm';
+    if (/\bmaggots\b/i.test(name)) return 'maggots';
+    if (/^(?:khaldun )?blood$/i.test(name)) return 'blood';
+  }
+  if (species === 'beetle') {
+    if (/\brock mite\b/i.test(name)) return 'mite';
+    if (/\blarge flies\b/i.test(name)) return 'flies';
+  }
   if (
     species === 'dragon' ||
     species === 'wolf' ||

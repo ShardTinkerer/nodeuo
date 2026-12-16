@@ -23,6 +23,7 @@ export async function runEndurance({ page, visit, face, frame, setClimate, out }
   await cmd('[go 1406 1626 28');
   await wait('[data-origin="1,1406,1626"][data-ready=true]');
   await setClimate('Rain');
+  await frame('mounted-patrol-eyes');
   await press('t');
   await frame('mounted-patrol');
   await page.waitForTimeout(2100);

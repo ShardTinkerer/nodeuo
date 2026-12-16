@@ -41,7 +41,7 @@ The numbers group the development work. They are separate from release tags and 
 
 The renderer takes visible UO state as its input. Classic connections keep the usual body, item, animation, movement and effect packets. NodeUO-specific appearance hints and scene data require the negotiated extension. A viewer only receives the scenes authorized by the server. An external shard may provide neither names nor appearance hints. In the local survey 43 definitions across 20 IDs could then resolve to a different family.
 
-The [starter rigs and credits](../apps/client/public/client-rigs/CREDITS.md) ship separately from the optional Originals artwork. Serve the client over HTTPS or localhost for Web Crypto digest verification. No external model host is contacted during play. The three starter models are the skeleton, Blood Fox and tyrannosaurus. Other families use generated geometry or configured overrides. Follow the [bestiary survey](3d-bestiary.md) to reproduce the coverage counts.
+The [starter rigs and credits](../apps/client/public/client-rigs/CREDITS.md) and the [native animation pack](3d-model-coverage.md) ship separately from the optional Originals artwork. Serve the client over HTTPS or localhost for Web Crypto digest verification. No external model host is contacted during play. This rehearsal features the skeleton, Blood Fox and tyrannosaurus. The [island tour](3d-island.md) includes a model source switch for comparison. Follow the [bestiary survey](3d-bestiary.md) to reproduce the coverage counts.
 
 ## Repeat the checks
 

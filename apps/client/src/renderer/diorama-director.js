@@ -1,4 +1,6 @@
 import { townActivity } from './diorama-town.js';
+import { mountingPose } from './diorama-saddle.js';
+import { landingSlope } from './diorama-fall.js';
 // Temporal state belongs to this viewport. Only packets for actors present
 // in the previous visibility sample can start a reaction or a death pose.
 // Do not look up hidden mobiles, move world entities or retain chat text.
@@ -50,6 +52,7 @@ export function actorDirector(world, bus) {
         ...state.last,
         self: false,
         mounted: false,
+        seating: undefined,
         sitting: false,
         activity: undefined,
         rigTime: undefined,
@@ -105,7 +108,7 @@ export function actorDirector(world, bus) {
       next = new Map();
     if (!still) for (const m of people) visible.set(m.serial, m);
     const me = people[0];
-    let portraits = 0;
+    let portraits = 0, wildlife = 0;
     for (const m of people) {
       const moving = !!(m.stride || m.lift),
         person = isPerson(m);
@@ -127,6 +130,13 @@ export function actorDirector(world, bus) {
       const state = old ?? { look: 0 };
       const dt = old ? Math.max(0, now - old.time) : 0;
       const nearby = (m.x - me.x) ** 2 + (m.z - me.z) ** 2 <= 49;
+      // Reuse existing scene samples. Keep most of the crowd in the static
+      // vertex cache and don't wake an idle renderer to animate background fauna.
+      if (nearby && !moving && (!person || m.mounted) && !m.action && !m.ghost &&
+          people.length <= 22 && wildlife < 5) {
+        m.wildTick = Math.floor(now / 83);
+        wildlife++;
+      }
       if (old && old.last.dir !== m.dir && nearby) {
         state.turn = shortest(heading(old.last) + (old.last.turn ?? 0) - heading(m));
         state.turnAt = now;
@@ -136,6 +146,7 @@ export function actorDirector(world, bus) {
         active = true;
       }
       if (person && !m.ghost && nearby) {
+        if (mountingPose(state, m, old?.last, now)) active = true;
         if (old && equipmentChanged(old.last, m)) state.dress = now;
         if (now - state.dress < 410) {
           m.equip = Math.round(((now - state.dress) * 16) / 410) / 16;
@@ -181,6 +192,9 @@ export function actorDirector(world, bus) {
       next.set(m.serial, state);
     }
     states = next;
+    // On extended scenes a falling actor may replace a previously visible
+    // mobile without forcing the rest of the parade into the small buffer.
+    const fallCap = people.length > 80 ? 101 : 80;
     for (const [serial, fall] of fallen) {
       const t = (now - fall.start) / fall.duration;
       const current = visible.get(serial);
@@ -188,13 +202,19 @@ export function actorDirector(world, bus) {
         fallen.delete(serial);
         continue;
       }
+      if (t < 0) continue;
       if (current && !current.self && !current.ghost) people.splice(people.indexOf(current), 1);
-      if (people.length >= 80 || t < 0) continue;
+      if (people.length >= fallCap) continue;
       const a = fall.actor;
       const x = a.x + fall.ox - model.ox,
         z = a.z + fall.oz - model.oz;
       if (Math.abs(x) > model.half || Math.abs(z) > model.half) continue;
-      people.push({ ...a, x, z, y: a.y + (fall.height - model.height) / 7, fall: t });
+      const y = a.y + (fall.height - model.height) / 7;
+      if (!fall.sampled) {
+        fall.sampled = true;
+        fall.slope = landingSlope(model, x, y, z);
+      }
+      people.push({ ...a, x, z, y, fallSlope: fall.slope, fall: t });
       active = true;
     }
   }

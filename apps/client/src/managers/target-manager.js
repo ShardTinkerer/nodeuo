@@ -123,7 +123,7 @@ class TargetManager {
     // SetStatic(...)` writes static + ground picks the same way.
     this.lastTarget = { serial: 0, x, y, z, graphic };
     this.multi = null;
-    this._deactivate();
+    this._deactivate(this.lastTarget);
   }
 
   setFromServer({ cursorType, cursorId, flag }) {
@@ -159,7 +159,7 @@ class TargetManager {
     }));
     this.lastTarget = { serial, x, y, z, graphic };
     if (serial) this._pushRing(serial >>> 0);
-    this._deactivate();
+    this._deactivate(this.lastTarget);
   }
 
   // ---- recent-targets ring (CUO SelectNext/Prev/Nearest) ----
@@ -333,7 +333,7 @@ class TargetManager {
     this.pickEntity({ serial: playerSerial });
   }
 
-  _deactivate() {
+  _deactivate(picked = null) {
     this.active = false;
     // Audit #33 P1.1 — also clear `multi` metadata. Previously ESC
     // during a house/boat/sigil placement cleared `active` but left
@@ -342,7 +342,7 @@ class TargetManager {
     // fired with stale multi metadata. ServUO `TargetManager.Reset`
     // nulls both together.
     this.multi = null;
-    bus.emit('target:cleared');
+    bus.emit('target:cleared', picked && { ...picked });
     // Drain the next queued prompt (if any) on the next tick so any
     // event listeners observing `target:cleared` see a consistent
     // inactive state before the next prompt activates.

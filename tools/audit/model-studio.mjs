@@ -54,6 +54,14 @@ try {
     const destination = path.join(temp, 'client/public/client-rigs');
     await mkdir(destination, { recursive: true });
     const stock = JSON.parse(await readFile(path.join(source, 'stock.json'), 'utf8'));
+    const index = JSON.parse(await readFile(path.join(source, 'anatomy/index.json'), 'utf8'));
+    const actor = index.entries.find(row => row.aliases.includes('crimson-dragon'));
+    assert.ok(actor && /^[\da-f]{64}$/.test(actor.asset));
+    const skeleton = index.entries.find(row => row.aliases.includes('skeleton'));
+    assert.ok(skeleton && /^[\da-f]{64}$/.test(skeleton.asset));
+    await mkdir(path.join(destination, 'anatomy'), { recursive: true });
+    for (const name of ['index.json', actor.asset + '.rig', skeleton.asset + '.rig'])
+      await copyFile(path.join(source, 'anatomy', name), path.join(destination, 'anatomy', name));
     for (const name of ['stock.json', ...stock.entries.map((row) => row.asset + '.json')]) {
       if (name === 'stock.json' || /^[\da-f]{64}\.json$/.test(name))
         await copyFile(path.join(source, name), path.join(destination, name));
@@ -222,6 +230,14 @@ async function rigJourney(page, base, current) {
       ),
     );
   try {
+    await page.click('#browse');
+    await page.selectOption('#body-filter', 'anatomy');
+    await page.fill('#find-body', 'crimson-dragon');
+    await page.click('button[title="Preview crimson-dragon"]');
+    await stage();
+    await page.locator('#timeline').waitFor();
+    await page.waitForTimeout(500);
+    await screenshot('native-dragon');
     for (const [id, name] of [
       [1423, 'fox'],
       [1400, 'tyrannosaurus'],
@@ -231,6 +247,14 @@ async function rigJourney(page, base, current) {
       await stage();
       await page.waitForTimeout(300);
       await screenshot(name);
+      if (name === 'fox') {
+        await page.click('#motion-toggle');
+        await page.click('#fallback-pose');
+        await page.locator('#seek').fill('0.544');
+        await page.waitForTimeout(200);
+        await screenshot('pounce');
+        await page.click('#motion-toggle');
+      }
     }
     await page.locator('#starter [data-body="50"]').click();
     await stage();
@@ -242,7 +266,27 @@ async function rigJourney(page, base, current) {
     await page.selectOption('#light', 'rain');
     await page.waitForTimeout(500);
     await screenshot('starter');
+    await page.click('#motion-toggle');
+    await page.locator('#motion-graph').scrollIntoViewIfNeeded();
+    assert.equal(await page.locator('#take-options input:checked').count(), 5);
+    await page.click('#next-take');
+    await page.locator('#seek').fill('0.292');
+    await page.waitForTimeout(300);
+    await screenshot('graph');
+    await page.click('#motion-toggle');
+    await page.locator('#pose-lab summary').click();
+    await page.check('#show-joints');
+    await page.check('#preview-lod');
+    await page.click('#scan-pose');
+    await page.locator('#scan-results').filter({ hasText: 'below floor' }).waitFor();
+    await page.locator('#gpu').filter({ hasText: 'Joint cloud' }).waitFor();
+    await screenshot('contacts');
+    await page.uncheck('#show-joints');
+    await page.uncheck('#preview-lod');
+    await page.locator('#pose-lab summary').click();
+    await stage();
     await page.click('#browse');
+    await page.selectOption('#body-filter', '');
     await page.fill('#find-body', 'skeleton');
     await page.locator('button[title="Preview skeleton"]').waitFor();
     await screenshot('bestiary');
@@ -279,6 +323,13 @@ async function rigJourney(page, base, current) {
       .locator('#map-walk option')
       .evaluateAll((options) => options.find((row) => row.value && /^walk/i.test(row.textContent)).value);
     await page.selectOption('#map-walk', walk);
+    await page.click('#motion-toggle');
+    await page.locator('#motion-graph [data-state=attack]').click();
+    await page.locator('#motion-contact').fill('0.41');
+    await page.locator('#motion-blend').fill('0.09');
+    await page.selectOption('#transition-from', 'run');
+    await page.locator('#motion-blend').fill('0.04');
+    await page.click('#motion-toggle');
     await page.selectOption('#light', '0');
     await page.evaluate(() => window.scrollTo(0, 0));
     await page
@@ -296,6 +347,9 @@ async function rigJourney(page, base, current) {
     assert.equal(row.sockets.head.x, 0.06);
     assert.equal(row.metallic, 0.31);
     assert.equal(row.motion.walk, Number(walk));
+    assert.equal(row.choreography.attack.contact, 0.41);
+    assert.equal(row.choreography.attack.blend, 0.09);
+    assert.equal(row.choreography.attack.from.run, 0.04);
     assert.equal(row.match, 'skeleton');
     assert.match(row.asset, /^[\da-f]{64}$/);
     await page.goto(base + '/model-studio?kind=body&id=50&variant=definition&match=skeleton');
@@ -305,9 +359,29 @@ async function rigJourney(page, base, current) {
     assert.equal(await page.evaluate(() => document.body.scrollWidth <= innerWidth), true);
     await screenshot('mobile');
     await page.setViewportSize({ width: 1440, height: 940 });
+    await page.click('#rig-profile summary');
+    await page.click('#copy-rig');
+    await page.click('#motion-toggle');
+    await page.locator('#motion-contact').fill('0.62');
+    page.once('dialog', (d) => d.accept());
+    await page.click('#paste-rig');
+    assert.equal(await page.inputValue('#motion-contact'), '0.41');
+    await page.locator('#motion-contact').fill('0.62');
+    await page.click('#publish');
+    await page.click('#accept');
+    await page.locator('#state').filter({ hasText: 'Published mapping' }).waitFor();
+    assert.equal((await current()).entries[0].choreography.attack.contact, 0.62);
+    await page.click('#load-checkpoint');
+    await page.locator('#feedback').filter({ hasText: 'Checkpoint loaded' }).waitFor();
+    assert.equal(await page.inputValue('#motion-contact'), '0.41');
+    assert.equal((await current()).entries[0].choreography.attack.contact, 0.62);
+    await page.click('#publish');
+    await page.click('#accept');
+    await page.locator('#state').filter({ hasText: 'Published mapping' }).waitFor();
+    assert.equal((await current()).entries[0].choreography.attack.contact, 0.41);
     await page.click('#manage');
     page.once('dialog', (d) => d.accept());
-    await page.click('#pack-list button');
+    await page.locator('#pack-list .row').filter({ hasText: 'starter' }).locator('button').click();
     await page.locator('#feedback').filter({ hasText: 'Pack selection' }).waitFor();
     assert.deepEqual((await current()).disabledPacks, ['starter']);
     await page.click('#restore');

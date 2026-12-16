@@ -16,6 +16,7 @@ import { createVault } from './vault.js';
 import { installLantern } from './unlit-lantern.js';
 import { bridgeStart, installBritain } from './britain-lantern.js';
 import { legendsSeat, playLegends, stopLegends } from './legends.js';
+import { enterIsland, stopIsland } from './bestiary-island.js';
 import { runScriptTrial } from './script-run.js';
 import { inspectNpc } from './npc-trace.js';
 import { getTemplate, templateNames, spawn } from '../world/templates.js';
@@ -486,10 +487,18 @@ export function createLabRuntime(ctx) {
     name: 'gmland',
     aliases: ['lab'],
     access: 'Player',
-    help: '[gmland opens test tools. Try [gmland guide for tips, [gmland legends for a private show or [gmland britain for a quest.',
+    help: '[gmland opens test tools. Try [gmland bestiary for Bestiary Island, [gmland legends for a private show or [gmland britain for a quest.',
     run({ state, sender }, args) {
       try {
         const tab = args[0]?.toLowerCase();
+        if (tab === 'bestiary') {
+          stopLegends(state);
+          return enterIsland(ctx, state, args.slice(1), (seat) => {
+            teleport(ctx, sender, seat);
+            leaveHarbor(ctx, sender);
+          });
+        }
+        if (tab === 'gate' || tab === 'legends') stopIsland(state);
         if (tab === 'legends') {
           if (args[1]?.toLowerCase() === 'stop') return stopLegends(state);
           if ((state._legendUntil ?? 0) > Date.now()) {

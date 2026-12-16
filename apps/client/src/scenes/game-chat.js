@@ -151,6 +151,16 @@ export function createGameChat(getCommands, scene) {
       return;
     }
     if (/^\[film\s*$/i.test(raw)) bus.emit('cinema:open');
+    else if (scene && /^\[frametime\s*$/i.test(raw)) {
+      import('../ui/frame-monitor.js').then(({toggleFrames})=>{
+        if(wrap.isConnected)toggleFrames(scene);
+      });
+    } else if (scene && /^\[bestiary(?:\s+(?:me|0x[\da-f]+|\d+))?\s*$/i.test(raw)) {
+      const id=raw.trim().split(/\s+/)[1]?.toLowerCase();
+      import('../ui/field-glass.js').then(({openGlass})=>{
+        if(wrap.isConnected)openGlass(id);
+      });
+    }
     else if (scene && /^\[(?:diorama|3d(?:\s+(?:eyes|fps))?|fps)\s*$/i.test(raw)) {
       import('../ui/diorama.js').then(({ openDiorama }) => {
         if (wrap.isConnected) openDiorama(scene, /(?:eyes|fps)\s*$/i.test(raw));

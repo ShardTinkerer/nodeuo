@@ -3,6 +3,8 @@
 import { FLAG_WEARABLE } from '../shared/tiledata-flags.js';
 import { drawEquipment, equipmentStyle } from './diorama-equipment.js';
 import { tome, arcaneStaff } from './diorama-wardrobe.js';
+import { LEATHER } from './diorama-outfit.js';
+import { tint } from './diorama-craft.js';
 
 export function wield(r, p, item, side, reach = 0, scale = 1) {
   if (!item) return false;
@@ -52,7 +54,7 @@ export function wield(r, p, item, side, reach = 0, scale = 1) {
       p[2] + scale * (y * si + z * co),
     ];
   }
-  return drawEquipment(
+  const drawn = drawEquipment(
     {
       count: 0,
       face(a, b, c, col, light, m) {
@@ -65,4 +67,35 @@ export function wield(r, p, item, side, reach = 0, scale = 1) {
     o,
     true,
   );
+  if (drawn && disc && (item.id != null || item.itemId != null)) {
+    // Inside face visible in first person. Keep the existing brass straps,
+    // with an inset of dyed leather and a pair of rivets at each end.
+    const size = k === 'kite' ? 1 : /buckler|small/.test(o.name) ? 0.73 : /large/.test(o.name) ? 1.133 : 1;
+    const inner = k === 'kite' ? 0.017 : 0.022;
+    const stamp = (x, z, depth = 0) =>
+      local([size * (x * cs + z * sn), inner - depth, size * (z * cs - x * sn)]);
+    // Close the visible gap between the inside face and the palm.
+    const grasp = (s) => stamp(0, s * 0.087 / size, inner + 0.064);
+    r.link(grasp(-1), grasp(1), 0.021 * scale, 0.021 * scale, 0x613a28, LEATHER, 5);
+    for (const sign of [-1, 1]) {
+      r.link(grasp(sign), stamp(0, sign * 0.137), 0.02 * scale, 0.031 * scale, 0xa57b40, 16, 5);
+      const x = sign * 0.151;
+      r.quad(
+        stamp(x - 0.012, -0.109),
+        stamp(x + 0.012, -0.109),
+        stamp(x + 0.012, 0.109),
+        stamp(x - 0.012, 0.109),
+        tint(item.color ?? 0x895432, 0.78),
+        LEATHER,
+      );
+      for (const d of [-1, 1]) {
+        const z = 0.091 * d;
+        const top = stamp(x, z - 0.009, 0.001),
+          bottom = stamp(x, z + 0.009, 0.001);
+        r.tri(top, bottom, stamp(x + 0.009, z, 0.003), 0xf0cd88, 16);
+        r.tri(top, bottom, stamp(x - 0.009, z, 0.003), 0x92632e, 16);
+      }
+    }
+  }
+  return drawn;
 }

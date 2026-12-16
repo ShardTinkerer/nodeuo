@@ -321,7 +321,19 @@ async function encounters() {
   });
   await visit('gate', '[fps');
   await wait('[data-materials]');
-  assert.equal(await view.locator('.d-grimoire select option').count(), 64);
+  const spell = view.locator('.d-grimoire .d-spell');
+  assert.equal(await spell.locator('option').count(), 64);
+  for (const [school, id] of [
+    ['Necromancy', '101'],
+    ['Chivalry', '201'],
+    ['Spellweaving', '601'],
+    ['Mysticism', '678'],
+    ['Magery', '18'],
+  ]) {
+    await view.locator('.d-grimoire .d-school').selectOption(school);
+    assert.equal(await spell.inputValue(), id);
+    assert.equal(await view.locator('.d-quick button').count(), 4);
+  }
   console.log('Local art sheets', await view.getAttribute('data-materials'));
   assert.ok(Number(await view.getAttribute('data-materials')) > 0, 'Expected at least one local texture');
   assert.equal(Number(await view.getAttribute('data-originals')) > 0, originals);
@@ -492,7 +504,7 @@ try {
   });
   page.on('pageerror', (e) => {
     errors.push(e.message);
-    console.error(e.message);
+    console.error(e.stack || e.message);
   });
   await join(page);
   // The GM field is mostly empty. Exercise a dense block with a signed
@@ -512,7 +524,11 @@ try {
     return batch && [batch[0][0], batch[1].length];
   });
   assert.deepEqual(decoded, [{ id: 0xb20, x: 2, y: 3, z: -3, hue: 14 }, 320]);
-  if(process.argv.includes('--legends')){
+  if (process.argv.includes('--island')) {
+    const { island } = await import('./diorama-island.mjs');
+    await island({page,visit,face,originals,setClimate,out,openCamera,close});
+    assert.deepEqual(errors,[]);
+  } else if(process.argv.includes('--legends')){
     const {legends}=await import('./diorama-legends.mjs');
     await legends({page,visit,face,originals,setClimate,out,openCamera,close});
     assert.deepEqual(errors,[]);

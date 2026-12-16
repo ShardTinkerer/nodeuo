@@ -18,7 +18,7 @@ export function routeAdventureKey(e) {
   return true;
 }
 
-export function worldControls({ canvas, deck, world, scene, housing, camera, model }) {
+export function worldControls({ canvas, deck, world, scene, housing, camera, model, inspect }) {
   // The browser dispatches dblclick after both pointer gestures. An earlier
   // gesture may already have consumed a cursor or dropped a held item.
   let priorTarget, lastTarget;
@@ -70,6 +70,9 @@ export function worldControls({ canvas, deck, world, scene, housing, camera, mod
     if (!state) return;
     if (state.prompt) return deck.tell(deck.api.perform(state.prompt === 'multi' ? 'ground' : 'pick'));
     const t = state.target;
+    // Resolve the pointer ray after a click, just like normal selection. An
+    // active cursor, placement or drop always owns its gesture first.
+    if (inspect && e.altKey && !e.shiftKey && t?.kind === 'mobile') return inspect(t.serial);
     if (t && !e.shiftKey) lastTarget = t.serial;
     if (e.shiftKey && t?.kind === 'item') {
       const item = world.items.get(t.serial);

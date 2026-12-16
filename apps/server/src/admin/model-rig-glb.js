@@ -451,7 +451,14 @@ export async function importRigGlb(buffer, { decodeImage = image, clipIndices } 
   const origins = inverse.flatMap((m) =>
     point(reference.to, jointOrigin(m)).map((n) => Math.round(n * 10000)),
   );
-  const rig = { bones, joints, weights, normals, uv, clips, origins };
+  const ancestor = skin.joints.map((node) => {
+    for (let i = parents[node]; i !== -1; i = parents[i]) {
+      const joint = skin.joints.indexOf(i);
+      if (joint >= 0) return joint;
+    }
+    return -1;
+  });
+  const rig = { bones, joints, weights, normals, uv, clips, origins, parents: ancestor };
   if (imageId != null) {
     const src = doc.images[imageId],
       { start, length } = viewAt(src.bufferView);

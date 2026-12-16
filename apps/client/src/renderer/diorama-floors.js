@@ -1,5 +1,89 @@
-import { FLAG_BRIDGE, FLAG_WET, FLAG_IMPASSABLE } from '../shared/tiledata-flags.js';
+import { FLAG_BRIDGE, FLAG_WET, FLAG_IMPASSABLE, FLAG_SURFACE } from '../shared/tiledata-flags.js';
 import { masonryAxis } from './diorama-masonry.js';
+
+// Several expansions use neither the "floor" label nor the Wall bit.
+// Classify those map blocks even when the upper surface is flush with land.
+// Do not treat furniture such as the gargoyle floor mirror as paving.
+const paving =
+  /^(?:wood floor|blacktile|marble(?:floor|trim)\b|floor(?:trim[a-z]?)? (?:east|[a-z]\d |tile)|serpentdesign |medusafloor|simple floortile|ruin floo(?:rkey|keyr)|crumbling floor|empty tile)/;
+export function districtPiece(t) {
+  if (t.serial || t.role === 'wall' || t.role === 'roof') return;
+  const { name, id, height, flags } = t;
+  if (!name && t.unnamed && t.exhibit === 'district') {
+    if (!height && flags & FLAG_SURFACE && id >= 0x361a && id <= 0x3622) return 'floor';
+    if (height === 10 && id === 0x3609 && flags === 0x2600) return 'support';
+    if (height === 5 && id >= 0x360a && id <= 0x360d && flags & FLAG_BRIDGE) return 'stairs';
+    return;
+  }
+  if (!height && paving.test(name)) return 'floor';
+  if (name === 'eodon' && flags & FLAG_SURFACE && height > 0) {
+    if (height === 5 && ((id >= 0x9ae7 && id <= 0x9ae9) || (id >= 0x9b4c && id <= 0x9b4e))) return 'corner';
+    return 'support';
+  }
+  if (height === 5) {
+    if (/^(gargstair|gragstair)/.test(name) && id >= 0x435a && id <= 0x4369) return 'stairs';
+    if (name === 'wood' && (id === 0x720 || (id >= 0x7b3 && id <= 0x7b6)))
+      return id === 0x720 ? 'support' : 'corner';
+    if (name === 'staitcube east') return 'support';
+  }
+}
+
+export function districtMaterial(t) {
+  if (t.name === 'eodon') return [t.color ?? (t.id < 0x9b00 ? 0xb48852 : 0x958886), 4];
+  if (!t.name && t.exhibit === 'district' && t.id >= 0x3609 && t.id <= 0x3622)
+    return [t.color ?? 0x68717d, 4];
+  if (t.name === 'blacktile' || t.name === 'empty tile') return [0x11151c, 0];
+  if (t.name === 'medusafloor' || t.name === 'crumbling floor') return [0x686264, 11];
+  if (/^marble(?:floor|trim)/.test(t.name)) return [t.color ?? 0x578482, 11];
+  if ((/^floor/.test(t.name) && paving.test(t.name)) || /^(?:gargstair|gragstair|staitcube)/.test(t.name))
+    return [t.color ?? 0xc4aa89, 11];
+}
+
+// A half square borders a diagonal walking surface. A full cuboid would
+// close the inside corner and obscure the water or lower level below.
+export function drawCorner(g, t, [colour, material]) {
+  const h = (t.flags & FLAG_BRIDGE ? t.height >> 1 : t.height) / 7;
+  const points = [
+    [-0.5, -0.5],
+    [0.5, -0.5],
+    [0.5, 0.5],
+    [-0.5, 0.5],
+  ];
+  const skip =
+    t.id < 0x9ae7 ? [1, 3, 2, 0][t.id - 0x7b3] : [1, 0, 3][t.id - (t.id < 0x9b00 ? 0x9ae7 : 0x9b4c)];
+  const bottom = points.filter((_, i) => i !== skip).map(([x, z]) => [t.x + x, t.y, t.z + z]);
+  const top = bottom.map(([x, y, z]) => [x, y + h, z]);
+  g.face(top[0], top[2], top[1], colour, 1, material);
+  g.face(...bottom, colour, 0.62, material);
+  for (let i = 0; i < 3; i++) {
+    const j = (i + 1) % 3;
+    g.quad(bottom[i], top[i], top[j], bottom[j], colour, 0.88, material);
+  }
+}
+
+function inlay(g, t, y) {
+  const { x, z, id, name } = t;
+  const marble = /^marbletrim/.test(name);
+  const trim = marble || /^floortrim/.test(name);
+  const emblem =
+    name === 'serpentdesign east' || (!name && t.exhibit === 'district' && id >= 0x361e && id <= 0x3622);
+  if (!trim && !emblem && !/^floor [a-e]\d/.test(name)) return;
+  const edge = (dx, dz, breadth, inset, c) => {
+    const at = (u, v) => [x + dx * v - dz * u, y, z + dz * v + dx * u];
+    g.quad(at(-0.5, inset), at(0.5, inset), at(0.5, inset + breadth), at(-0.5, inset + breadth), c, 1, 11);
+  };
+  if (trim) {
+    const d = (id + (marble ? 3 : 1)) & 3,
+      dx = [0, 1, 0, -1][d],
+      dz = [-1, 0, 1, 0][d];
+    edge(dx, dz, 0.2, 0.3, marble ? 0xd4d7c8 : 0x326c7b);
+    edge(dx, dz, 0.035, 0.238, 0xbe9858);
+    return;
+  }
+  const at = (i, r) => [x + Math.sin((i * Math.PI) / 2) * r, y, z + Math.cos((i * Math.PI) / 2) * r];
+  for (let i = 0; i < 4; i++)
+    g.quad(at(i, 0.28), at(i + 1, 0.28), at(i + 1, 0.36), at(i, 0.36), emblem ? 0x9d8e68 : 0x715337, 1, 11);
+}
 
 // Group the exposed edges of each floor, not the footprint of the house.
 // Balconies, landings, bridge decks and holes above stairwells are all
@@ -7,7 +91,8 @@ import { masonryAxis } from './diorama-masonry.js';
 export function drawFloors(g, floors, style, levels, model) {
   const pos = (x, z, h) => x + ',' + z + ',' + h;
   // Keep the walk plane on the integer UO Z used by CalcHeight.
-  const top = (t) => Math.round(t.y * 14) + (t.flags & FLAG_BRIDGE ? (t.height >> 1) * 2 : (t.height || 0) * 2);
+  const top = (t) =>
+    Math.round(t.y * 14) + (t.flags & FLAG_BRIDGE ? (t.height >> 1) * 2 : (t.height || 0) * 2);
   const surface = new Map();
   const water = new Map();
   if (floors.some((t) => /boards|plank|wood/.test(t.name))) {
@@ -57,6 +142,7 @@ export function drawFloors(g, floors, style, levels, model) {
       nearRight = [x + 0.5, y1 + lift, z + 0.5],
       nearLeft = [x - 0.5, y1 + lift, z + 0.5];
     g.quad(topLeft, nearLeft, nearRight, topRight, colour, 0.96, material);
+    inlay(g, t, y1 + lift + 0.006);
     const low = ([a, , b]) => [a, y0, b];
     g.quad(low(topLeft), low(topRight), low(nearRight), low(nearLeft), colour, 0.64, material);
     const edge = (dx, dz, a, b) => {

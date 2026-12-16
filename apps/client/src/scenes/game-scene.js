@@ -320,6 +320,7 @@ export class GameScene extends Scene {
       bus.on('nodeuo:capabilities', () => this._viewportReport.reset()),
       bus.on('net:session-reset', () => this._viewportReport.reset()),
     );
+    this._unsubs.push(bus.on('bestiary:open', () => this.releaseWorldInput()));
     this._unsubs.push(bus.on('map:prefetch', ({ chunks, facet } = {}) => {
       this._tiles?.prefetchChunks?.(chunks, facet);
     }));
@@ -2751,6 +2752,14 @@ export class GameScene extends Scene {
     }
     // Targeting prompt active? click resolves the target.
     const hit = this._pickWorldEntity(e.clientX, e.clientY);
+    if (e.altKey && hit?.serial && !targetManager.active && world.mobiles.has(hit.serial)) {
+      e.preventDefault();
+      this.releaseWorldInput();
+      import('../ui/field-glass.js').then(({openGlass}) => {
+        if (this.gc.scene === this) openGlass(hit.serial);
+      });
+      return;
+    }
     if (targetManager.active) {
       e.preventDefault();
       if (targetManager.cursorType === 2 /* Multi */) {

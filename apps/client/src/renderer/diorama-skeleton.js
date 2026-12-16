@@ -59,10 +59,16 @@ export function walkingPose(p, dir, running) {
     dir
   ];
   const angle = along * Math.PI;
-  const swing = Math.sin(angle),
-    support = Math.cos(angle);
-  const stride = Math.asin(swing * (running ? 0.958 : 0.858)) / Math.PI;
-  const lift = support * (running ? 0.162 : 0.098) * (1 - 0.54 * support * support);
+  const support = Math.cos(angle);
+  // The straight part of the trace cancels one tile of root translation
+  // per phase unit. A short quadratic roll removes the velocity jump at
+  // toe-off. Diagonal steps travel sqrt(2) world units per server tile.
+  const raw = Math.asin(Math.sin(angle)) / Math.PI;
+  const start = dir % 2 ? (running ? 0.167 : 0.125) : running ? 0.317 : 0.198;
+  const roll = Math.max(0, Math.abs(raw) - start);
+  const stride =
+    Math.sign(raw) * (Math.abs(raw) - (roll * roll) / (1 - 2 * start)) * (dir % 2 ? Math.SQRT2 : 1);
+  const lift = support * (running ? 0.152 : 0.091) * (1 - 0.24 * support * support);
   return { stride, lift };
 }
 

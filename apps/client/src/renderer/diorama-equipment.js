@@ -1,6 +1,8 @@
 // Ground and display-case art only. Layer is the classic TileData layer,
 // never the container/equipment slot currently occupied by the live item.
 import { FLAG_WEARABLE } from '../shared/tiledata-flags.js';
+import { drawKnownDrop } from './diorama-collection.js';
+import { isCollectionMarker } from './diorama-collection-ids.js';
 import { rig, tint } from './diorama-craft.js';
 import { hatType, headWear, fabric } from './diorama-outfit.js';
 import { anatomy } from './diorama-anatomy.js';
@@ -644,7 +646,7 @@ function held(r, k, { c, hi, shade, mat }, o) {
   if (k === 'shield') {
     const size = cut === 'small' ? 0.73 : cut === 'large' ? 1.133 : 1;
     taper(0, 0.011, 0, 0.267 * size, 0.287 * size, 0.267 * size, 0.286 * size, 0.043, shade, 16, 16, 0, 0, 3);
-    roundel(laid(r, size, 0.056), [0.04, -0.04, -0.098], cut === 'wood' ? hide : c);
+    roundel(laid(r, size, 0.056), [0.04, -0.04, -0.098], cut === 'wood' ? (o.color ?? hide) : c);
     regalia(r, k, cut, c, size);
     gemCut(r, 0, 0.056 + 0.083 * size, 0, 0.048, 0x714336);
     return;
@@ -687,7 +689,7 @@ function held(r, k, { c, hi, shade, mat }, o) {
       link([0.053 * j, 0.127, 0.072], [0.083 * j, 0.159, 0.295 + j * 0.028], 0.019, 0.027, linen, 15, 5);
     return;
   }
-  if (regalia(r, k, cut, c, 1)) return;
+  if (regalia(r, k, cut, c, 1, o.color != null)) return;
   // Stylised inventory silhouettes on the ground, independent of combat.
   const haft = k === 'hammer' || k === 'axe';
   const length = k === 'pike' ? 0.438 : haft ? 0.317 : 0.37;
@@ -749,6 +751,7 @@ const attire = new Set([
 ]);
 const hats = new Set(['wig', 'horns', 'mask', 'hat', 'wizard', 'helmet']);
 export function drawEquipment(g, o, near) {
+  if (o.serial && (isCollectionMarker(o) || drawKnownDrop(g, o, near))) return true;
   const k = equipmentStyle(o);
   if (!k) return false;
   // Match the reserve used by other market props in crowded cities.

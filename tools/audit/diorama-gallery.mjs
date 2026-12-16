@@ -7,9 +7,16 @@ import path from 'node:path';
 const source = path.resolve(import.meta.dirname, '../../artifacts/diorama');
 const wardrobeOnly = process.argv.includes('--wardrobe');
 const legendsOnly = process.argv.includes('--legends');
+const islandOnly = process.argv.includes('--island');
 const output = path.resolve(
   source,
-  legendsOnly ? '../NodeUO-Legends' : wardrobeOnly ? '../NodeUO-Wardrobe' : '../NodeUO-3D',
+  islandOnly
+    ? '../NodeUO-Island'
+    : legendsOnly
+      ? '../NodeUO-Legends'
+      : wardrobeOnly
+        ? '../NodeUO-Wardrobe'
+        : '../NodeUO-3D',
 );
 await mkdir(output, { recursive: true });
 await copyFile(
@@ -87,7 +94,7 @@ async function reports(folder) {
   const water = await read('water.json');
   return main.map((row) => water.find((r) => r.name === row.name) ?? row);
 }
-if (!wardrobeOnly && !legendsOnly) {
+if (!wardrobeOnly && !legendsOnly && !islandOnly) {
   const classic = await reports('trammel');
   const originals = await reports('trammel-originals');
   await writeFile(path.join(output, 'classic.json'), JSON.stringify(classic, null, 2));
@@ -295,6 +302,7 @@ if (!wardrobeOnly && !legendsOnly) {
 async function study(label, title, meta, note, views, comparison = false, section = 4) {
   if (wardrobeOnly && section !== 5) return;
   if (legendsOnly && section !== 6) return;
+  if (islandOnly && section !== 7) return;
   const frames = {};
   for (const [view, files] of Object.entries(views)) {
     const available = files.filter((file) => existsSync(path.join(source, file)));
@@ -621,6 +629,149 @@ await study(
   false,
   6,
 );
+const islandPair = (views) => sets(views, 'island/classic/', 'island/originals/');
+const turntable = 'island/classic/turntable';
+const hasConversion = existsSync(path.join(source, turntable + '.mp4'));
+const hasRecording = existsSync(path.join(source, turntable + '.webm'));
+const useConversion =
+  hasConversion &&
+  (!hasRecording ||
+    (await stat(path.join(source, turntable + '.mp4'))).mtimeMs >=
+      (await stat(path.join(source, turntable + '.webm'))).mtimeMs);
+const singleViews = (folder, views) =>
+  Object.fromEntries(Object.entries(views).map(([k, file]) => [k, [folder + file + '.png']]));
+const island = (name, title, where, note, files) => study(name, title, where, note, files, false, 7);
+await island(
+  'Island',
+  'A crossing to Whisperwood',
+  'GM Land    /    [gmland bestiary',
+  'Ten private stages on Green Acres. Classic and Originals were captured separately on a disposable Trammel shard. The water and inhabitants are local to the visitor.',
+  islandPair({
+    Forest: 'forest',
+    Marsh: 'marsh',
+    Ossuary: 'crypt',
+    Orcs: 'orc',
+    Dragons: 'dragons',
+    Stables: 'stables',
+    Academy: 'academy',
+    Armour: 'armour',
+    Arena: 'arena',
+    Parade: 'crowd',
+  }),
+);
+await island(
+  'Models',
+  'Inside the Round Hall',
+  'Adventure    /    Bestiary & wardrobe',
+  'In the game, choose a nearby figure and drag the 3D view to rotate. Its local 2D reference follows the action. The video records the actual turntable canvas without audio.',
+  {
+    ...islandPair({
+      Timber: 'forest-book',
+      Skeleton: 'crypt-motion',
+      Dragon: 'dragons-book',
+      Horse: 'stables-book',
+      Dinosaur: 'arena-book',
+      Armour: 'armour-book',
+      Rider: 'fitting-room',
+      Phone: 'narrow',
+    }),
+    'Watch motion': [turntable + (useConversion ? '.mp4' : '.webm')],
+    'Field notes': ['../rigs/field-notes.png'],
+    'Clip survey': ['../rigs/stock-survey.png'],
+  },
+);
+await island(
+  'Live play',
+  'From the bridge to the arena',
+  'Trammel and GM Land    /    live client',
+  'Compare the shoulder and first-person views at the same spot near Britain in rain, then face an orc in GM Land. These scenes use the normal movement, combat and spell handlers on a disposable shard.',
+  singleViews('', {
+    Bridge: 'mounted-patrol',
+    Saddle: 'mounted-patrol-eyes',
+    Duel: 'duel',
+    Combat: 'combat',
+  }),
+);
+await island(
+  'Wildlife',
+  'Feather, hide and scale',
+  'WebGL    /    anatomy studies',
+  'Controlled poses using the procedural renderer. The same anatomy families also supply lower detail versions and work without external files.',
+  singleViews('fauna/', {
+    Wyvern: 'sovereign',
+    Birds: 'rookery',
+    Wolves: 'wolfpack',
+    Brood: 'brood',
+    Elements: 'elements',
+    Coven: 'coven',
+    Abyss: 'abyss',
+  }),
+);
+await island(
+  'Travellers',
+  'In the saddle',
+  'WebGL    /    posture and equipment',
+  'Controlled client poses. Compare a mounted rider, the view from the saddle and the placement of the hands on the book.',
+  singleViews('riders/', {
+    Reins: 'mane',
+    Rider: 'outrider',
+    Caravan: 'caravan',
+    Meadow: 'meadow',
+    Portrait: 'portrait',
+    Scholar: 'reading',
+    Grimoire: 'grimoire',
+    Study: 'study',
+  }),
+);
+const schools = {
+  Magery: 'magery',
+  Necromancy: 'necromancy',
+  Chivalry: 'chivalry',
+  Mysticism: 'mysticism',
+  Spellweaving: 'spellweaving',
+};
+await island(
+  'Magic',
+  'Five schools of magic',
+  'WebGL    /    casting gestures',
+  'Staged first-person gestures. The five schools use the same action and pose system as the live view.',
+  singleViews('riders/', schools),
+);
+await island(
+  'Effects',
+  'The cast and the release',
+  'WebGL    /    controlled spell cues',
+  'Effects rendered from recorded-style test inputs, including a custom glasswork pattern. Damage and resource costs are resolved by the shard during actual play.',
+  singleViews('schools/', { ...schools, Glasswork: 'mosaic' }),
+);
+await island(
+  'Studio',
+  'A skeleton with five attacks',
+  '3D Studio    /    Graph',
+  'Scenes from an isolated administration session. Try Next take, inspect the joint cloud or scan a clip before publishing a mapping.',
+  singleViews('admin-rig-', {
+    Graph: 'graph',
+    Contacts: 'contacts',
+    Response: 'pounce',
+    Timeline: 'timeline',
+    Sockets: 'joints',
+  }),
+);
+await island(
+  'Load test',
+  'A hundred in the rain',
+  'GM Land    /    [gmland bestiary crowd 100',
+  'High detail in rain. Each total counts the projected figures only. The local player is additional. The frame monitor is available with [frametime.',
+  {
+    ...singleViews('island/classic/', {
+      '100 figures': '100',
+      '60 figures': '60',
+      '30 figures': '30',
+      '10 figures': '10',
+    }),
+    ...islandPair({ 'Map and monitor': 'landing' }),
+  },
+);
 if (!parts.length) throw Error('Run the matching diorama browser survey first.');
 const template = await readFile(path.join(import.meta.dirname, 'diorama-gallery.html'), 'utf8');
 await writeFile(
@@ -628,7 +779,13 @@ await writeFile(
   template
     .replace(
       '{{TITLE}}',
-      legendsOnly ? 'NodeUO · Living Trammel' : wardrobeOnly ? 'Character wardrobe' : 'Trammel in 3D',
+      islandOnly
+        ? 'NodeUO · Bestiary Island'
+        : legendsOnly
+          ? 'NodeUO · Living Trammel'
+          : wardrobeOnly
+            ? 'Character wardrobe'
+            : 'Trammel in 3D',
     )
     .replace(
       '/*GALLERY*/{}',
@@ -641,6 +798,7 @@ await writeFile(
           'Rendering',
           'Wardrobe',
           'Living Trammel',
+          'Bestiary Island',
         ],
         data: parts,
       }).replaceAll('<', '\\u003c'),

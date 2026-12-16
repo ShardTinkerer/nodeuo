@@ -9,6 +9,7 @@ import { choreography } from './diorama-choreography.js';
 import { mobilePosition } from './diorama-walk.js';
 import { archeryItem } from './diorama-wardrobe.js';
 import { paintArcana, phaseChange } from './diorama-arcana.js';
+import { paintSchool, schoolFor, schoolLight } from './diorama-schools.js';
 const TAU = Math.PI * 2;
 const colours = {
   fire: [1, 0.34, 0.055],
@@ -42,7 +43,7 @@ export function createDioramaEffects(world, events = bus, stage = null) {
     if (![x, y].every(Number.isFinite) || (!x && !y)) return null;
     return [x, (z ?? 0) / 7 + 0.6, y];
   };
-  function add(type, source, target, style, ms, follow, delay = 0, signature, caster) {
+  function add(type, source, target, style, ms, follow, delay = 0, signature, caster, school) {
     if (!source || !target || !world.player) return;
     if (
       Math.min(
@@ -62,11 +63,16 @@ export function createDioramaEffects(world, events = bus, stage = null) {
       follow,
       signature,
       caster,
+      school,
       start: performance.now() + delay,
       map: world.mapId,
     });
   }
   const actions = choreography(world);
+  const release = (e, style) => {
+    const local = actions.release(e, style);
+    return schoolFor(e.spellId) ?? local;
+  };
   let attackTarget, phase;
   let hadArcana = false;
   const hasArcana = () => !!(phase || stage?.cues.size || stage?.surfaces.size);
@@ -142,7 +148,7 @@ export function createDioramaEffects(world, events = bus, stage = null) {
           trail(e.sourceSerial, e.targetSerial);
           return;
         }
-        actions.release(e, palette(id));
+        const school = release(e, palette(id));
         const length = Math.hypot(a[0] - b[0], a[2] - b[2]);
         const mob = world.mobiles?.get(e.sourceSerial);
         const style = e.hue === 0x40 ? 'poison' : e.hue === 0x80 ? 'frost' : palette(id);
@@ -167,13 +173,14 @@ export function createDioramaEffects(world, events = bus, stage = null) {
           return;
         }
         if (e.sourceSerial === world.player?.serial) a[1] += 0.31;
-        add('bolt', a, b, style, Math.min(1290, 656 + length * 55), e.targetSerial);
+        add('bolt', a, b, style, Math.min(1290, 656 + length * 55), e.targetSerial, 0, null, null, school);
       } else if (e.type === 1 || id === 0x3779) {
-        actions.release(e, 'frost');
-        add('storm', a ?? b, a ?? b, 'frost', 755);
+        const school = release(e, 'frost');
+        add('storm', a ?? b, a ?? b, 'frost', 755, 0, 0, null, null, school);
       } else {
-        actions.release(e, palette(id));
         const hit = e.type === 3 && e.targetSerial ? (b ?? a) : (a ?? b);
+        if (!hit) return;
+        const school = release(e, palette(id));
         const signature = spellInk(e, colours[palette(id)]);
         if (hit && signature && e.type === 2) hit[1] += 0.44;
         add(
@@ -185,6 +192,8 @@ export function createDioramaEffects(world, events = bus, stage = null) {
           e.type === 3 ? e.targetSerial || e.sourceSerial : 0,
           0,
           signature,
+          null,
+          school,
         );
       }
     }),
@@ -254,7 +263,7 @@ export function createDioramaEffects(world, events = bus, stage = null) {
       if (!source || (e.caster && !target)) continue;
       const a = local(source),
         b = local(target || e.target);
-      const c = e.signature?.ink ?? colours[e.style],
+      const c = e.signature?.ink ?? schoolLight[e.school] ?? colours[e.style],
         fade = Math.min(1, (1 - t) * 4);
       const at =
         e.type === 'bolt' ? pathPoint(a, b, Math.min(1, t / 0.705)) : e.type === 'archery' ? mix(a, b, t) : b;
@@ -270,7 +279,20 @@ export function createDioramaEffects(world, events = bus, stage = null) {
       }
       if (e.type === 'storm') skyFlash = Math.max(skyFlash, Math.max(0, 0.27 - Math.abs(t - 0.25) * 1.6));
       if (e.type === 'bolt' || e.type === 'storm' || e.type === 'aura') {
-        addBurst(bursts, at, c, fade * (e.signature?.glow ?? 1.32));
+        addBurst(
+          bursts,
+          at,
+          schoolLight[e.school] ?? c,
+          fade * (e.school ? 1.96 : (e.signature?.glow ?? 1.32)),
+        );
+      }
+      // Emit a sigil only on a real effect, never on a requested or held
+      // spell. Leave the leading particle of moving spells to paintBolt.
+      if (e.school && e.type !== 'bolt') {
+        paintSchool(emit, b, e.school, t, fade, c);
+        // A non-magery school replaces the anonymous swirl. A configured
+        // hue or signature still gets its own effect on top.
+        if (e.type === 'aura' && !e.signature && e.school !== 'magery') continue;
       }
       if (e.signature) {
         paintSignature(emit, b, e.signature, t, fade);
@@ -292,6 +314,10 @@ export function createDioramaEffects(world, events = bus, stage = null) {
         ];
       if (e.type === 'bolt') {
         paintBolt(emit, a, b, at, c, t, fade, e.style === 'fire');
+        if (e.school && t < 0.705) {
+          paintSchool(emit, a, e.school, t / 0.705, 0.69, c);
+          addBurst(bursts, a, schoolLight[e.school] ?? c, 0.97 * (1 - t / 0.705));
+        }
       } else if (e.type === 'storm') {
         paintStorm(emit, at, c, t, fade);
       } else if (e.type === 'swing') {
@@ -332,7 +358,7 @@ export function createDioramaEffects(world, events = bus, stage = null) {
       phase = null;
     hadArcana = hasArcana();
     if (hadArcana && size < buffer.length) {
-      size = paintArcana(stage, phase, origin, now, reduced, buffer, size);
+      size = paintArcana(stage, phase, origin, now, reduced, buffer, size, bursts);
     }
     if (!reduced)
       for (const m of travellers) {

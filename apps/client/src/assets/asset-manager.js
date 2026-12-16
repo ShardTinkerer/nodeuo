@@ -1575,6 +1575,9 @@ class AssetManager extends FacetAssets {
       source: page.source,
       frame: new Rectangle(info.meta.u, info.meta.v, info.meta.w, info.meta.h),
     });
+    // A KTX2 subtexture has no CPU pixels. Keep the local atlas URL for the
+    // optional side-by-side reference in the bestiary, as for static art.
+    tex._uoAtlasPageUrl = page._uoReferenceUrl ?? page._uoAtlasPageUrl;
     this._registerSubTexture(tex, this._atlasPageKey('mobiles', info.meta.page));
     const wrapped = {
       texture: tex,
@@ -1842,6 +1845,8 @@ class AssetManager extends FacetAssets {
         tex._uoAtlasPageKey = key;
         tex._uoAtlasPageKind = kind;
         tex._uoAtlasPageUrl = url;
+        // The compressed and PNG versions have independent content hashes.
+        if (kind === 'mobiles') tex._uoReferenceUrl = candidates.at(-1);
         this._atlasPages.set(key, tex);
         const source = tex.source;
         const width = source?.pixelWidth || source?.width || tex.width || 0;

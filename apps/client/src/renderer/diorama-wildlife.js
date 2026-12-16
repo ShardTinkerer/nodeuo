@@ -1,5 +1,6 @@
 import { tint } from './diorama-craft.js';
 import { bone, at, rootJoint } from './diorama-skeleton.js';
+import { bodyShape, mammalShapes } from './diorama-fauna.js';
 
 const dark = 0x251d19,
   ivory = 0xdfcca3,
@@ -135,11 +136,80 @@ function rack(r, head, s, kind, body, mark) {
     p = q;
   }
 }
+const across = [1, 0, 0];
+// Build one continuous skin from the croup to the throat. The belly
+// tucks up behind the ribcage on a cat and stays deep on a plantigrade.
+function pelt(r, pelvis, chest, nape, w, hip, skull, c, bear, cat) {
+  const spine = (u, rise) => [
+    chest.p[0] * u,
+    pelvis.p[1] + (chest.p[1] - pelvis.p[1]) * u + w * rise,
+    pelvis.p[2] + (chest.p[2] - pelvis.p[2]) * u,
+  ];
+  r.sweep(
+    [
+      [at(pelvis, 0, -0.07 * hip, -1.32 * hip), 0],
+      [at(pelvis, 0, 0, -0.88 * hip), hip * 0.79, hip * 0.91],
+      [pelvis.p, hip, hip * 1.17],
+      [spine(0.26, bear ? -0.14 : 0.043), w * (bear ? 1.04 : 0.85), w * (bear ? 1.27 : cat ? 0.94 : 1.02)],
+      [spine(0.56, -0.079), w, w * (bear ? 1.29 : 1.21)],
+      [spine(0.81, -0.035), w * 1.045, w * (bear ? 1.41 : 1.31)],
+      [chest.p, w * 0.97, w * (bear ? 1.31 : 1.26)],
+      [at(chest, 0, w * 0.07, w * 0.71), w * 0.736, w * 0.98],
+      [at(chest, 0, w * 0.08, w * 1.12), 0],
+    ],
+    across,
+    c,
+    27,
+    9,
+  );
+  r.sweep(
+    [
+      [at(chest, 0, 0, -w * 0.45), w, w * 1.164],
+      [at(chest, 0, w * 0.248, w * 0.28), w * 0.97, w * 1.091],
+      [at(nape, 0, -skull * 0.12, -skull * 0.27), skull * (cat ? 0.97 : 1.191), skull * 1.148],
+      [at(nape, 0, -skull * 0.093, skull * 0.41), skull * 0.866, skull * 0.837],
+    ],
+    across,
+    c,
+    27,
+    7,
+  );
+}
+
+// Keep front and rear feet in separate tracks. The upper arm descends
+// backwards, the thigh forwards, and the rear hock bends back again.
+function pawLimb(r, root, elbow, ankle, paw, w, front, bear, c) {
+  const shoulder = offset(root, 0, 1.49 * w, front ? -w * 0.49 : 0);
+  const bulge = (t) => root.map((x, i) => x + (elbow[i] - x) * t);
+  const pad = (t) => ankle.map((x, i) => x + (paw[i] - x) * t);
+  const muscle = front ? 1.72 : 1.96;
+  r.sweep(
+    [
+      [shoulder, 0],
+      [bulge(0.058), w * muscle, w * 2.201],
+      [bulge(0.47), w * (muscle - 0.139), w * (front ? 1.85 : 2.183)],
+      [elbow, w * 1.242, w * (front ? 1.41 : 1.633)],
+      [ankle, w * 0.862, w * (front ? 0.97 : 1.093)],
+      [pad(0.62), w * (bear ? 0.931 : 0.752), w * 0.795],
+      [paw, w * 0.793, w * 0.736],
+    ],
+    across,
+    c,
+    27,
+    6,
+  );
+}
+
 export function quadruped(r, m, pose, low, kind) {
   const { oval, link, tri, taper } = r,
     { attack, step, wave, recoil } = pose;
   const id = m.body,
-    [h, width, haunch, neck, skull, muzzle, boneWidth, base] = mammals[kind];
+    [h, girth, rump, neck, size, snout, boneWidth, base] = mammals[kind],
+    [back, throat, face, reachNose, hips, posture] = bodyShape(mammalShapes, id);
+  const width = girth * (1 + pose.stock + 0.024 * pose.breathe),
+    haunch = rump * (hips + pose.stock * 0.6),
+    skull = size * face,
+    muzzle = snout * (reachNose - pose.stock);
   const canine = kind === 'wolf',
     feline = kind === 'cat',
     bear = kind === 'bear',
@@ -150,6 +220,7 @@ export function quadruped(r, m, pose, low, kind) {
     sheep = kind === 'sheep',
     boar = kind === 'boar';
   const hoof = bull || deer || sheep || boar || kind === 'goat';
+  const predator = canine || feline || bear;
   const coat =
       m.color ?? (m.trait === 'ice' ? 0xb9c8cb : m.trait === 'ember' ? 0x4c3432 : (hides[id] ?? base)),
     shade = tint(coat, 0.687),
@@ -157,8 +228,8 @@ export function quadruped(r, m, pose, low, kind) {
     foot = hoof ? dark : tint(coat, 0.64);
   const infernal = id === 98 || id === 127,
     mane = id === 1426 || id === 251;
-  const len = rat ? 0.676 : rabbit ? 0.47 : bear || bull ? 1.103 : feline ? 0.929 : 0.816;
-  const flex = step * 0.193,
+  const len = back * (rat ? 0.676 : rabbit ? 0.47 : bear || bull ? 1.103 : feline ? 0.929 : 0.816);
+  const flex = step * (predator ? (bear ? 0.063 : 0.116) : 0.193),
     pitch = deer
       ? 1.208
       : bear
@@ -172,25 +243,45 @@ export function quadruped(r, m, pose, low, kind) {
               : rat
                 ? 0.067
                 : 0.617;
-  const pelvis = rootJoint(0, Math.max(h * 0.939, haunch + 0.024), -len * 0.478);
-  const chest = bone(pelvis, len, 0.063 + Math.abs(flex) + 0.063 * recoil - 0.077 * attack, flex);
-  const nape = bone(chest, neck, 0.34 + pitch + recoil * 0.468 - 0.37 * attack);
+  const rise = predator ? Math.abs(pose.lift) * (bear ? 0.159 : m.running ? 0.407 : 0.214) : 0;
+  const pelvis = rootJoint(0, Math.max(h * 0.939, haunch + 0.024) + rise, -len * 0.478);
+  const lower = pose.nuzzle * (deer ? 1.89 : rat || rabbit ? 0.42 : hoof ? 0.83 : 0.72);
+  const chest = bone(
+    pelvis,
+    len,
+    0.063 + Math.abs(flex) + 0.063 * recoil - 0.077 * attack + 0.011 * pose.breathe - 0.09 * pose.nuzzle,
+    flex + pose.quiver * 0.05,
+  );
+  const nape = bone(
+    chest,
+    neck * throat,
+    0.34 + pitch + posture + recoil * 0.468 - 0.37 * attack - lower + 0.17 * pose.alert,
+    pose.look * 0.32,
+  );
   // Extend the skull beyond the shoulder volume. Brows must clear
   // the mane from the side as well as a head-on camera at ground level.
   const reach = bear || bull || boar ? 1.48 : sheep || rat ? 1.311 : 1.053;
   const head = bone(
     nape,
     skull * reach,
-    -pitch - (bull ? 0.242 : 0.498) + wave * 0.061 + 0.331 * attack,
-    wave * 0.098,
+    -pitch - (bull ? 0.242 : 0.498) + wave * 0.061 + 0.331 * attack + lower * (deer ? 0.52 : 0.22),
+    wave * 0.098 + pose.look + pose.quiver * 0.225,
   );
   const nose = at(head, 0, -0.163 * skull, muzzle + skull * 0.311);
-  const jaw = bone(head, muzzle + 0.037, -0.214 - (hoof ? 0.135 : 0.627) * attack);
+  const jaw = bone(
+    head,
+    muzzle + 0.037,
+    -0.214 - (hoof ? 0.135 : 0.627) * attack - (canine ? 0.095 * (1 + wave) * pose.alert : 0),
+  );
   const n = low ? 5 : 7;
-  oval(...pelvis.p, haunch, haunch * 1.173, haunch * 1.314, coat, 27, n);
-  link(pelvis.p, chest.p, haunch * 0.939, width, coat, 27, n + 1);
-  oval(...chest.p, width, width * (bear ? 1.209 : 1.264), width * 1.106, coat, 27, n);
-  if (rat || sheep || rabbit || bull || boar || bear)
+  if (predator && !low) pelt(r, pelvis, chest, nape, width, haunch, skull, coat, bear, feline);
+  else {
+    oval(...pelvis.p, haunch, haunch * 1.173, haunch * 1.314, coat, 27, n);
+    link(pelvis.p, chest.p, haunch * 0.939, width, coat, 27, n + 1);
+    oval(...chest.p, width, width * (bear ? 1.209 : 1.264), width * 1.106, coat, 27, n);
+    link(chest.p, nape.p, width * 0.919, skull * 0.973, coat, 27, n);
+  }
+  if (rat || sheep || rabbit || bull || boar || (bear && low))
     oval(
       ...at(chest, 0, rat ? 0.04 : -0.053, -len * 0.442),
       width * 1.044,
@@ -200,7 +291,6 @@ export function quadruped(r, m, pose, low, kind) {
       27,
       n + 1,
     );
-  link(chest.p, nape.p, width * 0.919, skull * 0.973, coat, 27, n);
   link(nape.p, head.p, skull, skull * 0.913, coat, 27, n);
   oval(...head.p, skull, skull * 0.934, skull * 1.134, coat, 27, low ? n : 10);
   if (!low && (m.trait === 'ice' || m.trait === 'ember' || id === 719 || id === 199)) {
@@ -241,15 +331,21 @@ export function quadruped(r, m, pose, low, kind) {
   const chin = at(jaw, 0, -0.042, -0.022);
   link(at(head, 0, -skull * 0.448, 0.035), chin, skull * 0.518, tip * 0.748, light, 27, n);
   if (!low) oval(...chin, tip * 0.758, tip * 0.512, tip * 0.621, light, 27, 5);
-  if (attack > 0.09 && !hoof)
+  // The offline skin compiler needs constant topology across a bite.
+  if ((attack > 0.09 || m.bindSkin) && !hoof)
     link(at(head, 0, -0.078, 0.013), at(jaw, 0, 0.005, -0.054), skull * 0.423, tip * 0.438, 0x783e3a, 17, 5);
   for (const s of sides) {
     const ear = at(head, skull * 0.637 * s, skull * 0.472, -skull * 0.148);
-    const eye = at(head, skull * 0.691 * s, skull * 0.197, skull * 0.695);
+    const eye = at(
+      head,
+      skull * (feline ? 0.568 : 0.691) * s,
+      skull * 0.197,
+      skull * (feline ? 0.814 : 0.695),
+    );
     oval(
       ...eye,
-      skull * 0.158,
-      skull * 0.139,
+      skull * (feline ? 0.188 : 0.158),
+      skull * (bear ? 0.107 : 0.139),
       skull * 0.128,
       infernal ? 0xff8125 : dark,
       infernal ? 1 : 0,
@@ -258,13 +354,30 @@ export function quadruped(r, m, pose, low, kind) {
     if (!low) {
       const brow = offset(eye, s * 0.011, 0.024, -0.007);
       link(brow, offset(brow, -0.052 * s, -0.013, 0.028), 0.021, 0.009, shade, 27, 4);
-      if (canine || feline || bear) {
+      if (predator) {
+        const iris = at(
+          head,
+          s * skull * (feline ? 0.627 : 0.773),
+          skull * 0.176,
+          skull * (feline ? 0.92 : 0.789),
+        );
+        const irisColor = infernal ? 0xff982a : bear ? 0x915936 : feline ? 0xb9b768 : 0xe7a941;
+        oval(...iris, skull * 0.109, skull * 0.101, skull * 0.078, irisColor, 16, 4);
+        const pupil = offset(iris, s * skull * 0.049, 0.001, skull * 0.052);
+        oval(...pupil, skull * (feline ? 0.043 : 0.063), skull * 0.078, skull * 0.042, 0x100f10, 16, 4);
+        tri(
+          offset(pupil, 0, skull * 0.017, skull * 0.056),
+          offset(pupil, s * skull * 0.039, skull * 0.074, skull * 0.047),
+          offset(pupil, -s * skull * 0.029, skull * 0.068, skull * 0.053),
+          ivory,
+          1,
+        );
         const cheek = at(head, s * skull * 0.748, -skull * 0.151, skull * 0.349);
         oval(...cheek, skull * 0.36, skull * 0.518, skull * 0.591, coat, 27, 6);
         const pad = at(head, s * tip * 0.625, -skull * 0.309, muzzle + skull * 0.063);
         oval(...pad, tip * 0.85, tip * 0.727, tip * 1.16, light, 27, 7);
         const nostril = offset(nose, tip * 0.502 * s, tip * 0.071, tip * 0.424);
-        oval(...nostril, tip * 0.197, tip * 0.186, tip * 0.116, 0x151312, 0, 4);
+        link(nostril, offset(nostril, s * tip * 0.131, tip * 0.192, 0.002), tip * 0.16, 0, 0x100b09, 0, 4);
         const lip = offset(pad, s * tip * 0.157, -tip * 0.48, -tip * 0.291);
         link(lip, at(head, s * skull * 0.475, -skull * 0.484, muzzle * 0.627), 0.005, 0.011, dark, 0, 4);
       } else if (boar || bull) {
@@ -276,17 +389,8 @@ export function quadruped(r, m, pose, low, kind) {
         link(p, offset(p, 0.018 * s, -0.036, 0.084), 0.024, 0.017, shade, 27, 4);
       }
     }
-    if (!low)
-      link(
-        eye,
-        offset(eye, 0.019 * s, 0.005, 0.021),
-        0.011,
-        0.007,
-        canine || feline ? 0xf9bd56 : ivory,
-        1,
-        4,
-      );
-    if (rat || bear)
+    if (!low && !predator) link(eye, offset(eye, 0.019 * s, 0.005, 0.021), 0.011, 0.007, ivory, 1, 4);
+    if (rat || bear) {
       oval(
         ...offset(ear, 0.036 * s, bear ? 0.101 : 0.081, 0),
         skull * 0.421,
@@ -296,12 +400,30 @@ export function quadruped(r, m, pose, low, kind) {
         27,
         5,
       );
-    else {
+      if (bear && !low)
+        oval(
+          ...offset(ear, s * 0.036, 0.101, skull * 0.09),
+          skull * 0.299,
+          skull * 0.27,
+          skull * 0.14,
+          dark,
+          27,
+          4,
+        );
+    } else {
       const earTip = at(
         head,
-        s * skull * (hoof ? 1.787 : 1.034),
-        skull * (rabbit ? 2.978 : id === 217 ? 0.082 : hoof ? 0.716 : 1.624),
-        -skull * (rabbit ? 0.857 : 0.612),
+        s * skull * ((hoof ? 1.787 : 1.034) + pose.quiver * 0.24),
+        skull *
+          ((rabbit ? 2.978 : id === 217 ? 0.082 : hoof ? 0.716 : mane ? 1.137 : feline ? 1.359 : 1.624) +
+            0.27 * pose.alert -
+            (predator ? 0.183 * attack - 0.061 * wave * s : 0) +
+            (s === pose.side ? pose.stock * 1.9 : 0)),
+        -skull *
+          ((rabbit ? 0.857 : 0.612) +
+            s * pose.quiver * 0.34 +
+            pose.nuzzle * 0.24 +
+            (predator ? 0.32 * attack : 0)),
       );
       link(ear, earTip, skull * (rabbit ? 0.461 : 0.41), rabbit ? 0.036 : 0, shade, 27, low ? 5 : 7);
       tri(
@@ -315,7 +437,7 @@ export function quadruped(r, m, pose, low, kind) {
     if ((bull && id !== 216) || kind === 'goat' || id === 234) rack(r, head, s, kind, id, m.mark);
     if (boar && id !== 203) link(chin, offset(nose, 0.14 * s, 0.077, -0.029), 0.043, 0, ivory, 0, 5);
     if (kind === 'goat' && s > 0) link(chin, offset(chin, 0, -0.167, -0.055), 0.075, 0, shade, 27, 5);
-    if ((id === 1416 || attack > 0.09) && !hoof && !low) {
+    if ((id === 1416 || attack > 0.09 || m.bindSkin) && !hoof && !low) {
       const fang = at(head, s * skull * 0.405, -skull * 0.441, muzzle * 0.874);
       link(fang, offset(fang, 0.009 * s, id === 1416 ? -0.212 : -0.057, 0.012), 0.018, 0, ivory, 0, 4);
     }
@@ -333,23 +455,91 @@ export function quadruped(r, m, pose, low, kind) {
       const front = d > 0,
         w = boneWidth * (front ? 1 : 1.121),
         anchor = front ? chest : pelvis;
-      const f = step * s * d * (rabbit ? s : 0.87),
+      const travel = predator
+        ? Math.min(Math.abs(step), len * (bear ? 0.218 : 0.289)) * Math.sign(step)
+        : step;
+      const f = travel * s * d * (rabbit ? s : predator ? 1 : 0.87),
         lift = Math.max(pose.lift * s * d * (rabbit ? s : 1), 0);
       const root = at(anchor, (front ? width : haunch) * 0.598 * s, -0.024, 0);
-      const elbow = [root[0] * 1.18, h * 0.541, root[2] - (front ? 0.119 : -0.126) + f * 0.411];
-      const ankle = [elbow[0], h * 0.261 + lift * 0.432, root[2] - (front ? 0.033 : 0.106) + f * 0.641];
-      const paw = [ankle[0], w * 0.81 + lift, root[2] + f + 0.022];
-      link(root, elbow, w * (bear ? 1.836 : 2.031), w * 1.217, coat, 27, n - 1);
-      if (!low) oval(...root, w * 1.916, w * 2.761, w * 2.163, coat, 27, 7);
-      link(elbow, ankle, w * 1.222, w * 0.892, shade, 27, n - 1);
-      link(ankle, paw, w * 0.902, w * 0.851, coat, 27, n - 1);
+      if (predator) {
+        root[1] += lift * 0.196;
+        root[2] += f * (front ? 0.273 : 0.126);
+      }
+      const elbow = [
+        root[0] * 1.18,
+        h * 0.541 + (predator ? lift * 0.367 : 0),
+        root[2] - (front ? 0.119 : -0.126) + f * 0.411,
+      ];
+      const ankle = [
+        elbow[0],
+        h * 0.261 + lift * (predator ? 0.77 : 0.432),
+        root[2] - (front ? 0.033 : 0.106) + f * 0.641,
+      ];
+      // The sniff and shake move the shoulders, never the planted toes.
+      const ground = (m.grade ?? 0) * (d * 0.5 + f);
+      const restZ = front ? len * (Math.cos(0.063) - 0.478) : -len * 0.478;
+      const restX = (front ? girth * (1 + pose.stock) : haunch) * 0.598 * 1.18 * s;
+      const paw = [
+        predator ? restX + s * lift * 0.137 : step || pose.lift ? ankle[0] : restX,
+        w * 0.81 + lift + ground,
+        (!predator && (step || pose.lift) ? root[2] : restZ) + f + 0.022,
+      ];
+      elbow[1] += ground * 0.41;
+      ankle[1] += ground * 0.78;
+      if (predator && !low) pawLimb(r, root, elbow, ankle, paw, w, front, bear, coat);
+      else {
+        link(root, elbow, w * (bear ? 1.836 : 2.031), w * 1.217, coat, 27, n - 1);
+        if (!low) oval(...root, w * 1.916, w * 2.761, w * 2.163, coat, 27, 7);
+        link(elbow, ankle, w * 1.222, w * 0.892, shade, 27, n - 1);
+        link(ankle, paw, w * 0.902, w * 0.851, coat, 27, n - 1);
+      }
       if (hoof)
-        taper(paw[0], lift, paw[2] + 0.021, w * 1.118, w * 1.376, w * 0.91, w * 1.016, w * 1.43, foot, 0, 5);
+        taper(
+          paw[0],
+          ground + lift,
+          paw[2] + 0.021,
+          w * 1.118,
+          w * 1.376,
+          w * 0.91,
+          w * 1.016,
+          w * 1.43,
+          foot,
+          0,
+          5,
+        );
       else oval(...offset(paw, 0, 0, w * 0.583), w * 1.119, w * 0.81, w * 1.631, foot, 27, low ? 4 : 5);
       if (!low && (bear || canine || feline))
         for (let j = -1; j < 2; j++) {
           const p = offset(paw, j * 0.542 * w, -w * 0.169, w * 1.173);
           link(p, offset(p, 0.011 * j, -0.398 * w, w * 1.253), 0.318 * w, 0, ivory, 0, 4);
+        }
+    }
+    if (!low && predator && id !== 246) {
+      // Short cheek guards and a longer throat ruff. Each lock lies back
+      // with the coat, leaving the muzzle free to hinge during a bite.
+      for (let i = 0; i < 4; i++) {
+        const side = skull * s;
+        const root = at(head, side * (0.887 - i * 0.091), skull * (0.052 - i * 0.191), skull * 0.163);
+        const point = at(
+          head,
+          side * (1.287 - i * 0.092),
+          skull * (-0.122 - i * 0.323),
+          -skull * (feline ? 0.22 : 0.52),
+        );
+        link(root, point, skull * 0.257, 0, i < 1 ? shade : light, 27, 5);
+      }
+      if (canine || mane || bear)
+        for (let i = 0; i < 4; i++) {
+          const tuft = at(chest, s * width * (0.347 + i * 0.172), width * (0.998 - i * 0.112), -i * 0.043);
+          link(
+            tuft,
+            offset(tuft, s * width * 0.279, width * (0.421 - i * 0.231), -width * 1.003),
+            width * 0.266,
+            0,
+            i % 2 ? coat : shade,
+            27,
+            5,
+          );
         }
     }
     if (!low && (canine || bear || mane || bull))
@@ -406,7 +596,7 @@ export function quadruped(r, m, pose, low, kind) {
     let tail = bone(
       pelvis,
       0,
-      tuft ? 0.245 : hoof ? -1.237 : -0.402,
+      tuft ? (id === 246 ? 0.245 : -0.832 + 0.33 * pose.alert + 0.21 * attack) : hoof ? -1.237 : -0.402,
       Math.PI + j * 0.29 - (id === 246 ? 0.58 : 0),
     );
     for (let i = 0; i < segments; i++) {
@@ -414,7 +604,10 @@ export function quadruped(r, m, pose, low, kind) {
         tail,
         rat ? 0.181 : hoof ? 0.121 : 0.149,
         tuft ? 0.146 : rat ? (i < 3 ? -0.191 : 0.248) : feline ? 0.167 : 0.052,
-        wave * 0.162 + step * 0.237,
+        wave * 0.162 +
+          step * 0.237 +
+          pose.quiver * 0.073 +
+          0.12 * pose.alert * Math.sin(i * 0.7 + pose.seethe * 6),
       );
       // A trailing tail may graze the ground, never pass underneath.
       q.p[1] = Math.max(0.043, q.p[1]);
@@ -426,12 +619,26 @@ export function quadruped(r, m, pose, low, kind) {
         i === segments - 1 ? 0.013 : thick,
         rat ? 0x9a6e5c : i > 2 && tuft ? light : shade,
         rat ? 17 : 27,
-        n - 1,
+        id === 246 && !low ? 5 : n - 1,
       );
       tail = q;
     }
   }
 }
+// One slightly cambered vane, with the rachis above the membrane.
+// The outer web is narrower than the trailing web on a primary.
+function feather(r, base, tip, dx, dy, dz, c, mat) {
+  const middle = base.map((v, k) => v * 0.39 + tip[k] * 0.61);
+  const ridge = offset(middle, 0, 0.027, 0);
+  const outer = offset(middle, dx * 0.68, dy * 0.68, dz * 0.68);
+  const inner = offset(middle, -dx, -dy, -dz);
+  const darkWeb = tint(c, 0.746);
+  r.tri(base, outer, ridge, c, mat);
+  r.tri(ridge, outer, tip, c, mat);
+  r.tri(inner, base, ridge, darkWeb, mat);
+  r.tri(inner, ridge, tip, darkWeb, mat);
+}
+
 // Flight is a chain from the keel through the wing elbow to a fan of
 // primaries. Hens use the same feather fan folded against the flanks.
 export function fowl(r, m, pose, low, kind) {
@@ -442,14 +649,28 @@ export function fowl(r, m, pose, low, kind) {
     chicken = kind === 'chicken',
     turkey = m.body === 95 || m.body === 1026;
   const crow = m.corvid && kind === 'bird';
-  const hung = crow ? !!(step || attack) : !chicken && (bat || m.body !== 254);
-  const chest = rootJoint(0, hung ? 1.32 + 0.142 * wave + step * 0.387 : 0.839 + Math.abs(step) * 0.16, 0);
+  // Corvids walk with closed wings. Keep them grounded across each
+  // zero crossing of a stride. Only a run opens both wings for flight.
+  const hung = crow ? !!m.running : !chicken && (bat || m.body !== 254);
+  const hop = crow && !hung ? 0.314 * pose.hop : 0;
+  const peck = hung ? 0 : (crow ? 0.64 : 0.82) * pose.nuzzle;
+  const chest = rootJoint(
+    0,
+    hung ? 1.32 + 0.139 * wave : (crow ? 0.664 : 0.839) + hop + Math.abs(step) * 0.16 - 0.26 * peck,
+    0,
+  );
   const neck = bone(
     chest,
-    m.body === 254 ? 0.771 : chicken ? 0.414 : 0.219,
-    chicken ? 1.103 - attack * 0.741 : 0.521 - attack * 0.31,
+    m.body === 254 ? 0.771 : chicken ? 0.414 : crow ? 0.303 : 0.219,
+    (chicken ? 1.103 - attack * 0.741 : crow && !hung ? 0.913 - attack * 0.92 : 0.521 - attack * 0.31) -
+      peck * (chicken ? 1.64 : 0.98),
   );
-  const head = bone(neck, 0.254, -0.455 + 0.104 * wave, 0.13 * turn);
+  const head = bone(
+    neck,
+    0.254,
+    (crow && !hung ? -0.725 : -0.455) + 0.104 * wave - peck * 0.39,
+    0.13 * turn + 1.21 * pose.look,
+  );
   const macaw = m.body === 831 || m.trait === 'macaw' || m.body === 204;
   const c =
     m.color ??
@@ -473,7 +694,22 @@ export function fowl(r, m, pose, low, kind) {
     beak = crow ? 0x24212a : phoenix ? 0xffbe53 : 0xc38d3f,
     mat = phoenix ? 18 : 27;
   const n = low ? 5 : 7;
-  oval(...chest.p, 0.312, 0.369, 0.539, c, 27, n);
+  if (crow && !low) {
+    r.sweep(
+      [
+        [at(chest, 0, -0.123, -0.585), 0],
+        [at(chest, 0, -0.074, -0.346), 0.184, 0.192],
+        [at(chest, 0, -0.036, -0.135), 0.258, 0.279],
+        [at(chest, 0, 0.032, 0.093), 0.277, 0.326],
+        [at(chest, 0, 0.099, 0.309), 0.227, 0.218],
+        [at(chest, 0, 0.151, 0.453), 0],
+      ],
+      across,
+      c,
+      27,
+      9,
+    );
+  } else oval(...chest.p, crow ? 0.27 : 0.312, crow ? 0.312 : 0.369, 0.539, c, 27, n);
   link(chest.p, neck.p, 0.227, 0.107, c, 27, n);
   link(neck.p, head.p, 0.149, 0.143, crown, 27, n);
   oval(...head.p, 0.179, 0.176, 0.197, crown, 27, n);
@@ -497,14 +733,46 @@ export function fowl(r, m, pose, low, kind) {
         );
     }
   }
-  const bill = at(head, 0, -0.034, m.body === 254 ? 0.697 : bat ? 0.281 : 0.359);
-  link(head.p, bill, 0.146, bat ? 0.076 : 0.031, bat ? edge : beak, 0, 6);
+  const bill = at(
+    head,
+    0,
+    -0.034,
+    (m.body === 254 ? 0.697 : bat ? 0.281 : crow ? 0.449 : 0.359) + pose.stock * 0.42,
+  );
+  if (crow && !low) {
+    r.sweep(
+      [
+        [at(head, 0, 0.017, 0.102), 0.098, 0.061],
+        [at(head, 0, 0.033, 0.213), 0.074, 0.053],
+        [at(head, 0, 0.018, 0.352), 0.053, 0.037],
+        [bill, 0],
+      ],
+      across,
+      0x343744,
+      16,
+      7,
+    );
+    link(
+      at(head, 0, -0.042, 0.117),
+      at(head, 0, -0.041 - attack * 0.104, 0.423),
+      0.065,
+      0.013,
+      0x10121a,
+      16,
+      6,
+    );
+  } else link(head.p, bill, 0.146, bat ? 0.076 : 0.031, bat ? edge : beak, 0, 6);
   if (!bat && !crow && m.body !== 254) link(bill, offset(bill, 0, -0.088, -0.03), 0.037, 0, beak, 0, 4);
   if (crow && !low) {
     for (const s of sides) {
       oval(...at(head, 0.143 * s, 0.049, 0.089), 0.033, 0.034, 0.033, 0x646d77, 0, 5);
       oval(...at(head, 0.16 * s, 0.049, 0.089), 0.027, 0.027, 0.027, 0x0d1117, 0, 5);
-      tri(at(neck, 0.126 * s, 0.01, 0), at(neck, 0, -0.305, 0.104), at(neck, 0, 0.034, 0.162), 0x293449, 27);
+      oval(...at(head, 0.179 * s, 0.055, 0.101), 0.007, 0.008, 0.008, 0xb9cdd5, 1, 4);
+      for (let i = 0; i < 5; i++) {
+        const base = at(head, s * (0.067 + 0.017 * i), -0.122, 0.061 - i * 0.049);
+        const tip = at(head, s * (0.051 + 0.031 * i), -0.378 + 0.023 * i, -i * 0.082);
+        feather(r, base, tip, 0.044 * s, 0, 0.032, i % 2 ? c : tint(c, 1.4), 27);
+      }
     }
   }
   if (chicken && m.body !== 716) {
@@ -514,8 +782,8 @@ export function fowl(r, m, pose, low, kind) {
   }
   for (const s of sides) {
     const shoulder = rootJoint(...at(chest, 0.194 * s, 0.103, 0.155));
-    const flap = hung ? 0.76 * wave - 0.367 * attack : -0.387 + 0.114 * wave;
-    const elbow = bone(shoulder, hung ? 0.575 : 0.291, flap, s * (hung ? 1.43 : 2.182));
+    const flap = hung ? 0.76 * wave - 0.367 * attack : -0.387 + 0.114 * wave + hop * 2.8 + pose.quiver * 0.38;
+    const elbow = bone(shoulder, hung ? 0.575 : 0.291, flap, s * (hung ? 1.43 : crow ? 2.767 : 2.182));
     const wrist = bone(
       elbow,
       hung ? 0.558 : 0.254,
@@ -533,16 +801,41 @@ export function fowl(r, m, pose, low, kind) {
       const u = i / (feathers - 1),
         len = (hung ? 0.948 : 0.441) * (1 - 0.264 * u);
       const p = at(wrist, s * len * (u - 0.684), -0.123 - u * 0.105, -len * (1 - u * 0.842));
-      if (hung) {
+      if (hung && !bat) {
+        const long = Math.sin(u * Math.PI);
+        const tip = 0.601 + u * 1.329;
+        p[0] = s * (0.194 + (tip - 0.194) * Math.cos(flap * 0.79));
+        p[2] = -0.777 + u * 0.712 - 0.133 * long + 0.07 * turn * u;
+        p[1] = first[1] * (1 - u) + wrist.p[1] * u + 0.196 * long + (0.302 * turn + flap * 0.494) * u;
+      } else if (hung) {
         p[0] = s * (0.604 + u * 1.294);
         p[2] = -0.912 + u * 0.779 + 0.182 * Math.sin(u * 3.14159);
         p[1] = wrist.p[1] - 0.241 + (0.347 * turn - 0.162) * u;
+      } else if (crow) {
+        p[0] = s * (0.178 + u * 0.098 + 0.043 * Math.sin(Math.PI * u));
+        p[1] = chest.p[1] - 0.224 + 0.169 * u + 0.04 * wave;
+        p[2] = -0.456 - u * 0.381;
       }
       const middle = offset(p, -0.066 * s, 0.054, 0.143);
       tri(wrist.p, previous, middle, macaw ? (i % 2 ? 0xf3b932 : 0x1d7b86) : i % 2 ? edge : c, bat ? 17 : 15);
       tri(previous, p, middle, phoenix ? beak : tint(c, 0.678 + (i % 3) * 0.093), mat);
       tri(middle, p, wrist.p, tint(c, 0.939 + (i % 2) * 0.16), 15);
       if (!low || bat) link(wrist.p, p, bat ? 0.022 : 0.033, 0.005, edge, bat ? 0 : 15, 4);
+      if (!low && !bat) {
+        const root = at(shoulder, s * 0.036, 0.047 - 0.109 * (1 - u), -0.096 * u);
+        const base = hung ? offset(wrist.p, -s * (1 - u) * 0.64, 0.045, 0) : root;
+        const tip = offset(p, s * (hung ? 0.106 * u : 0.023), 0.032, -0.132 + 0.043 * u);
+        feather(
+          r,
+          base,
+          tip,
+          s * (hung ? 0.143 : 0.031),
+          hung ? 0 : 0.034,
+          0.071,
+          tint(c, 1.013 + 0.164 * (i % 3)),
+          mat,
+        );
+      }
       previous = p;
     }
     if (bat) {
@@ -550,13 +843,20 @@ export function fowl(r, m, pose, low, kind) {
       link(at(head, 0.053 * s, -0.055, 0.231), at(head, 0.05 * s, -0.138, 0.231), 0.018, 0, ivory);
     }
     const eye = at(head, 0.117 * s, 0.036, 0.137);
-    oval(...eye, 0.036, 0.033, 0.032, bat || phoenix ? 0xf27a24 : dark, bat || phoenix ? 1 : 0, 4);
+    if (!crow || low)
+      oval(...eye, 0.036, 0.033, 0.032, bat || phoenix ? 0xf27a24 : dark, bat || phoenix ? 1 : 0, 4);
+    if (!crow && !bat && !low) oval(...offset(eye, s * 0.019, 0.009, 0.022), 0.009, 0.01, 0.01, ivory, 1, 4);
     const hip = at(chest, 0.124 * s, -0.212, 0),
       f = step * s;
-    const heel = offset(hip, 0, -0.281, -0.115 + f * 0.42),
-      ankle = [hip[0], hung ? hip[1] - 0.391 : 0.058 + 0.447 * Math.max(0, f), hung ? -0.294 : 0.057 + f];
+    const heel = offset(hip, 0, crow && !hung ? -0.177 + 0.126 * peck : -0.281, -0.115 + f * 0.42),
+      ankle = [
+        hip[0],
+        hung ? hip[1] - 0.391 : 0.058 + hop + (crow ? Math.max(0, pose.lift * s) : 0.447 * Math.max(0, f)),
+        hung ? -0.294 : 0.057 + f,
+      ];
     link(hip, heel, 0.09, 0.037, c, 27, 5);
     link(heel, ankle, 0.04, 0.027, bat ? dark : beak, 0, 5);
+    if (crow) link(ankle, offset(ankle, 0, -0.058, -0.095), 0.024, 0, beak, 16, 4);
     for (let i = -1; i <= 1; i++)
       link(ankle, offset(ankle, 0.084 * i, -0.058, hung ? 0.113 : 0.156), 0.028, 0, bat ? ivory : beak, 0, 4);
   }
@@ -565,9 +865,9 @@ export function fowl(r, m, pose, low, kind) {
       const p = at(chest, 0.044 * i, 0, -0.302);
       const q = at(
         chest,
-        (turkey ? 0.19 : 0.084) * i,
-        chicken ? 0.841 - 0.026 * i * i : phoenix ? 0.201 * turn : -0.17,
-        -(phoenix ? 1.92 : chicken ? 0.711 : 1.074) + 0.012 * i * i,
+        (turkey ? 0.19 : crow && !hung ? 0.044 : 0.084) * i,
+        chicken ? 0.841 - 0.026 * i * i : phoenix ? 0.201 * turn : crow ? -0.261 + 0.052 * wave : -0.17,
+        -(phoenix ? 1.92 : chicken ? 0.711 : crow ? 1.189 : 1.074) + 0.012 * i * i,
       );
       tri(p, offset(q, -0.134, 0, 0), offset(q, 0.134, 0.027, 0.014), tint(c, 0.679 + 0.148 * (i % 3)), mat);
       link(p, q, 0.064, 0.023, i % 2 ? c : edge, mat, 4);

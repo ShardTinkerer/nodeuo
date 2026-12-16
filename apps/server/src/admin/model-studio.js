@@ -320,7 +320,7 @@ async function draw() {
     ? model.variant === 'equipped'
       ? 'Ground reference'
       : 'Automatic geometry'
-    : shapeLabels[model.shape];
+    : model.nativeSkin && model.mesh?.rig ? 'Native skinned model' : shapeLabels[model.shape];
   $('triangles').textContent = '';
   $('extent').textContent = '';
   updateButtons();
@@ -402,6 +402,7 @@ function edit(changes) {
   if (needsMesh() && !changes.mesh) return feedback('Import a GLB to edit this equipped model.');
   if (awaitingRig() && !changes.mesh && !changes.shape) return feedback('Wait for the local rig to load.');
   model = { ...model, ...changes };
+  if (changes.mesh && changes.mesh !== baseline.mesh) delete model.nativeSkin;
   dirty = Object.keys({ ...baseline, ...model }).some((name) =>
     name in ANCHOR_RANGE ? (model[name] ?? 0) !== (baseline[name] ?? 0) : model[name] !== baseline[name],
   );
@@ -655,7 +656,7 @@ function sourceClips(buffer) {
     try {
       const mesh = await importRigGlb(buffer, { clipIndices: checked() });
       if (ticket !== uploadTicket) return;
-      edit({ mesh, motion: undefined, shape: 'glb' });
+      edit({ mesh, motion: undefined, choreography: undefined, shape: 'glb' });
       feedback('Updated the animation set. Review the action assignments before publishing.');
     } catch (error) {
       if (ticket === uploadTicket) feedback(error.message, true);
@@ -677,6 +678,9 @@ async function importFile(file) {
       asset: undefined,
       faceCount: undefined,
       motion: undefined,
+      choreography: undefined,
+      strideLength: undefined,
+      footLock: undefined,
       sockets: undefined,
       license: undefined,
       credit: '',
@@ -868,7 +872,8 @@ async function boot() {
   try {
     const response = await request();
     data = normalizeCatalogue(response.data);
-    builtins = response.stock ? normalizeCatalogue(response.stock) : null;
+    builtins = response.stock ? normalizeCatalogue(response.stock) : { schema: 3, entries: [] };
+    if (response.anatomy) builtins.anatomy = response.anatomy;
     revision = response.revision;
     readOnly = response.readOnly;
     historyList(response.history);

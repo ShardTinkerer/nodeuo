@@ -223,7 +223,10 @@ class SpellIcon extends Control {
       bus.emit('chat:system', { text: `${this.spell.name} is not written in this spellbook.` });
       return;
     }
-    try { net.send(buildTextCommand(0x56, String(this.spell.id))); }
+    try {
+      if (net.send(buildTextCommand(0x56, String(this.spell.id))) !== false)
+        bus.emit('diorama:spell', { id: this.spell.id });
+    }
     catch { /* socket transient */ }
   }
   onDragStart(btn) {

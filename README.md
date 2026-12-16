@@ -48,9 +48,12 @@ GM Land, then press **F8**. Face west and watch the castle courtyard.
 Try the [3D field guide](docs/3d-legends.md) for the controls, full
 animation workflow, spell rehearsal, weather and profiling tour.
 
-The optional [starter pack and credits](apps/client/public/client-rigs/CREDITS.md)
-include three animated bodies. The client fetches their geometry locally
-as needed. Either art set can use them.
+Enter `[gmland bestiary` to visit [Bestiary Island](docs/3d-island.md).
+Face north, then Alt-click a figure to compare the native sprite and 3D
+animation. Both art sets stream models on demand. The [3D model catalogue](docs/3d-model-coverage.md)
+covers 621 creature and character profiles, with 37 [imported rigs](apps/client/public/client-rigs/CREDITS.md)
+and a native model for every profile. Run `node tools/audit/model-folio.mjs`
+to browse the animated library offline without a shard or a game data export.
 
 The bestiary image shows a staged encounter in the client renderer. In
 [3D Studio](docs/3d-studio.md), you can preview a dragon in the admin panel
@@ -61,6 +64,8 @@ before publishing a model override.
 | [![A crimson dragon spreading its wings between two fires](docs/screenshots/crimson-dragon.jpg)](docs/screenshots/crimson-dragon.jpg) | [![Dragon preview with material, scale and rotation controls](docs/screenshots/3d-studio.jpg)](docs/screenshots/3d-studio.jpg) |
 | **GM Land** · Frost at the castle | **3D Studio** · Skeleton and sprite in motion |
 | [![Dragon breathing frost over the castle approach](docs/screenshots/legends-frost.jpg)](docs/screenshots/legends-frost.jpg) | [![A skeleton on the animated model timeline with the 2D reference enabled](docs/screenshots/animated-studio.jpg)](docs/screenshots/animated-studio.jpg) |
+| **Bestiary Island** · Whisperwood | **Round Hall** · Comparing the attack poses |
+| [![A timber wolf at the Whisperwood landing](docs/screenshots/whisperwood.jpg)](docs/screenshots/whisperwood.jpg) | [![A skeleton and its native sprite with the 3D joints visible](docs/screenshots/round-hall.jpg)](docs/screenshots/round-hall.jpg) |
 
 <details>
 <summary>More screenshots of riding, night lighting and the admin tools</summary>

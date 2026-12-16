@@ -1,4 +1,5 @@
 import { tint } from './diorama-craft.js';
+import { LEATHER, wearSurface } from './diorama-outfit.js';
 
 const along = (a, b, t) => a.map((v, i) => v + (b[i] - v) * t);
 
@@ -13,7 +14,7 @@ export function legWear(r, hip, knee, ankle, eq, skin, pants, boots, hide, hoof)
   const sandal = /sandal|waraji/.test(label);
   const low = sandal || /shoes|jest/.test(label);
   const plate = /plate|metal|chain|ringmail|greaves|haidate/.test(trouser);
-  const material = (eq[24] ?? eq[4])?.surface ?? (plate ? 16 : 15);
+  const material = wearSurface(eq[24] ?? eq[4], plate ? 16 : 15);
   const thigh = along(hip, knee, 0.32);
   const calf = along(knee, ankle, 0.37);
   const hose = short ? skin : pants;
@@ -32,7 +33,7 @@ export function legWear(r, hip, knee, ankle, eq, skin, pants, boots, hide, hoof)
   );
   if (short) r.link(along(hip, knee, 0.66), knee, 0.104, 0.091, skin, 17, 8);
   const color = low || hoof ? hose : boots;
-  const cloth = low || hoof ? (short ? 17 : material) : (eq[3]?.surface ?? 3);
+  const cloth = low || hoof ? (short ? 17 : material) : wearSurface(eq[3], eq[3] ? LEATHER : 3);
   const top = tall ? along(knee, hip, 0.27) : knee;
   r.sweep(
     [
@@ -54,7 +55,7 @@ export function legWear(r, hip, knee, ankle, eq, skin, pants, boots, hide, hoof)
       fur ? 0.113 : 0.098,
       fur ? 0.108 : 0.095,
       band,
-      eq[3]?.surface ?? (fur ? 15 : 3),
+      wearSurface(eq[3], fur ? 15 : eq[3] ? LEATHER : 3),
       8,
     );
   }
@@ -90,6 +91,7 @@ export function shoes(r, ankle, eq, boots, skin, hoof) {
   }
   const name = eq[3]?.name ?? '';
   const sandal = /sandal|waraji/.test(name);
+  const finish = wearSurface(eq[3], eq[3] ? LEATHER : 3);
   const sole = tint(boots, 0.51);
   r.profile(
     x,
@@ -103,11 +105,11 @@ export function shoes(r, ankle, eq, boots, skin, hoof) {
       [0.161, 0.059, 0.068],
     ],
     sandal ? skin : boots,
-    sandal ? 17 : (eq[3]?.surface ?? 3),
+    sandal ? 17 : finish,
     8,
     1,
   );
-  r.taper(x, y, z + 0.056, 0.087, 0.166, 0.087, 0.166, 0.023, sole, 3, 8, 0, 0, 2);
+  r.taper(x, y, z + 0.056, 0.087, 0.166, 0.087, 0.166, 0.023, sole, eq[3] ? LEATHER : 3, 8, 0, 0, 2);
   if (!eq[3]) return;
   if (sandal) {
     for (const s of [-1, 1]) {
@@ -117,11 +119,11 @@ export function shoes(r, ankle, eq, boots, skin, hoof) {
         0.014,
         0.016,
         boots,
-        eq[3].surface ?? 3,
+        finish,
         5,
       );
     }
-    r.taper(x, y + 0.12, z, 0.071, 0.089, 0.068, 0.084, 0.022, boots, eq[3].surface ?? 3, 8, 0, 0, 0);
+    r.taper(x, y + 0.12, z, 0.071, 0.089, 0.068, 0.084, 0.022, boots, finish, 8, 0, 0, 0);
   } else if (/jest/.test(name)) {
     r.sweep(
       [
@@ -146,7 +148,7 @@ export function shoes(r, ankle, eq, boots, skin, hoof) {
       0.094,
       0.029,
       tint(boots, 1.36),
-      3,
+      finish,
       9,
       0,
       -0.009,

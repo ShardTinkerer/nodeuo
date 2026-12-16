@@ -1,6 +1,8 @@
 import { rig, tint } from './diorama-craft.js';
 import { anatomy } from './diorama-anatomy.js';
-import { at, bone, motion, rootJoint } from './diorama-skeleton.js';
+import { at, bone, rootJoint } from './diorama-skeleton.js';
+import { dragonShapes, wildMotion } from './diorama-fauna.js';
+import { dragonBody, dragonHead, dragonWings } from './diorama-dragon.js';
 
 import { exotics } from './diorama-exotics.js';
 import { family } from './diorama-species.js';
@@ -9,6 +11,7 @@ import { insignia, regalia } from './diorama-insignia.js';
 import { amphibian, fowl, mammals, quadruped, scales } from './diorama-wildlife.js';
 import { arthropod, shellScale } from './diorama-arthropods.js';
 import { anomaly, revenant } from './diorama-haunts.js';
+import { colony } from './diorama-invertebrates.js';
 export { family as bestiaryKind };
 const iv = 0xb6a78b,
   steel = 0x5c5a51,
@@ -25,8 +28,9 @@ function wings(r, base, shade, pose, scale, low) {
   const flap = 0.168 * pose.wave + 0.46 * pose.attack + 0.24 * pose.step;
   for (const s of sides) {
     const shoulder = rootJoint(...offset(base, 0.184 * s, 0, 0));
-    const arm = bone(shoulder, 0.792 * scale, 0.74 + flap, s * 1.94);
-    const wrist = bone(arm, 0.823 * scale, -0.534, s * -0.286);
+    const fold = pose.wingSweep ?? 0;
+    const arm = bone(shoulder, 0.792 * scale, 0.74 + flap, s * (1.94 + fold));
+    const wrist = bone(arm, 0.823 * scale, -0.534 + fold * 0.42, s * (-0.286 + fold));
     link(shoulder.p, arm.p, 0.135 * scale, 0.078 * scale, spar, 0, 5);
     link(arm.p, wrist.p, 0.086 * scale, 0.051 * scale, spar, 0, 5);
     link(arm.p, at(arm, 0, 0.24 * scale, 0.109 * scale), 0.067 * scale, 0, iv);
@@ -43,7 +47,7 @@ function wings(r, base, shade, pose, scale, low) {
       const point = finger.p;
       const dip = edge(edge(previous, point, 0.49), wrist.p, 0.13);
       const crest = edge(dip, wrist.p, 0.49);
-      crest[1] += 0.08 * scale;
+      crest[1] += (0.08 + 0.039 * Math.sin(i * 1.74 + 1.56 * pose.wave)) * scale;
       const col = tint(shade, 0.765 + 0.176 * (i % 2));
       tri(wrist.p, previous, crest, col, 15);
       tri(previous, dip, crest, tint(col, 0.953), 15);
@@ -83,19 +87,25 @@ export function gargoyleFeatures(r, pose, skin, hornColor, near) {
     r.link([s * 0.041, 1.515, 0.113], [s * 0.043, 1.555, 0.131], 0.009, 0, iv, 0, 4);
   }
 }
-function neck(m, { wave, attack, step, recoil }) {
+function neck(m, { wave, attack, step, recoil, look, breathe, alert, nuzzle }) {
   const ancient = m.body === 46 || m.body === 826;
   const fey = m.body === 718;
-  const root = rootJoint(0, 1.045 + wave * 0.026 + Math.abs(step) * 0.17, 0);
+  const root = rootJoint(step * 0.095, 1.045 + wave * 0.026 + Math.abs(step) * 0.17, 0);
   const chest = bone(root, 0.642, 0.327 + recoil * 0.35);
-  const throat = bone(chest, ancient ? 0.78 : fey ? 0.52 : 0.658, 0.71 - attack * 0.491);
-  const brow = bone(throat, 0.584, -0.858 - attack * 0.094, 0.119 * wave);
+  const reach = dragonShapes[m.body]?.[1] ?? 1;
+  const throat = bone(
+    chest,
+    (ancient ? 0.78 : fey ? 0.52 : 0.658) * reach,
+    0.71 - attack * 0.491 + 0.08 * breathe - 0.26 * nuzzle + 0.12 * alert,
+    0.36 * look,
+  );
+  const brow = bone(throat, 0.584, -0.858 - attack * 0.094, 0.119 * wave + 0.73 * look);
   const skull = bone(brow, 0.175, -0.36 + recoil * 0.536);
   return { root, chest, throat, brow, skull };
 }
 
 export function dragonMouth(m) {
-  const pose = motion(m);
+  const pose = wildMotion(m, 'dragon');
   const { skull } = neck(m, pose);
   const yaw = Math.PI - ((m.dir ?? 0) * Math.PI) / 4 + (m.turn ?? 0);
   const scale = individual[m.body] ?? sizes.dragon;
@@ -112,6 +122,8 @@ function dragon(r, m, pose, low) {
   const fey = m.body === 718;
   const ancient = m.body === 46 || m.body === 826;
   const skeletal = m.body === 104;
+  const [span, , hornSize, sweep, tailSize, crest] = dragonShapes[m.body] ?? dragonShapes[197];
+  pose.wingSweep = sweep + 0.21 * pose.nuzzle - 0.22 * pose.alert;
   const scales =
     m.color ??
     (ice ? 0x86aebb : undefined) ??
@@ -133,17 +145,21 @@ function dragon(r, m, pose, low) {
     0x405342;
   const ridge = tint(scales, 0.51),
     belly = 0x948267;
-  const { root, chest, throat, brow, skull } = neck(m, pose);
+  const bake = !low && m.bindSkin;
+  const joints = neck(m, pose);
+  const { root, chest, throat, brow, skull } = joints;
   const muzzle = at(skull, 0, -0.017, 0.568);
-  const chin = bone(skull, 0.547, -0.149 - attack * 0.418);
+  const chin = bone(skull, 0.547, -0.126 - attack * 0.476 - 0.17 * pose.alert + 0.032 * wave);
   if (m.enrage && !low) {
     const glow = ice ? 0x87ddff : 0xf37929;
     for (const side of sides)
       for (let i = 0; i < 2 + m.enrage; i++) {
         const base = at(chest, 0.276 * side, 0.36, -i * 0.18);
-        link(base, offset(base, 0.088 * side, 0.22 + 0.078 * m.enrage, -0.143), 0.056, 0.012, glow, 18, 5);
+        const crown = offset(base, 0.088 * side, 0.22 + 0.078 * m.enrage, -0.143);
+        tri(base, offset(base, 0.06 * side, 0, 0.02), crown, glow, 18);
+        tri(base, offset(base, 0, 0, -0.075), crown, glow, 18);
       }
-    link(at(skull, 0, -0.074, 0.12), at(skull, 0, -0.106, 0.544), 0.115, 0.067, glow, 18, 7);
+    tri(at(skull, -0.112, -0.08, 0.4), at(skull, 0.112, -0.08, 0.4), at(skull, 0, -0.167, 0.577), glow, 18);
   }
   if (!low && skeletal) {
     for (let j = 0; j < 6; j++)
@@ -157,14 +173,17 @@ function dragon(r, m, pose, low) {
         link(side, tip, 0.039, 0.018, iv, 0, 4);
       }
   }
-  link(root.p, chest.p, 0.468, 0.482, scales, 26, 8);
-  oval(...root.p, 0.484, 0.443, 0.744, scales, 26, 7);
-  link(chest.p, throat.p, 0.44, 0.279, scales, 26, 7);
-  link(throat.p, brow.p, 0.295, 0.185, scales, 26, 6);
-  oval(...skull.p, 0.298, 0.249, 0.373, scales, 26, 7);
-  link(skull.p, muzzle, 0.208, 0.113, scales, 26, 7);
-  link(at(skull, 0, -0.129, 0.024), at(chin, 0, -0.14, 0), 0.161, 0.069, ridge, 26, 6);
-  if (!low) {
+  if (low) {
+    link(root.p, chest.p, 0.468, 0.482, scales, 26, 8);
+    oval(...root.p, 0.484, 0.443, 0.744, scales, 26, 7);
+    link(chest.p, throat.p, 0.44, 0.279, scales, 26, 7);
+    link(throat.p, brow.p, 0.295, 0.185, scales, 26, 6);
+    oval(...skull.p, 0.298, 0.249, 0.373, scales, 26, 7);
+    link(skull.p, muzzle, 0.208, 0.113, scales, 26, 7);
+    link(at(skull, 0, -0.129, 0.024), at(chin, 0, -0.14, 0), 0.161, 0.069, ridge, 26, 6);
+  } else {
+    dragonBody(r, joints, scales, pose, bake);
+    dragonHead(r, skull, chin, scales, ridge, pose, bake);
     // Each run of overlapping belly plates follows the lower normal
     // of its parent bone, including the throat when the neck arches.
     if (!skeletal)
@@ -199,15 +218,18 @@ function dragon(r, m, pose, low) {
     link(at(skull, 0, -0.092, 0.176), at(chin, 0, -0.069, -0.041), 0.108, 0.049, 0x632923, 17, 6);
     link(at(skull, 0, 0.151, 0.231), at(skull, 0, 0.153, 0.501), 0.078, 0.041, tint(scales, 1.142), 26, 6);
     link(at(skull, 0, 0.121, 0.459), at(skull, 0, 0.241, 0.413), 0.036, 0, iv, 0, 5);
-    oval(...throat.p, 0.289, 0.313, 0.294, scales, 26, 7);
-    oval(...chest.p, 0.463, 0.384, 0.456, scales, 26, 7);
   }
   for (const s of sides) {
     horn(
       r,
       at(skull, s * 0.179, 0.112, -0.067),
       at(skull, s * 0.284, 0.297, -0.288),
-      at(skull, s * (ancient ? 0.544 : 0.313), ice ? 0.752 : 0.517, fey ? -0.29 : -0.591),
+      at(
+        skull,
+        s * (ancient ? 0.544 : 0.313),
+        (ice ? 0.752 : 0.517) * (hornSize + (s === pose.side ? pose.stock : 0)),
+        fey ? -0.29 : -0.591,
+      ),
       0.086,
       iv,
     );
@@ -224,11 +246,11 @@ function dragon(r, m, pose, low) {
     }
     if (!low) {
       // A sweep of small horns and a cheek frill to frame the eyes.
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < (m.enrage ? 2 : 3); i++) {
         const a = at(skull, s * 0.217, 0.06 - i * 0.064, 0.004 - i * 0.04);
         const b = at(skull, s * (0.42 + 0.034 * i), 0.176 - 0.121 * i, -0.309 - 0.057 * i);
         const d = at(skull, s * 0.284, -0.014 - 0.061 * i, -0.034);
-        tri(a, b, d, tint(scales, 0.82 + i * 0.152), 26);
+        tri(a, b, d, tint(m.color ?? crest, 0.82 + i * 0.152), 26);
         link(a, b, 0.055 - i * 0.007, 0, i ? ridge : iv, i ? 26 : 0, 5);
       }
       const brow = at(skull, 0.267 * s, 0.12, 0.128);
@@ -239,19 +261,20 @@ function dragon(r, m, pose, low) {
         link(q, offset(q, -0.014 * s, 0.064, 0), 0.014, 0, iv, 0, 4);
       }
     }
-    link(at(skull, s * 0.224, 0.003, 0.132), eye, 0.029, 0.041, ember, 1, 5);
+    if (low) link(at(skull, s * 0.224, 0.003, 0.132), eye, 0.029, 0.041, ember, 1, 5);
     tri(
       at(skull, s * 0.237, 0.033, 0.223),
       at(skull, s * 0.275, 0.075, 0.106),
       at(skull, s * 0.239, 0.281, -0.28),
       ridge,
     );
-    tri(
-      at(skull, s * 0.076, 0.048, 0.565),
-      at(skull, s * 0.116, 0.03, 0.521),
-      at(skull, s * 0.089, 0.093, 0.481),
-      0x241d17,
-    );
+    if (low)
+      tri(
+        at(skull, s * 0.076, 0.048, 0.565),
+        at(skull, s * 0.116, 0.03, 0.521),
+        at(skull, s * 0.089, 0.093, 0.481),
+        0x241d17,
+      );
     if (!low)
       for (let i = 0; i < (ice || ancient || fey ? 2 : 5); i++) {
         const p = at(skull, s * (0.168 - i * 0.011), -0.076, 0.205 + i * 0.076);
@@ -260,15 +283,29 @@ function dragon(r, m, pose, low) {
     for (const d of sides) {
       const f = s * d * step,
         front = d > 0;
-      const hip = [0.274 * s, root.p[1], front ? 0.489 : -0.343];
+      const hip = [0.274 * s + root.p[0], root.p[1], front ? 0.489 : -0.343];
       const knee = [s * 0.447, 0.691, d * 0.364 + 0.21 * (front ? -1 : 1) + f * 0.38];
       const foot = [s * 0.43, 0.115 + Math.max(0, s * d * pose.lift * 1.36), d * 0.587 + f];
       if (!low) {
-        oval(...hip, front ? 0.219 : 0.274, front ? 0.247 : 0.305, front ? 0.193 : 0.239, scales, 26, 5);
-        oval(...knee, 0.154, 0.151, 0.148, tint(scales, 0.84), 26, 5);
+        const heel = [s * 0.463, foot[1] + 0.207, d * 0.503 + f * 0.847 + (front ? 0.014 : -0.176)];
+        r.sweep(
+          [
+            [offset(hip, -0.064 * s, 0.158, 0), 0.152],
+            [hip, front ? 0.194 : 0.264, front ? 0.213 : 0.291],
+            [edge(hip, knee, 0.45), front ? 0.197 : 0.223, front ? 0.222 : 0.251],
+            [knee, 0.144, 0.147],
+            [heel, 0.088, 0.118],
+            [foot, 0.082, 0.097],
+          ],
+          [1, 0, 0],
+          scales,
+          26,
+          bake ? 9 : 5,
+        );
+      } else {
+        link(hip, knee, front ? 0.196 : 0.249, 0.147, scales, 26, low ? 4 : 6);
+        link(knee, foot, 0.156, 0.096, ridge, 26, low ? 4 : 6);
       }
-      link(hip, knee, front ? 0.196 : 0.249, 0.147, scales, 26, low ? 4 : 6);
-      link(knee, foot, 0.156, 0.096, ridge, 26, low ? 4 : 6);
       oval(...foot, 0.153, 0.115, 0.189, scales, 26, low ? 4 : 5);
       if (!low)
         for (let j = -1; j <= 1; j++) {
@@ -277,11 +314,21 @@ function dragon(r, m, pose, low) {
         }
     }
   }
-  let last = bone(root, 0, 0.38, Math.PI);
+  let last = bone(root, 0, 0.204, Math.PI);
+  const tail = low ? null : [[last.p, 0.353, 0.309]];
   for (let i = 0; i < 9; i++) {
-    const next = bone(last, 0.383, i < 4 ? -0.163 : 0.154, 0.113 + 0.125 * Math.sin(i * 0.72 + wave));
+    const next = bone(
+      last,
+      0.383 * tailSize,
+      i < 4 ? -0.163 : 0.154,
+      0.076 +
+        0.104 * (Math.sin(i * 0.72) * pose.turn - Math.cos(i * 0.72) * wave) +
+        pose.quiver * 0.057 -
+        step * 0.087,
+    );
     const width = 0.353 - i * 0.037;
-    link(last.p, next.p, width, Math.max(0.011, width - 0.037), scales, 26, low || i > 5 ? 4 : 6);
+    if (low) link(last.p, next.p, width, Math.max(0.011, width - 0.037), scales, 26, 4);
+    else tail.push([next.p, i === 8 ? 0 : width - 0.037]);
     if (!low)
       link(
         at(next, 0, width * 0.709, 0),
@@ -294,7 +341,8 @@ function dragon(r, m, pose, low) {
       );
     last = next;
   }
-  wings(r, chest.p, scales, pose, fey ? 1.52 : ancient ? 1.29 : 1.139, low);
+  if (tail) r.sweep(tail, [1, 0, 0], scales, 26, bake ? 9 : 5);
+  dragonWings(r, chest.p, scales, pose, (fey ? 1.52 : ancient ? 1.29 : 1.139) * span, low, bake);
   if (fey && !low)
     for (const s of sides) {
       // Two iridescent hindwings sharing the shoulder motion.
@@ -387,8 +435,17 @@ function brute(r, m, pose, low, kind) {
   const base = rootJoint(0, troll ? 0.741 : 0.852, 0);
   const hips = bone(base, 0, 1.67 + recoil * 0.35);
   const waist = bone(hips, 0.264, -0.118);
-  const spine = bone(waist, troll ? 0.358 : 0.312, troll ? -0.449 : -0.123 - attack * 0.22);
-  const head = bone(spine, bones ? 0.224 : 0.183, troll ? -0.628 : -0.21 + wave * 0.081);
+  const spine = bone(
+    waist,
+    (troll ? 0.358 : 0.312) + 0.016 * pose.breathe,
+    troll ? -0.449 : -0.123 - attack * 0.22,
+  );
+  const head = bone(
+    spine,
+    bones ? 0.224 : 0.183,
+    (troll ? -0.628 : -0.21 + wave * 0.081) - 0.18 * pose.nuzzle,
+    pose.look * 0.55,
+  );
   const front = bone(head, 0, -1.237 + (troll ? 0.698 : 0.0));
   const width = bones ? 0.17 : troll ? 0.362 : demon ? 0.313 : 0.265;
   if (bones) {
@@ -533,8 +590,39 @@ function brute(r, m, pose, low, kind) {
           }
         }
       }
-      if (demon && m.body !== 746)
-        wings(r, offset(spine.p, 0, 0.041, -0.173), 0x652921, pose, 0.716, low || rank);
+      if (demon) {
+        const frost = m.body === 43;
+        if (m.body !== 746) {
+          pose.wingSweep = 0.12 + 0.14 * pose.alert;
+          wings(
+            r,
+            offset(spine.p, 0, 0.041, -0.173),
+            frost ? 0x536477 : 0x652921,
+            pose,
+            0.77 + pose.stock,
+            low || rank,
+          );
+        }
+        // A fractured sternum. Veins follow the shoulder girdle during
+        // windup instead of floating above the actor in camera space.
+        if (!low)
+          for (const s of sides) {
+            const light = frost ? 0x84e1ff : 0xffb439;
+            const fissure = frost ? 0x348eae : 0xca3317;
+            const point = (x, y, z) => offset(spine.p, x * s, y, z);
+            const heart = point(0, -0.051, 0.22);
+            const fork = point(0.096, -0.056, 0.197);
+            const lower = point(0.045, -0.114, 0.209);
+            const tip = point(0.206, -0.09, 0.197);
+            tri(heart, lower, fork, fissure, 18);
+            tri(heart, lower, point(0.031, -0.049, 0.23 + pose.breathe * 0.007), light, 18);
+            tri(heart, point(0.005, -0.085, 0.231), point(0.015, 0.006, 0.218), light, 18);
+            tri(fork, lower, tip, fissure, 18);
+            tri(tip, point(0.14, -0.085, 0.21), point(0.224, -0.009, 0.15), light, 18);
+            tri(lower, point(0.076, -0.089, 0.211), point(0.12, -0.183, 0.176), light, 18);
+            tri(lower, point(0.023, -0.097, 0.221), point(0, -0.214, 0.171), fissure, 18);
+          }
+      }
       for (const s of sides) {
         const a = at(front, 0.027 * s, 0.036, 0.142),
           b = at(front, 0.143 * s, 0.077, 0.081);
@@ -841,7 +929,7 @@ function elemental(r, m, pose, low) {
   const ring = low ? 8 : 16;
   for (let i = 0; i < ring; i++) {
     const h = i / ring;
-    const a = 13 * h + pose.wave + 7 * pose.step;
+    const a = 13 * h + pose.wave + 7 * pose.step + pose.seethe;
     const u = Math.sin(a),
       v = Math.cos(a),
       r = 0.053 + h * 0.282;
@@ -862,6 +950,51 @@ function elemental(r, m, pose, low) {
       const s = 0.068 + h * 0.119;
       link(offset(p, 0, -s, 0), offset(p, 0.25 * s, s * 0.69, 0.21 * s), s * 0.62, s, t, mat, 5);
       link(offset(p, 0.25 * s, s * 0.69, 0.21 * s), offset(p, 0, s, 0), s, 0, t, mat, 5);
+    }
+  }
+  if (!low) {
+    // Two continuous ribbons emerge from the vortex. Splashes and tongues
+    // of flame detach from the outside edge and fade into smaller tips.
+    for (const side of sides) {
+      let inner, outer;
+      for (let i = 0; i <= 21; i++) {
+        const u = i / 21;
+        const a = pose.seethe * (fire ? 2 : 1) + u * 10 + Math.PI * side * 0.5;
+        const radius = 0.126 + 0.49 * u + 0.074 * Math.sin(2 * a);
+        const h = 0.041 + u * 1.67;
+        const p = [Math.cos(a) * radius, h, Math.sin(a) * radius];
+        const q = offset(p, Math.cos(a) * 0.095, 0.129 + Math.sin(2 * a) * 0.074, Math.sin(a) * 0.095);
+        if (fluid || fire) {
+          const foam = fire ? 0xff6524 : tint(c, 1.58);
+          if (inner) {
+            tri(p, q, inner, tint(c, 1.34), mat);
+            tri(outer, inner, q, foam, mat);
+            tri(
+              outer,
+              q,
+              offset(q, -0.081 * Math.sin(a), fire ? 0.256 : 0.051, 0.081 * Math.cos(a)),
+              foam,
+              fire ? 18 : 16,
+            );
+          }
+          if (i % 3 === 0) {
+            const tip = offset(
+              q,
+              Math.cos(a) * 0.09,
+              0.089 * Math.sin(a + pose.seethe) + 0.096,
+              Math.sin(a) * 0.09,
+            );
+            oval(...tip, 0.024, fire ? 0.112 : 0.037, 0.024, foam, mat, 4);
+          }
+        } else if (i % 3 === 0) {
+          const w = 0.062 + 0.092 * u;
+          const top = offset(p, 0.043, 0.154 + 0.057 * Math.sin(a), 0);
+          link(p, top, w, w * 0.72, tint(c, 0.82), mat, 5);
+          link(top, offset(top, -0.029, 0.073, 0.042), w * 0.72, 0, tint(c, 1.14), mat, 5);
+        }
+        inner = p;
+        outer = q;
+      }
     }
   }
   for (const s of sides) {
@@ -888,17 +1021,93 @@ function elemental(r, m, pose, low) {
     if (!low && (fire || fluid)) link(b, offset(b, x * 0.05, 0.236, -0.116), 0.047, 0, c, mat, 4);
   }
 }
+// A ribbon fin follows the back all the way to the tail. Keep the mouth
+// facing forward while the underside of the eel travels in a lateral wave.
+function lamprey(r, m, p, low) {
+  const c = m.color ?? 0x475c59;
+  const n = low ? 8 : 16;
+  const rows = [];
+  let last;
+  for (let i = 0; i <= n; i++) {
+    const u = i / n;
+    const wave = Math.sin(8.7 * u) * p.turn + Math.cos(8.7 * u) * p.wave;
+    const x = (1 - u) * (0.32 * wave + p.step * 0.18);
+    const y = 0.109 + u * (0.149 + 0.131 * u + p.wave * 0.047 - p.recoil * 0.096);
+    const z = -1.32 + u * (2.064 + p.attack * 0.28);
+    const radius = 0.026 + 0.144 * Math.sin(u * 1.93);
+    const point = [x, y, z];
+    rows.push([point, radius * 0.82, radius]);
+    const ridge = [x, y + radius * (1.72 - 0.46 * u), z];
+    if (last) {
+      if (low) r.link(last.point, point, last.radius, radius, c, 16, 5);
+      r.quad(last.point, last.ridge, ridge, point, tint(c, 1.53), 16);
+    }
+    last = { point, radius, ridge };
+  }
+  if (!low) r.sweep(rows, [1, 0, 0], c, 16, 9);
+  const [, y, z] = last.point;
+  r.oval(0, y, z, 0.191, 0.181, 0.236, c, 16, 8);
+  r.link([0, y, z + 0.087], [0, y, z + 0.279], 0.129, 0.186, 0x994e42, 17, 10);
+  r.oval(0, y, z + 0.267, 0.179, 0.176, 0.035, 0x431d22, 16, 9);
+  for (const s of sides) {
+    r.oval(s * 0.142, y + 0.089, z + 0.058, 0.035, 0.032, 0.039, 0xf8c668, 16, 4);
+    r.tri(
+      [s * 0.11, y, z],
+      [s * 0.31, y - 0.081 + p.wave * 0.064, z - 0.262],
+      [s * 0.07, y - 0.048, z - 0.245],
+      tint(c, 1.31),
+      16,
+    );
+  }
+  if (!low)
+    for (let i = 0; i < 10; i++) {
+      const x = Math.sin(i * 0.62832),
+        h = Math.cos(i * 0.62832);
+      r.link(
+        [x * 0.146, y + h * 0.146, z + 0.273],
+        [x * 0.091, y + h * 0.091, z + 0.348],
+        0.033,
+        0,
+        iv,
+        0,
+        4,
+      );
+    }
+}
+
+const coralBands = [0x231e1c, 0xe9bc65, 0xad3525, 0xad3525, 0xe9bc65, 0x231e1c];
 function serpent(r, m, pose, low) {
+  if (m.trait === 'lamprey') return lamprey(r, m, pose, low);
   const { link, oval } = r;
-  const skin = m.color ?? (m.body === 92 ? 0x8d9394 : 0x5c6645);
-  let base = rootJoint(0.37, 0.061, -1.563);
+  const adder = m.trait === 'adder',
+    coral = m.trait === 'coral';
+  const skin = m.color ?? (adder ? 0x965c38 : coral ? 0x2d201d : m.body === 92 ? 0x8d9394 : 0x5c6645);
+  const girth = adder ? 1.38 : coral ? 0.74 : 1;
+  const sea = m.body === 150 || m.body === 90;
+  let base = rootJoint(sea ? 0 : 0.37, sea ? 0.158 : 0.061, -1.563);
+  const coil = sea && !low ? [[base.p, 0]] : null;
   const segments = low ? 9 : 16;
   const worm = [89, 287, 732, 1293].includes(m.body);
   for (let i = 0; i < segments; i++) {
     const t = i / segments,
       angle = 6.28 * t + pose.wave * 0.31 + pose.step;
     const next = bone(base, 2.1 / segments, t > 0.641 ? 0.132 : 0, 0.281 * Math.sin(angle));
-    link(base.p, next.p, 0.025 + 0.124 * t, 0.033 + 0.124 * t, tint(skin, 0.87 + (i % 2) * 0.13), 0, 6);
+    if (sea) {
+      const u = (i + 1) / segments,
+        arch = Math.max(0, (u - 0.64) / 0.36);
+      next.p = [
+        0.288 * Math.sin(10.47 * u + 0.418 * pose.wave) * (1 - u) + 0.116 * pose.look * u,
+        0.158 + arch * arch * (0.483 - 0.179 * pose.attack + 0.072 * pose.wave),
+        -1.563 + u * 2.15 + 0.247 * pose.attack * arch,
+      ];
+      Object.assign(next, bone(rootJoint(...next.p), 0, 0.143 - 0.241 * pose.attack, 0.18 * pose.look));
+    }
+    const color =
+      coral && m.color == null
+        ? coralBands[i % 6]
+        : tint(skin, (adder ? 0.62 : 0.87) + (i % 2) * (adder ? 0.38 : 0.13));
+    if (coil) coil.push([next.p, girth * (0.033 + 0.124 * t)]);
+    else link(base.p, next.p, girth * (0.025 + 0.124 * t), girth * (0.033 + 0.124 * t), color, 0, 6);
     if (!low && worm) {
       const radius = 0.052 + 0.124 * t;
       link(base.p, edge(base.p, next.p, 0.42), radius, radius, tint(skin, 0.67), 26, 8);
@@ -909,7 +1118,14 @@ function serpent(r, m, pose, low) {
     }
     base = next;
   }
-  oval(...base.p, 0.142, 0.119, 0.204, skin, 0, 7);
+  if (coil) r.sweep(coil, [1, 0, 0], skin, 26, m.bindSkin ? 10 : 7);
+  oval(...base.p, adder ? 0.218 : 0.142, 0.119, 0.204, skin, 0, 7);
+  if (adder)
+    for (const s of sides) {
+      const cheek = offset(base.p, s * 0.167, 0.008, -0.01);
+      link(cheek, offset(base.p, s * 0.069, -0.038, 0.214), 0.095, 0.037, skin, 26, 6);
+      link(cheek, offset(base.p, s * 0.181, 0.154, -0.09), 0.038, 0, tint(skin, 0.73), 26, 5);
+    }
   if (!low && (m.body === 150 || m.body === 90))
     for (const s of sides)
       for (let i = 0; i < 4; i++) {
@@ -918,7 +1134,8 @@ function serpent(r, m, pose, low) {
         r.tri(a, b, at(base, s * 0.132, 0, -0.083 - i * 0.081), skin, 26);
         link(a, b, 0.026, 0, iv, 0, 5);
       }
-  for (const s of sides) oval(...offset(base.p, s * 0.09, 0.061, 0.11), 0.021, 0.021, 0.022, ember, 1, 4);
+  for (const s of sides)
+    oval(...offset(base.p, s * (adder ? 0.135 : 0.09), 0.061, 0.11), 0.021, 0.021, 0.022, ember, 1, 4);
 }
 
 const sizes = {
@@ -997,7 +1214,8 @@ export function drawBestiary(g, m, low = false, kind = m.species ?? family(m.bod
   const r = low
     ? rig(g, m.x, m.y, m.z, yaw, scale, true, build)
     : anatomy(g, m.x, m.y, m.z, yaw, scale, build, true);
-  const pose = motion(m);
+  const pose = wildMotion(m, kind);
+  if (m.trait && (kind === 'slime' || kind === 'beetle') && colony(r, m, pose, low)) return true;
   if (Object.hasOwn(exotics, kind)) exotics[kind](r, m, pose, low);
   else if (mammals[kind]) quadruped(r, m, pose, low, kind);
   else if (birds.has(kind)) fowl(r, m, pose, low, kind);

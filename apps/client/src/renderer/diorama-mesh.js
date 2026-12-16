@@ -110,14 +110,15 @@ export function createSceneryBuilder() {
 
 export function actorStream() {
   const normal = createGeometry(60000);
-  let extended, priorBuffer;
+  let extended, parade, priorBuffer;
   // Only keep offsets and immutable render inputs for the previous frame.
   // The packed vertex array doubles as the cache. Neither actor geometry
   // nor a second copy of the full crowd needs to be allocated.
   let previous = [];
   let lastOverrides, revision;
-  return (people, first, overrides) => {
-    const g = people.some((m) => m.rigTime != null) ? (extended ??= createGeometry(76000)) : normal;
+  return (people, first, overrides, fullCrowd = false) => {
+    const g = fullCrowd && people.length > 80 ? (parade ??= createGeometry(92000)) :
+      people.some((m) => m.rigTime != null) ? (extended ??= createGeometry(76000)) : normal;
     if (lastOverrides !== overrides || g !== priorBuffer || revision !== overrides?.rigRevision)
       previous = [];
     revision = overrides?.rigRevision;

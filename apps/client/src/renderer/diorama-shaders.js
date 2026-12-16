@@ -208,6 +208,9 @@ uniform vec2 approach; // distance to the avatar, original eye elevation
 uniform int shadows;
 #ifdef RIG_PASS
 in vec2 rigUV;
+in vec3 localPoint;
+flat in int detailSurface;
+uniform vec4 dye;
 uniform sampler2D skinMap;
 uniform vec3 finishParams;
 #endif
@@ -218,6 +221,15 @@ in vec3 smoothDirection;
 flat in int kind;
 out vec4 colour;
 
+#ifdef RIG_PASS
+// Two slices of the existing noise sheet yield a continuous volume.
+// A 3D coat has no UV seam down the throat or behind a moving knee.
+float coatNoise(vec3 v){
+ vec2 p=v.xy+floor(v.z)*vec2(37.,73.);
+ float z=fract(v.z);
+ return mix(noise2(p),noise2(p+vec2(37.,73.)),z*z*(3.-2.*z));
+}
+#endif
 float visibility(vec3 n){
  if(shadows==0)return 1.;
  vec3 at=projectSun(p+n*.025)*.5+.5;
@@ -295,6 +307,18 @@ void main(){
    if(texel.a<.5)discard;
    albedo*=texel.rgb;
  }
+ // Apply the server hue after sampling the atlas. A dye replaces chroma
+ // without multiplying two opposing colors into a near-black surface.
+ bool fitting=detailSurface==1||detailSurface==3||detailSurface==16||detailSurface==18;
+ bool trim=(dye.w==26.||dye.w==27.)&&(detailSurface==0||detailSurface==17);
+ if(dye.w==0.)albedo*=dye.rgb;
+ else if(!trim&&(!fitting||detailSurface==int(dye.w))){
+   float value=.44*max(max(albedo.r,albedo.g),albedo.b)+dot(albedo,vec3(.15,.32,.09));
+   float mask=clamp((value-.035)*12.,0.,1.);
+   if(detailSurface==0)mask*=clamp((1.-value)*6.,0.,1.);
+   vec3 paint=dye.rgb*(.26+value*1.12)+value*value*(18./255.);
+   albedo=clamp(mix(albedo,paint,mask),0.,1.);
+ }
 #endif
  if(kind==19 && hedge(wp)<.455)discard;
  vec3 absn=abs(n);
@@ -302,6 +326,10 @@ void main(){
  vec2 uv=floorFace?wp.xz:vec2(absn.x>absn.z?wp.z:wp.x,-wp.y);
  vec2 raw=uv;
  if(riding!=0)raw=uv=(p-eye).xy+(p-eye).z*vec2(.737,.319);
+#ifdef RIG_PASS
+ // Grain follows the bind pose, including through turns and world rebases.
+ raw=uv=skin+vec2(.082*localPoint.y,.13*localPoint.z-.081*localPoint.x);
+#endif
  vec3 tangent=floorFace||absn.x<=absn.z?vec3(1.,0.,0.):vec3(0.,0.,1.);
  vec3 bitan=floorFace?vec3(0.,0.,1.):vec3(0.,-1.,0.);
  // Retire high frequency grit once it falls below a screen pixel. The
@@ -413,25 +441,64 @@ void main(){
   }
  }
  if(kind==15||kind==16||kind==17)albedo*=.835+.245*grit;
+ // Close-range spun fibre and hammered metal. Fade the tangent relief
+ // with pixel footprint rather than shimmering over distant clothing.
+ if((kind==15||kind==16)&&economy==0&&fine>.01){
+   vec2 threads=sin(raw*vec2(217.,191.)+vec2(wear*1.1,grit));
+   vec2 weave=vec2(threads.x*threads.y,threads.y*.46);
+   float patina=smoothstep(.57,.98,wear*.52+grit*.48);
+   float bump=kind==16?.036:.094;
+   n=normalize(n+(tangent*weave.x+bitan*weave.y)*bump*fine);
+   albedo*=1.+fine*(weave.x*.054-patina*(kind==16?.185:.103));
+   if(kind==16)albedo=mix(albedo,albedo*vec3(1.09,.73,.49),patina*fine*.38);
+ }
+ if(kind==15||kind==27)albedo*=1.-wet*.224;
+ if(kind==37){
+   // Grained hide. Keep the dye, darken pores and catch wet edges.
+   float pore=smoothstep(.57,.93,grit);
+   float crease=1.-smoothstep(.0,.095,abs(wear-.53));
+   albedo*=1.-.19*wet-fine*(.115*pore+.078*crease);
+   if(economy==0)n=normalize(n+fine*(tangent*(grit-.5)*.094+bitan*(pore-.3)*.06));
+ }
  if(kind==26){
-   vec2 pattern=skin*vec2(19.2,25.6);
+   vec2 pattern=skin*vec2(13.7,18.3);
    // Use the unshifted UV gradients. Attenuate scales over compressed
    // joints before the staggered rows turn into stripes or flicker.
    vec2 dx=dFdx(pattern), dy=dFdy(pattern);
    float span=max(length(dx),length(dy));
    float aspect=abs(dx.x*dy.y-dy.x*dx.y)/max(.000001,span*span);
+   pattern+=.18*vec2(noise2(skin*7.),noise2(skin*6.3+4.));
    pattern.x+=.5*mod(floor(pattern.y),2.);
    vec2 f=fract(pattern)-.5;
    float rim=abs(length(f*vec2(1.,.79)+vec2(0.,-.18))-.507);
    float ridge=1.-smoothstep(.0,.081,rim);
-   float detail=.7*(1.-smoothstep(.197,.648,span))*smoothstep(.061,.308,aspect);
-   albedo*=.81+.38*noise2(skin*13.)+detail*(f.y*.35-.36*ridge);
+   float detail=(1.-smoothstep(.197,.648,span))*smoothstep(.061,.308,aspect);
+   albedo*=1.+fine*(noise2(skin*9.)-.5)*.39+detail*(f.y*.39-.41*ridge);
    albedo+=vec3(.17,.089,.036)*detail*(1.-smoothstep(0.,.068,abs(rim-.11)));
-   n=normalize(n+detail*(tangent*f.x+bitan*f.y)*.24);
+   n=normalize(n+detail*(tangent*f.x+bitan*f.y)*.38);
  }
  if(kind==27){
-   float coat=noise2(skin*vec2(83.,21.)+vec2(.55*noise2(skin*14.),0.));
-   albedo*=.69+.38*coat+.25*noise2(skin*6.);
+#ifdef RIG_PASS
+   vec3 fibreAxis=localPoint;
+   fibreAxis.y+=.21*localPoint.z;
+   float texel=max(length(dFdx(fibreAxis)),length(dFdy(fibreAxis)));
+   float strand=1.-smoothstep(.0022,.010,texel);
+   float tuft=1.-smoothstep(.012,.036,texel);
+   float curl=coatNoise(fibreAxis*vec3(16.,21.,6.))-.5;
+   fibreAxis.x+=curl*.008;
+   fibreAxis.y+=curl*.018;
+   float fibre=(coatNoise(fibreAxis*vec3(164.,125.,27.))-.5)*strand;
+   albedo*=1.+.47*fibre+.26*tuft*curl+.16*(coatNoise(localPoint*6.)-.5)*fine;
+   if(economy==0)n=normalize(n+fibre*tangent*(.28+.18*wet));
+#else
+   vec2 flow=skin+vec2(.31*skin.y+.015*noise2(skin*5.),0.);
+   float clump=noise2(flow*vec2(26.,9.));
+   float coat=noise2(flow*vec2(124.,17.)+vec2(1.7*clump,0.));
+   float thread=1.-smoothstep(.003,.016,max(footprint.x,footprint.y));
+   float fibre=(coat-.5)*thread;
+   albedo*=1.+.62*fibre+fine*(.35*(clump-.5)+.28*(noise2(skin*5.)-.5));
+   if(economy==0)n=normalize(n+fibre*tangent*(.26+.2*wet));
+#endif
  }
  if(kind==12||kind==10||kind==19) {
    albedo*=mix(vec3(.74,.86,.62),vec3(1.24,1.04,.87),coast);
@@ -574,7 +641,24 @@ void main(){
    float through=pow(max(0.,dot(-view,sun)),3.);
    result+=albedo*vec3(.65,.62,.22)*(.085+.83*through)*(1.-night)*(1.-.75*sheltered);
  }
- if(kind==16||kind==2)result+=vec3(.51,.54,.59)*spec*vis*(1.-night);
+ if(kind==2)result+=vec3(.51,.54,.59)*spec*vis*(1.-night);
+ if(kind==37){
+   float wax=pow(1.-clamp(dot(view,n),0.,1.),3.);
+   vec3 reflected=vec3(.84,.80,.71)*vis*(1.-night)+min(vec3(.9),lamp);
+   result+=reflected*(.11+.14*wet)*(.49*wax+spec*(.77+.22*grit));
+ }
+ if(kind==16||kind==26||kind==27||kind==15){
+   float grazing=pow(1.-clamp(dot(n,view),0.,1.),3.);
+   float fibre=kind==15||kind==27?1.:0.;
+   float polish=kind==16?.83:kind==26?.42:.06;
+   vec3 glint=vec3(.74,.84,.96)*vis*(1.-night)+min(lamp,vec3(1.))*.69;
+   float gloss=spec*(polish+.37*wet);
+   result+=glint*(gloss+grazing*(.06+.094*wet+.08*fibre));
+   if(kind==16&&economy==0){
+     vec3 metalSky=mix(vec3(.24,.17,.104),vec3(.43,.58,.68),smoothstep(-.16,.52,reflect(-view,n).y));
+     result+=metalSky*(.06+.24*grazing)*(1.-night)*(.37+.63*vis);
+   }
+ }
  if(kind==36){
    float bead=pow(max(0.,sin(wp.x*17.+wp.y*12.+wp.z*9.+time*1.1)),16.);
    result+=vec3(.086,.119,.131)+(.09+.37*lamp)*bead;
@@ -605,6 +689,14 @@ void main(){
 #ifdef RIG_PASS
  float rough=clamp(finishParams.x,.055,1.);
  float metalness=clamp(finishParams.y,0.,1.);
+ if(kind==16){metalness=max(metalness,.45);rough=min(rough,.39);}
+ if(kind==27||kind==15)rough=max(rough,.83);
+ // A soft sky bounce around silhouettes keeps detail readable in shade.
+ float horizon=1.-clamp(dot(view,n),0.,1.);
+ float skyFill=(cavern==1?.06:1.-.8*sheltered)*(1.-.68*night);
+ float edgeLight=horizon*horizon*(.25+.75*max(n.y,0.));
+ result+=skyFill*(albedo*(.104+.083*max(0.,dot(n,view)))+vec3(.32,.43,.5)*edgeLight*(kind==27?.55:.31));
+ if(kind==17)result+=vec3(.14,.055,.028)*albedo*skyFill*(.25+.75*horizon);
  vec3 f0=mix(vec3(.047),albedo,metalness);
  float atEdge=pow(1.-clamp(dot(view,n),0.,1.),5.);
  vec3 fresnel=mix(f0,vec3(1.-.55*rough),atEdge);
@@ -802,7 +894,18 @@ void main(){
  float fade=p.y>cutawayY?0.:1.;
  float d=distance(eye,p);
  if(immersed==1)fade*=smoothstep(.19,.62,d)*(1.-smoothstep(12.,22.,d));
- if(effect==1){
+ if(effect>=18&&effect<=20){
+   bool drop=effect==19;
+   age=phase;
+   float phi=aux*.02464;
+   float arc=age*(1.-age);
+   p.xz+=vec2(cos(phi),sin(phi))*(.046+age*(.13+.10*fract(aux*.745)));
+   p.y+=drop?arc*(.54+.69*fract(aux*.38)):.02+.19*age;
+   size=drop?vec2(.01,.027):vec2(.056+.12*age);
+   c=drop?vec3(.69,.85,.96):effect==20?vec3(.85,.89,.98):vec3(.64,.48,.31);
+   c*=1.-night*.75;
+   f=(drop?.78:.29)*(1.-age);
+ }else if(effect==1){
    float q=sin(age*3.14159);
    p+=vec3(age*age*(1.55+gust*.55),age*2.7,.157*sin(time*1.61-age*8.6));
    size=vec2(.189,.229)+age*.627;
@@ -915,7 +1018,7 @@ void main(){
  float age=variation.y;
  float alpha=light.a;
  float r=dot(uv,uv);
- if(effect==1||effect==3||effect==5||effect==11){
+ if(effect==1||effect==3||effect==5||effect==11||effect==18||effect==20){
    vec2 q=uv*vec2(2.06,2.77)+vec2(a,-age*3.);
    float billow=.68*noise2(q)+.32*noise2(q*3.42+time*.43);
    alpha*=smoothstep(.035,.831,billow)*(1.-smoothstep(.019,.96,r));

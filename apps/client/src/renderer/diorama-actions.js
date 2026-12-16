@@ -2,13 +2,20 @@ import { macroManager } from '../managers/macro-manager.js';
 import { CursorType, targetManager } from '../managers/target-manager.js';
 import { net } from '../net/net-client.js';
 import { buildStatusRequest } from '../net/outgoing.js';
-import { MAGERY_SPELLS as MAGERY } from '../ui/gumps/spell-data.js';
+import { MAGERY_SPELLS as MAGERY, spellsForSchool } from '../ui/gumps/spell-data.js';
 import { STRIDE, TRIANGLE_SIZE } from './diorama-geometry.js';
 import { BATCH, indexMesh } from './diorama-index.js';
 import { archeryItem } from './diorama-wardrobe.js';
 import { bus } from '../core/event-bus.js';
 
 export { MAGERY };
+export const schools = new Map([
+  ['Magery', MAGERY],
+  ['Necromancy', spellsForSchool(0xffb2)],
+  ['Chivalry', spellsForSchool(0xffb3)],
+  ['Spellweaving', spellsForSchool(0xffb6)],
+  ['Mysticism', spellsForSchool(0xffb7)],
+]);
 
 // Two-sided Möller–Trumbore. Keep the centre ray aligned with cameraFrame
 // and the near clip plane in diorama-shaders. Coincident edges are hits.
@@ -243,7 +250,7 @@ export function createDioramaActions(scene, world) {
       mounted: mounted(world.player),
     };
   }
-  function perform(kind, spellId) {
+  function perform(kind, spellId, school = 'Magery') {
     const p = world.player;
     if (!p) return 'No character in the world.';
     const tm = targetManager;
@@ -319,8 +326,8 @@ export function createDioramaActions(scene, world) {
       return 'Attack requested.';
     }
     if (kind === 'cast') {
-      const spell = MAGERY.find((s) => s.id === Number(spellId));
-      if (!spell) return 'Choose a Magery spell.';
+      const spell = schools.get(school)?.find((s) => s.id === Number(spellId));
+      if (!spell) return 'Choose a spell from this school.';
       macroManager.run([{ kind: 'cast', arg: String(spell.id) }]);
       return spell.name + ' requested.';
     }

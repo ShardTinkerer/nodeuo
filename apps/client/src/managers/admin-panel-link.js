@@ -21,6 +21,19 @@ import { world } from '../world/world.js';
 
 const ADMIN_ACCESS = new Set(['GM', 'GameMaster', 'Admin', 'Administrator']);
 
+export function bodyStudioURL(body) {
+  if (!ADMIN_ACCESS.has(world.commandCatalogue?.accessLevel) || !Number.isInteger(body)) return null;
+  const base = resolveAdminUrl();
+  if (!base) return null;
+  try {
+    const url = new URL('/model-studio', base);
+    if (!['http:', 'https:'].includes(url.protocol)) return null;
+    url.searchParams.set('kind', 'body');
+    url.searchParams.set('id', String(body));
+    return url.href;
+  } catch { return null; }
+}
+
 function resolveAdminUrl() {
   const query = new URLSearchParams(globalThis.location?.search ?? '');
   if (query.has('gmLand')) {

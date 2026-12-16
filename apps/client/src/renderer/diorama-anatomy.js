@@ -253,14 +253,14 @@ export function anatomy(g, x, y, z, yaw, scale = 1, build, wrapSkin = false) {
   }
   // Open contours, for example the bridge of the nose blending into the
   // cheek. Rows run from bottom to top, columns from left to right.
-  function surface(rows, color, mat = 17) {
+  function surface(rows, color, mat = 17, closed = false) {
     let previous;
     for (let i = 0; i < rows.length; i++) {
       const current = [];
       for (let j = 0; j < rows[i].length; j++) {
         const p = rows[i][j],
-          a = rows[i][j - 1] ?? p,
-          b = rows[i][j + 1] ?? p,
+          a = rows[i][j - 1] ?? (closed ? rows[i].at(-1) : p),
+          b = rows[i][j + 1] ?? (closed ? rows[i][0] : p),
           c = rows[i - 1]?.[j] ?? p,
           d = rows[i + 1]?.[j] ?? p;
         const u = b[0] - a[0],
@@ -273,6 +273,7 @@ export function anatomy(g, x, y, z, yaw, scale = 1, build, wrapSkin = false) {
         current.push(vertex(p[0], p[1], p[2], n));
         if (i && j) g.quad(previous[j - 1], previous[j], current[j], current[j - 1], color, 1, mat);
       }
+      if (closed && previous) g.quad(previous.at(-1), previous[0], current[0], current.at(-1), color, 1, mat);
       previous = current;
     }
   }

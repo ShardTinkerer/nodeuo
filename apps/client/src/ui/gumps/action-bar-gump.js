@@ -142,7 +142,8 @@ class ActionSlot extends Control {
       } else if (this.action.type === 'macro') {
         playMacro(this.action).catch(() => bus.emit('chat:system', { text: 'Could not play the saved macro.' }));
       } else if (this.action.type === 'skill') net.send(buildUseSkill(this.action.id));
-      else net.send(buildTextCommand(0x56, String(this.action.id)));
+      else if (net.send(buildTextCommand(0x56, String(this.action.id))) !== false)
+        bus.emit('diorama:spell', { id: Number(this.action.id) });
     } catch { /* connection closed */ }
   }
   onDragStart(btn) {

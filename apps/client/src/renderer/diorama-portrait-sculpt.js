@@ -1,0 +1,140 @@
+import { tint } from './diorama-craft.js';
+
+const meridians = [0, 0.18, 0.37, 0.565, 0.77, 0.933, 1];
+const back = [0.924, 0.707, 0.383, 0, -0.383, -0.707, -0.924].map((x) => [x, Math.sqrt(1 - x * x)]);
+
+// Each ring passes from the centre of the face over the cheekbone to the
+// temple and around the cranium. Eye sockets, brow and jaw share vertices.
+export function skull(r, skin, shape, feminine) {
+  const { jaw, chin } = shape;
+  const cheek = feminine ? 0.003 : 0;
+  // Elevation, half width, nape, then frontal depths along the meridians.
+  const contours = [
+    [1.47, chin * 0.49, 0.017, 0.096, 0.095, 0.093, 0.09, 0.085, 0.076, 0.059],
+    [1.479, chin * 0.87, -0.011, 0.115, 0.114, 0.111, 0.106, 0.097, 0.081, 0.057],
+    [1.491, chin * 1.14, -0.038, 0.119, 0.118, 0.115, 0.108, 0.094, 0.071, 0.039],
+    [1.506, jaw * 0.97, -0.055, 0.114, 0.113, 0.109, 0.102, 0.087, 0.064, 0.026],
+    [1.522, jaw, -0.071, 0.117, 0.116, 0.111, 0.102, 0.086, 0.055, 0.012],
+    [1.541, jaw * 0.48 + 0.046, -0.082, 0.119, 0.117, 0.111, 0.102, 0.086, 0.051, 0.005],
+    [1.557, 0.09, -0.092, 0.12, 0.118, 0.114, 0.106, 0.09, 0.056, 0.002],
+    [1.573, 0.094, -0.099, 0.122, 0.12, 0.116, 0.11 + cheek, 0.091 + cheek, 0.054, 0],
+    [1.584, 0.095, -0.105, 0.121, 0.118, 0.112, 0.104, 0.088, 0.05, 0],
+    [1.598, 0.093, -0.109, 0.12, 0.114, 0.105, 0.098, 0.082, 0.045, -0.002],
+    [1.611, 0.094, -0.112, 0.123, 0.121, 0.116, 0.105, 0.086, 0.047, -0.002],
+    [1.623, 0.095, -0.115, 0.123, 0.121, 0.116, 0.105, 0.086, 0.048, -0.003],
+    [1.65, 0.094, -0.117, 0.119, 0.117, 0.111, 0.099, 0.078, 0.043, -0.004],
+    [1.676, 0.087, -0.113, 0.108, 0.106, 0.099, 0.088, 0.067, 0.036, -0.006],
+    [1.704, 0.069, -0.098, 0.081, 0.079, 0.073, 0.063, 0.047, 0.025, -0.009],
+    [1.727, 0.041, -0.064, 0.039, 0.038, 0.034, 0.029, 0.02, 0.005, -0.012],
+    [1.736, 0.011, -0.027, 0.001, 0, -0.001, -0.003, -0.006, -0.01, -0.014],
+  ];
+  const rings = contours.map(([y, w, nape, ...z]) => {
+    const row = [];
+    for (let i = -6; i <= 6; i++) row.push([Math.sign(i) * meridians[Math.abs(i)] * w, y, z[Math.abs(i)]]);
+    for (const [x, v] of back) row.push([x * w, y, z[6] + v * (nape - z[6])]);
+    return row;
+  });
+  r.surface(rings, skin, 17, true);
+  for (const ring of [rings[0], rings.at(-1)]) {
+    const top = ring === rings.at(-1);
+    const centre = [0, top ? 1.737 : 1.468, top ? -0.014 : 0.056];
+    for (let i = 0; i < ring.length; i++) r.tri(centre, ring[i], ring[(i + 1) % ring.length], skin, 17);
+  }
+}
+
+// The lids wrap the cornea. Scale the iris and its reflection into the lash
+// line on a blink so the vertex stream remains stable for skinned poses.
+export function orbit(r, m, s, skin, hair, iris, glint, arch, feminine) {
+  const amount = m.blink ? 0.035 : 1;
+  const upper = [],
+    lower = [],
+    rim = [],
+    fold = [],
+    bag = [],
+    lash = [];
+  for (let i = 0; i <= 8; i++) {
+    const t = i / 8,
+      swell = Math.sin(Math.PI * t),
+      x = s * (0.016 + t * 0.038);
+    const y = 1.5958 + 0.003 * t;
+    const z = 0.115 - 0.017 * t + 0.009 * swell;
+    const lid = y + 0.0064 * swell * amount;
+    upper.push([x, lid, z]);
+    lower.push([x, y - 0.0056 * swell * amount, z]);
+    lash.push([x, lid + 0.0014 + 0.0007 * swell, z + 0.0004]);
+    rim.push([x, lid + 0.0027 + 0.002 * swell, z + 0.001]);
+    fold.push([x, 1.602 + 0.002 * t + 0.008 * swell, 0.116 - 0.018 * t + 0.01 * swell]);
+    bag.push([x, 1.594 + 0.002 * t - 0.012 * swell, 0.114 - 0.016 * t + 0.002 * swell]);
+  }
+  const sheet = (rows, c, mat = 17) =>
+    r.surface(s === 1 ? rows : rows.map((row) => row.slice().reverse()), c, mat);
+  sheet([bag, lower], tint(skin, 0.976));
+  sheet([lower, upper], 0xc8bcac, 0);
+  sheet([upper, lash], tint(hair, 0.54), 0);
+  sheet([lash, rim], tint(skin, 0.85));
+  sheet([rim, fold], tint(skin, 0.96));
+  const irisPoint = (u, v) => [s * (0.034 + 0.0062 * u), 1.5973 + v * 0.00545 * amount, 0.1171 - 0.00267 * u];
+  const pupil = irisPoint(0, 0);
+  pupil[2] += 0.0008;
+  let a = irisPoint(1, 0),
+    b = irisPoint(0.45, 0);
+  for (let i = 1; i <= 10; i++) {
+    const angle = (i * Math.PI) / 5,
+      u = Math.cos(angle),
+      v = Math.sin(angle);
+    const outer = irisPoint(u, v),
+      inner = irisPoint(u * 0.45, v * 0.52);
+    r.quad(a, outer, inner, b, v < 0 ? tint(iris, 1.29) : iris, glint ? 1 : 0);
+    r.tri(b, inner, pupil, 0x151111);
+    a = outer;
+    b = inner;
+  }
+  const highlight = (u, v) => {
+    const p = irisPoint(u * s, v);
+    p[2] += 0.001;
+    return p;
+  };
+  r.tri(highlight(-0.49, 0.41), highlight(-0.04, 0.53), highlight(-0.28, 0.12), 0xfdf6e3, 1);
+  const brow = [
+    [s * 0.013, 1.612 + arch, 0.124],
+    [s * 0.023, 1.614 + arch * 0.86, 0.122],
+    [s * 0.037, 1.617 + arch * 0.57, 0.118],
+    [s * 0.052, 1.618 + arch * 0.25, 0.109],
+    [s * 0.068, 1.613, 0.095],
+  ];
+  const crest = brow.map(([x, y, z], i) => [
+    x,
+    y + (feminine ? 0.004 : 0.0058) * [0.47, 1, 1, 0.75, 0.09][i],
+    z + 0.0006,
+  ]);
+  sheet([brow, crest], tint(hair, 0.77), 0);
+}
+
+export function auricle(r, s, skin, elven) {
+  const tip = elven ? [s * 0.154, 1.66, -0.018] : [s * 0.109, 1.609, -0.014];
+  r.sweep(
+    [
+      [[s * 0.09, 1.548, 0.007], 0],
+      [[s * 0.096, 1.555, 0.004], 0.01, 0.011],
+      [[s * 0.098, 1.574, 0], 0.017, 0.012],
+      [[s * 0.102, 1.595, -0.005], 0.018, 0.012],
+      [tip, 0],
+    ],
+    [0, 0, 1],
+    skin,
+    17,
+    6,
+  );
+  r.sweep(
+    [
+      [[s * 0.096, 1.562, 0.017], 0],
+      [[s * 0.102, 1.572, 0.017], 0.004],
+      [[s * 0.105, 1.587, 0.015], 0.005],
+      [[s * 0.098, 1.596, 0.009], 0],
+    ],
+    [1, 0, 0],
+    tint(skin, 0.73),
+    17,
+    5,
+  );
+}

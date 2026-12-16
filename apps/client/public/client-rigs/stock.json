@@ -63,6 +63,970 @@
         "attack": 0,
         "death": 2
       }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "scales",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#ffffff",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "bc721416189ecf81a0f2edde1852fce525b9bf1b58fef4739b70c897d7e503b3",
+      "faceCount": 1332,
+      "id": 1415,
+      "match": "dinosaur",
+      "scale": 4.8,
+      "credit": "Quaternius · Animated Dinosaurs · Triceratops",
+      "motion": {
+        "idle": 1,
+        "walk": 5,
+        "run": 4,
+        "attack": 0,
+        "death": 2
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "scales",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#ffffff",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "83024dc74d9d80b0d0f1cb8bbdb1114f90f5b915de7b3c0e7eb3bc2158e6e524",
+      "faceCount": 1248,
+      "id": 730,
+      "match": "reptile",
+      "scale": 3.2,
+      "credit": "Quaternius · Animated Dinosaurs · Velociraptor",
+      "motion": {
+        "idle": 1,
+        "walk": 5,
+        "run": 4,
+        "attack": 0,
+        "death": 2
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "fur",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#ffffff",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "3543b4ac65a15f09b59fa7f6cf3715925e45eeb19b514ed7c84d1d3f67a1ebfb",
+      "faceCount": 2450,
+      "id": 216,
+      "match": "bull",
+      "scale": 2.45,
+      "credit": "Quaternius · Animated Animal Pack · Cow",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "hit": 5,
+        "death": 7
+      },
+      "choreography": {
+        "hit": {
+          "clips": [
+            5,
+            6
+          ],
+          "contact": 0.4,
+          "blend": 0.08
+        }
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "fur",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#ffffff",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "b8693582ead17543d1e5ff3b007ca69e430edd1dbb4a07ad087cf9696ef7f163",
+      "faceCount": 2418,
+      "id": 232,
+      "match": "bull",
+      "scale": 2.65,
+      "credit": "Quaternius · Animated Animal Pack · Bull",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "hit": 5,
+        "death": 7
+      },
+      "choreography": {
+        "hit": {
+          "clips": [
+            5,
+            6
+          ],
+          "contact": 0.4,
+          "blend": 0.08
+        }
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "fur",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#ffffff",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "863858e4e3de2b0967488ec48cac90bd36e1ec20cf625c73763f1f88413eab36",
+      "faceCount": 2096,
+      "id": 237,
+      "match": "deer",
+      "scale": 1.95,
+      "credit": "Quaternius · Animated Animal Pack · Deer",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "hit": 5,
+        "death": 7
+      },
+      "choreography": {
+        "hit": {
+          "clips": [
+            5,
+            6
+          ],
+          "contact": 0.4,
+          "blend": 0.08
+        }
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "fur",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#ffffff",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "3d3c3bec55006235d041326f6e0db81dbba00d3d774bb8ee29421c26a3a46c08",
+      "faceCount": 2182,
+      "id": 200,
+      "match": "horse",
+      "scale": 2.75,
+      "credit": "Quaternius · Animated Animal Pack · Horse",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "hit": 5,
+        "death": 7
+      },
+      "choreography": {
+        "hit": {
+          "clips": [
+            5,
+            6
+          ],
+          "contact": 0.4,
+          "blend": 0.08
+        }
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "fur",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#ffffff",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "aee3fb8ed68841b63b08552858f8a064fb106677cb98aa50557dc8d8bf52c877",
+      "faceCount": 1962,
+      "id": 25,
+      "match": "wolf",
+      "scale": 1.85,
+      "credit": "Quaternius · Animated Animal Pack · Wolf",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "hit": 5,
+        "death": 7
+      },
+      "choreography": {
+        "hit": {
+          "clips": [
+            5,
+            6
+          ],
+          "contact": 0.4,
+          "blend": 0.08
+        }
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "cloth",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#9993ae",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "13499af0239e5ef4290dba84efa4f9c4bc5d1ed4826c96b3fb79d81214edd72d",
+      "faceCount": 5278,
+      "id": 78,
+      "match": "skeleton",
+      "scale": 1.8,
+      "credit": "Kay Lousberg · KayKit Skeletons 1.0 · Rogue",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "block": 5,
+        "hit": 6
+      },
+      "choreography": {
+        "attack": {
+          "clips": [
+            3,
+            8,
+            9
+          ],
+          "contact": 0.54,
+          "blend": 0.1
+        },
+        "hit": {
+          "clips": [
+            6,
+            7
+          ],
+          "contact": 0.38,
+          "blend": 0.1
+        }
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "plain",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#aca288",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "bcdde43a5f9b0a13a05bd289d17c39856a5e5096f720bc3ff983e848ccf8fdda",
+      "faceCount": 3214,
+      "id": 181,
+      "match": "orc",
+      "scale": 3.3,
+      "credit": "Gobkit · OrcLegionArcher",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 5,
+        "archery": 3
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "plain",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#f3e8d4",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "4cf488dd2b9e4aba5d6ab6de57645fd1c74e94c2b5d43760ea1c9bf6fd439623",
+      "faceCount": 5934,
+      "id": 57,
+      "match": "skeleton",
+      "scale": 1.85,
+      "credit": "Kay Lousberg · KayKit Skeletons 1.0 · Warrior",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "block": 5,
+        "hit": 6
+      },
+      "choreography": {
+        "attack": {
+          "clips": [
+            3,
+            8,
+            9
+          ],
+          "contact": 0.48,
+          "blend": 0.1
+        },
+        "hit": {
+          "clips": [
+            6,
+            7
+          ],
+          "contact": 0.38,
+          "blend": 0.1
+        }
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "plain",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#e4d3ff",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "cbe8b98385192b449dc66c9b826f5a534f13c7ab81f3413160b75752f3682129",
+      "faceCount": 4588,
+      "id": 148,
+      "match": "skeleton",
+      "scale": 1.88,
+      "credit": "Kay Lousberg · KayKit Skeletons 1.0 · Mage",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "cast": 5,
+        "hit": 6
+      },
+      "choreography": {
+        "cast": {
+          "clips": [
+            5,
+            8,
+            9,
+            10
+          ],
+          "contact": 0.62,
+          "blend": 0.1
+        },
+        "hit": {
+          "clips": [
+            6,
+            7
+          ],
+          "contact": 0.38,
+          "blend": 0.1
+        }
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "fur",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#e2ccb3",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "875354ad564cef33d1bbb25557ab1cbabe5f75f5e015450463acd9425a1b57b0",
+      "faceCount": 1950,
+      "id": 217,
+      "match": "wolf",
+      "scale": 1.18,
+      "credit": "Quaternius · Animated Animal Pack · Shiba Inu",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 6
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "fur",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#f4e3bf",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "7018d65e8579eefda34eac4e55a16f9bb1d696844facf12859a8c93f42c929ca",
+      "faceCount": 3667,
+      "id": 234,
+      "match": "deer",
+      "scale": 2.24,
+      "credit": "Quaternius · Animated Animal Pack · Stag",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 6
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "fur",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#fff0e8",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "248bbd5f3d729d6afc02abe661c22c570182d3afd20d523bb1cc9a5919576e40",
+      "faceCount": 2182,
+      "id": 117,
+      "match": "nightmare",
+      "scale": 2.8,
+      "credit": "Quaternius · Animated Animal Pack · White Horse",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 6
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "scales",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#c5b7a0",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "02cd77e17852ece72aa6b23c35464d1956ef12d647935490d1b417392d207d34",
+      "faceCount": 2712,
+      "id": 28,
+      "match": "spider",
+      "scale": 2.55,
+      "credit": "Quaternius · Animated Creatures · Spider",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "scales",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#a4a27d",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "8a55a11ccd89c919c1ad8dd6563786976e2579746b00d9c77fc90db6f13b688d",
+      "faceCount": 1618,
+      "id": 52,
+      "match": "serpent",
+      "scale": 1.8,
+      "credit": "Quaternius · Animated Creatures · Snake",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "plain",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#588969",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "262903c07a82216baf9ef4e20dae52e21c6852cf62d86233cd548169dd36af9f",
+      "faceCount": 1520,
+      "id": 51,
+      "match": "slime",
+      "scale": 1.1,
+      "credit": "Quaternius · Ultimate Monsters Bundle · Green Blob",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 5
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "plain",
+      "yaw": 0,
+      "lift": 0.36,
+      "color": "#cf9d84",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "a291382d93894a89800600dc25833229250aeab92b93ef75704b25d4940560da",
+      "faceCount": 4784,
+      "id": 74,
+      "match": "demon",
+      "scale": 1.48,
+      "credit": "Quaternius · Ultimate Monsters Bundle · Demon",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 5
+      },
+      "choreography": {
+        "attack": {
+          "clips": [
+            3,
+            6
+          ],
+          "contact": 0.52,
+          "blend": 0.1
+        }
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "fur",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#e1d6c6",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "3266987ec17b71fb48d3a1f499d2420606955cb9ee206881d0e28e25cf971166",
+      "faceCount": 661,
+      "id": 220,
+      "match": "llama",
+      "scale": 1.96,
+      "credit": "Quaternius · Farm Animal Pack · Llama",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "fur",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#d9af95",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "d6b3b54ea8d95c7af9a53df56f47798a368def6d5c2ef3520418a44f60a408de",
+      "faceCount": 562,
+      "id": 203,
+      "match": "boar",
+      "scale": 1.37,
+      "credit": "Quaternius · Farm Animal Pack · Pig",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "fur",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#dfceb8",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "0539cc592b909e980a2332c6c782c444f120c2d932760590981eec88950fe9d4",
+      "faceCount": 610,
+      "id": 207,
+      "match": "sheep",
+      "scale": 1.24,
+      "credit": "Quaternius · Farm Animal Pack · Sheep",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "scales",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#9bc1d6",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "87fe72c57810e887d31b5d74f52c6610e80d56e090873c94329e1a68c9915e70",
+      "faceCount": 440,
+      "id": 151,
+      "match": "dolphin",
+      "scale": 2.33,
+      "credit": "Quaternius · Animated Fish · Dolphin",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "plain",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#aba18a",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "7658c1e3c368bf0251fa8a7ec2eb322798d62685d47c47d7820e1fa93fb48e36",
+      "faceCount": 3072,
+      "id": 17,
+      "match": "orc",
+      "scale": 3.3,
+      "credit": "Gobkit · OrcLegionary",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 5
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "plain",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#a89b8c",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "3099731cacdbd8657eff3adf4f8d03063541625e20e7fbdc34bd6653cf15f7da",
+      "faceCount": 4682,
+      "id": 7,
+      "match": "orc",
+      "scale": 3.3,
+      "credit": "Gobkit · OrcIronGuard",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 5
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "plain",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#b1a595",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "69a94194bfddc5e13fcf93c1cf63d3c906164f7a20785334983dbb63f9cb13e8",
+      "faceCount": 3322,
+      "id": 138,
+      "match": "orc",
+      "scale": 3.43,
+      "credit": "Gobkit · OrcWarbandChampion",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 5
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "plain",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#ac9b83",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "c4a9047fb0a8888dea744971f98dac2de1c9892c5769a9401ff2ccc47b2047e5",
+      "faceCount": 4046,
+      "id": 140,
+      "match": "orc",
+      "scale": 3.32,
+      "credit": "Gobkit · OrcWarShaman",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 5,
+        "cast": 6
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "plain",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#a79e86",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "f2b609103d4e6fc9d748128498f365f3adf3122915890359e2a76a4084bc6243",
+      "faceCount": 2148,
+      "id": 189,
+      "match": "orc",
+      "scale": 3.81,
+      "credit": "Gobkit · OrcChainBrute",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 5
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "scales",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#eb9863",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "6f07ba6da6bbf2d7d8bbe6f46f2dc1c310fd6d0b8cb94804c3628d98b9a5ab6a",
+      "faceCount": 568,
+      "id": 169,
+      "match": "beetle",
+      "scale": 2.25,
+      "credit": "Gobkit · CardinalBeetle",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 5
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "scales",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#b6aa93",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "9790701eef7a821e0b40976661de48e95c2252a66b9417ca0f0e09002a0d02d6",
+      "faceCount": 656,
+      "id": 242,
+      "match": "beetle",
+      "scale": 1.78,
+      "credit": "Gobkit · TitanBeetle",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 5
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "scales",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#d3c7b1",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "1848e3d2d329efa5179802f49db0fdc5deeb6afa9b425d609c656f68a7ebc3bc",
+      "faceCount": 458,
+      "id": 244,
+      "match": "beetle",
+      "scale": 1.89,
+      "credit": "Gobkit · RainbowScarab",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 5
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "iron",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#929ca6",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "13f866b7cef7e33dde9853948e4438a818fd453b8b7a8ca7ec57366084922cfb",
+      "faceCount": 646,
+      "id": 714,
+      "match": "beetle",
+      "scale": 2.3,
+      "credit": "Gobkit · CaucasusBeetle",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 5
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "scales",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#978774",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "584941d2aa8cb84d00abcea79fee5c0829d86ae9a289aa67f9c53af7496aac06",
+      "faceCount": 770,
+      "id": 791,
+      "match": "beetle",
+      "scale": 2.4,
+      "credit": "Gobkit · HerculesBeetle",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 5
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "scales",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#ad8b65",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "b7c75d3e556d009312fb1d22e9d7ca4c2d137d94da0de7c3c66dea71df6b4446",
+      "faceCount": 800,
+      "id": 787,
+      "match": "beetle",
+      "scale": 1.87,
+      "credit": "Gobkit · AntlionLarva",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4,
+        "hit": 5
+      }
+    },
+    {
+      "kind": "body",
+      "variant": "species",
+      "shape": "glb",
+      "material": "scales",
+      "yaw": 0,
+      "lift": 0,
+      "color": "#9f6b49",
+      "license": "CC0-1.0",
+      "pack": "starter",
+      "asset": "f2e942864b291d5d69157f77820b85003b5a1d0790b872a0190e24434693cea6",
+      "faceCount": 720,
+      "id": 48,
+      "match": "scorpion",
+      "scale": 2.03,
+      "credit": "Gobkit · Scorpion",
+      "motion": {
+        "idle": 0,
+        "walk": 1,
+        "run": 2,
+        "attack": 3,
+        "death": 4
+      }
     }
   ]
 }

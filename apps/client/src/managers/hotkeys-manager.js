@@ -539,7 +539,9 @@ class HotkeysManager {
     if (SPELL_BY_ACTION[action]) {
       const def = spellByName(SPELL_BY_ACTION[action]);
       if (def) {
-        try { net.send(buildTextCommand(0x56, String(def.id))); } catch { /* socket */ }
+        try {
+          if (net.send(buildTextCommand(0x56, String(def.id))) !== false) bus.emit('diorama:spell', { id: def.id });
+        } catch { /* socket */ }
       }
       return;
     }

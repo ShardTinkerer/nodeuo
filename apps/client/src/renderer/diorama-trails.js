@@ -188,7 +188,47 @@ export function createTrails() {
     }
     return true;
   }
+  // The same foot contacts drive stamps and a tiny transient particle batch.
+  // Lift is local to the mark, so a moving camera never drags spray along.
+  function puffs(out, now, field, floor, rain, snow, max = 32) {
+    if (!field) return 0;
+    let count = 0;
+    for (let i = marks.length - 1; i >= 0 && count < max; i--) {
+      const m = marks[i],
+        age = (now - m.at) / 440;
+      if (age >= 1) break;
+      const x = m.x - ox,
+        z = m.z - oz,
+        y = m.y - ground;
+      const k = 4 * ((Math.round(z) + 32) * 64 + Math.round(x) + 32);
+      if (Math.abs(x) > 30 || Math.abs(z) > 30 || !floor[k] || Math.abs(y - (floor[k] - 128) / 7) > 0.49)
+        continue;
+      const soil = field[k];
+      const kind =
+        soil === 2 || soil === 23 || rain > 0.48
+          ? 19
+          : soil === 13 || snow > 0.44
+            ? 20
+            : soil === 14 || soil === 22
+              ? 18
+              : 0;
+      if (!kind) continue;
+      const samples = kind === 19 ? 5 : 2;
+      for (let j = 0; j < samples && count < max; j++) {
+        const n = count++ * 4;
+        out[n] = x;
+        out[n + 1] = y + 0.037;
+        out[n + 2] = z;
+        out[n + 3] =
+          kind +
+          64 *
+            (Math.floor(Math.max(0, age) * 1023) + 1024 * ((j * 67 + Math.round(m.at) + m.side * 39) & 255));
+      }
+    }
+    return count;
+  }
   return {
+    puffs,
     data,
     size,
     uniform,

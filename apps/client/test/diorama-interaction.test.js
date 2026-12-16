@@ -20,8 +20,10 @@ function setup(locked = false) {
     state.prompt = null;
   });
   vi.spyOn(targetManager, 'selectEntity').mockImplementation(() => {});
+  const inspect = vi.fn();
   const controls = worldControls({
     canvas,
+    inspect,
     deck: { api: { aim: () => state, perform }, tell: vi.fn() },
     world: {},
     scene: {},
@@ -30,10 +32,24 @@ function setup(locked = false) {
   });
   const click = () => controls.click(pointer);
   const double = () => controls.click(pointer, true);
-  return { state, perform, click, double, skip: controls.skipClick };
+  const altClick = () => controls.click({ ...pointer, altKey: true });
+  return { state, perform, click, double, skip: controls.skipClick, altClick, inspect };
 }
 
 describe.each([false, true])('3D world clicks, pointer lock %s', (locked) => {
+  it('inspects the clicked mobile without overriding a prompt or arming double-click', () => {
+    const { state, perform, altClick, double, inspect } = setup(locked);
+    state.war = true;
+    state.prompt = 'object';
+    altClick();
+    expect(inspect).not.toHaveBeenCalled();
+    altClick();
+    double();
+    expect(inspect.mock.calls).toEqual([[33]]);
+    expect(perform.mock.calls).toEqual([['pick']]);
+    expect(targetManager.selectEntity).not.toHaveBeenCalled();
+  });
+
   it.each([false, true])('never uses or attacks after a targeting click in war mode %s', (war) => {
     const { state, perform, click, double } = setup(locked);
     state.war = war;

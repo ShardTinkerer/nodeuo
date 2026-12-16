@@ -153,8 +153,9 @@ function sendMacroSpell(value) {
   const text = String(value).trim();
   const id = /^\d+$/.test(text) ? Number(text) : macroSpellIds.get(spellKey(text));
   if (id > 0 && id <= 0xffff) {
-    bus.emit('diorama:spell', { id });
-    return net.send(buildCastSpellModern(id));
+    const sent = net.send(buildCastSpellModern(id));
+    if (sent !== false) bus.emit('diorama:spell', { id });
+    return sent;
   }
   // Preserve custom text-based shard commands outside the UO catalogue.
   return net.send(buildTextCommand(0x56, text));

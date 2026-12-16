@@ -13,8 +13,11 @@ This directory keeps documentation that is larger than the root quickstart.
 | [The Unlit Lantern](game-systems/bridge-watch.md) | both GM Land quests, multiplayer checks and 3D spell effects |
 | [Playing in 3D](audits/3d-adventure-2026-12-15.md) | gameplay checks, performance measurements and limitations |
 | [Living Trammel](3d-legends.md) | the GM Land rehearsal, 3D development milestones and benchmark notes |
+| [Bestiary Island](3d-island.md) | ten private stages, 2D and 3D animation comparison, wardrobe, movement and frame diagnostics |
 | [3D Studio](3d-studio.md) | previewing models, importing static and animated GLB files, publishing overrides and restoring defaults |
 | [3D bestiary](3d-bestiary.md) | species, outfits, combat feedback and the coverage audit |
+| [3D model catalogue](3d-model-coverage.md) | offline viewer, animation packs, profile counts and reproducible checks |
+| [Wearables and loose items](3d-gear-models.md) and [static world models](3d-world-models.md) | geometry coverage at two distances and exclusions |
 | [3D weather](3d-atmosphere.md) and [sound](3d-audio.md) | surface response, cave lighting, tracks, sound sources and listening tests |
 | [Trammel 3D audit](audits/trammel-3d-2026-12-15.md) | terrain, architecture, movement and lighting checks with Classic and Originals |
 | [game-systems/frontier.md](game-systems/frontier.md) | caravans, residents, settlements, herds and regattas |

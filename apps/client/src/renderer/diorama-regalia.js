@@ -72,7 +72,7 @@ function crest({ tri, quad }, k, cut, size) {
     tri(tip, spine, b, tint(paint, 0.71), 16);
   }
 }
-export function regalia(r, k, cut, c, size) {
+export function regalia(r, k, cut, c, size, dyed = false) {
   if (k === 'shield' || k === 'kite') {
     crest(r, k, cut, size);
     return true;
@@ -115,7 +115,7 @@ export function regalia(r, k, cut, c, size) {
       orb ? 0.132 : 0.096,
       0.126,
       orb ? 0.126 : 0.163,
-      orb ? c : 0x774020,
+      orb || dyed ? c : 0x774020,
       orb ? 16 : 3,
       8,
     );
@@ -143,7 +143,7 @@ export function regalia(r, k, cut, c, size) {
     }
     return true;
   }
-  const ink = cut === 'flame' ? 0x9a3e34 : cut === 'crystal' ? 0x54aeb7 : c;
+  const ink = dyed ? c : cut === 'flame' ? 0x9a3e34 : cut === 'crystal' ? 0x54aeb7 : c;
   const at = (i, s) => {
     const t = i / 8;
     const x = cut === 'curved' ? -0.149 * t * t : cut === 'flame' ? Math.sin(i * 1.77) * 0.029 : 0;

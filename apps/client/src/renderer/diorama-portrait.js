@@ -1,9 +1,24 @@
 import { tint } from './diorama-craft.js';
+import { auricle, orbit, skull } from './diorama-portrait-sculpt.js';
 
 const irises = [0x395c63, 0x5c5131, 0x526755, 0x473326];
 
-function features(r, m, skin, feminine) {
-  const nose = feminine ? 0.022 : 0.027;
+// Serial selects a restrained variation of the same skull. Position, gear
+// and animation frames must never change identity or the fit of a helmet.
+export function portraitShape(m, feminine) {
+  const seed = Math.imul((m.serial ?? 0) ^ ((m.body ?? 0) << 16), 0x9e3779b1) >>> 0;
+  const feature = (n) => ((seed >>> n) & 31) / 31 - 0.5;
+  return {
+    nose: (feminine ? 0.022 : 0.027) + 0.008 * feature(7),
+    chin: (feminine ? 0.043 : 0.055) + 0.009 * feature(14),
+    jaw: (feminine ? 0.065 : 0.078) + 0.012 * feature(20),
+    mouth: 0.029 + 0.006 * feature(25),
+    brow: feature(2) * 0.004,
+    iris: irises[(seed >>> 18) % irises.length],
+  };
+}
+function features(r, m, skin, shape) {
+  const { nose } = shape;
   const rows = [
     [1.546, 0.016, 0.005],
     [1.55, 0.021, 0.016],
@@ -35,15 +50,17 @@ function features(r, m, skin, feminine) {
     r.tri([s * 0.014, 1.551, 0.13], p, [s * 0.004, 1.55, 0.134], tint(skin, 0.34), 17);
     r.tri([s * 0.014, 1.551, 0.13], p, [s * 0.013, 1.554, 0.131], tint(skin, 0.57), 17);
   }
-  const speech = m.talking || m.activity === 'talking' ? 0.004 + (m.idle ?? 0) * 0.004 : 0;
-  const corner = m.action === 'hit' ? -0.003 : m.action === 'cast' ? 0.001 : 0.002;
+  const tension = m.action === 'hit' || m.action === 'attack' || m.warMode;
+  const speech =
+    m.talking || m.activity === 'talking' || m.action === 'cast' ? 0.004 + (m.idle ?? 0) * 0.004 : 0;
+  const corner = tension ? -0.003 : m.action === 'cast' ? 0.001 : 0.002;
   const mouth = (dy, z, peak = 0) =>
     [-1, -0.65, -0.32, 0, 0.32, 0.65, 1].map((t) => [
-      t * 0.029,
+      t * shape.mouth,
       1.523 + dy * (1 - 0.85 * t * t) + corner * t * t + (Math.abs(t) === 0.32 ? peak : 0),
       z - 0.008 * t * t,
     ]);
-  const mouthTone = tint(skin, 0.82);
+  const mouthTone = (tint(skin, 0.96) & 0xff0000) | (tint(skin, 0.76) & 0xff00) | (tint(skin, 0.85) & 0xff);
   r.surface([mouth(0.001, 0.123), mouth(0.003, 0.126), mouth(0.005, 0.119, 0.002)], tint(mouthTone, 0.91));
   r.surface(
     [mouth(-0.006 - speech, 0.117), mouth(-0.004 - speech, 0.124), mouth(-0.0007 - speech, 0.124)],
@@ -54,10 +71,10 @@ function features(r, m, skin, feminine) {
 
 // Forehead, cheeks, jaw and chin share the same meridians. The eye planes
 // follow the curve of the sockets, under a narrow, separate upper lid.
-export function face(r, m, skin, hair, elven, gargoyle, feminine, detail) {
+export function face(r, m, skin, hair, elven, gargoyle, feminine, detail, premium = false) {
   const { profile, link, tri, quad } = r;
-  const chin = feminine ? 0.043 : 0.055,
-    jaw = feminine ? 0.065 : 0.078;
+  const shape = portraitShape(m, feminine);
+  const { chin, jaw } = shape;
   if (!detail) {
     profile(
       0,
@@ -74,16 +91,21 @@ export function face(r, m, skin, hair, elven, gargoyle, feminine, detail) {
       8,
       3,
     );
+  } else if (premium) {
+    skull(r, skin, shape, feminine);
   } else {
     profile(
       0,
       0,
       0,
       [
-        [1.476, chin * 0.65, 0.052, 0.054],
+        [1.47, chin * 0.48, 0.042, 0.053],
+        [1.476, chin * 0.72, 0.052, 0.054],
         [1.488, chin, 0.065, 0.052],
         [1.516, jaw, 0.086, 0.031],
+        [1.536, jaw * 0.5 + 0.043, 0.094, 0.023],
         [1.55, 0.088, 0.103, 0.015],
+        [1.565, 0.091, 0.11, 0.013],
         [1.578, 0.094, 0.112, 0.011],
         [1.597, 0.092, 0.11, 0.007],
         [1.612, 0.095, 0.117, 0.006],
@@ -94,15 +116,27 @@ export function face(r, m, skin, hair, elven, gargoyle, feminine, detail) {
       ],
       skin,
       17,
-      16,
+      premium ? 20 : 12,
       2,
     );
   }
-  if (detail) features(r, m, skin, feminine);
+  if (detail) features(r, m, skin, shape);
   const shade = tint(skin, 0.69),
     glint = m.ghost || gargoyle;
-  const iris = m.ghost ? 0xb7e1d3 : gargoyle ? 0xffaf47 : irises[(m.serial ?? 0) % 4];
+  const iris = m.ghost ? 0xb7e1d3 : gargoyle ? 0xffaf47 : shape.iris;
   for (const s of [-1, 1]) {
+    const arch =
+      shape.brow +
+      (m.action === 'hit' || m.action === 'attack' || m.warMode
+        ? -0.004
+        : m.talking
+          ? (m.idle ?? 0) * 0.002 + 0.003
+          : 0);
+    if (detail && premium) {
+      orbit(r, m, s, skin, hair, iris, glint, arch, feminine);
+      auricle(r, s, skin, elven);
+      continue;
+    }
     const inner = [s * 0.017, 1.596, 0.119];
     const outer = [s * 0.054, 1.599, 0.102];
     if (detail) {
@@ -162,10 +196,10 @@ export function face(r, m, skin, hair, elven, gargoyle, feminine, detail) {
         tri([s * 0.03, 1.599, 0.122], [s * 0.033, 1.6, 0.122], [s * 0.032, 1.598, 0.122], 0xf3eeeb, 1);
       }
       const brow = [
-        [s * 0.014, 1.611, 0.122],
-        [s * 0.026, 1.613, 0.12],
-        [s * 0.039, 1.616, 0.116],
-        [s * 0.05, 1.617, 0.11],
+        [s * 0.014, 1.611 + arch, 0.123],
+        [s * 0.026, 1.613 + arch * 0.87, 0.122],
+        [s * 0.039, 1.616 + arch * 0.43, 0.117],
+        [s * 0.05, 1.617 + arch * 0.19, 0.11],
         [s * 0.067, 1.614, 0.095],
       ];
       for (let i = 1; i < brow.length; i++) {
@@ -204,7 +238,7 @@ export function face(r, m, skin, hair, elven, gargoyle, feminine, detail) {
 
 // A curved lock has a ridge that catches the key light. Reuse shared
 // endpoints at the roots so there is no visible gap at the hairline.
-export function locks(r, hair, color, pose, detail) {
+export function locks(r, hair, color, pose, detail, premium = false) {
   const long = /long/.test(hair.name) || hair.id === 0x203c;
   const { profile, link, tri, quad } = r;
   profile(
@@ -220,7 +254,7 @@ export function locks(r, hair, color, pose, detail) {
     ],
     color,
     0,
-    detail ? 12 : 7,
+    premium ? 17 : detail ? 12 : 7,
     2,
   );
   profile(
@@ -228,13 +262,15 @@ export function locks(r, hair, color, pose, detail) {
     0,
     0,
     [
-      [long ? 1.316 : 1.5, 0.073, 0.035, -0.106 - Math.abs(pose.step) * 0.142, pose.step * 0.105],
+      [long ? 1.316 : 1.5, 0.062, 0.029, -0.091 - Math.abs(pose.step) * 0.142, pose.step * 0.105],
+      ...(premium ? [[long ? 1.433 : 1.524, 0.093, 0.046, -0.092]] : []),
       [1.59, 0.114, 0.072, -0.084],
+      ...(premium ? [[1.65, 0.112, 0.079, -0.066]] : []),
       [1.683, 0.103, 0.079, -0.055],
     ],
     tint(color, 0.81),
     0,
-    detail ? 9 : 6,
+    premium ? 13 : detail ? 9 : 6,
     3,
   );
   for (const s of [-1, 1]) {
@@ -262,15 +298,34 @@ export function locks(r, hair, color, pose, detail) {
       const q = [s * (0.029 + 0.067 * n) - 0.009, 1.675 - 0.021 * n, 0.146 - 0.068 * n * n];
       const t = [q[0] + s * (0.029 - 0.014 * n), q[1] - 0.005, q[2] - 0.009];
       const tip = [s * (0.046 + 0.074 * n), 1.626 - 0.065 * n + 0.009 * s, 0.122 - 0.071 * n];
-      quad(a, b, t, q, dark);
-      tri(q, t, tip, tint(dark, 1.12));
-      tri(q, [q[0] + 0.006 * s, q[1], q[2] + 0.002], tip, tint(color, 1.47));
+      if (premium) {
+        // Sweep from the part across the forehead, keeping the roots
+        // inside the crown and letting the ends curl towards the temple.
+        const curl = Math.sin(i * 2.7 + s) * 0.008;
+        const section = [
+          [[s * (0.003 + 0.049 * n) - 0.02, 1.744 - 0.017 * n, 0.023], 0.014, 0.012],
+          [[x + 0.013, 1.728 - 0.025 * n, 0.088 - 0.039 * n], 0.021, 0.016],
+          [[q[0] + 0.017, q[1] + 0.01, q[2] - 0.019], 0.022, 0.014],
+          [[tip[0] - s * 0.012, tip[1] + 0.024 + curl, tip[2] - 0.002], 0.014, 0.01],
+          [[tip[0] + s * 0.004, tip[1] + 0.007 + curl, tip[2] - 0.013], 0],
+        ];
+        r.sweep(section, [1, 0, 0], tint(color, 0.86 + ((i * 3) % 5) * 0.066), 0, 5);
+      } else {
+        quad(a, b, t, q, dark);
+        tri(q, t, tip, tint(dark, 1.12));
+        tri(q, [q[0] + 0.006 * s, q[1], q[2] + 0.002], tip, tint(color, 1.47));
+      }
       if (long && i < 4) {
         const phase = i * 1.7 + s;
         const root = 0.058 - 0.052 * i,
           tail = 0.094 - 0.083 * i;
         const x = 0.101 + 0.009 * Math.sin(phase);
-        const sweep = pose.step * 0.14;
+        const sweep =
+          pose.step * 0.14 -
+          pose.lift * 0.092 -
+          Math.abs(pose.step) * 0.069 +
+          pose.breath * (0.008 + i * 0.0012) -
+          pose.recoil * 0.066;
         const strandRows = [
           [strand(0.076, 1.677, root * 0.8), 0.023, 0.025],
           [strand(x, 1.612, root), 0.032, 0.018],

@@ -3,7 +3,13 @@ import { indexModels, resolveVariant } from '../../../client/src/renderer/dioram
 import { VISUAL_KEY } from '../../../client/src/shared/model-rig.js';
 const $ = (id) => document.getElementById(id);
 const pageSize = 20;
-const labels = { rig: 'Animated GLB', custom: 'Override', auto: 'Procedural', missing: 'Fallback' };
+const labels = {
+  rig: 'Animated GLB',
+  anatomy: 'Native rig',
+  custom: 'Override',
+  auto: 'Procedural',
+  missing: 'Fallback',
+};
 const hex = (id) => '0x' + id.toString(16).padStart(4, '0').toUpperCase();
 function el(tagName, text) {
   const node = document.createElement(tagName);
@@ -90,8 +96,15 @@ export function attachBrowser({ request, getData, stock, open, publishPacks, rea
           const { definitionId, bodyId, name } = row;
           const species = family(bodyId, name, definitionId);
           const entry = resolveVariant(index?.get(bodyId), { species, visualKey: definitionId });
-          const type =
-            entry?.asset || entry?.mesh?.rig ? 'rig' : entry ? 'custom' : species ? 'auto' : 'missing';
+          const type = entry?.nativeSkin
+            ? 'anatomy'
+            : entry?.asset || entry?.mesh?.rig
+              ? 'rig'
+              : entry
+                ? 'custom'
+                : species
+                  ? 'auto'
+                  : 'missing';
           const search = [bodyId, hex(bodyId), definitionId, species, name, row.role].join(' ').toLowerCase();
           return { ...row, species, type, search };
         })
@@ -104,6 +117,7 @@ export function attachBrowser({ request, getData, stock, open, publishPacks, rea
   $('manage').onclick = () => {
     const { entries, disabledPacks = [] } = getData();
     const groups = new Map();
+    if (stock?.anatomy) groups.set('anatomy', stock.anatomy.entries.length);
     for (const entry of [...(stock?.entries ?? []), ...entries])
       if (entry.pack) groups.set(entry.pack, (groups.get(entry.pack) ?? 0) + 1);
     $('pack-list').replaceChildren();

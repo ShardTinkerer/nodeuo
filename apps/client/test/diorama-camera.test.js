@@ -70,6 +70,33 @@ describe('Camera and construction', () => {
     expect(recover.eye.z).toBeLessThan(far.eye.z);
     expect(next(eye, 0, 0, 58, () => 10, true).eye.z).toBe(far.eye.z);
   });
+  it('keeps a rider in front of a parapet when the head ray clears a gap', () => {
+    const next = shoulderRig();
+    const rider = { ...eye, y: 2.45, mounted: true };
+    let queries = 0;
+    const parapet = (from, _dx, _dy, _dz, limit) => {
+      queries++;
+      return from.y < 1.1 ? Math.min(3.2, limit) : limit;
+    };
+    const view = next(rider, 0, 0, 10, parapet, false);
+    expect(view.body).toBe(true);
+    expect(view.eye.z).toBeLessThan(3.2);
+    expect(view.eye.z).toBeGreaterThan(2);
+    next(rider, 0, 0, 26, parapet, false);
+    expect(queries).toBe(2);
+  });
+  it('sees the raised parapet at the Trammel bridge even above an open passage', () => {
+    const next = shoulderRig();
+    const rider = { x: 0, y: 28 / 7 + 2.45, z: 0, mounted: true };
+    const wall = (from, dx, dy, _dz, limit) => {
+      const t = 3.5 / dx;
+      const y = from.y + t * dy;
+      return y >= 50 / 7 && y <= 53 / 7 ? Math.min(t, limit) : limit;
+    };
+    const view = next(rider, -Math.PI / 2, -0.023, 10, wall, false);
+    expect(view.body).toBe(true);
+    expect(view.eye.x).toBeLessThan(3.5);
+  });
   it('only smooths a short clear rewind and never alters the logical position', () => {
     const origin = { ...eye, x: 1 },
       free = () => Infinity;

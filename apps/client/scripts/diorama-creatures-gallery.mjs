@@ -5,11 +5,24 @@ import fs from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import { family } from '../src/renderer/diorama-species.js';
 import { outfits } from './diorama-wardrobe-poses.mjs';
+import { riders } from './diorama-rider-poses.mjs';
+import { fauna } from './diorama-fauna-poses.mjs';
 
 const atelier = process.argv.includes('--wardrobe');
+const stable = process.argv.includes('--riders');
+const wild = process.argv.includes('--fauna');
+const magic = process.argv.includes('--schools');
 const output = fileURLToPath(
   new URL(
-    atelier ? '../../../artifacts/diorama/wardrobe/' : '../../../artifacts/diorama/creatures/',
+    magic
+      ? '../../../artifacts/diorama/schools/'
+      : wild
+        ? '../../../artifacts/diorama/fauna/'
+        : stable
+          ? '../../../artifacts/diorama/riders/'
+          : atelier
+            ? '../../../artifacts/diorama/wardrobe/'
+            : '../../../artifacts/diorama/creatures/',
     import.meta.url,
   ),
 );
@@ -261,8 +274,44 @@ const scenes = {
     haze: 0.35,
   },
 };
-const choices = atelier ? outfits : scenes;
-const names = process.argv.slice(2).filter((s) => s !== '--wardrobe');
+const schools = Object.fromEntries(
+  Object.entries({
+    magery: 4,
+    necromancy: 101,
+    chivalry: 202,
+    mysticism: 679,
+    spellweaving: 601,
+    mosaic: 0,
+  }).map(([key, spell]) => [
+    key,
+    {
+      spell,
+      actors: [
+        [
+          spell === 101 ? 50 : 400,
+          0,
+          0,
+          4,
+          'cast',
+          spell === 101
+            ? {}
+            : {
+                22: { id: 0x1f03, color: 0x38456f, name: 'robe' },
+                6: { id: 0x1718, color: 0x354069, name: "wizard's hat" },
+              },
+        ],
+      ],
+      camera: [2.26, 3.15, -0.371],
+      land: 'stone',
+      night: 0.673,
+      haze: 0.277,
+    },
+  ]),
+);
+const choices = magic ? schools : wild ? fauna : stable ? riders : atelier ? outfits : scenes;
+const names = process.argv
+  .slice(2)
+  .filter((s) => !['--wardrobe', '--riders', '--fauna', '--schools'].includes(s));
 for (const key of names) if (!Object.hasOwn(choices, key)) throw Error('Unknown view ' + key);
 const browser = await chromium.launch({ channel: process.env.DIORAMA_BROWSER || 'msedge' });
 try {
@@ -288,10 +337,12 @@ try {
     const { mountMesh } = await import('/src/renderer/diorama-gl.js');
     const { createGeometry } = await import('/src/renderer/diorama-geometry.js');
     const { drawFigures, drawLife } = await import('/src/renderer/diorama-life.js');
-    const { sampleFigure } = await import('/src/renderer/diorama-figures.js');
+    const { sampleFigure, drawHorseView } = await import('/src/renderer/diorama-figures.js');
     const { drawGesture, drawHeld } = await import('/src/renderer/diorama-gesture.js');
     const { drawTerrain, contactField, terrainField } = await import('/src/renderer/diorama-ground.js');
     const { family } = await import('/src/renderer/diorama-species.js');
+    const { createDioramaEffects } = await import('/src/renderer/diorama-effects.js');
+    const { EventBus } = await import('/src/core/event-bus.js');
     const gl = mountMesh(document.querySelector('canvas'));
     let groundName;
     window.show = ({
@@ -299,10 +350,12 @@ try {
       camera,
       stock,
       hands,
+      saddle,
       land = 'grass',
       sunset = 0,
       night = 0.097,
       haze = 0.286,
+      spell,
     }) => {
       let items = 0;
       if (stock || land !== groundName) {
@@ -367,7 +420,7 @@ try {
         });
       }
       const g = createGeometry(60000);
-      const people = actors.map(([body, x, z, dir, action, gear, name], i) => ({
+      const people = actors.map(([body, x, z, dir, action, gear, name, pose], i) => ({
         ...(gear || name
           ? sampleFigure({ body, name, x, y: z, z: 0, serial: i + 1 }, {}, {}, { ox: 0, oz: 0, height: 0 })
           : {}),
@@ -384,6 +437,7 @@ try {
         frame: 2,
         frames: 8,
         stride: i % 2 ? 0.053 : -0.068,
+        ...pose,
       }));
       drawFigures(g, people);
       const mesh = g.finish();
@@ -398,8 +452,52 @@ try {
           : drawHeld(createGeometry(2300), actor);
       if (hands && (!gesture || gesture.limited || !gesture.data.every(Number.isFinite)))
         throw Error('Invalid hand mesh');
+      let horse;
+      if (saddle) {
+        const head = createGeometry(5000);
+        drawHorseView(head, 830, saddle.color, saddle, {
+          mounted: true,
+          running: true,
+          stride: 0.26,
+          lift: 0.055,
+          gear: saddle.gear,
+        });
+        horse = head.finish();
+        if (horse.limited || !horse.data.every(Number.isFinite)) throw Error('Invalid mount mesh');
+      }
+      let fx;
+      if (spell != null) {
+        // A controlled release over the actor. No session or packets sent.
+        const events = new EventBus();
+        const player = { serial: 1, body: 400, x: 1349, y: 1717, z: 0 };
+        const stage = { surfaces: new Map(), cues: new Map() };
+        const origin = { map: 0, ox: player.x, oz: player.y, height: 0 };
+        const effects = createDioramaEffects({ player, mapId: 0 }, events, stage);
+        if (spell) {
+          events.emit('diorama:spell', { id: spell });
+          events.emit('fx:graphic', { type: 3, graphic: spell === 4 ? 0x376a : 0x3740, sourceSerial: 1 });
+        } else {
+          for (let j = 0; j < 5; j++)
+            stage.surfaces.set(j, {
+              x: player.x + [0, -1, 0, 1, 0][j],
+              y: player.y + [0, 0, 1, 0, -1][j],
+              map: 0,
+              z: 0,
+              colour: j,
+              kind: 1,
+              expires: 20000,
+            });
+        }
+        fx = effects.frame(origin, spell ? performance.now() + 345 : 1375);
+        if (!fx.data.length || !fx.bursts.length || !fx.data.every(Number.isFinite))
+          throw Error('Missing or invalid school projection');
+        effects.dispose();
+      }
       gl.render({
+        fx,
+        flashes: true,
         gesture,
+        horse,
         first: true,
         eye: { x: 0, y, z },
         yaw: 0,

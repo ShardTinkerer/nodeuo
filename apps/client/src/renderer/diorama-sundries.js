@@ -1,5 +1,7 @@
 import { rig, tint } from './diorama-craft.js';
 import { drawExhibit } from './diorama-exhibits.js';
+import { drawDistrict } from './diorama-district.js';
+import { drawKnownDrop } from './diorama-collection.js';
 
 const oak = 0x875838,
   dark = 0x492c21,
@@ -472,7 +474,7 @@ function damaged({ block, link }, name) {
 export function drawSundries(g, o, near) {
   const { name = '', id, x, y, z } = o;
   if (drawExhibit(g, o, near)) return true;
-  if (!name) return false;
+  if (!name) return !o.serial && drawDistrict(g, o, near, drawKnownDrop);
   const at = (angle = 0) => rig(g, x, y, z, angle);
   const tilt = id % 2 ? -0.389 : 0.798;
   if (name === 'rug east' || name === 'grass mat' || name === 'tatami mat') rug(at(), o, near);
@@ -489,6 +491,6 @@ export function drawSundries(g, o, near) {
     if (name === 'spyglass') scope(at(tilt), near, false);
     else writing(at(tilt), o, near);
   } else if (tools.test(name)) handTools(at(tilt), o, near);
-  else return false;
+  else return !o.serial && drawDistrict(g, o, near, drawKnownDrop);
   return true;
 }

@@ -43,7 +43,7 @@ The audit registers authored monsters and NPCs first, then invokes the generated
 | Registered monster and NPC definitions | 1,639 |
 | Definitions supplied by the script loader | 749 |
 | Distinct registered body IDs | 378 |
-| Normalized visual profiles and distinct outline pairs | 614 |
+| Normalized visual profiles and distinct outline pairs | 621 |
 | Definitions with a different default family if anonymous | 43 across 20 IDs |
 | Additional literal body IDs outside the registry | 5 |
 | Checked transformation choices | 20 |

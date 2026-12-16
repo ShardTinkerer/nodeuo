@@ -2,7 +2,7 @@ import { rig } from './diorama-craft.js';
 import { kit } from './diorama-kaykit.js';
 
 const food =
-  /bowl|soup|^pot$|dirty pot|pot%s%|^(?:dirty )?pan\b|\bjar|\bcheese|^ham|sliced ham|steak|lettuce|cabbage|onion|carrot|potato|turnip|melon|pumpkin|squash|gourd|grape bunch|corn|pie%|muffin|cake|sausage|raw ribs|^fish$|small fish|raw bird|plate of food|dirty plate|egg%s%/;
+  /bowl|soup|^pot$|dirty pot|pot%s%|^(?:dirty )?pan\b|\bjar|\bcheese|^ham\b|sliced ham|steak|lettuce|cabbage|onion|carrot|potato|turnip|melon|pumpkin|squash|gourd|grape bunch|\bcorn\b|pie%|muffin|cake|sausage|raw ribs|^fish$|small fish|raw bird|plate of food|dirty plate|egg%s%/;
 export function provisions(g, o, near) {
   const { name = '', id, x, y, z } = o;
   if (!food.test(name) || /^(plant|fruit) bowl|corner|cornice|cornucopia|unicorn/.test(name)) return false;
@@ -10,8 +10,40 @@ export function provisions(g, o, near) {
     /lettuce|cabbage|onion|carrot|turnip|melon|pumpkin|squash|gourd|corn/.test(name) &&
     !name.includes('bowl');
   if (!near && !o.serial) {
-    if (crop && x * x + z * z < 290)
-      g.cone(x, y, z, 0.196, 0.137, 0.24, /pumpkin|squash/.test(name) ? 0xb46229 : 0x72803e, 5, 1, 10);
+    if (g.remaining <= 1600) return true;
+    if (name === 'corn stalk') {
+      g.cone(x, y, z, 0.06, 0.025, 1.22, 0x899751, 4, 1, 10);
+      g.cone(x, y + 0.38, z, 0.045, 0.166, 0.526, 0x819145, 5, 1, 10);
+    } else if (crop)
+      g.cone(x, y, z, 0.196, 0.137, 0.24, /pumpkin|squash|carrot/.test(name) ? 0xb46229 : 0x72803e, 5, 1, 10);
+    else if (/plate|pan\b|bowl|soup|pot\b/.test(name)) {
+      const plate = /plate|pan/.test(name);
+      g.cone(
+        x,
+        y,
+        z,
+        0.169,
+        0.225,
+        plate ? 0.048 : 0.14,
+        /wooden/.test(name) ? 0x9a6542 : 0x938b81,
+        6,
+        1,
+        16,
+      );
+    } else if (/\bjar/.test(name)) {
+      g.cone(x, y, z, 0.134, 0.089, 0.297, 0xad7241, 6, 1, 11);
+    } else if (/fish|sausage|steak|rib/.test(name)) {
+      g.box(x, y, z, 0.376, 0.117, 0.148, /fish/.test(name) ? 0x778588 : 0xa65233, 1, 15);
+    } else {
+      const c = /ham|bird/.test(name)
+        ? 0xa95736
+        : /cheese/.test(name)
+          ? 0xe89b34
+          : /grape/.test(name)
+            ? 0x68375c
+            : 0xc58841;
+      g.cone(x, y, z, 0.204, 0.153, 0.167, c, 6, 1, 15);
+    }
     return true;
   }
   const { point, oval, taper, link, tri } = rig(g, x, y + 0.007, z, id % 2 ? 0.61 : -0.66);
@@ -52,6 +84,9 @@ export function provisions(g, o, near) {
   else if (/carrot/.test(name)) {
     if (name === 'carrots') produce('carrot', 0.55, 0.064);
     else kit(g, 'food_ingredient_carrot', (u, v, w) => point(u * 0.39, 0.109 + w * 0.39, v * 0.39));
+  } else if (/ear.*of corn/.test(name)) {
+    link([-0.176, 0.077, 0], [0.157, 0.077, 0], 0.07, 0.049, 0xf6bc47, 15, 7);
+    tri([-0.201, 0.05, 0], [0.069, 0.048, 0.124], [-0.056, 0.107, 0.058], 0x819145, 10);
   } else if (/corn/.test(name)) {
     link([0, 0, 0], [0.04, 1.22, 0], 0.024, 0.018, 0x899751, 10);
     for (let k = 0; k < 4; k++) {

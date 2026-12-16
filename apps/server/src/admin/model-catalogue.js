@@ -1,6 +1,8 @@
 import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { gunzipSync } from 'node:zlib';
+import { anatomyRecords } from '../../../client/src/shared/anatomy-pack.js';
 import { MAX_MODEL_BYTES, normalizeCatalogue } from '../../../client/src/shared/model-catalogue.js';
 import {
   MAX_RIG_BYTES,
@@ -54,11 +56,27 @@ function rigPath(dir, asset) {
     throw Error('Missing local rig directory.');
   return path.join(dir, asset + '.json');
 }
-function readRig(dir, asset) {
-  const file = rigPath(dir, asset);
+function readAnatomy(dir) {
+  const folder = path.join(dir, 'anatomy');
+  if (!fs.lstatSync(folder, { throwIfNoEntry: false })?.isDirectory()) return;
+  const file = path.join(folder, 'index.json');
   const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (!stat?.isFile() || stat.size > MAX_MODEL_BYTES) return;
+  const index = JSON.parse(fs.readFileSync(file, 'utf8'));
+  anatomyRecords(index);
+  return index;
+}
+function readRig(dir, asset) {
+  let file = rigPath(dir, asset);
+  let stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  const compressed = !stat;
+  if (compressed && fs.lstatSync(path.join(dir, 'anatomy'), { throwIfNoEntry: false })?.isDirectory()) {
+    file = path.join(dir, 'anatomy', asset + '.rig');
+    stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  }
   if (!stat?.isFile() || stat.size > MAX_RIG_BYTES) throw Error('Missing or oversized local rig.');
-  const bytes = fs.readFileSync(file);
+  const raw = fs.readFileSync(file);
+  const bytes = compressed ? gunzipSync(raw, { maxOutputLength: MAX_RIG_BYTES }) : raw;
   if (digest(bytes) !== asset) throw Error('The local rig digest does not match.');
   return normalizeRigMesh(JSON.parse(bytes.toString('utf8')));
 }
@@ -154,12 +172,17 @@ export function modelRoutes({ clientRoot, saveDir, sharedCtx }) {
             }
             return { rows };
           }
-          let stock;
+          let stock, anatomy;
           if (fs.lstatSync(rigs, { throwIfNoEntry: false })?.isDirectory()) {
             try {
               stock = readSource(path.join(rigs, 'stock.json')).data;
             } catch {
               /* Optional packs cannot block edits. */
+            }
+            try {
+              anatomy = readAnatomy(rigs);
+            } catch {
+              /* Keep the editable catalogue available during a damaged pack install. */
             }
           }
           // The 2D pickers only need a badge per ID. Avoid sending the
@@ -170,6 +193,14 @@ export function modelRoutes({ clientRoot, saveDir, sharedCtx }) {
             const starters = (stock?.entries ?? [])
               .filter(enabled)
               .map(({ kind, id }) => ({ kind, id, starter: true }));
+            if (anatomy && enabled({ pack: 'anatomy' })) {
+              const ids = new Set(starters.map((row) => row.id));
+              for (const { key } of anatomy.entries) {
+                const [id] = JSON.parse(key);
+                if (!ids.has(id)) starters.push({ kind: 'body', id, starter: true });
+                ids.add(id);
+              }
+            }
             return {
               readOnly,
               entries: [
@@ -189,7 +220,7 @@ export function modelRoutes({ clientRoot, saveDir, sharedCtx }) {
             // catalogue revision and preserve unrelated assignments.
             return { data: source.data, time: selected.time, readOnly: true };
           }
-          return { ...readSource(file), stock, readOnly, history };
+          return { ...readSource(file), stock, anatomy, readOnly, history };
         } catch (e) {
           return { error: e.message };
         }

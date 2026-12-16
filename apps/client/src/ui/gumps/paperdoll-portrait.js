@@ -9,7 +9,7 @@ import { bindEquipment } from '../../renderer/diorama-hand-model.js';
 import { loadDioramaOverrides } from '../../renderer/diorama-overrides.js';
 import { createGeometry, STRIDE, TRIANGLE_SIZE } from '../../renderer/diorama-geometry.js';
 import { Control } from '../control.js';
-import { caption, FolioButton, GOLD } from './folio-controls.js';
+import { FolioButton } from './folio-controls.js';
 
 export function portraitFigure(mobile, catalog = assets) {
   const { body, hue, equipment, serial, name, dead } = mobile;
@@ -146,10 +146,13 @@ export class PaperdollPortrait extends Control {
     this.texture = Texture.from(canvas, true);
     const picture = this.node.addChild(new Sprite(this.texture));
     picture.scale.set(0.5);
-    const hint = this.add(caption('Drag to turn', 12, GOLD));
+    const hint = this.add(new FolioButton('Inspect', Math.min(87, w-83), async () => {
+      const { openGlass } = await import('../field-glass.js');
+      if (this.mobile && !this.node.destroyed) openGlass(this.mobile.serial);
+    }, {height:21,size:12}));
     hint.setLayoutId('label-portrait-turn');
-    hint.acceptMouseInput = false;
-    hint.setPosition((w - hint.width) / 2, h - 20);
+    hint.tooltip = 'Inspect the full model. Drag the portrait to turn.';
+    hint.setPosition((w - hint.width) / 2, h - 24);
     for (const dir of [-1, 1]) {
       const direction = dir < 0 ? 'left' : 'right';
       const button = this.add(

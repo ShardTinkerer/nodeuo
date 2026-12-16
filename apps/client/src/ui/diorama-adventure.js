@@ -79,7 +79,8 @@ export function mountAdventure({ root, overlay, chat, pause, configure, world, d
           `<button data-window="${k}">${label}${code ? '<kbd>' + code + '</kbd>' : ''}</button>`,
       )
       .join('')}</div>
-    <p>Right-click a person for their menu. Double-click to use. Shift-click ground to walk or an item to lift it. M captures the mouse. Alt frees it.</p></div>
+    <button data-observe>Bestiary &amp; wardrobe · 2D / 3D</button>
+    <p>Right-click a person for their menu. Double-click to use. Alt-click to inspect a creature. Shift-click ground to walk or an item to lift it. M captures the mouse. Alt frees it.</p></div>
     <div data-page="Speech"><p>Choose a phrase, then press Enter to say it. The shard decides who can hear you.</p>
     ${commands
       .map(
@@ -151,6 +152,14 @@ export function mountAdventure({ root, overlay, chat, pause, configure, world, d
     }
     if (d.tab) return page(d.tab);
     dismiss();
+    if (d.observe != null) {
+      pause();
+      const target = Number(root.dataset.aim);
+      import('./field-glass.js').then(({ openGlass }) => {
+        if (root.isConnected) openGlass(target);
+      });
+      return;
+    }
     if (d.window) open(d.window);
     if (d.say) chat.open(d.say);
     if (d.rig != null) shoulder();

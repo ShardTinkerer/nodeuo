@@ -1,4 +1,5 @@
 import { MODEL_MATERIALS, OUTFIT_LAYERS } from '../shared/model-catalogue.js';
+import { dyePaint, multiplyColor } from './diorama-dye.js';
 
 // Keep mesh arrays out of JSON pose keys, worker snapshots and the world.
 // A normalized catalogue is immutable. New publications get a fresh cache.
@@ -13,7 +14,8 @@ export function bindEquipment(actor, catalogue) {
     const record = outfits?.get(item.id);
     if (record) {
       if (!finishes.has(item)) finishes.set(item, { color: item.color, surface: item.surface });
-      item.color = parseInt(record.color.slice(1), 16);
+      item.color =
+        (item.hue & 0x3fff ? finishes.get(item).color : null) ?? parseInt(record.color.slice(1), 16);
       item.surface = MODEL_MATERIALS[record.material][0];
     } else if (finishes.has(item)) {
       const { color, surface } = finishes.get(item);
@@ -44,7 +46,6 @@ function prepare(record) {
     s = Math.sin((yaw * Math.PI) / 180);
   const points = [],
     faces = [];
-  const base = parseInt(record.color.slice(1), 16);
   // A file can contain many unused vertices. Only process referenced ones.
   const table = new Map();
   function point(index) {
@@ -58,8 +59,7 @@ function prepare(record) {
   }
   for (let i = 0; i < mesh.faces.length; i += 4) {
     const f = mesh.faces;
-    const ch = (b) => Math.round((((f[i + 3] >> b) & 255) * ((base >> b) & 255)) / 255);
-    faces.push([point(f[i]), point(f[i + 1]), point(f[i + 2]), (ch(16) << 16) | (ch(8) << 8) | ch(0)]);
+    faces.push([point(f[i]), point(f[i + 1]), point(f[i + 2]), f[i + 3]]);
   }
   const value = { points, faces, material: MODEL_MATERIALS[record.material][0] };
   prepared.set(record, value);
@@ -77,7 +77,12 @@ function apply(r, palm, item, angle, scale) {
     palm[1] + (y * c - z * s) * scale,
     palm[2] + (z * c + y * s) * scale,
   ]);
-  for (const [a, b, d, col] of faces) r.tri(posed[a], posed[b], posed[d], col, material);
+  const dye = item.hue & 0x3fff ? item.color : null;
+  const base = parseInt(record.color.slice(1), 16);
+  for (const [a, b, d, col] of faces) {
+    const paint = dye == null ? multiplyColor(col, base) : dyePaint(col, dye, item.partialHue);
+    r.tri(posed[a], posed[b], posed[d], paint, material);
+  }
   return true;
 }
 

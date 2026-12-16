@@ -3,6 +3,9 @@ import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { indexModels, resolveVariant } from '../src/renderer/diorama-overrides.js';
 import { actorStream } from '../src/renderer/diorama-mesh.js';
+import { automaticStride, clipVariants, prepareRig } from '../src/renderer/diorama-rig.js';
+import { skinOrigin, supportCount } from '../src/renderer/diorama-rig-motion.js';
+import { family } from '../src/renderer/diorama-species.js';
 import { normalizeRigMesh } from '../src/shared/model-rig.js';
 import { budgetRigs, townActivity } from '../src/renderer/diorama-town.js';
 import { validProjection } from '../src/renderer/arcane-stage.js';
@@ -16,17 +19,86 @@ const stock = JSON.parse(stockFile('stock.json'));
 const eye = { serial: 1, x: 0, y: 0, z: 0, self: true, body: 400 };
 const actor = (serial, x = 3) => ({ serial, x, z: 0, y: 0, body: 50, species: 'skeleton', dir: 4 });
 describe('Starter pack · streaming, lighting and visibility', () => {
-  it('the stock manifest is optional and its three hashed meshes animate alongside procedural figures', () => {
+  it('validates every local mesh, species mapping and locomotion clip independently of the crowd budget', () => {
     const models = indexModels({ entries: [], schema: 1 }, stock);
     expect(indexModels({ schema: 3, entries: [], disabledPacks: ['starter'] }, stock)).toBeNull();
-    const people = [eye];
+    expect(new Set(stock.entries.map((entry) => entry.asset)).size).toBe(stock.entries.length);
+    expect(stock.entries.map((entry) => entry.id)).toEqual(
+      expect.arrayContaining([50, 1423, 1400, 1415, 730, 216, 232, 237, 25, 200]),
+    );
     for (const entry of stock.entries) {
       const bytes = stockFile(entry.asset + '.json');
       expect(createHash('sha256').update(bytes).digest('hex')).toBe(entry.asset);
-      const target = { ...actor(entry.id), body: entry.id, species: entry.match };
+      const target = { ...actor(entry.id), body: entry.id, species: family(entry.id) };
       const record = resolveVariant(models.body.get(entry.id), target);
+      expect(record.asset).toBe(entry.asset);
       record.mesh = normalizeRigMesh(JSON.parse(bytes));
       expect(record.mesh.faces.length).toBe(record.faceCount * 4);
+      const actions = ['idle', 'walk', 'run'];
+      if (entry.id !== 1423) actions.push('attack', 'death');
+      for (const action of actions) {
+        const [index] = clipVariants(record, action);
+        const clip = record.mesh.rig.clips[index];
+        expect(clip?.name).toMatch(
+          {
+            idle: /idle|survey/i,
+            walk: /walk/i,
+            run: /run|gallop/i,
+            attack: /attack/i,
+            death: /death/i,
+          }[action],
+        );
+        const pose = (previewU) => prepareRig(record, { ...target, previewClip: index, previewU });
+        const start = pose(0);
+        expect(start.palette.every(Number.isFinite)).toBe(true);
+        expect(pose(0.42).palette).not.toEqual(start.palette);
+      }
+    }
+  });
+  it('tracks all four hooves or paws through walk and gallop without separating ankle and toe', () => {
+    for (const id of [216, 232, 237, 25, 200]) {
+      const entry = stock.entries.find((r) => r.id === id);
+      const record = { ...entry, mesh: normalizeRigMesh(JSON.parse(stockFile(entry.asset + '.json'))) };
+      const { rig } = record.mesh;
+      expect(supportCount(rig)).toBe(4);
+      const feet = ['L', 'R'].flatMap((side) =>
+        [
+          ['IKBackLeg', 'FFB'],
+          ['IKFrontLeg', 'FF'],
+        ].map((pair) => pair.map((part) => rig.bones.indexOf(part + '.' + side))),
+      );
+      for (const run of [false, true]) {
+        const stride = automaticStride(record, run);
+        const frame = { ...actor(id + Number(run)), body: id, dir: 4, run, stride: 0.1, grade: 0.12 };
+        let changed = false;
+        for (let i = 0; i <= 20; i++) {
+          frame.z = (stride * i) / 20;
+          const pose = prepareRig(record, frame, i * 33);
+          const raw = prepareRig(record, { ...frame, previewClip: pose.index, previewU: pose.phase });
+          expect(pose.palette.every(Number.isFinite)).toBe(true);
+          for (const [ankle, toe] of feet) {
+            const delta = (joint) => {
+              const reference = skinOrigin(rig, raw.palette, joint);
+              return skinOrigin(rig, pose.palette, joint).map((v, k) => v - reference[k]);
+            };
+            const a = delta(ankle),
+              b = delta(toe);
+            if (Math.hypot(...a) > 0.0001) changed = true;
+            expect(Math.hypot(...a.map((value, k) => value - b[k]))).toBeLessThan(0.00001);
+          }
+        }
+        expect(changed).toBe(true);
+      }
+    }
+  });
+  it('keeps the first three actors together and handles the fox without a death clip', () => {
+    const models = indexModels({ entries: [], schema: 1 }, stock);
+    const people = [eye];
+    const original = [50, 1423, 1400].map((id) => stock.entries.find((r) => r.id === id));
+    for (const entry of original) {
+      const target = { ...actor(entry.id), body: entry.id, species: entry.match };
+      const record = resolveVariant(models.body.get(entry.id), target);
+      record.mesh = normalizeRigMesh(JSON.parse(stockFile(entry.asset + '.json')));
       people.push(target);
     }
     expect(people.length).toBe(4);
@@ -34,7 +106,7 @@ describe('Starter pack · streaming, lighting and visibility', () => {
     budgetRigs(people, models, 1000, false, false);
     const a = draw(people, true, models);
     expect(a.rigs).toHaveLength(3);
-    expect(a.count).toBe(stock.entries.reduce((n, r) => n + r.faceCount, 0));
+    expect(a.count).toBe(original.reduce((n, r) => n + r.faceCount, 0));
     expect(a.data.every(Number.isFinite)).toBe(true);
     budgetRigs(people, models, 1070, false, false);
     const b = draw(people, true, models);

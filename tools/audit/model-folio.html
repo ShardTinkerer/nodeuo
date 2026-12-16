@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>NodeUO · The living bestiary</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--ivory:#f6e5c4;--gold:#edbd74;--line:#455045;--jade:#8aded0}
+body{margin:0;background:#081315;color:var(--ivory);font:15px/1.5 system-ui}
+main{width:min(1550px,97%);margin:0 auto}
+header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header{padding:24px 0 17px;border-bottom:1px solid #716040}
+h1,h2{font:normal clamp(27px,3vw,42px)/1.17 Georgia,serif;margin:4px 0}
+h2{font-size:clamp(23px,2.4vw,36px)}
+small{font-size:11px;color:var(--gold);letter-spacing:2px;text-transform:uppercase}
+a,output{color:var(--jade)}
+#numbers{font-variant-numeric:tabular-nums}
+article{display:grid;grid-template-columns: minmax(235px,23%) minmax(0,1fr);gap:22px;margin-top:20px}
+aside,section{display:flex;flex-direction:column;min-width:0;gap:12px}
+button,input,select{color:inherit;background:#0e2024;border:1px solid #49534a;min-height:38px;border-radius:4px;font:inherit;padding:5px 12px;max-width:100%;accent-color:var(--gold)}
+input::placeholder{color:#a7afa8}
+button,select{cursor:pointer}
+button:hover,select:hover{border-color:var(--gold)}
+button[aria-pressed=true]{color:#fff3d4;background:#1a4441;border-color:#76b9a2}
+button:disabled{opacity:.5;cursor:default}
+#list{height:clamp(370px,65vh,870px);overflow-y:auto;scrollbar-color:#956e47 #0a1616}
+#list button{display:flex;align-items:center;justify-content:space-between;width:100%;gap:4px;text-align:left;background:transparent;border:0;border-bottom:1px solid #243b3d;min-height:42px}
+#list button:hover{background:#1b3032}
+#list [aria-pressed=true]{background:#19423f;border-left:3px solid var(--jade)}
+#list code{color:#b4ad94;font-size:12px}
+#list small{color:#86cbbb;font:12px system-ui;letter-spacing:0;text-transform:none}
+figure{margin:0;position:relative;overflow:hidden;border:1px solid #806535;border-radius:6px;box-shadow:0 12px 32px #0005}
+canvas{display:block;width:100%;height:clamp(330px,58vh,800px);touch-action:none;cursor:grab}
+canvas:active{cursor:grabbing}
+figcaption{position:absolute;inset:auto 0 0;background:linear-gradient(transparent,#071214ec);color:#e4d6b7;pointer-events:none;padding:42px 18px 14px;font-size:13px}
+#stats{font-variant-numeric:tabular-nums}
+#seek{flex:1;padding:0;min-width:120px}
+#info,#list>p,footer{font-size:13px;color:#aab8ad}
+footer{padding:18px 0 26px;margin-top:20px;border-top:1px solid var(--line)}
+#notice{position:absolute;top:15px;left:15px;color:white;background:#091518df;padding:5px 10px}
+#notice:empty{display:none}
+@media(max-width:780px){article{display:flex;flex-direction:column-reverse}canvas{height:46vh}#list{height:34vh}.row{gap:7px}article{gap:14px}header{padding-top:10px}main{width:94%}#clip{width:100%}figcaption{padding:20px 10px 6px;font-size:11px}}
+</style>
+<main>
+<header><div><small>NodeUO &nbsp; / &nbsp; Field guide</small><h1>The living bestiary</h1></div><output id="numbers"></output></header>
+<article>
+<aside>
+<input type="search" id="search" aria-label="Find a model" placeholder="Name, alias or body ID">
+<select id="family" aria-label="Creature family"><option value="">All families</option></select>
+<select id="group" aria-label="Model set"><option value="">All models</option><option value="registry">Bestiary</option><option value="stock">Imported models</option><option value="other">Script and anonymous forms</option></select>
+<div id="list"></div></aside>
+<section>
+<div class="row"><div><small id="kind"></small><h2 id="name"></h2></div><div class="row">
+<button id="back" aria-label="Previous model">←</button><button id="forward" aria-label="Next model">→</button></div></div>
+<figure><canvas aria-label="3D creature preview"></canvas><div id="notice"></div><figcaption class="row"><span id="stats"></span><span>Drag to turn · Wheel to zoom</span></figcaption></figure>
+<div class="row"><button id="play">Pause</button><select id="clip" aria-label="Animation"></select><input id="seek" aria-label="Animation time" type="range" min="0" max="1000"></div>
+<div class="row"><button id="native" aria-pressed="false">Native model</button><button id="rotate" aria-pressed="false">Turntable</button>
+<select id="dye" aria-label="Local dye preview"><option value="">Original colors</option><option value="376bd4">Cobalt</option><option value="198964">Jade</option><option value="ca3d32">Scarlet</option><option value="a173c7">Amethyst</option><option value="d4a451">Honey</option><option value="373942">Charcoal</option><option value="e3e5e9">Pearl</option></select>
+<select id="light" aria-label="Light"><option>Amber dusk</option><option>Daylight</option><option>Moonlight</option></select><button id="reset">Reset view</button></div>
+<div id="info"></div>
+</section>
+</article><footer>NodeUO · Local models and animation clips · Preview poses only <a href="./CREDITS.md">Model credits and licences</a></footer>
+</main>
+<script>window.folioEntries=/*DATA*/;</script>
+<script>/*APP*/</script></html>

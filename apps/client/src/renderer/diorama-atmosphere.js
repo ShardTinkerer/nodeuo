@@ -8,6 +8,10 @@ export function createAtmosphere(gl, { own, program, stats }) {
   const trails = createTrails();
   const pass = program(airVertex, airFragment);
   const air = new Float32Array(4);
+  const bursts = new Float32Array(32 * 4);
+  let soil,
+    surface,
+    burstCount = 0;
   const vao = own(gl.createVertexArray(), gl.deleteVertexArray);
   const stream = own(gl.createBuffer(), gl.deleteBuffer);
   gl.bindVertexArray(vao);
@@ -38,6 +42,9 @@ export function createAtmosphere(gl, { own, program, stats }) {
     lastTime = 0;
   function setScene(model, mesh) {
     const patch = mesh.air ?? airField(model, mesh);
+    soil = mesh.field;
+    surface = patch.field;
+    burstCount = 0;
     if (region !== model.map || patch.mood !== air[0]) air.fill(0);
     region = model.map;
     always = patch.always;
@@ -49,9 +56,10 @@ export function createAtmosphere(gl, { own, program, stats }) {
     gl.activeTexture(gl.TEXTURE5);
     gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 64, 64, gl.RGBA, gl.UNSIGNED_BYTE, patch.field);
     gl.activeTexture(gl.TEXTURE0);
-    if (total) {
+    if (total || soil) {
       gl.bindBuffer(gl.ARRAY_BUFFER, stream);
-      gl.bufferData(gl.ARRAY_BUFFER, patch.instances, gl.STATIC_DRAW);
+      gl.bufferData(gl.ARRAY_BUFFER, patch.instances.byteLength + bursts.byteLength, gl.DYNAMIC_DRAW);
+      if (total) gl.bufferSubData(gl.ARRAY_BUFFER, 0, patch.instances);
     }
     stats.uploadBytes += patch.field.byteLength + patch.instances.byteLength;
   }
@@ -65,7 +73,7 @@ export function createAtmosphere(gl, { own, program, stats }) {
     air[2] = view.still ? snow : Math.max(snow, air[2] - (dt * (1 + rain * 2)) / 39);
     air[3] = view.flashes && !view.still ? strength(view.fxFlash) : 0;
     count = view.still ? 0 : Math.min(total, Math.ceil(total * quality.weather));
-    if (trails.frame(view, trackable || air[2] > 0)) {
+    if (trails.frame(view, trackable || air[2] > 0 || air[1] > 0.48)) {
       gl.activeTexture(gl.TEXTURE6);
       gl.texSubImage2D(
         gl.TEXTURE_2D,
@@ -81,9 +89,18 @@ export function createAtmosphere(gl, { own, program, stats }) {
       gl.activeTexture(gl.TEXTURE0);
       stats.uploadBytes += trails.data.byteLength;
     }
+    burstCount =
+      view.still || !trails.active
+        ? 0
+        : trails.puffs(bursts, now, soil, surface, air[1], air[2], quality.weather < 0.5 ? 8 : 32);
+    if (burstCount) {
+      gl.bindBuffer(gl.ARRAY_BUFFER, stream);
+      gl.bufferSubData(gl.ARRAY_BUFFER, total * 16, bursts, 0, burstCount * 4);
+      stats.uploadBytes += burstCount * 16;
+    }
     stats.atmosphereActive =
       !view.still && !!(always || trails.active || air[1] || air[2] || (count && view.night > 0.3));
-    stats.airInstances = count;
+    stats.airInstances = count + burstCount;
     stats.imprints = trails.count;
   }
   function bind(p) {
@@ -93,19 +110,28 @@ export function createAtmosphere(gl, { own, program, stats }) {
     if (p.air != null) gl.uniform4fv(p.air, air);
   }
   function draw(usePass) {
-    if (!count) return;
+    if (!count && !burstCount) return;
     usePass(pass);
     gl.bindVertexArray(vao);
     gl.enable(gl.BLEND);
     gl.depthMask(false);
     gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+    if (burstCount && count < total) {
+      // Lower tiers draw a prefix of the static stream. Do not accidentally
+      // turn all atmospheric effects back on when displaying footsteps.
+      gl.bindBuffer(gl.ARRAY_BUFFER, stream);
+      gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, total * 16);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, burstCount);
+      gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 16, 0);
+      if (count) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count);
+      if (count) stats.draws++;
+    } else gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, count + burstCount);
     gl.depthMask(true);
     gl.disable(gl.BLEND);
     gl.blendFunc(gl.ONE, gl.ZERO);
     gl.bindVertexArray(null);
     stats.draws++;
-    stats.triangles += count * 2;
+    stats.triangles += (count + burstCount) * 2;
   }
   return { setScene, frame, bind, draw };
 }

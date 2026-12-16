@@ -48,12 +48,24 @@ export function shoulderRig() {
       prior.pitch !== pitch ||
       prior.mounted !== pos.mounted
     ) {
+      // The head ray alone can pass between two battlements while the
+      // rider disappears. Trace from the torso to the SAME camera point.
+      // A parallel ray would pass underneath the bridge's raised parapet.
+      const nx = dx / length, ny = dy / length, nz = dz / length;
+      let hit = distance(pos, nx, ny, nz, length + 0.25);
+      if (hit > 0.95) {
+        const drop = pos.mounted ? 1.4 : 0.84;
+        const lower = { x: pos.x, y: pos.y - drop, z: pos.z };
+        const span = Math.hypot(dx, dy + drop, dz);
+        const clearance = distance(lower, dx / span, (dy + drop) / span, dz / span, hit * span / length);
+        hit = Math.min(hit, clearance * length / span);
+      }
       prior = {
         ...pos,
         yaw,
         pitch,
         revision,
-        hit: distance(pos, dx / length, dy / length, dz / length, length + 0.25),
+        hit,
       };
     }
     const hit = prior.hit;

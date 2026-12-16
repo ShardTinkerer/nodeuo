@@ -1,9 +1,11 @@
 import { swingStyle } from './diorama-action.js';
 import { wield } from './diorama-grip.js';
+import { isFolio, openFolio } from './diorama-folio.js';
+import { castPath, schoolSeal } from './diorama-signs.js';
 import { drawHandOverride } from './diorama-hand-model.js';
 import { anatomy } from './diorama-anatomy.js';
 import { hand, sleeve, wristAt } from './diorama-hand.js';
-import { armMetal } from './diorama-outfit.js';
+import { armMetal, LEATHER, wearSurface } from './diorama-outfit.js';
 import { armament, archeryItem, fabric, moonArc, lantern, isLantern, wristWear } from './diorama-wardrobe.js';
 
 function cameraArm(r, actor, p, side, cast, reach) {
@@ -24,12 +26,13 @@ function cameraArm(r, actor, p, side, cast, reach) {
     wrist,
     cloth,
     cuff,
-    outer?.surface ?? (plated && !gear[22] ? 16 : 15),
+    wearSurface(outer),
     2,
     plated && !gear[22],
     cast,
+    gear[22] || gear[19] ? wearSurface(outer) : undefined,
   );
-  hand(r, p, side, mode, skin, glove?.surface ?? (armMetal(glove) ? 16 : glove ? 3 : 17), 2, reach);
+  hand(r, p, side, mode, skin, wearSurface(glove, glove ? LEATHER : 17), 2, reach);
   wristWear(r, actor, side, wrist, p, elbow, true, mode);
 }
 
@@ -52,7 +55,8 @@ export function drawHeld(g, actor) {
     ];
     cameraArm(r, actor, p, side, false, 0);
     if (!item || drawHandOverride(r, p, item, 0, 0.86)) continue;
-    if (lanternHeld) lantern(r, p, item);
+    if (isFolio(item)) openFolio(r, p, item, side, 0.84);
+    else if (lanternHeld) lantern(r, p, item);
     else if (archeryItem(item)) moonArc(r, p, 0.72, 0, item.color);
     else wield(r, p, item, side, 0, 0.86);
   }
@@ -78,6 +82,13 @@ export function drawGesture(g, player, motion) {
   const leftLeads = !gear[1] && offhand && !isLantern(offhand) && !/shield|buckler/.test(offhand.name);
   for (const s of cast || archery || offhand || react || style === 'hook' ? [-1, 1] : [1]) {
     const item = gear[s > 0 ? 1 : 2];
+    if (cast && isFolio(item)) {
+      const p = [s * (0.391 - reach * 0.116), -0.213 - 0.012 * reach, 0.689 - 0.098 * reach];
+      cameraArm(r, player, p, s, false, reach);
+      if (!drawHandOverride(r, p, item, reach, 0.84))
+        openFolio(r, p, item, s, 0.84, t, motion.tint ?? 0x79c6ce);
+      continue;
+    }
     let x = s * (0.38 - reach * (cast ? 0.115 : 0.26)),
       y = -0.44 + reach * (cast ? 0.28 : 0.34),
       z = 0.24 + reach * (cast ? 0.27 : 0.45);
@@ -145,6 +156,7 @@ export function drawGesture(g, player, motion) {
         y -= 0.098 * reach;
       }
     }
+    if (cast) [x, y, z] = castPath(motion.school, s, t, reach);
     const p = [x, y, z];
     cameraArm(r, player, p, s, cast, reach);
     if (!cast && !archery && item && !drawHandOverride(r, p, item, reach, 0.84)) {
@@ -160,6 +172,7 @@ export function drawGesture(g, player, motion) {
         z + 0.207 + z0,
       ];
       if (pulse > 0.003) {
+        if (schoolSeal(r, motion.school, point, col, s, t, pulse)) continue;
         for (let j = 0; j < 32; j++) {
           const a = j * 0.5 + s * t * 4.8;
           const ray = (p, r) => point(p, r * pulse, 0.006);

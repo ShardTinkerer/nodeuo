@@ -35,12 +35,39 @@ Select a row to open **Specific NodeUO definition**. This rule distinguishes cre
 4. Open **Equipment joints** and assign a bone to the head or either hand. A brass marker follows the chosen point. The offsets use the unscaled bind pose. During play a humanoid with a published **Equipped** GLB on a matching layer can display that attachment on the new rig. This does not retarget the original clothing mesh.
 5. To replace the rig, choose **Replace GLB**. Expand **Source clips** after import to change the set of up to twelve clips. **Apply clip selection** resets action assignments. The raw source and unselected clips remain in this browser draft only. Reimport the file to change the source set after leaving the draft.
 
+### Motion graph
+
+1. Choose **Skeleton → Graph → Attack**. Green nodes have authored motion. A dashed node has no matching clip. Use **Next take** to inspect all five melee takes on the timeline. Check one or more clips in the graph to choose the rotation. The first take in game depends on the actor serial. Subsequent actions rotate through the checked takes. Movement loops and death use the first selected take.
+2. Set **Contact** to the point in a take that should coincide with the middle of a received action. Set **Blend** for any incoming pose or select a specific link such as **run → attack** and edit its time. **Reset this action** restores name-based assignments. Choosing a single clip under **Match clips to actions** replaces that action's graph settings. A new source clip selection clears mappings to avoid stale clip indices.
+3. Try **Blood Fox → Graph → Attack → Rehearse response**. This model has three authored clips. The procedural response moves the existing neck, head, paws and tail. The preview stretches the response across the current timeline. In game the action follows the shard's animation frames. It never schedules a hit or applies damage.
+4. Open **Joints and stride** and choose a joint. The brass marker and coordinates follow the pose. **Show joint cloud** hides the skin to inspect connections. New imports store parent indices. Old assets show inferred limb links where recognized. **Preview distant mesh** shows the lighter bind-space mesh, keeping the same joint matrices and texture coordinates. Small meshes can retain their full geometry.
+5. **Scan current clip** checks all stored frames of the selected mesh. It measures the lowest skinned vertex relative to the stage floor, total height, peak joint movement between samples and largest joint gap when looping. A one-shot action need not loop. This does not test garment collisions against every possible outfit.
+6. During travel, compatible legs use two-link inverse kinematics near the viewer. Feet follow the current gait and the step slope. **Tiles / cycle** overrides the automatic stride estimate. **Use automatic stride** restores calibration from planted toe velocities. The near mesh receives bounded foot corrections. The far mesh shares its phase but skips that solve. Extreme poses and abrupt changes of surface may still slide.
+
+### Transfer settings or animation
+
+**Motion profile → Remember** keeps the assignments, transition times, stride and attachment points in this open tab. Open another rig in the same editor and select **Apply profile**. Review the match counts before confirming. The editor matches normalized bone and clip names and can fall back to motion roles. It rejects unrelated skeletons. Only the draft changes. The model file and its licensing fields remain independent.
+
+**Transfer from another GLB** appends one selected motion to a compatible skeleton. Free one of the twelve clip slots first if necessary. Joint names must be unambiguous. Bind positions must agree within 0.004 normalized units on each axis. This supports reordered joints in similarly exported rigs. Skeletons with different bind poses need offline retargeting. The editor clears the license field on append. Check both source licenses, add the required credits and review the draft before publishing.
+
+To undo a publication, open the exact ID and variant. In **Recent checkpoints** choose the snapshot, select **Preview previous mapping** and review the result. The current mapping remains live until you confirm **Publish override**.
+
 ### Animated GLB limits
 
 - Choose a binary glTF 2.0 file up to 8 MiB with one embedded buffer, one skin, up to 48 joints, 128 nodes, 6,000 triangles and four joint weights per vertex. Bind every visible mesh to this skin. Include an embedded base color atlas up to 2,048 × 2,048, or use material colors. The importer downsizes the atlas to at most 256 × 256. Normals are read from the mesh or generated from geometry.
 - Export triangle primitives, LINEAR or STEP translation, rotation and scale channels. The browser samples up to 12 seconds per clip at 18 Hz, capped at 61 samples. Skin matrices are quantized to 16 bits. The published animation asset can occupy up to 3 MiB. Compression extensions, morph targets, additional weights, external resource links and cubic spline animation are unsupported.
 - Select a **Distribution license** before publishing a rig. Enter the required attribution for CC BY or other licenses. Include additional license files alongside the client when needed. The editor cannot determine whether a file is yours to redistribute.
 - The game loads a rig when the actor enters the nearby geometry budget. A full crowd, distant actor, rider, ghost, missing asset or failed verification can use procedural geometry. A failed GPU skin shader falls back to CPU poses. The default stage is independent of gameplay lighting and collisions.
+
+### Runtime loading and memory
+
+The client uses local content-addressed JSON under `/client-rigs/`. Production builds can serve the same bytes via HTTP Brotli or gzip negotiation. Keep the uncompressed file alongside the encodings. SHA-256 verification covers the decoded response, capped at 3 MiB. A malformed file or missing Web Crypto support leaves the procedural actor available.
+
+The game starts a local module worker on first demand. It checks the digest, validates the streams, creates the distant mesh, decodes the atlas and prepares vertex and index buffers for both detail levels. A worker startup failure reuses the bounded response on the main thread with the same checks. A digest mismatch rejects the model. The worker receives only data bytes and the digest and shuts down after 30 seconds idle.
+
+Each active catalogue keeps up to twelve verified assets and 18 MiB of typed buffers, with at most two requests in flight. Recently used actors remain pinned for two seconds. Under memory pressure a deferred actor keeps its procedural form. These figures exclude temporary decode memory, bookkeeping and the rest of the scene. The renderer reuses an atlas across both detail levels. The WebGL cache evicts inactive meshes above twelve meshes or an estimated 12 MiB. Active draws stay pinned. `rigGpuBytes` estimates vertex buffers, index buffers and mipmapped textures.
+
+Run `node apps/client/scripts/smoke-rig-worker.mjs` to exercise a Vite production bundle on loopback. The check serves the starter rigs with Brotli, verifies both worker and fallback paths in Edge, draws their lighter meshes and rejects tampered bytes. It does not need game data or a running shard.
 
 ### Model packs
 
@@ -61,6 +88,8 @@ Creature models use built-in movement and action animations. For a body, try **W
 **Scale** multiplies the model's size. **Yaw** rotates it around the vertical axis in degrees. **Lift** shifts the base vertically in renderer units. One vertical unit equals seven UO map Z units. Overrides affect appearance only. The game still determines movement, physics, house ownership and interactions. After changing doors or passageways, check that the visible openings match the paths players can take.
 
 ## Inspect a stock outfit
+
+For live color checks, use [the dye preview in the wardrobe](3d-model-coverage.md#inspect-dyes-in-game). A worn item's server hue takes precedence over the generic outfit color. Select **Leather** for a grained surface. A specific hue mapping remains a deliberate exception.
 
 Open a wearable under **Static Art / Items** and choose **3D model → Default**. The **Fit preview** menu offers **On ground** and **On character**. Try platemail `0x1415`, a robe `0x1F03` or a spellbook `0x0EFA`. Select a mannequin and pose, then drag to rotate. The preview uses the item's actual equipment layer from TileData. If an item has no wearable layer, that menu stays hidden.
 
@@ -86,7 +115,7 @@ Choose **Apply to** and click **Open** to edit a variant. A new variant starts f
 | Map facet | Items, statics and multis | Map ID from 0 to 255 |
 | All instances | Every family | Fallback when no variant matches |
 
-Definition takes precedence over family, then attack or hit, movement, hue and the base mapping. Published mappings have priority over starter models. If no mapping matches, the client generates the usual geometry. A matching multi override also replaces its components. **Default** always shows the generated geometry.
+Definition takes precedence over family, then attack or hit, movement, hue and the base mapping. Published mappings take priority over both bundled libraries. Open **Bestiary**, filter for **Native rig** and search for `crimson-dragon` to load a native example. **Model packs** controls `starter` and `anatomy` separately. Disabling both retains procedural rendering. A matching multi override also replaces its components. **Default** shows the generated geometry. See the [catalogue](3d-model-coverage.md) for lookup and fallback details.
 
 ## Fit a held or worn model
 

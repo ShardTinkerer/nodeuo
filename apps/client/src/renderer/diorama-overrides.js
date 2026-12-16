@@ -7,9 +7,11 @@ import {
 } from '../shared/model-catalogue.js';
 import { drawModel } from './diorama-model-kit.js';
 import { prepareRig, deathClip } from './diorama-rig.js';
-import { MAX_RIG_BYTES, normalizeRigMesh, matchesRigReference } from '../shared/model-rig.js';
+import { MAX_RIG_BYTES, SHA256, matchesRigReference } from '../shared/model-rig.js';
+import { decodeRig } from './diorama-rig-loader.js';
+import { anatomyRecords, attachAnatomy, resolveAnatomy } from '../shared/anatomy-pack.js';
 
-export function indexModels(catalogue, stock) {
+export function indexModels(catalogue, stock, anatomy = stock?.anatomy) {
   const { entries, disabledPacks = [] } = normalizeCatalogue(catalogue);
   const disabled = new Set(disabledPacks);
   const tables = { art: new Map(), body: new Map(), multi: new Map() };
@@ -38,10 +40,11 @@ export function indexModels(catalogue, stock) {
     const defaults = indexModels({ ...stock, disabledPacks });
     for (const [id, slot] of defaults?.body ?? []) {
       const prior = tables.body.get(id);
-      if (!prior) tables.body.set(id, slot);
+      if (!prior) tables.body.set(id, new Map([['stock', slot]]));
       else if (prior instanceof Map) prior.set('stock', slot);
     }
   }
+  if (anatomy && !disabled.has('anatomy')) attachAnatomy(tables.body, anatomyRecords(anatomy));
   return tables.art.size ||
     tables.body.size ||
     tables.multi.size ||
@@ -54,7 +57,9 @@ export function indexModels(catalogue, stock) {
 // Definition and species take precedence over a pose, hue and the base.
 // The same deterministic lookup runs in the worker and the main thread.
 export function resolveVariant(slot, target, map) {
+  if (target.previewSource === 'procedural') return;
   if (!(slot instanceof Map)) return slot;
+  if (target.previewSource === 'native') return resolveAnatomy(slot, target);
   const action = target.action === 'attack' || target.action === 'hit' ? slot.get(target.action) : null;
   return (
     (target.visualKey && slot.get('definition/' + target.visualKey)) ||
@@ -66,7 +71,7 @@ export function resolveVariant(slot, target, map) {
       (target.amount > 1 ? slot.get('stack') : null) ??
       slot.get('facet/' + map) ??
       slot.get('base') ??
-      resolveVariant(slot.get('stock'), target, map))
+      resolveAnatomy(slot, target, resolveVariant(slot.get('stock'), target, map)))
   );
 }
 
@@ -102,11 +107,7 @@ async function fetchJSON(url, limit, signal, hash) {
     bytes.set(chunk, at);
     at += chunk.length;
   }
-  if (hash) {
-    const sum = await crypto.subtle.digest('SHA-256', bytes);
-    if (Array.from(new Uint8Array(sum), (n) => n.toString(16).padStart(2, '0')).join('') !== hash)
-      throw Error('Rig digest mismatch.');
-  }
+  if (hash) return decodeRig(bytes, hash, signal);
   return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
 }
 
@@ -116,26 +117,36 @@ function lazyRigs(tables, signal) {
   // Body-only loads do not affect the worker terrain or any scenery.
   Object.defineProperty(tables, 'rigRevision', { value: 0, writable: true });
   const mismatched = new WeakSet();
+  const deferred = new Map();
   const loads = new Map(),
     failed = new Set();
-  let active = 0;
+  let active = 0,
+    resident = 0;
+  const capacity = 18 * 1024 * 1024;
+  Object.defineProperty(tables, 'rigBytes', { get: () => resident });
+  function evict(now) {
+    let oldest;
+    for (const candidate of loads.values()) {
+      if (!candidate.ready || now - candidate.used < 2000) continue;
+      if (!oldest || candidate.used < oldest.used) oldest = candidate;
+    }
+    if (!oldest) return false;
+    for (const ref of oldest.entries) delete ref.mesh;
+    loads.delete(oldest.asset);
+    resident -= oldest.bytes;
+    return true;
+  }
   function requestRig(entry) {
-    if (signal.aborted || failed.has(entry.asset)) return;
+    if (signal.aborted || failed.has(entry.asset) || !SHA256.test(entry.asset)) return;
     const now = performance.now();
+    if (deferred.has(entry.asset)) {
+      if (now < deferred.get(entry.asset)) return;
+      deferred.delete(entry.asset);
+    }
     if (!loads.has(entry.asset)) {
       if (active >= 2) return;
-      if (loads.size >= 12) {
-        // Evict rigs after walking out of an area. Keep all visible
-        // references pinned so a crowded stage cannot thrash the cache.
-        let oldest;
-        for (const candidate of loads.values()) {
-          if (!candidate.ready || now - candidate.used < 2000) continue;
-          if (!oldest || candidate.used < oldest.used) oldest = candidate;
-        }
-        if (!oldest) return;
-        for (const ref of oldest.entries) delete ref.mesh;
-        loads.delete(oldest.asset);
-      }
+      // Pin recent actors to avoid re-downloading assets during a turn.
+      while (loads.size >= 12 || resident >= capacity) if (!evict(now)) return;
       active++;
       const controller = new AbortController();
       const cancel = () => controller.abort();
@@ -143,12 +154,27 @@ function lazyRigs(tables, signal) {
       const timer = setTimeout(cancel, 12000);
       const request = { asset: entry.asset, entries: new Set(), used: now, ready: false };
       request.job = fetchJSON(
-        '/client-rigs/' + entry.asset + '.json',
+        entry.nativeSkin
+          ? '/client-rigs/anatomy/' + entry.asset + '.rig'
+          : '/client-rigs/' + entry.asset + '.json',
         MAX_RIG_BYTES,
         controller.signal,
         entry.asset,
       )
-        .then(normalizeRigMesh)
+        .then(({ mesh, residentBytes }) => {
+          if (controller.signal.aborted) throw Error('Cancelled rig load.');
+          while (resident + residentBytes > capacity)
+            if (!evict(performance.now())) {
+              // Temporarily saturated. Keep the procedural actor and retry
+              // after a pinned entry can be evicted instead of failing forever.
+              request.deferred = true;
+              throw Error('No idle rig slots.');
+            }
+          request.bytes = residentBytes;
+          resident += request.bytes;
+          request.ready = true;
+          return mesh;
+        })
         .finally(() => {
           active--;
           clearTimeout(timer);
@@ -163,7 +189,6 @@ function lazyRigs(tables, signal) {
     request.job.then(
       (mesh) => {
         if (signal.aborted) return;
-        request.ready = true;
         try {
           matchesRigReference(entry, mesh);
         } catch {
@@ -174,14 +199,18 @@ function lazyRigs(tables, signal) {
         tables.rigRevision++;
       },
       () => {
-        failed.add(entry.asset);
+        if (request.deferred) deferred.set(entry.asset, performance.now() + 2200);
+        else failed.add(entry.asset);
         loads.delete(entry.asset);
       },
     );
   }
   Object.defineProperty(tables, 'requestRig', { value: requestRig });
   Object.defineProperty(tables, 'unavailableRig', {
-    value: (record) => mismatched.has(record) || failed.has(record.asset),
+    value: (record) =>
+      mismatched.has(record) ||
+      failed.has(record.asset) ||
+      (deferred.get(record.asset) ?? 0) > performance.now(),
   });
 }
 
@@ -193,21 +222,34 @@ export function loadDioramaOverrides(invalidate) {
     if (closed || typeof window === 'undefined') return;
     request?.abort();
     const current = (request = new AbortController()),
-      timer = setTimeout(() => current.abort(), 6000);
+      indexes = new AbortController(),
+      cancel = () => indexes.abort(),
+      timer = setTimeout(cancel, 6000);
+    current.signal.addEventListener('abort', cancel, { once: true });
     let next = null;
     try {
       const get = (url) =>
-        fetchJSON(url, MAX_MODEL_BYTES, current.signal)
+        fetchJSON(url, MAX_MODEL_BYTES, indexes.signal)
           .then(normalizeCatalogue)
           .catch(() => null);
-      const [catalogue, stock] = await Promise.all([
+      const [catalogue, stock, anatomy] = await Promise.all([
         get('/client-models.json'),
         window.location?.origin ? get('/client-rigs/stock.json') : null,
+        window.location?.origin
+          ? fetchJSON('/client-rigs/anatomy/index.json', MAX_MODEL_BYTES, indexes.signal).catch(() => null)
+          : null,
       ]);
-      next = indexModels(catalogue ?? { schema: 1, entries: [] }, stock);
+      const user = catalogue ?? { schema: 1, entries: [] };
+      try {
+        next = indexModels(user, stock, anatomy);
+      } catch {
+        // A stale or damaged optional pack must not hide another catalogue.
+        next = indexModels(user, stock);
+      }
       if (next) lazyRigs(next, current.signal);
     } finally {
       clearTimeout(timer);
+      current.signal.removeEventListener('abort', cancel);
     }
     if (!closed && request === current && value !== next) {
       value = next;

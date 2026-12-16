@@ -23,6 +23,12 @@ export function armMetal(item) {
   );
 }
 const hide = /leath|hide|stud/;
+// This is an internal shader finish. Explicit catalogue finishes always win.
+export const LEATHER = 37;
+export function wearSurface(item, fallback = 15) {
+  if (!item) return fallback;
+  return item.surface ?? (hide.test(label(item)) ? LEATHER : armMetal(item) ? 16 : fallback);
+}
 const jewelColors = [0x4ea2a4, 0xa64039, 0x5388cb, 0x8065a2, 0x57ae70];
 const label = (item) => item?.name?.toLowerCase() ?? '';
 const jewel = (item) => jewelColors[(item?.id ?? 0) % jewelColors.length];
@@ -95,7 +101,13 @@ export function shoulderWear(r, m, side, arm, base, edge, hideColor, cloth, isMe
   const n = label(sleeve ?? m.gear?.[13]);
   const solid = sleeve ? armMetal(sleeve) : isMetal;
   const c = cloth === 4 ? base : fabric(sleeve, tint(base, solid ? 1.175 : 1.095));
-  const mat = cloth === 4 ? 4 : ((sleeve ?? m.gear?.[13] ?? m.gear?.[5])?.surface ?? (solid ? 16 : 15));
+  const outer = sleeve ?? m.gear?.[13] ?? m.gear?.[5];
+  const mat =
+    cloth === 4
+      ? 4
+      : m.bindSkin
+        ? (outer?.surface ?? (solid ? 16 : 15))
+        : wearSurface(outer, solid ? 16 : 15);
   const scale = solid ? 1.03 : hide.test(n) ? 0.911 : 0.856;
   const plain = !sleeve && !m.gear?.[5] && !m.gear?.[13] && !m.gear?.[22];
   const trim = solid ? edge : hide.test(n) ? hideColor : tint(c, 0.67);
@@ -249,7 +261,7 @@ export function neckWear(r, m, base, edge, cloth, detailed) {
     ears = eq[18];
   const collar = /gorget|collar|mempo|neck_/.test(label(neck));
   const c = collar ? fabric(neck, edge) : tint(base, 0.68);
-  const mat = neck?.surface ?? (collar && metal.test(label(neck)) ? 16 : cloth);
+  const mat = collar ? wearSurface(neck, cloth) : (neck?.surface ?? cloth);
   r.taper(0, 1.363, 0, 0.172, 0.137, 0.098, 0.094, 0.084, c, mat, 8);
   if (m.ghost || cloth === 4) return;
   if (collar) r.taper(0, 1.438, 0, 0.11, 0.098, 0.093, 0.091, 0.034, tint(c, 1.21), mat, 8, 0, 0, 0);
@@ -333,7 +345,7 @@ function waistWear(r, eq, edge, base) {
   if (belt) {
     const c = fabric(belt, leather),
       apron = label(belt).includes('apron');
-    const mat = metal.test(label(belt)) ? 16 : 15;
+    const mat = wearSurface(belt, /belt/.test(label(belt)) ? LEATHER : 15);
     taper(0, 0.876, 0, 0.216, 0.17, 0.203, 0.167, 0.087, c, mat, 11, 0, 0, 0);
     if (apron) {
       quad(
@@ -445,7 +457,7 @@ export function headWear(r, m, hat, base, edge, hideColor, cloth, detailed, ston
     return;
   }
   if (/closed|helmet|winged|horned/.test(k)) {
-    const mat = stone ? 4 : 16;
+    const mat = stone ? 4 : wearSurface(hat, 16);
     taper(0, 1.616, 0, 0.124, 0.149, 0.118, 0.136, 0.087, c, mat, n, 0, 0, 0);
     taper(0, 1.703, 0, 0.118, 0.136, 0.073, 0.088, 0.068, c, mat, n, 0, -0.011, 0);
     taper(0, 1.771, -0.011, 0.073, 0.088, 0, 0, 0.028, c, mat, n);

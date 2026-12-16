@@ -6,7 +6,7 @@ import { bindEquipment } from './diorama-hand-model.js';
 import { localExhibit } from './diorama-exhibits.js';
 export { buildDiorama } from './diorama-mesh.js';
 
-export function samplePeople(scene, world, assets, origin, now, activePoseFor) {
+export function samplePeople(scene, world, assets, origin, now, activePoseFor, maxOthers = 79, focus = 0) {
   const p = world.player;
   if (!p || world.mapId !== origin.map) return [];
   const sample = (m, anim) =>
@@ -33,10 +33,10 @@ export function samplePeople(scene, world, assets, origin, now, activePoseFor) {
   }
   // Preserve stable actor spans in ordinary scenes. When the actor budget is
   // exceeded, a new target at the player's feet must beat distant bystanders.
-  if (candidates.length > 79) {
-    const distance = ({ m }) => (m.x - p.x) ** 2 + (m.y - p.y) ** 2;
+  if (candidates.length > maxOthers) {
+    const distance = ({ m }) => m.serial === focus ? -1 : (m.x - p.x) ** 2 + (m.y - p.y) ** 2;
     candidates.sort((a, b) => distance(a) - distance(b));
-    candidates.length = 79;
+    candidates.length = maxOthers;
   }
   for (const { m, anim } of candidates) people.push(sample(m, anim));
   for (const actor of people) {

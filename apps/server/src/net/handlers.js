@@ -4117,6 +4117,7 @@ function handleUseSerial(state, serial) {
     return;
   }
   serial >>>= 0;
+  if (state._island?.use(serial)) return;
   trace('use', `net#${state.id} target=0x${serial.toString(16)}`);
 
   // Double-click on a mobile.

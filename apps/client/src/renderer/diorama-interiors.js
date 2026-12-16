@@ -134,7 +134,10 @@ export function detail(g, t, n) {
     return true;
   }
   if ((id >= 0xf0f && id <= 0xf30) || (id >= 0x1085 && id <= 0x108b)) {
-    if (!close) return true;
+    if (!close) {
+      g.cone(x, y + 0.009, z, 0.143, 0.113, 0.034, t.color ?? gild, 6, 1, 16);
+      return true;
+    }
     const { link, taper } = rig(g, x, y, z, id * 2.39);
     if (id >= 0x1085) {
       const r = name === 'bracelet' ? 0.113 : 0.228;

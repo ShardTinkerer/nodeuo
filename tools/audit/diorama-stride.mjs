@@ -42,9 +42,9 @@ export async function stride({ page, visit, face, frame, originals, setClimate, 
   console.log('Saved', title, 'walk, run and shoulder camera.');
 }
 
-export async function recordCanvas(page, destination) {
-  await page.evaluate(() => {
-    const canvas = document.querySelector('.uo-diorama > canvas');
+export async function recordCanvas(page, destination, selector = '.uo-diorama > canvas') {
+  await page.evaluate((selector) => {
+    const canvas = document.querySelector(selector);
     const capture = canvas.captureStream(30);
     const rec = new window.MediaRecorder(capture, {
       mimeType: 'video/webm;codecs=vp8',
@@ -63,7 +63,7 @@ export async function recordCanvas(page, destination) {
         rec.stop();
       });
     rec.start(500);
-  });
+  }, selector);
   return async () => {
     const film = await page.evaluate(() => window.finishFilm());
     await writeFile(destination, Buffer.from(film, 'base64'));

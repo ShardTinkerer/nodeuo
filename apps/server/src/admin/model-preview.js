@@ -5,6 +5,7 @@ import { createGeometry, STRIDE } from '../../../client/src/renderer/diorama-geo
 import { rig } from '../../../client/src/renderer/diorama-craft.js';
 import { drawModel } from '../../../client/src/renderer/diorama-model-kit.js';
 import { prepareRig, socketPoint, drawRig } from '../../../client/src/renderer/diorama-rig.js';
+import { jointLinks } from '../../../client/src/renderer/diorama-rig-motion.js';
 import { bindEquipment } from '../../../client/src/renderer/diorama-hand-model.js';
 import { drawLife, sampleFigure, drawFigures } from '../../../client/src/renderer/diorama-life.js';
 import {
@@ -367,6 +368,35 @@ export function createPreview(canvas, onError) {
       const updateStage = !prepared || signature !== stageKey;
       if (prepared) {
         if (updateStage) pedestal.reset();
+        if (context.showJoints) {
+          const skeleton = prepared.mesh.rig;
+          const joints = skeleton.bones.map((_, joint) =>
+            socketPoint(prepared, { joint, x: 0, y: 0, z: 0 }).map((v) => v * fit),
+          );
+          const parents = jointLinks(skeleton);
+          for (let joint = 0; joint < joints.length; joint++) {
+            const [x, y, z] = joints[joint];
+            g.box(x, y - 0.017, z, 0.034, 0.034, 0.034, 0x4afacd, 1, 18);
+            const p = joints[parents[joint]];
+            if (p)
+              for (const d of [
+                [0.008, 0, 0],
+                [0, 0.008, 0],
+                [0, 0, 0.008],
+              ]) {
+                const edge = (point, s) => point.map((v, k) => v + s * d[k]);
+                g.quad(
+                  edge(p, 1),
+                  edge(p, -1),
+                  edge(joints[joint], -1),
+                  edge(joints[joint], 1),
+                  0x6bb2a8,
+                  1,
+                  18,
+                );
+              }
+          }
+        }
         const marker = socketPoint(prepared, context.marker);
         if (marker) {
           const [x, y, z] = marker.map((v) => v * fit);
@@ -403,7 +433,9 @@ export function createPreview(canvas, onError) {
       ];
       if (updateStage) gpu.setScene(origin, { ...stage.finish(), lamps });
       stageKey = signature;
-      if (prepared) {
+      if (prepared && context.showJoints) {
+        gpu.setActors({ data: g.finish().data.subarray(count * 3 * STRIDE), count: g.count - count }, []);
+      } else if (prepared) {
         const palette = prepared.palette.map((n) => n * fit);
         gpu.setActors({ ...g.finish(), rigs: [{ ...prepared, palette, start: 0, end: count }] }, []);
       } else if (previousRig) gpu.setActors({ data: new Float32Array(0), count: 0 }, []);
@@ -416,7 +448,9 @@ export function createPreview(canvas, onError) {
         fit,
         depth: -lo[1],
         accelerated: gpu.stats.rigActors > 0,
-        cost: prepared ? gpuFootprint(record.mesh) : 0,
+        inspected: prepared && socketPoint(prepared, context.marker),
+        joints: !!context.showJoints,
+        cost: prepared ? gpuFootprint(prepared.mesh) : 0,
       };
     } catch (error) {
       if (nonce === token) onError(error.message);

@@ -132,13 +132,36 @@ export function smallGoods(g, o, near) {
     scroll = (id >= 0x1f2d && id <= 0x1f72) || name.startsWith('scroll');
   if (!gem && !scroll && !(id >= 0xf7a && id <= 0xf8d) && !supplies.test(name)) return false;
   if (gem) {
-    if (near || o.serial)
+    if (near || o.serial || g.remaining > 1600)
       gemstone(g, o, color ?? stones[Object.keys(stones).find((k) => name.includes(k))] ?? 0x92d6d6, near);
     return true;
   }
   if (drawReagent(g, o, near)) return true;
   if (!scroll && !supplies.test(name)) return false;
-  if (!near && !o.serial && !/campfire|embers|hay|corpse/.test(name)) return true;
+  // Keep the outline of market goods without spending the live item reserve.
+  if (!near && !o.serial && !/campfire|embers|hay|corpse/.test(name)) {
+    if (g.remaining <= 1600) return true;
+    if (scroll) g.box(x, y + 0.014, z, 0.419, 0.074, 0.242, 0xe5cf93, 1, 15);
+    else if (/^(bag|pouch|backpack|sack)/.test(name))
+      g.cone(x, y, z, 0.222, 0.146, name.startsWith('sack') ? 0.435 : 0.342, color ?? 0x895032, 6, 1, 15);
+    else if (/mug|pitcher|goblet/.test(name)) g.cone(x, y, z, 0.083, 0.131, 0.29, color ?? brass, 5, 1, 16);
+    else if (name.startsWith('bread')) g.box(x, y, z, 0.534, 0.185, 0.296, 0xc88537, 1, 15);
+    else if (/apple|pear|lemon|peach|orange/.test(name))
+      g.cone(
+        x,
+        y,
+        z,
+        0.112,
+        0.085,
+        0.192,
+        /apple/.test(name) ? 0xc83522 : /pear/.test(name) ? 0x9bba44 : 0xe4aa37,
+        5,
+        1,
+        15,
+      );
+    else return false;
+    return true;
+  }
   const angle = id % 2 ? 0.42 : -0.74;
   const scale = name === 'pouch' ? 0.67 : name === 'pitcher' ? 1.65 : 1;
   const r = rig(g, x, y + 0.012, z, angle, scale);

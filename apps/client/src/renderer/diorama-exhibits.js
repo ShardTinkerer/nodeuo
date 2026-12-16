@@ -3,6 +3,8 @@
 // static record. A foreign shard's blank graphic is never a style hint.
 import { anatomy } from './diorama-anatomy.js';
 import { rig, tint } from './diorama-craft.js';
+import { localCollection } from './diorama-collection-ids.js';
+import { localDistrict } from './diorama-district-ids.js';
 
 const addons = new Map([
   [0x2a5d, ['portrait', 0]],
@@ -26,7 +28,8 @@ const addons = new Map([
 ]);
 export function localExhibit(id, meta) {
   const match = addons.get(id);
-  if (!match || meta?.name !== '' || meta.animId !== 0 || meta.flagsHi !== 0) return null;
+  if (!match) return localCollection(id, meta) ?? localDistrict(id, meta);
+  if (meta?.name !== '' || meta.animId !== 0 || meta.flagsHi !== 0) return null;
   const [type, height, flags = 0, weight = 255, light = 0, layer = 0] = match;
   return meta.height === height &&
     meta.flags === flags &&

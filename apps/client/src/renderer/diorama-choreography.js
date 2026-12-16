@@ -1,5 +1,6 @@
 import { canRenderWearables } from '../shared/bodies.js';
 import { gestureKind } from './diorama-figures.js';
+import { schoolFor, schoolTint } from './diorama-schools.js';
 
 // A cast animation is a wind-up. The server may not send a target cursor
 // for several seconds. Only an effect packet can spawn the actual spell.
@@ -59,6 +60,7 @@ export function choreography(world) {
       end: now + duration,
       map: world.mapId,
       tint: ink?.tint ?? inks[options.style],
+      school: ink?.school,
       hold: !!ink && !options.release,
       release: !!options.release,
     });
@@ -78,12 +80,14 @@ export function choreography(world) {
       t = 0.335 * wind * (2 - wind) + 0.011 * Math.sin(elapsed / 120);
     }
     if (p.release) t = 0.37 + 0.63 * t;
-    return { kind: p.kind, t, tint: p.tint, hold: p.hold, release: p.release };
+    return { kind: p.kind, t, tint: p.tint, hold: p.hold, release: p.release, school: p.school };
   }
   function prepare(id) {
     if (!Number.isInteger(id) || id < 1) return;
     const style = spellStyle(id);
-    intent = { id, style, tint: id === 18 ? 0xed973e : inks[style], until: performance.now() + 4200 };
+    const school = schoolFor(id);
+    const tint = schoolTint[school] ?? (id === 18 ? 0xed973e : inks[style]);
+    intent = { id, style, tint, school, until: performance.now() + 4200 };
   }
   function cursor() {
     const now = performance.now(),
@@ -93,14 +97,16 @@ export function choreography(world) {
     const p = actors.get(me);
     if (p?.hold) intent.until = p.end = now + 15000;
   }
-  function cancel() {
+  function cancel(pick) {
     const now = performance.now(),
       p = actors.get(world.player?.serial);
     if (p?.hold) p.end = Math.min(p.end, now + 135);
-    // Both cancelling and sending a target clear the cursor. Keep the
-    // colour briefly for the reply, but never charge a second cursor.
+    // A real cancellation is explicit null. Legacy callers can omit the
+    // pick and still match a subsequent missile from the local character.
+    if (pick === null) intent = null;
     if (intent) {
       intent.cleared = true;
+      intent.pick = pick;
       intent.until = Math.min(intent.until, now + 550);
     }
   }
@@ -115,16 +121,27 @@ export function choreography(world) {
   function release(e, style) {
     const now = performance.now(),
       me = world.player?.serial;
-    if (!me || (e.sourceSerial !== me && e.targetSerial !== me && e.sourceSerial)) return;
+    if (!me) return;
+    // For classic stationary effects the "source" can be the affected
+    // mobile or tile. Restrict correlation to a short, matching reply.
+    const pick = intent?.pick;
+    const aimed =
+      e.type !== 0 &&
+      pick &&
+      (pick.serial
+        ? (e.targetSerial || e.sourceSerial) === pick.serial
+        : e.sx === pick.x && e.sy === pick.y && Math.abs(e.sz - pick.z) < 8);
     const prepared =
       intent?.until > now &&
-      (e.sourceSerial === me || (e.type !== 0 && (e.targetSerial === me || !e.sourceSerial)));
+      (aimed || e.sourceSerial === me || (!e.sourceSerial && e.targetSerial === me && e.type !== 0));
     const bolt = e.type === 0 && e.sourceSerial === me;
     if (!prepared && !bolt) return;
     const p = actors.get(me);
-    if (p?.release && p.end > now) return;
+    if (p?.release && p.end > now && !prepared) return;
+    const school = prepared ? intent.school : undefined;
     set(me, 'cast', now, { release: true, style });
     intent = null;
+    return school;
   }
   function animation({ serial, action, staticFrame }) {
     if (staticFrame != null || !world.player) return;

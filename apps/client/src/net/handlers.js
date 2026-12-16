@@ -318,9 +318,9 @@ export function registerHandlers(net) {
     // rebuild (death/polymorph), and a non-empty tail remains authoritative.
     // Explicit unequips arrive as 0x1D and already remove their one layer.
     const bodyChanged = m.body !== 0 && info.body !== m.body;
-    const replaceEquipment = bodyChanged
-      || (info.equipment?.length ?? 0) > 0
-      || (m.equipment?.size ?? 0) === 0;
+    // A naked newcomer has no edges to update. Avoid rebuilding and
+    // validating the entire container graph for every creature in a crowd.
+    const replaceEquipment = bodyChanged || (info.equipment?.length ?? 0) > 0;
     _applyMobilePacketFields(m, info);
     world.reindexMobile?.(m, oldX, oldY, oldMap);
     if (replaceEquipment) world.replaceEquipment(m, info.equipment ?? []);

@@ -1,3 +1,4 @@
+import { simplifyRigMesh } from '../shared/model-rig.js';
 import { gameHour } from '../world/sky.js';
 import { resolveVariant } from './diorama-overrides.js';
 
@@ -45,12 +46,16 @@ export function townActivity(world, model, actor, now) {
   return actor.sitting ? 'resting' : undefined;
 }
 
-// Prefer nearby actors irrespective of insertion order. Do not fetch a rig
-// before it can enter the budget. Distances are in tiles, costs in faces.
-export function budgetRigs(people, tables, now, still, limited, hideSelf = false) {
+// State belongs to this particular override table. The previous frame only
+// influences score near a boundary, so an old serial cannot reserve a slot.
+const residents = new WeakMap();
+export function budgetRigs(people, tables, now, still, limited, hideSelf = false, focus = 0) {
   if (!tables?.body?.size || !people.length) return;
   const [eye] = people,
     candidates = [];
+  const previous = residents.get(tables),
+    next = new Map();
+  const far = limited ? 8 : 12;
   for (const actor of people) {
     if (actor.mounted || actor.ghost || (hideSelf && actor.self)) continue;
     const record = resolveVariant(tables.body.get(actor.body), actor);
@@ -58,16 +63,35 @@ export function budgetRigs(people, tables, now, still, limited, hideSelf = false
     const d = (actor.x - eye.x) ** 2 + (actor.z - eye.z) ** 2;
     actor.downgradeRig = true;
     delete actor.rigTime;
+    delete actor.rigLod;
     if (tables.unavailableRig?.(record)) continue;
-    if (d <= (limited ? 64 : 144))
-      candidates.push({ actor, d, cost: record.faceCount ?? record.mesh?.faces.length / 4 });
+    const prior = previous?.get(actor.serial);
+    const kept = prior?.record === record;
+    if (d > (far + (kept ? 1 : 0)) ** 2) continue;
+    const selected = actor.serial === focus;
+    const score = d - (selected ? 400 : 0) - (kept ? 2 : 0);
+    const cost = record.faceCount ?? record.mesh?.faces.length / 4;
+    candidates.push({ actor, d, cost, score, record, selected, prior: kept ? prior.lod : null });
   }
   let remaining = limited ? 8000 : 16000;
-  for (const { actor, d, cost } of candidates.sort((a, b) => a.d - b.d || a.actor.serial - b.actor.serial)) {
-    if (!(cost > 0 && cost <= remaining)) continue;
-    remaining -= cost;
+  for (const { actor, d, cost, record, selected, prior } of candidates.sort(
+    (a, b) => a.score - b.score || a.actor.serial - b.actor.serial,
+  )) {
+    if (!(cost > 0) || remaining < 1) continue;
+    const radius = (limited ? 3 : 6) + (prior === 0 ? 1 : 0);
+    let faces = cost;
+    if (record.mesh?.rig && (cost > remaining || (!selected && d > radius ** 2))) {
+      const reduced = simplifyRigMesh(record.mesh);
+      faces = reduced.faces.length / 4;
+      if (faces < cost) actor.rigLod = 1;
+    }
+    if (faces > remaining || !faces) continue;
+    remaining -= faces;
+    next.set(actor.serial, { record, lod: actor.rigLod ?? 0 });
     delete actor.downgradeRig;
-    const interval = limited || d > 36 ? 66 : 33;
+    delete actor.wildTick;
+    const interval = limited || (d > 36 && !selected) ? 66 : 33;
     actor.rigTime = still ? 0 : Math.floor(now / interval) * interval;
   }
+  residents.set(tables, next);
 }

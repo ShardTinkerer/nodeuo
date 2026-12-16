@@ -1,5 +1,6 @@
 import { tint } from './diorama-craft.js';
 import { bone, at, rootJoint } from './diorama-skeleton.js';
+import { bodyShape, shellShapes } from './diorama-fauna.js';
 
 const sides = [-1, 1],
   ivory = 0xd6c6a9;
@@ -123,13 +124,19 @@ export function arthropod(r, m, pose, low, kind) {
     terathan = kind === 'terathan';
   const spider = kind === 'spider' || terathan;
   const { step, wave, attack } = pose;
+  const [reach, arch, spread, radius, jaw] = bodyShape(shellShapes, m.body);
   const clockwork = m.body === 717 || m.body === 714;
   const mat = clockwork ? 16 : spider ? 27 : 0;
   const c = m.color ?? colours[m.body] ?? (ant ? 0x833f27 : beetle ? 0x414742 : 0x663739);
   const shade = tint(c, 0.547),
     crest = tint(c, 1.367);
   const base = rootJoint(0, (ant ? 0.435 : 0.351) + 0.021 * wave + Math.abs(step) * 0.198, 0);
-  const head = bone(base, ant ? 0.487 : 0.319, 0.051 + 0.353 * attack + pose.recoil * 0.267, step * 0.241);
+  const head = bone(
+    base,
+    ant ? 0.487 : 0.319,
+    0.051 + 0.353 * attack + pose.recoil * 0.267 - 0.19 * pose.nuzzle,
+    step * 0.241 + 0.47 * pose.look,
+  );
   const belly = bone(base, crab ? 0.119 : 0.431, 0.128 + wave * 0.073, Math.PI - 0.217 * step);
   const n = low ? 5 : 7;
   oval(...base.p, crab ? 0.532 : 0.291, crab ? 0.264 : 0.228, crab ? 0.49 : 0.363, c, mat, n);
@@ -142,7 +149,9 @@ export function arthropod(r, m, pose, low, kind) {
       link(at(head, 0.104 * s, 0.083, 0.177), tip, 0.028, 0.009, crest, mat, 4);
       oval(...tip, 0.029, 0.045, 0.029, crest, mat, 4);
     }
-  const thick = beetle ? 0.492 : scorpion ? 0.262 : queen ? 0.506 : soldier ? 0.289 : 0.369;
+  const thick =
+    (beetle ? 0.492 : scorpion ? 0.262 : queen ? 0.506 : soldier ? 0.289 : 0.369) *
+    (radius + pose.stock + 0.02 * pose.breathe);
   if (!low && (queen || soldier || beetle || m.trait === 'ice')) {
     for (const s of sides) {
       if (queen || m.body === 308) {
@@ -183,7 +192,7 @@ export function arthropod(r, m, pose, low, kind) {
   }
   for (const s of sides) {
     const mandible = at(head, 0.112 * s, -0.066, 0.168);
-    const tip = offset(mandible, 0.058 * s, -0.057, 0.128 + 0.111 * attack);
+    const tip = offset(mandible, (0.058 + pose.alert * 0.073) * s, -0.057, 0.128 * jaw + 0.111 * attack);
     link(mandible, tip, 0.059, 0.046, shade, mat, 5);
     link(
       tip,
@@ -227,14 +236,22 @@ export function arthropod(r, m, pose, low, kind) {
       const u = j / (legs - 1) - 0.5,
         f = step * (j % 2 ? 1 : -1) * s;
       const root = at(base, 0.112 * s, -0.055, 0.588 * u);
+      // Probe with one leg at a time, keeping the other contacts fixed.
+      const tap = pose.seethe
+        ? Math.max(0, Math.cos(pose.seethe * 1.53 + 0.7854 * (j + (s > 0 ? 4 : 0)))) ** 38
+        : 0;
       const knee = offset(
         root,
-        (0.533 - 0.192 * Math.abs(u)) * s,
-        (crab ? 0.134 : 0.357) + 0.077 * Math.cos(j) + 0.081 * f,
-        u * 0.567 + f * 0.251,
+        (0.533 - 0.192 * Math.abs(u)) * s * reach,
+        (crab ? 0.134 : 0.357) * arch + 0.077 * Math.cos(j) + 0.081 * f + 0.068 * tap,
+        u * 0.567 * spread + f * 0.251,
       );
       const heel = offset(knee, (0.226 + 0.081 * Math.sin(j)) * s, -0.346, u * 0.207 + f * 0.564);
-      const toe = [s * (1.087 - 0.376 * Math.abs(u)), Math.max(0, 0.587 * f), u * 1.672 + f];
+      const toe = [
+        s * ((1.087 - 0.376 * Math.abs(u)) * reach - 0.037 * tap),
+        Math.max(0, 0.587 * f) + 0.102 * tap,
+        u * 1.672 * spread + f,
+      ];
       const width = clockwork ? 0.066 : ant ? 0.041 : 0.054;
       link(root, knee, width * 1.257, width, c, mat, low ? 4 : 6);
       link(knee, heel, width * 1.087, width * 0.674, shade, mat, low ? 4 : 5);

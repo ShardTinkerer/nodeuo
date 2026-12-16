@@ -192,6 +192,20 @@ describe('first-person native actions', () => {
     expect(last().getUint32(7)).toBe(2);
     expect(tm.active).toBe(false);
   });
+  it('validates cross-school casts against the selected local catalogue', () => {
+    aim();
+    for (const [name, id] of [
+      ['Necromancy', 101],
+      ['Mysticism', 678],
+      ['Spellweaving', 601],
+      ['Chivalry', 202],
+    ]) {
+      expect(actions.perform('cast', 18, name)).toMatch(/Choose/);
+      actions.perform('cast', id, name);
+      expect(last().getUint16(7)).toBe(id);
+    }
+    expect(codes()).toEqual([0x34, 0xbf, 0xbf, 0xbf, 0xbf]);
+  });
   it('maps downward aim to UO axes and signed elevation without targeting sky', () => {
     prompt(CursorType.Position);
     actions.aim(eye, 0, 0.2);

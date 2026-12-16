@@ -33,9 +33,9 @@ function sconce(g, t) {
   }
 }
 
-function web(g, t, n) {
+function web(g, t, n, near) {
   const hanging = t.name === 'spiderweb';
-  const { link } = rig(g, t.x, t.y, t.z, t.id % 2 ? Math.PI / 2 : 0);
+  const { link, tri } = rig(g, t.x, t.y, t.z, t.id % 2 ? Math.PI / 2 : 0);
   const r = hanging ? 0.59 : 0.278;
   const h = hanging ? 1.08 : 0.037;
   const f = (i, s) => {
@@ -48,6 +48,16 @@ function web(g, t, n) {
     ];
   };
   const c = 0xafa994;
+  if (!near) {
+    // Narrow strands instead of tubular threads at the edge of a cell.
+    for (let i = 0; i < 8; i++) {
+      const a = f(i, 0.96),
+        b = f(i + 1, 0.96);
+      tri(f(i, 0), a, [a[0] + 0.021, a[1] + 0.015, a[2]], c, 36);
+      tri(a, b, f(i + 1, 0.912), c, 36);
+    }
+    return;
+  }
   for (let i = 0; i < 8; i++) {
     link(f(i, 0), f(i, 0.96), 0.005, 0.006, c, 36, 3);
     if (hanging) {
@@ -170,7 +180,7 @@ export function dungeonProp(g, t, n) {
   const near = x * x + z * z < 196;
   if (/wall torch|torch holder|wall sconce/.test(name)) sconce(g, t);
   else if (/spiderweb|small web|cobweb/.test(name)) {
-    if (near) web(g, t, n);
+    web(g, t, n, near);
   } else if (/stalagmite|flowstone/.test(name)) {
     const { taper } = rig(g, x, y, z, n * 6.28);
     const col = 0x867560;
@@ -214,7 +224,6 @@ export function dungeonProp(g, t, n) {
   } else if (/skeleton|bone|rib cage|skull|spine/.test(name) && !/armor|helm|shield|throne|mask/.test(name))
     remains(g, t, n, near);
   else if (/floor cracks|^blood( smear)?$/.test(name)) {
-    if (!near) return true;
     const { tri } = rig(g, x, y, z, n * 6.28);
     const crack = name === 'floor cracks';
     for (let j = 0; j < 5; j++) {
