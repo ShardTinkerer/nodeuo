@@ -34,6 +34,7 @@ import { openInteractionCatalog } from './interaction-catalog-ui.js';
 import { ensureGameDomUiStyles, sideRailOccupancy } from './game-dom-ui.js';
 import { reconcileNegotiatedMovement } from './movement-reconciliation.js';
 import { installStandardGumpEvents } from './standard-gump-events.js';
+import { installEventPanels } from './event-panels.js';
 import { resolveMouseRunState } from '../shared/mouse-walk.js';
 import {
   buildAttackReq,
@@ -114,10 +115,7 @@ const lazyGuildOverlay     = () => import('../ui/gumps/guild-gump.js').then((m) 
 const lazyVendorSearchGump = () => import('../ui/gumps/vendor-search-gump.js').then((m) => m.VendorSearchGump);
 const lazyVirtueGump       = () => import('../ui/gumps/virtue-gump.js').then((m) => m.VirtueGump);
 const lazyKrampusGump      = () => import('../ui/gumps/krampus-ledger-gump.js').then((m) => m.KrampusLedgerGump);
-const lazyTotGump          = () => import('../ui/gumps/trick-or-treat-gump.js').then((m) => m.TrickOrTreatGump);
 const lazyCasinoGump       = () => import('../ui/gumps/fire-casino-gump.js').then((m) => m.FireCasinoGump);
-const lazyVvVBattleGump    = () => import('../ui/gumps/vvv-battle-gump.js').then((m) => m.VvVBattleGump);
-const lazyVvVExtraGumps    = () => import('../ui/gumps/vvv-extra-gumps.js');
 const lazyPetTrainingGump  = () => import('../ui/gumps/pet-training-gump.js').then((m) => m.PetTrainingGump);
 const lazyMLQuestsOverlay  = () => import('../ui/gumps/mlquests-gump.js').then((m) => m.MLQuestsGump);
 const lazyAchievementGump  = () => import('../ui/gumps/achievement-progress-gump.js').then((m) => m.AchievementProgressGump);
@@ -661,6 +659,7 @@ export class GameScene extends Scene {
       if (gump) this._ui.removeGump(gump);
     });
     installStandardGumpEvents(this);
+    installEventPanels(this);
     this._sub('paperdoll:open',   (info) => {
       // Server's 0x88 carries `text` = "<name>, <title>" or just "<name>".
       // Stash it on the mobile so the gump (and any future hover label)
@@ -1075,28 +1074,9 @@ export class GameScene extends Scene {
         return new (await lazyKrampusGump())({ net: this._net, nice: nice | 0, naughty: naughty | 0 });
       });
     });
-    this._sub('ui:trick-or-treat:open', ({ payload } = {}) => {
-      this._showServerPanel('trick-or-treat', async () => {
-        const view = payload ? JSON.parse(payload) : {};
-        return new (await lazyTotGump())({ ...view, net: this._net });
-      });
-    });
     this._sub('ui:casino:open', () => {
       this._toggleGump('casino',
         async () => new (await lazyCasinoGump())({ net: this._net }));
-    });
-    this._sub('ui:vvv:open', ({ payload }) => {
-      this._showServerPanel('vvv', async () => {
-        const [view, side, pts, cities, ...tail] = (payload ?? '|none|0|').split('|');
-        const opts = { side, points: pts | 0, cities: (cities ?? '').split(',').filter(Boolean),
-          ...(tail.length ? JSON.parse(tail.join('|')) : {}), net: this._net };
-        if (view === 'members')   return new (await lazyVvVExtraGumps()).VvVMemberListGump(opts);
-        if (view === 'stats')     return new (await lazyVvVExtraGumps()).VvVStatisticsGump(opts);
-        if (view === 'rewards')   return new (await lazyVvVExtraGumps()).VvVRewardStoreGump(opts);
-        if (view === 'missions')  return new (await lazyVvVExtraGumps()).VvVMissionBoardGump(opts);
-        if (view === 'standard')  return new (await lazyVvVExtraGumps()).VvVBattleStandardGump(opts);
-        return new (await lazyVvVBattleGump())(opts);
-      });
     });
     this._sub('ui:pet-training:open', ({ payload }) => {
       this._toggleGump('pet-training', async () => {
@@ -3412,30 +3392,6 @@ export class GameScene extends Scene {
    *  either a gump instance (eager import) or a Promise resolving to one
    *  (lazy `await import(...)`). Lazy mode lets rarely-opened gumps stay
    *  out of the main bundle until the player first opens them. */
-  // Server replies refresh a window or change its page. Only the latest
-  // reply may mount after a lazy import, even across a disconnect.
-  async _showServerPanel(key, factory) {
-    const ui = this._ui;
-    if (!ui) return;
-    const pending = this._panelRequests ??= new Map();
-    pending.set(key, factory);
-    try {
-      const panel = await factory();
-      if (ui !== this._ui || pending.get(key) !== factory) return panel.destroy?.();
-      const old = ui.findGump(g => g._toggleKey === key);
-      if (old) {
-        if (old.type === panel.type) panel.setPosition(old.x, old.y);
-        ui.removeGump(old);
-      }
-      panel._toggleKey = key;
-      ui.addGump(panel);
-    } catch (e) {
-      console.error(`[gump:${key}] refresh failed:`, e);
-    } finally {
-      if (pending.get(key) === factory) pending.delete(key);
-    }
-  }
-
   _toggleGump(key, factory) {
     if (!this._ui) return null;
     const existing = this._ui.findGump((g) => g._toggleKey === key);
