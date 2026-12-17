@@ -32,6 +32,8 @@ In **Performance lab**, use the live timeline and the incident selector. Each co
 
 Run `pnpm release:check` from the repository root with installed dependencies, the local data required by the server, and a browser available to the Playwright audits. The dependency audit requires registry access. This command runs Git whitespace and architecture checks, the dependency audit, a selected server regression suite, crash recovery, mixed sockets, two admin browser checks, the client test suite, the production client build and eight smoke tests. Failure stops the run. It does not publish, push, change a running shard or create CI workflows.
 
+The release check also tests launcher settings, the bridge, production listener defaults and both production and development dependencies. Use `pnpm release:check --github` to match open alerts with the candidate using the authenticated GitHub CLI. See the [production upgrade guide](production-security.md) for network settings and rollout steps.
+
 The recovery drill terminates a disposable writer inside a transaction. It checks the recovered WAL, rolled-back edits, a detached backup, integrity and the recovered item's ownership. Admin backup rehearsals use an isolated worker and a temporary copy. Neither test replaces scheduled backups or a full restore rehearsal on the deployment hardware.
 
 For additional load and AI scenarios, follow the [server pressure guide](../architecture/server-pressure.md). The mixed test uses local protocol clients. Throughput and latency on an actual deployment require measurements on that hardware and network.

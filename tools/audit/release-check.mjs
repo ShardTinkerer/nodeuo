@@ -27,10 +27,21 @@ const test = (where, workers, ...files) =>
 
 add('Whitespace', 'git', ['diff', '--check', 'HEAD']);
 script('Architecture limits', 'architecture-budget');
-add('Workspace dependencies', node, [pkg, 'audit']);
+add('Production and workspace dependencies', node, [pkg, 'run', 'audit:security']);
+if (process.argv.includes('--github')) script('Dependabot alerts', 'dependency-alerts', '--github');
+add('Launcher isolation and lifecycle', node, [pkg, '--dir', 'apps/control-panel', 'test']);
+test('bridge', 2);
 test(
   'server',
   2,
+  'server-production.test.js',
+  'world-boot-recovery.test.js',
+  'admin-server.test.js',
+  'game-websocket-server.test.js',
+  'wave2-architecture.test.js',
+  'character-slot-config.test.js',
+  'tcp-adapter.test.js',
+  'local-control.test.js',
   ...'incident-window incident-costs mixed-patrol transaction-recovery event-direction haunted-tide harbour-watch aurora outbound-queues movement-visibility login-phases ai-pressure ai-perception combat-formulas enemy-behaviors gameplay-catalog-audit hunt.test boat-visibility boat-transactions realm-cycle async-login position-backlog mixed-regressions save-stages admin-routes performance-lab nodeuo-wave7 nodeuo-wave6 nodeuo-wave4 templates-ai native-client-login performance-wave3 mount-layer regional-scenes server-pressure ai-step ai-graphs nodeuo-replication nodeuo-modern operational-diagnostics sqlite-persistence persistence.test corpse-decay-broadcast'.split(
     ' ',
   ),

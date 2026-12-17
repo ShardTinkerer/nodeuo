@@ -4,6 +4,44 @@ All notable NodeUO changes are documented here. Application releases use
 [Semantic Versioning](https://semver.org/). The independently negotiated
 `@uo/nodeuo-protocol` package keeps its own schema-package version.
 
+## [1.3.0] - 2026-12-17
+
+### Upgrade notes
+
+- Read the [production upgrade guide](https://github.com/nerdrip/nodeuo/blob/v1.3.0/docs/operations/production-security.md)
+  before restarting a public shard. Back up the entire save directory.
+- Set `UO_GAME_ORIGINS` for browser clients on a separate host or port.
+  Production and public bridge listeners require `UO_BRIDGE_ALLOW`. Set
+  `UO_BRIDGE_ORIGINS` for browser clients served outside loopback.
+- Production disables automatic account creation. Configured panel and
+  bootstrap passwords must be at least 12 characters. If enabled, the local
+  shutdown token must be at least 32 characters.
+
+### Security and reliability
+
+- Enforced browser origin policies, stricter listener configuration and
+  admin connection restrictions. Removed raw login data from routine
+  diagnostics and scoped launcher settings to individual services.
+- Bounded concurrent bridge sessions and the wait for the first packet.
+  Cluster workers now consume short-lived game relay grants atomically.
+- Abort startup if account restoration fails. Improved save recovery,
+  movement delivery under load and cleanup of delayed client windows.
+- Added production and workspace dependency checks, direct manifest
+  verification for GitHub advisories and launcher and bridge regressions
+  to the local release checks.
+
+### Gameplay and client
+
+- Restored creature pursuit and corrected combat, trade and quest lifecycles.
+  Completed 17 quests, four player commands and three arcane invocations.
+- Added regional weather, seasonal events, the Haunted Tide, the Amber Tern
+  and the Northern Lights over Dagger Isle.
+- Expanded 2D and 3D presentation with animated creatures, dyeable gear,
+  portraits, fitting rooms, cinematic replays and 3D Studio.
+- Classic TCP and browser clients keep their existing UO packet formats.
+  Optional NodeUO features still require negotiation. The separate schema
+  package stays at 2.1.0.
+
 ## [1.2.0] - 2026-12-15
 
 This is the first tagged release since 1.0.0. It includes the 1.1.0
@@ -173,6 +211,7 @@ First tagged end-to-end release.
 - The standard game-system performance audit processes over 300,000 actions per
   second on the release verification host.
 
+[1.3.0]: https://github.com/nerdrip/nodeuo/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/nerdrip/nodeuo/compare/v1.0.0...v1.2.0
 [1.1.0]: https://github.com/nerdrip/nodeuo/compare/v1.0.0...1e38608457b3945b48dc18f4fd8132a4c42cd894
 [1.0.0]: https://github.com/nerdrip/nodeuo/releases/tag/v1.0.0

@@ -119,6 +119,12 @@ launchers do not print your configured admin password. For a new
 network-exposed shard, set `UO_BOOTSTRAP_ADMIN_PASSWORD` separately to create
 the first game Admin account.
 
+For production, set `NODE_ENV=production` and configure `UO_GAME_ORIGINS`
+when the client is on a different host or port. The optional bridge requires
+`UO_BRIDGE_ALLOW` in production even on loopback. Review the
+[production upgrade guide](docs/operations/production-security.md) before
+switching traffic to the new server.
+
 The server allows five characters per account by default. Set
 `UO_CHARACTER_SLOTS=1` through `7`, or change **Character slots** in the launcher
 settings before starting it. See [character accounts](docs/character-accounts.md)

@@ -297,16 +297,19 @@ without launchers. `pnpm client` starts Vite separately on port `5173`.
 | Variable | Effect |
 | --- | --- |
 | `UO_HOST`, `UO_PORT` | Bind the WebSocket server. Defaults to `127.0.0.1` and `2593`. |
+| `UO_GAME_ORIGINS` | Allow these exact browser origins (comma-separated, including scheme and port). Set this for a separate client host or port in production. |
 | `UO_TCP_HOST`, `UO_TCP_PORT` | Enable TCP by setting a separate port. Host inherits `UO_HOST`. |
 | `UO_SHARD_NAME`, `UO_ADVERTISED_ADDRESS` | Set the shard name and the address advertised to clients. |
 | `UO_ADMIN_HOST`, `UO_ADMIN_PORT` | Bind the web panel. The admin launchers use `127.0.0.1` and `2596`. |
 | `UO_ADMIN_USER`, `UO_ADMIN_PASS` | Configure panel credentials. Setting the password or admin port enables the panel. |
 | `UO_BOOTSTRAP_ADMIN_PASSWORD` | Create a persistent game Admin named by `UO_ADMIN_USER` on an empty account table. Existing passwords are preserved. |
-| `UO_DEV_AUTO_ACCEPT` | Auto-create unknown accounts locally. Set to `0` for production or any non-loopback game listener. |
+| `UO_DEV_AUTO_ACCEPT` | Auto-create unknown accounts locally. Defaults to `0` in production. Set to `0` on any non-loopback game listener. |
+| `UO_BRIDGE_ALLOW`, `UO_BRIDGE_ORIGINS` | Limit the optional bridge to specific `host:port` targets and browser origins. Production requires explicit targets, even on loopback. |
 | `UO_CHARACTER_SLOTS` | Allow 1–7 slots per account, default 5. Lowering the limit preserves existing characters. |
 | `UO_SAVE_DIR` | Override the default `saves/` directory. Use an absolute path for a predictable location. |
 
-**Before exposing a service**, replace launcher credentials and set a separate
+**Before exposing a service**, follow the [production upgrade guide](docs/operations/production-security.md).
+Replace launcher credentials and set a separate
 bootstrap password for a new shard. Only local development with automatic
 account creation can reuse `UO_ADMIN_PASS` for the first game account.
 Public game listeners validate supplied bootstrap passwords at 12 or more
@@ -434,7 +437,7 @@ the entire figure fall back to the compatible Classic layout.
 | [packages/nodeuo-protocol](packages/nodeuo-protocol) | Independently versioned NodeUO JSON schemas |
 | [packages/extractor](packages/extractor) | Offline conversion and atlas generation using Node.js and sharp |
 
-Application version `1.2.0` follows [package.json](package.json). The private
+Application version `1.3.0` follows [package.json](package.json). The private
 [JSON protocol package](packages/nodeuo-protocol/package.json) is at `2.1.0`.
 See the [changelog](CHANGELOG.md) for release history.
 
@@ -505,6 +508,7 @@ Browser audits need local game data and the browser specified by the audit.
 | [The Northern Lights over native TCP](docs/game-systems/northern-lights.md) | `node tools/audit/gm-land.mjs --aurora` |
 | [First arrival and movement](docs/architecture/arrival-streaming.md) | `pnpm --dir apps/client exec vitest run arrival-streaming` |
 | [Local release checks and recovery](docs/operations/field-release.md) | `pnpm release:check` |
+| [Production security and deployment](docs/operations/production-security.md) | `pnpm audit:security`, `pnpm release:check --github` |
 | [Mixed client pressure test](docs/architecture/server-pressure.md) | `node tools/audit/mixed-shard.mjs --groups 2 --save` |
 | [Regional weather and events](docs/regional-scenes.md) | `node tools/audit/diorama-browser.mjs --edition` and repeat with `--originals` |
 | Workspace | `pnpm lint`, `pnpm test`, `pnpm build` |

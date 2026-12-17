@@ -1,7 +1,7 @@
 {
   "name": "ultima-online",
   "private": true,
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Ultima Online shard (ServUO port) + browser client (ClassicUO port), Node.js + WebSocket",
   "license": "AGPL-3.0-or-later",
   "type": "module",
@@ -35,6 +35,8 @@
     "audit:regression": "node tools/audit/diorama-regression.mjs",
     "originals:check": "node packages/extractor/check-originals.mjs",
     "audit:equipment-window": "node tools/audit/equipment-window.mjs",
+    "audit:security": "pnpm audit --prod && pnpm audit && node --test tools/audit/dependency-alerts.test.mjs",
+    "audit:security:github": "node tools/audit/dependency-alerts.mjs --github",
     "release:check": "node tools/audit/release-check.mjs",
     "audit:performance-lab": "node tools/audit/performance-lab.mjs --all && node tools/audit/performance-lab-browser.mjs",
     "docs:script-api": "node tools/audit/scripting-reference.mjs",
