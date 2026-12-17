@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import test from 'node:test';
+import { Script } from 'node:vm';
+import { Window } from 'happy-dom';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const APP = resolve(HERE, '..');
@@ -22,10 +24,18 @@ function sortedUnique(values) {
   return [...new Set(values)].sort();
 }
 
-test('renderer script is syntactically valid', () => {
-  const scripts = [...renderer.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script\s*>/gi)];
-  assert.equal(scripts.length, 1);
-  assert.doesNotThrow(() => new Function(scripts[0][1]));
+test('renderer script is syntactically valid', async () => {
+  const window = new Window();
+  try {
+    const template = window.document.createElement('template');
+    template.innerHTML = renderer;
+    const scripts = template.content.querySelectorAll('script');
+    assert.equal(scripts.length, 1);
+    assert.equal(scripts[0].hasAttribute('src'), false);
+    assert.doesNotThrow(() => new Script(scripts[0].textContent, { filename: 'renderer.html' }));
+  } finally {
+    await window.happyDOM.close();
+  }
 });
 
 test('control panel exposes every importer supported by the orchestrator', () => {

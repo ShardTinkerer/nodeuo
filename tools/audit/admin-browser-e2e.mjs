@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -341,6 +342,22 @@ try {
       await frame.locator('.modal-bg [data-kind]').selectOption('static');
       assert.equal(await frame.locator('.modal-bg [data-upload-properties] .field-grid').count(), 1,
         'custom asset visual property editor missing');
+      // Exercise the real browser PNG decoder. Closing the modal must not
+      // publish either file to the asset catalogue.
+      const fileInput = frame.locator('.modal-bg [data-file]');
+      const preview = frame.locator('.modal-bg .upload-preview');
+      const png = await page.evaluate(() => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 3;
+        canvas.height = 2;
+        return canvas.toDataURL('image/png').split(',')[1];
+      });
+      await fileInput.setInputFiles({ name: 'sample.png', mimeType: 'image/png', buffer: Buffer.from(png, 'base64') });
+      await preview.locator('canvas').waitFor({ state: 'visible', timeout: 5000 });
+      assert.match(await preview.textContent(), /sample\.png.*3×2/);
+      await fileInput.setInputFiles({ name: 'empty.png', mimeType: 'image/png', buffer: Buffer.alloc(0) });
+      await preview.getByText(/PNG must be between/).waitFor({ state: 'visible', timeout: 5000 });
+      assert.equal(await preview.locator('canvas').count(), 0);
       await frame.locator('.modal-bg [data-cancel]').click();
     }
   }

@@ -4,6 +4,19 @@ All notable NodeUO changes are documented here. Application releases use
 [Semantic Versioning](https://semver.org/). The independently negotiated
 `@uo/nodeuo-protocol` package keeps its own schema-package version.
 
+## [1.3.2] - 2026-12-17
+
+This patch includes the shard and bridge safeguards from 1.3.0 and 1.3.1.
+When upgrading from 1.2, review [production settings and backup
+steps](https://github.com/nerdrip/nodeuo/blob/v1.3.2/docs/operations/production-security.md).
+Existing 1.3.x settings and classic UO packets are unchanged.
+
+- Resolve admin navigation through immutable registered views.
+- Enforce PNG file size and dimension limits before previewing custom art.
+- Parse the desktop launcher template without executing scripts in the
+  syntax check. Include admin rendering and account lifecycle regressions
+  in every release check.
+
 ## [1.3.1] - 2026-12-17
 
 Upgrading from 1.2 or earlier? Check the [production settings and backup
@@ -232,6 +245,7 @@ First tagged end-to-end release.
 - The standard game-system performance audit processes over 300,000 actions per
   second on the release verification host.
 
+[1.3.2]: https://github.com/nerdrip/nodeuo/compare/v1.3.1...v1.3.2
 [1.3.1]: https://github.com/nerdrip/nodeuo/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/nerdrip/nodeuo/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/nerdrip/nodeuo/compare/v1.0.0...v1.2.0

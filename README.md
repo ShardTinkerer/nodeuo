@@ -437,7 +437,7 @@ the entire figure fall back to the compatible Classic layout.
 | [packages/nodeuo-protocol](packages/nodeuo-protocol) | Independently versioned NodeUO JSON schemas |
 | [packages/extractor](packages/extractor) | Offline conversion and atlas generation using Node.js and sharp |
 
-Application version `1.3.1` follows [package.json](package.json). The private
+Application version `1.3.2` follows [package.json](package.json). The private
 [JSON protocol package](packages/nodeuo-protocol/package.json) is at `2.1.0`.
 See the [changelog](CHANGELOG.md) for release history.
 

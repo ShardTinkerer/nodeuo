@@ -32,8 +32,14 @@ it('opens only registered admin views and logs tab names separately from the for
     'tabs', 'activeView', 'directorDirty', 'logTimer', 'animTimer', 'opsTestPoll', 'activate', 'registerTab',
   ]);
   const render = vi.fn(() => { throw new Error('test failure'); });
+  expect(() => registerTab('unsupported', 'not a renderer')).toThrow('Tab renderer must be a function');
+  const external = vi.fn();
+  registerTab('studio', external);
+  await activate('studio');
+  expect(external).toHaveBeenCalledOnce();
   registerTab('statistics', render);
   await activate('unlisted');
+  await activate('constructor');
   expect(window.stopLiveFollow).not.toHaveBeenCalled();
   await activate('statistics');
   expect(render).toHaveBeenCalledOnce();
@@ -67,19 +73,74 @@ it('renders an animation frame only for numeric action and body identifiers', as
   expect(host.textContent).toContain('Invalid animation action');
 });
 
-it('renders the upload file name as text and revokes blob URLs on load and error', () => {
-  const { previewUpload } = loadDeclarations('assets-workbench.html', ['size', 'previewUpload']);
+function openUpload() {
+  const methods = loadDeclarations('assets-workbench.html', ['size', 'pngDimensions', 'previewUpload', 'readPngUpload']);
   const host = document.createElement('div');
-  const file = { name: 'Tile <A> & B.png', size: 512 };
-  window.URL.createObjectURL = () => 'blob:http://admin.local/preview';
-  window.URL.revokeObjectURL = vi.fn();
-  previewUpload(host, file);
-  expect(host.textContent).toBe('Tile <A> & B.png · 512 B');
-  host.querySelector('img').onload();
-  previewUpload(host, file);
-  host.querySelector('img').onerror();
-  expect(window.URL.revokeObjectURL).toHaveBeenCalledTimes(2);
-  expect(host.querySelector('img')).toBeNull();
+  document.body.append(host);
+  const drawImage = vi.fn();
+  window.HTMLCanvasElement.prototype.getContext = () => ({ drawImage });
+  window.createImageBitmap = vi.fn();
+  return { ...methods, host, drawImage };
+}
+
+function pngFile(width = 1, height = 1) {
+  // Only header dimensions vary in tests using the mocked bitmap decoder.
+  const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+  bytes.writeUInt32BE(width, 16);
+  bytes.writeUInt32BE(height, 20);
+  return new window.File([bytes], 'Tile <A> & B.png', { type: 'image/png' });
+}
+
+it('bounds preview resolution, keeps the file name literal and releases the bitmap on success or draw failure', async () => {
+  const { previewUpload, host, drawImage, readPngUpload } = openUpload();
+  const bitmap = { close: vi.fn() };
+  window.createImageBitmap.mockResolvedValue(bitmap);
+  const file = pngFile(4096, 4096);
+  await previewUpload(host, file);
+  expect(host.textContent).toContain('Tile <A> & B.png · 68 B · 4096×4096');
+  expect(host.querySelector('canvas')).toMatchObject({ width: 260, height: 260 });
+  expect(drawImage).toHaveBeenCalledWith(bitmap, 0, 0, 260, 260);
+  expect(bitmap.close).toHaveBeenCalledOnce();
+  drawImage.mockImplementationOnce(() => { throw new Error('Drawing failed'); });
+  await previewUpload(host, pngFile(4096, 1));
+  expect(host.textContent).toContain('Drawing failed');
+  expect(bitmap.close).toHaveBeenCalledTimes(2);
+  expect(host.querySelector('canvas')).toBeNull();
+  await expect(readPngUpload(pngFile())).resolves.toMatch(/^data:image\/png;base64,iVBOR/);
+});
+
+it('rejects invalid PNG sizes, headers and dimensions before decoding or starting a FileReader', async () => {
+  const { previewUpload, host, readPngUpload } = openUpload();
+  const read = vi.spyOn(window.FileReader.prototype, 'readAsDataURL');
+  const wrongChunk = new Uint8Array(await pngFile().arrayBuffer());
+  wrongChunk[12] = 0;
+  for (const file of [
+    { size: 0 }, { size: 6 * 1024 * 1024 + 1 }, new window.File(['short'], 'short.png'),
+    new window.File([new Uint8Array(33)], 'invalid.png'), new window.File([wrongChunk], 'invalid.png'),
+    pngFile(0, 1), pngFile(1, 0), pngFile(4097, 1), pngFile(1, 4097),
+  ]) {
+    await previewUpload(host, file);
+    await expect(readPngUpload(file)).rejects.toThrow(/PNG/);
+  }
+  expect(window.createImageBitmap).not.toHaveBeenCalled();
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('closes late bitmaps without overwriting a replacement preview', async () => {
+  const { previewUpload, host, drawImage } = openUpload();
+  const pending = Promise.withResolvers();
+  const first = { close: vi.fn() }, latest = { close: vi.fn() };
+  window.createImageBitmap.mockReturnValueOnce(pending.promise).mockResolvedValueOnce(latest);
+  const stale = previewUpload(host, pngFile(32, 32));
+  await vi.waitFor(() => expect(window.createImageBitmap).toHaveBeenCalledOnce());
+  await previewUpload(host, pngFile(16, 16));
+  pending.resolve(first);
+  await stale;
+  expect(first.close).toHaveBeenCalledOnce();
+  expect(latest.close).toHaveBeenCalledOnce();
+  expect(drawImage).toHaveBeenCalledOnce();
+  expect(host.querySelectorAll('canvas')).toHaveLength(1);
+  expect(host.textContent).toContain('16×16');
 });
 
 function openEditor() {

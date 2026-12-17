@@ -230,10 +230,15 @@ window.logout = logout;
 const tabs = new Map();
 let activeView;
 let directorDirty;
-function registerTab(name, fn) { tabs.set(name, fn); }
-function activate(name) {
-  const render = tabs.get(name);
-  if (!render) return;
+function registerTab(name, render) {
+  if (typeof render !== 'function') throw new TypeError('Tab renderer must be a function');
+  const external = ['studio', 'scriptstudio', 'modelstudio', 'docs'].includes(name);
+  tabs.set(name, Object.freeze({ name, render, external }));
+}
+function activate(requested) {
+  const tab = tabs.get(requested);
+  if (!tab) return;
+  const { name } = tab;
   if(activeView==='director' && directorDirty?.() && !confirm('Leave Director and discard unsaved drafts?')) {
     history.replaceState(null,'','#director');
     return;
@@ -245,7 +250,7 @@ function activate(name) {
   }
   // External workbenches have their own history entry. Retain the current
   // shell location so that Back does not immediately redirect again.
-  if (['studio', 'scriptstudio', 'modelstudio', 'docs'].includes(name)) return render();
+  if (tab.external) return tab.render();
   activeView = name;
   if (name !== 'logs' && logTimer) { clearInterval(logTimer); logTimer = null; }
   if (name !== 'animations' && animTimer) { clearInterval(animTimer); animTimer = null; }
@@ -261,7 +266,7 @@ function activate(name) {
   }
   document.getElementById('main').innerHTML = '';
   const rendered = Promise.resolve().then(() => {
-    if (!viewSignal.aborted) return render();
+    if (!viewSignal.aborted) return tab.render();
   }).catch((error) => {
     if (viewSignal.aborted || error?.name === 'AbortError') return;
     console.error('[admin-ui] tab %s failed', name, error);
