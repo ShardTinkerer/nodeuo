@@ -38,6 +38,22 @@ The recovery drill terminates a disposable writer inside a transaction. It check
 
 For additional load and AI scenarios, follow the [server pressure guide](../architecture/server-pressure.md). The mixed test uses local protocol clients. Throughput and latency on an actual deployment require measurements on that hardware and network.
 
+### Wider regression checks
+
+Run these from the repository root when a change spans multiple systems.
+
+| Command | Coverage |
+| --- | --- |
+| `pnpm audit:systems` | Seven package suites, isolated shard boot, script registration, Script Studio and quest prerequisites |
+| `pnpm audit:systems:full` | Adds local art, world data, Chromium, admin, classic TCP, restart and GM Land recovery checks |
+| `pnpm audit:quality:full` | Additional checks for rendering, movement, packets, combat, inventory, gumps, NPCs, spawns, maps and persistence |
+| `pnpm --dir apps/server exec vitest run activity-lifecycle game-systems` | Activity stages, scoped events, persistence and reward delivery |
+| `node tools/audit/mixed-shard.mjs --siege --groups 2 --rounds 4` | Mixed clients, movement and reconnects under load |
+
+Read the reports in `artifacts/nodeuo-systems-audit.json` and
+`artifacts/nodeuo-quality-audit.json`. Some suites overlap. Count each
+test once when comparing releases.
+
 ## Reproduce the paired views
 
 Use a local Classic installation for the first pass. Add the optional pack in `apps/client/public/custom/nodeuo-originals` for the second. The Classic pass blocks access to private pack URLs. Both runs use a disposable GM Land process, including the standard Trammel terrain. The script checks front delivery, local particle generation, coverage, a temporary barricade and its removal. It captures the actual client in both views. The 3D geometry is shared, so the two packs can look very similar.

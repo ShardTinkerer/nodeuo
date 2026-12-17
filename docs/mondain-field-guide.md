@@ -41,6 +41,37 @@ Players on the separate Exodus chain can still summon with six mechanical
 components. When both routes qualify, the paid chain takes priority. The key
 alone cannot waive the chain's component cost or advance its altar stage.
 
+## Quest landmarks on an existing shard
+
+New worlds receive these landmarks during `[createworld`. On an existing
+world, back up the save and sign in as an Admin. Run `[questlandmarks apply`
+to add missing landmarks from all four sets, or choose just one set.
+
+| Command | What it restores |
+| --- | --- |
+| `[questlandmarks apply haochi` | Three quest characters on Tokuno |
+| `[questlandmarks apply dungeons` | Underworld entrances, exits and chests, plus the Citadel altar and passages |
+| `[questlandmarks apply weald` | Twisted Weald altar and exit |
+| `[questlandmarks apply exodus` | Exodus altar in Ilshenar |
+
+Check the added and failed counts for each set. When the command adds
+content it requests a save. Confirm that the save completed before restarting.
+
+### Haochi's trials
+
+Start with `[chain start haochis-trials`. Check the current objective with
+`[chain status haochis-trials` and claim each completed stage with
+`[chain advance haochis-trials`.
+
+1. Meet the master at Makoto Shrine (718, 1163) for three duels.
+2. Bring a pen and a blank scroll. Use `[craft 22250` for calligraphy.
+3. Use `[meditate` for two hours in total. Resume after moving, fighting or logging out.
+4. Visit Daimyo Tao in Zento (737, 1255). Escort the pilgrim to the Makoto gate
+   (802, 1204) within 30 minutes. Wait for the pilgrim before selecting Isamu-Jima.
+5. Defeat an Oni.
+6. Defeat a Yamandon.
+7. Speak to the emperor in Zento (733, 1255).
+
 ## Masteries and companions
 
 - `[mastery gump` opens the web panel. `[mastery list bard` works from chat.

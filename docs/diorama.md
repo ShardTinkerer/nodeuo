@@ -64,7 +64,7 @@ The commands `[fps`, `[3d eyes` and `[3d fps` open the first-person view. Use `[
 
 After updating, restart GM Land with the Town layout. When an older save first loads town revision 5, the market appears only if its spot is clear. The market chest is separate from the three locked practice chests. Opening it again does not replenish the contents.
 
-See the [screenshot gallery](../README.md#screenshots). In first person, open **Camera** for **Reset** and **Refresh**.
+See the [screenshot gallery](#screenshot-gallery). In first person, open **Camera** for **Reset** and **Refresh**.
 
 ## A close look in 3D
 
@@ -218,7 +218,7 @@ Use `--adventure` to check the Lantern Row quest, `--watch` for an on-foot Brita
 
 Use `--watch --witness` to connect two separate browser sessions. A Player buys supplies and retrieves the lens on foot. Another Player remains in 2D by the bridge and checks that the same lamp changes state. Use `--house` to place and erase a wall and switch floors on a new foundation. Use `--adventure --firefox` with Playwright Firefox and port 5173 free to check the second browser engine. The Firefox run binds the local Vite server to the sign-in origin so that module workers load from the same origin.
 
-The `--profile` option measures client performance in the isometric view, in each 3D view and after returning to 2D. Add `--cycles` to check repeated transitions and forced context loss. See the [performance report](audits/client-performance-2026-12-15.md) and [adventure checks](audits/3d-adventure-2026-12-15.md) for results and reproduction steps.
+The `--profile` option measures client performance in the isometric view, in each 3D view and after returning to 2D. Add `--cycles` to check repeated transitions and forced context loss. See the archived [performance report](https://github.com/nerdrip/nodeuo/blob/v1.3.2/docs/audits/client-performance-2026-12-15.md) and [adventure checks](https://github.com/nerdrip/nodeuo/blob/v1.3.2/docs/audits/3d-adventure-2026-12-15.md) for results and reproduction steps.
 
 ### Models and camera
 
@@ -257,7 +257,7 @@ Sign in again and select the other art pack to compare textures. Buildings, pass
 
 ### Automated comparison
 
-The [Trammel test report](audits/trammel-3d-2026-12-15.md) records results for both packs, details of the bridge crossing and the limits of the tests.
+The [Trammel test report](https://github.com/nerdrip/nodeuo/blob/v1.3.2/docs/audits/trammel-3d-2026-12-15.md) records results for both packs, details of the bridge crossing and the limits of the tests.
 
 Run the following commands from the repository root. The first works without the private art pack. The full comparison requires Originals for the second run and both sets of captures for the gallery.
 
@@ -272,3 +272,70 @@ The test starts a temporary GM Land process and visits locations outside the tes
 Find the results in `artifacts/diorama/trammel` and `artifacts/diorama/trammel-originals`. The suffixes `classic`, `day`, `night` and `orbit` identify the isometric view, daytime and nighttime first-person views, and the diorama. Open `artifacts/NodeUO-3D/index.html` to browse the offline gallery. If available, it also includes earlier shots from `trammel-before` and demonstrations of characters, combat and the editor. Keep generated gallery files and private textures out of Git.
 
 Run the gallery command again after a field test or an encounter. Open `artifacts/NodeUO-3D/rendering.html` for the latest captures. **Classic / Originals** compares material sets. **Before / After** compares revisions with the same set. Posed studies are labelled separately from gameplay.
+
+## Screenshot gallery
+
+Use **F8** to switch between the two views of Moonwell. In GM Land, enter
+`[gmland gate` at night, walk a few tiles east and turn northwest to see the
+lanterns around the portal. Press **H** to hide the controls in first person.
+
+| Classic · Moonwell in the browser | Diorama · The same square in 3D |
+| --- | --- |
+| [![Moonwell in the isometric browser client](screenshots/moonwell-classic.png)](screenshots/moonwell-classic.png) | [![The same square from above in WebGL 2](screenshots/moonwell-orbit.jpg)](screenshots/moonwell-orbit.jpg) |
+| **Britain** · Across the castle bridge | **Trammel** · Above the falls |
+| [![First-person view across a wooden bridge through the open castle arch](screenshots/britain-bridge.jpg)](screenshots/britain-bridge.jpg) | [![A waterfall seen over the railing of a bridge on Trammel](screenshots/trammel-falls.jpg)](screenshots/trammel-falls.jpg) |
+| **Britain** · The smithy at night | **GM Land** · Looting a chest in 3D |
+| [![Anvils and chain mail lit by three forges](screenshots/britain-smithy.jpg)](screenshots/britain-smithy.jpg) | [![An open wooden chest with coins, a potion and the Take controls](screenshots/market-chest.jpg)](screenshots/market-chest.jpg) |
+
+### The Unlit Lantern
+
+The [Britain night watch](game-systems/bridge-watch.md) starts at the east end of the bridge.
+These two views use Classic materials in a temporary GM Land session.
+
+| Crossing the drawbridge in shoulder view | Relighting the lamp in first person |
+| --- | --- |
+| [![A traveller approaching the castle in the rain](screenshots/watch-bridge.png)](screenshots/watch-bridge.png) | [![Elian beside the lit lantern with sparks rising over the gate](screenshots/watch-lantern.png)](screenshots/watch-lantern.png) |
+
+### Creatures and 3D Studio
+
+For a 26-second private show, enter `[gmland legends` from the map in
+GM Land, then press **F8**. Face west and watch the castle courtyard.
+Try the [3D field guide](3d-legends.md) for the controls, full
+animation workflow, spell rehearsal, weather and profiling tour.
+
+Enter `[gmland bestiary` to visit [Bestiary Island](3d-island.md).
+Face north, then Alt-click a figure to compare the native sprite and 3D
+animation. Both art sets stream models on demand. The [3D model catalogue](3d-model-coverage.md)
+covers 621 creature and character profiles, with 37 [imported rigs](../apps/client/public/client-rigs/CREDITS.md)
+and a native model for every profile. Run `node tools/audit/model-folio.mjs`
+to browse the animated library offline without a shard or a game data export.
+
+The bestiary image shows a staged encounter in the client renderer. In
+[3D Studio](3d-studio.md), you can preview a dragon in the admin panel
+before publishing a model override.
+
+| Bestiary · Crimson dragon | 3D Studio · Model preview |
+| --- | --- |
+| [![A crimson dragon spreading its wings between two fires](screenshots/crimson-dragon.jpg)](screenshots/crimson-dragon.jpg) | [![Dragon preview with material, scale and rotation controls](screenshots/3d-studio.jpg)](screenshots/3d-studio.jpg) |
+| **GM Land** · Frost at the castle | **3D Studio** · Skeleton and sprite in motion |
+| [![Dragon breathing frost over the castle approach](screenshots/legends-frost.jpg)](screenshots/legends-frost.jpg) | [![A skeleton on the animated model timeline with the 2D reference enabled](screenshots/animated-studio.jpg)](screenshots/animated-studio.jpg) |
+| **Bestiary Island** · Whisperwood | **Round Hall** · Comparing the attack poses |
+| [![A timber wolf at the Whisperwood landing](screenshots/whisperwood.jpg)](screenshots/whisperwood.jpg) | [![A skeleton and its native sprite with the 3D joints visible](screenshots/round-hall.jpg)](screenshots/round-hall.jpg) |
+
+| From the saddle | Lantern Row after dark |
+| --- | --- |
+| [![First-person riding view with the spell and combat controls](screenshots/saddle.jpg)](screenshots/saddle.jpg) | [![Moonlight and warm light on a timber house](screenshots/lantern-row.jpg)](screenshots/lantern-row.jpg) |
+
+### Living districts and the Director
+
+Visit `[gmland living` and try **Magic → Sanctuary** at Ember Yard. Close the
+register, then press **F8** to see the archways at eye level. Use **Alt+Shift+2**
+in 2D for the Field kit. In 3D open **Adventure → Display** to measure frame
+times, capture a local take and export a silent WebM. The world stays live.
+
+| Ember Yard · Sanctuary | 3D Studio · Dye protection |
+| --- | --- |
+| [![A glowing arch over the lamp-lit workshop](screenshots/ember-yard.jpg)](screenshots/ember-yard.jpg) | [![Comparing the base hue with a painted protection mask](screenshots/dye-atelier.jpg)](screenshots/dye-atelier.jpg) |
+
+Follow the [five-minute route](field-rehearsal.md) or test
+[workshop repairs and house spells](3d-living-world.md).

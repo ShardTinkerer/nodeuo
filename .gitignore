@@ -51,12 +51,9 @@ profiles/
 /uo-src/
 /apps/client/public/assets/
 /apps/client/.generated/
-/apps/client/.screenshots/runtime-audit/
-/apps/client/.screenshots/menus/
-/apps/client/.screenshots/voyage/
-/apps/client/.screenshots/movement-animation/
-/apps/client/.screenshots/shop/
-/apps/client/.screenshots/buttons/
+/apps/client/.screenshots/
+# The extractor also writes a local copy. The shard reads data/config/housedata.json.
+/apps/scripts/src/data/housedata.json
 
 # Local shard state, saves, accounts, and backups
 /apps/scripts/.gm-land/

@@ -193,7 +193,7 @@ for controls, browser requirements and the actions that still use 2D.
   In-progress graphics and their generation pipeline are preserved.
 
 Verification and interoperability limits are recorded in
-[the release audit](docs/release-1.1.0-audit.md).
+[the archived release audit](https://github.com/nerdrip/nodeuo/blob/v1.3.2/docs/release-1.1.0-audit.md).
 
 ## [1.0.0] - 2026-09-05
 

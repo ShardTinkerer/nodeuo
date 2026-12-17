@@ -41,4 +41,4 @@ node tools/audit/diorama-browser.mjs --edition --watch --originals
 node tools/audit/realm-gallery.mjs --watch
 ```
 
-Open `artifacts/watch/index.html` to compare the two sets. The TCP test uses the standard login relay, double-clicks, world item updates and a gump payment response without negotiating NodeUO features. The camera script uses GM travel to reach the posts and normal gump replies to complete the watch. The night beam moves between captures. The evening shot uses the rehearsal clock. See [field checks](../audits/lantern-watch-2026-12-16.md) for the separate performance measurements and their limits.
+Open `artifacts/watch/index.html` to compare the two sets. The TCP test uses the standard login relay, double-clicks, world item updates and a gump payment response without negotiating NodeUO features. The camera script uses GM travel to reach the posts and normal gump replies to complete the watch. The night beam moves between captures. The evening shot uses the rehearsal clock. See [archived field checks](https://github.com/nerdrip/nodeuo/blob/v1.3.2/docs/audits/lantern-watch-2026-12-16.md) for the separate performance measurements and their limits.

@@ -1,98 +1,54 @@
 # NodeUO
 
-NodeUO is an Ultima Online shard and browser client built with Node.js,
-PixiJS and WebGL 2. Explore the same world in **isometric 2D and first-person
-3D**, or connect with a compatible desktop client. Build quests, NPCs and
-houses from the web admin panel. **GM Land** gives staff and invited testers
-a separate world for trying changes.
+Play Ultima Online in **classic isometric 2D** in your browser. NodeUO includes
+a web client, a Node.js shard and an admin panel for building quests, placing
+NPCs and running events. You can also connect a compatible desktop client
+or press **F8** in the browser to try the optional 3D view.
 
-[Screenshots](#screenshots) · [Run locally](#run-locally) · [Try GM Land](#try-gm-land) · [First person](#play-in-first-person) · [Connections](#connections-and-compatibility) · [Artwork](#artwork-and-extraction) · [Script API](docs/server-scripting.md) · [All guides](docs/README.md)
+[Run locally](#run-locally) · [Screenshots](#screenshots) · [Game files](#artwork-and-extraction) · [Connect](#connections-and-compatibility) · [GM Land](#try-gm-land) · [Script API](docs/server-scripting.md) · [All guides](docs/README.md)
 
 ## Screenshots
 
-[![Moonwell at night in the browser, with lanterns lighting the portal square](docs/screenshots/moonwell-night.jpg)](docs/screenshots/moonwell-night.jpg)
+[![A traveller crosses a wooden footbridge beside the falls and a garden of flowering trees on Trammel](docs/screenshots/classic-trammel-falls.webp)](docs/screenshots/classic-trammel-falls.webp)
 
-**Moonwell after dark.** In a GM Land town, enter `[gmland gate` at night
-and press **F8**. Walk a few tiles east and turn northwest to see the
-lanterns around the portal. Press **H** to hide the controls. Click any
-screenshot for the full view.
+**Trammel falls in Classic 2D.** These screenshots use the original Ultima Online
+art from a [local game installation](#artwork-and-extraction). Click any image
+to see it at full size. To take a picture without the interface, open
+**Field → View → Photo mode** and press **Enter**.
 
-### From the map to first person
-
-Press **F8** to fly down to your character's eye level. Press it again
-to pull back to the map. You can also hold **Ctrl** and scroll past the
-zoom limits to switch views. [View the controls](#play-in-first-person)
-or [follow the Trammel tour](docs/diorama.md#trammel-tour).
-
-| Classic · Moonwell in the browser | Diorama · The same square in 3D |
+| Plate armour and an open backpack | Magery spellbook and skills |
 | --- | --- |
-| [![Moonwell in the isometric browser client](docs/screenshots/moonwell-classic.png)](docs/screenshots/moonwell-classic.png) | [![The same square from above in WebGL 2](docs/screenshots/moonwell-orbit.jpg)](docs/screenshots/moonwell-orbit.jpg) |
-| **Britain** · Across the castle bridge | **Trammel** · Above the falls |
-| [![First-person view across a wooden bridge through the open castle arch](docs/screenshots/britain-bridge.jpg)](docs/screenshots/britain-bridge.jpg) | [![A waterfall seen over the railing of a bridge on Trammel](docs/screenshots/trammel-falls.jpg)](docs/screenshots/trammel-falls.jpg) |
-| **Britain** · The smithy at night | **GM Land** · Looting a chest in 3D |
-| [![Anvils and chain mail lit by three forges](docs/screenshots/britain-smithy.jpg)](docs/screenshots/britain-smithy.jpg) | [![An open wooden chest with coins, a potion and the Take controls](docs/screenshots/market-chest.jpg)](docs/screenshots/market-chest.jpg) |
+| [![A knight in plate armour in the 2D paperdoll, with the backpack open at Moonwell](docs/screenshots/classic-paperdoll.webp)](docs/screenshots/classic-paperdoll.webp) | [![A spellbook open to the first two circles of Magery beside the skills window on the Britain drawbridge](docs/screenshots/classic-spellbook.webp)](docs/screenshots/classic-spellbook.webp) |
+| **Britain** · A dragon in the courtyard | **The Haunted Tide** · The Pale Meridian |
+| [![A dragon facing a traveller on the stone path inside the castle walls](docs/screenshots/classic-dragon.webp)](docs/screenshots/classic-dragon.webp) | [![A boat draws alongside the ghost ship with its pale sails and spectral crew](docs/screenshots/classic-meridian.webp)](docs/screenshots/classic-meridian.webp) |
+| **Yew** · Autumn under the trees | **Yew** · The same clearing in winter |
+| [![An adventurer among amber leaves and tall trees near Yew](docs/screenshots/classic-autumn.webp)](docs/screenshots/classic-autumn.webp) | [![Wildlife between the same trees after snow covers the ground](docs/screenshots/classic-winter.webp)](docs/screenshots/classic-winter.webp) |
+| **Trammel** · The hedge maze | **GM Land** · Lanterns at Moonwell |
+| [![A footbridge leads into a maze of hedges at the edge of the woods](docs/screenshots/classic-hedge-maze.webp)](docs/screenshots/classic-hedge-maze.webp) | [![Lanterns light the blue portal and blossom trees in Moonwell square](docs/screenshots/classic-moonwell.webp)](docs/screenshots/classic-moonwell.webp) |
 
-### The Unlit Lantern
+Try the [2D Field kit](docs/2d-enhanced.md) for targeting, outfits and window
+layouts. In a separate [GM Land](#try-gm-land) session, enter `[gmland legends`
+to watch the courtyard encounter or `[gmland tide` to play
+[The Haunted Tide](docs/game-systems/haunted-tide.md).
 
-The [Britain night watch](docs/game-systems/bridge-watch.md) starts at the east end of the bridge.
-These two views use Classic materials in a temporary GM Land session.
+### Optional 3D view
 
-| Crossing the drawbridge in shoulder view | Relighting the lamp in first person |
+Press **F8** to see the same world through your character's eyes. Press it
+again to return to the isometric view. [Controls](#play-in-first-person) ·
+[Full 3D gallery](docs/diorama.md#screenshot-gallery)
+
+| Moonwell after dark | Looking through the castle gate |
 | --- | --- |
-| [![A traveller approaching the castle in the rain](docs/screenshots/watch-bridge.png)](docs/screenshots/watch-bridge.png) | [![Elian beside the lit lantern with sparks rising over the gate](docs/screenshots/watch-lantern.png)](docs/screenshots/watch-lantern.png) |
-
-### Creatures and 3D Studio
-
-For a 26-second private show, enter `[gmland legends` from the map in
-GM Land, then press **F8**. Face west and watch the castle courtyard.
-Try the [3D field guide](docs/3d-legends.md) for the controls, full
-animation workflow, spell rehearsal, weather and profiling tour.
-
-Enter `[gmland bestiary` to visit [Bestiary Island](docs/3d-island.md).
-Face north, then Alt-click a figure to compare the native sprite and 3D
-animation. Both art sets stream models on demand. The [3D model catalogue](docs/3d-model-coverage.md)
-covers 621 creature and character profiles, with 37 [imported rigs](apps/client/public/client-rigs/CREDITS.md)
-and a native model for every profile. Run `node tools/audit/model-folio.mjs`
-to browse the animated library offline without a shard or a game data export.
-
-The bestiary image shows a staged encounter in the client renderer. In
-[3D Studio](docs/3d-studio.md), you can preview a dragon in the admin panel
-before publishing a model override.
-
-| Bestiary · Crimson dragon | 3D Studio · Model preview |
-| --- | --- |
-| [![A crimson dragon spreading its wings between two fires](docs/screenshots/crimson-dragon.jpg)](docs/screenshots/crimson-dragon.jpg) | [![Dragon preview with material, scale and rotation controls](docs/screenshots/3d-studio.jpg)](docs/screenshots/3d-studio.jpg) |
-| **GM Land** · Frost at the castle | **3D Studio** · Skeleton and sprite in motion |
-| [![Dragon breathing frost over the castle approach](docs/screenshots/legends-frost.jpg)](docs/screenshots/legends-frost.jpg) | [![A skeleton on the animated model timeline with the 2D reference enabled](docs/screenshots/animated-studio.jpg)](docs/screenshots/animated-studio.jpg) |
-| **Bestiary Island** · Whisperwood | **Round Hall** · Comparing the attack poses |
-| [![A timber wolf at the Whisperwood landing](docs/screenshots/whisperwood.jpg)](docs/screenshots/whisperwood.jpg) | [![A skeleton and its native sprite with the 3D joints visible](docs/screenshots/round-hall.jpg)](docs/screenshots/round-hall.jpg) |
+| [![Lanterns around the Moonwell portal in first person](docs/screenshots/moonwell-night.jpg)](docs/screenshots/moonwell-night.jpg) | [![First-person view across Britain's drawbridge through the open arch](docs/screenshots/britain-bridge.jpg)](docs/screenshots/britain-bridge.jpg) |
 
 <details>
-<summary>More screenshots of riding, night lighting and the admin tools</summary>
+<summary>Admin tools · World editor and Spell Studio</summary>
 
-| **First person** · From the saddle | **Lantern Row** · A timber house at night |
+| Atelier · Painting a test world | Spell Studio · Checking a cast |
 | --- | --- |
-| [![First-person riding view with the spell and combat controls](docs/screenshots/saddle.jpg)](docs/screenshots/saddle.jpg) | [![Moonlight and warm light on a timber house](docs/screenshots/lantern-row.jpg)](docs/screenshots/lantern-row.jpg) |
-| **Atelier** · Painting a test world | **Spell Studio** · Checking a cast before publishing |
 | [![Atelier map editor with a path, trees and lanterns](docs/screenshots/atelier.png)](docs/screenshots/atelier.png) | [![Spell Studio evaluating the skill check for a spell](docs/screenshots/spell-studio.png)](docs/screenshots/spell-studio.png) |
 
 </details>
-
-### Living districts and the Director
-
-Visit `[gmland living` and try **Magic → Sanctuary** at Ember Yard. Close the
-register, then press **F8** to see the archways at eye level. Use **Alt+Shift+2**
-in 2D for the Field kit. In 3D open **Adventure → Display** to measure frame
-times, capture a local take and export a silent WebM. The world stays live.
-
-| Ember Yard · Sanctuary | 3D Studio · Dye protection |
-| --- | --- |
-| [![A glowing arch over the lamp-lit workshop](docs/screenshots/ember-yard.jpg)](docs/screenshots/ember-yard.jpg) | [![Comparing the base hue with a painted protection mask](docs/screenshots/dye-atelier.jpg)](docs/screenshots/dye-atelier.jpg) |
-
-Follow the [five-minute route](docs/field-rehearsal.md), explore the
-[Field kit](docs/2d-enhanced.md) or test [workshop repairs and house spells](docs/3d-living-world.md).
-Open the [Mondain field guide](docs/mondain-field-guide.md) for quest locations,
-masteries, bonded pet resurrection, arcane invocations, Halloween and VvV.
 
 ## What you can do
 
@@ -115,7 +71,9 @@ masteries, bonded pet resurrection, arcane invocations, Halloween and VvV.
   [building plan](docs/letters-and-plans.md), follow residents in
   [living towns](docs/game-systems/living-towns.md) or run a campaign with the
   [Folio and Director](docs/game-systems/seven-ports.md). Feature availability
-  depends on the shard and negotiated client capabilities.
+  depends on the shard and negotiated client capabilities. See the
+  [Mondain field guide](docs/mondain-field-guide.md) for quests, masteries,
+  bonded pets and arcane invocations.
 - **Author and operate.** In the admin panel, inspect accounts and entities,
   manage saves, edit content and gumps, inspect NPC behaviour, simulate
   quests and compare performance captures. The [world editor](docs/admin/iso-world-editor.md)
@@ -286,7 +244,7 @@ and shard versions, data files and encryption options before connecting.
 Test the specific client or emulator you intend to use. Browser deployments
 can terminate TLS at a reverse proxy for HTTPS and WSS. See the
 [compatibility guide](docs/game-systems/compatibility.md) and
-[1.1.0 compatibility audit](docs/release-1.1.0-audit.md).
+[protocol extensions](docs/architecture/nodeuo-extensions.md).
 
 ## Settings and saves
 
@@ -489,7 +447,7 @@ queue settings and a repeatable local test.
 For a crewed ghost ship, try `[gmland tide`, wait for the vessel to arrive
 and enter `[tide`. [The Haunted Tide](docs/game-systems/haunted-tide.md)
 covers the two endings, freight, rescue, the route editor and the local gallery.
-The [field checks](docs/audits/haunted-tide-2026-12-16.md) record the measurements and their limits.
+See [sea trials](docs/operations/field-release.md#review-the-sea-trials) to reproduce the checks.
 See [regional scenes](docs/regional-scenes.md) for client features and weather,
 and [2D travel](docs/architecture/travel-camera.md) for camera controls and streaming.
 
@@ -500,7 +458,7 @@ Browser audits need local game data and the browser specified by the audit.
 
 | Scope | Command |
 | --- | --- |
-| [Gameplay, persistence and script wiring](docs/audits/systems-2026-12-17.md) | `pnpm audit:systems` runs seven package suites and script checks. `pnpm audit:systems:full` also probes local world data, Chromium and isolated shards. |
+| [Gameplay, persistence and script wiring](docs/operations/field-release.md#wider-regression-checks) | `pnpm audit:systems` runs seven package suites and script checks. `pnpm audit:systems:full` also probes local world data, Chromium and isolated shards. |
 | [Login and world saves](docs/architecture/login-and-save.md) | `node tools/audit/auth-save-budget.mjs` |
 | [Siege and position recovery](docs/architecture/server-pressure.md) | `node tools/audit/mixed-shard.mjs --siege --groups 3 --save` |
 | [Movement visibility in a crowd](docs/movement-visibility.md) | `node tools/audit/movement-visibility.mjs` |
@@ -515,7 +473,7 @@ Browser audits need local game data and the browser specified by the audit.
 | Server and scripts | `pnpm --filter @uo/server test`, `pnpm audit:quest-chains` |
 | Client build and smoke suite | `pnpm --filter @uo/client build`, then `pnpm --filter @uo/client run smoke` |
 | Lighting and roofs | `pnpm --filter @uo/client run smoke:light`, `pnpm --filter @uo/client run smoke:roof` |
-| [Client performance audit](docs/audits/client-performance-2026-12-15.md) | `pnpm client:perf-smoke`, `pnpm client:profile`, `node tools/audit/diorama-browser.mjs --profile` |
+| [Client performance](docs/operations/field-release.md#investigate-a-stall) | `pnpm client:perf-smoke`, `pnpm client:profile`, `node tools/audit/diorama-browser.mjs --profile` |
 | GM Land, [3D](docs/diorama.md) and authoring | `pnpm audit:gm-land`, `pnpm audit:diorama`, `pnpm audit:script-studio` |
 | First-person riding, spells and combat with Classic assets | `node tools/audit/diorama-browser.mjs --play` |
 | Equipment, creature silhouettes and GLB fitting | `node tools/audit/diorama-silhouettes.mjs`, `node tools/audit/diorama-browser.mjs --fitting` |
