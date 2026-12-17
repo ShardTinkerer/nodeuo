@@ -63,7 +63,14 @@ export class PetStableGump extends WindowGump {
       width: 80, height: 22, label: 'Refresh', action: ButtonAction.Activate,
     });
     refresh.setPosition(14, 270); this.add(refresh);
-    refresh.onClick = () => this._issue('[stable list');
+    refresh.onClick = () => this._refresh();
+
+    const revive = new Button({ width: 103, height: 22, label: 'Revive pet', action: ButtonAction.Activate });
+    revive.setPosition(99, 270); this.add(revive);
+    revive.onClick = () => this._issue('[petres');
+    const healer = new Button({ width: 108, height: 22, label: 'Healer · 100 gp', action: ButtonAction.Activate });
+    healer.setPosition(207, 270); this.add(healer);
+    healer.onClick = () => this._issue('[petres healer');
 
     const close = new Button({
       normalGumpId: 0x0FA8, pressedGumpId: 0x0FAA,
@@ -75,12 +82,19 @@ export class PetStableGump extends WindowGump {
     // Server `[stable list` echoes one line per slot:
     //   "STABLE <slot> <kind> <name> <hp>/<hpMax>"
     //   "STABLE <slot> empty"
-    this._unsub = bus.on('chat:system', (m) => this._consume(m?.text ?? String(m)));
-    this._issue('[stable list');
+    this._unsub = bus.on('message:journal:system', m => this._consume(m.text));
+    this._refresh();
   }
 
   get type() { return 'pet-stable'; }
   dispose() { this._unsub?.(); super.dispose?.(); }
+
+  _refresh() {
+    for (const row of this._rows) row.dispose();
+    this._rows.length = 0;
+    this._scroll.setContentHeight(0);
+    this._issue('[stable slots');
+  }
 
   _consume(text) {
     if (!text) return;
@@ -103,8 +117,8 @@ export class PetStableGump extends WindowGump {
   _appendRow({ slot, pet }) {
     const row = new StabledPetRow({
       slot, pet,
-      onClaim:   (n) => this._issue(`[stable claim ${n}`),
-      onDeposit: (n) => this._issue(`[stable deposit ${n}`),
+      onClaim:   (n) => { this._issue(`[stable claim ${n}`); this._refresh(); },
+      onDeposit: (n) => { this._issue(`[stable deposit ${n}`); this._refresh(); },
     });
     row.setPosition(0, this._rows.length * (ROW_H + 2));
     this._scroll.add?.(row);

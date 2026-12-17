@@ -620,21 +620,21 @@ functional({ id: 0x0A98, name: 'Bookcase Tall',      tagId: 'bookcase-tall', wei
 functional({ id: 0x0A99, name: 'Bookcase Wide',      tagId: 'bookcase-wide', weight: 80, movable: false });
 
 // ---- ViceVsVirtue rewards (ServUO Engines/VvV/Items/) ----------------
-// 10 canonical items players unlock via VvV silver. Awarded via
-// `[vvv claim <itemTag>` (rewards command checks the player's
-// VvV silver balance + side flag). Items themselves are passive
-// trophies / utility decorations.
+// The battle point shop uses battleCost. The older vvvCost field denotes
+// silver, a separate currency. Rewards are trophies and decorations.
 
-functional({ id: 0x4216, name: 'Crimson Cincture',             tagId: 'vvv-crimson-cincture',     weight: 3, movable: true, vvvCost: 8000 });
+functional({ id: 0x153B, hue: 0x26, name: 'Crimson Cincture',             tagId: 'vvv-crimson-cincture',     weight: 3, movable: true, vvvCost: 8000, battleCost: 800, equipLayer: 12, clothing: true });
+functional({ id: 0x1586, name: 'Virtue Banner', tagId: 'vvv-banner-virtue', hue: 0x481, weight: 5, battleCost: 300 });
+functional({ id: 0x1588, name: 'Vice Banner', tagId: 'vvv-banner-vice', hue: 0x26, weight: 5, battleCost: 300 });
 functional({ id: 0x098C, name: 'VvV Britannia Banner',         tagId: 'vvv-banner-britannia',     weight: 30, movable: false, vvvCost: 6000 });
 functional({ id: 0x098D, name: 'VvV Minax Banner',             tagId: 'vvv-banner-minax',         weight: 30, movable: false, vvvCost: 6000 });
 functional({ id: 0x098E, name: 'VvV Shadowlords Banner',       tagId: 'vvv-banner-shadowlords',   weight: 30, movable: false, vvvCost: 6000 });
 functional({ id: 0x098F, name: 'VvV Council of Mages Banner',  tagId: 'vvv-banner-council',       weight: 30, movable: false, vvvCost: 6000 });
-functional({ id: 0x14F0, name: 'VvV Trap Kit',                 tagId: 'vvv-trap-kit',             weight: 5,  movable: true, vvvCost: 4000 });
-functional({ id: 0x14F0, name: 'VvV Vendor Search Deed',       tagId: 'vvv-vendor-search-deed',   weight: 1,  movable: true, vvvCost: 5000 });
-functional({ id: 0x09A0, name: 'VvV Battle Standard',          tagId: 'vvv-battle-standard',      weight: 80, movable: false, vvvCost: 12000 });
-functional({ id: 0x4CBD, name: 'VvV Brazier of Battle',        tagId: 'vvv-brazier',              weight: 50, movable: false, vvvCost: 7000 });
-functional({ id: 0x40A0, name: 'VvV Silver Net',               tagId: 'vvv-silver-net',           weight: 4,  movable: true, vvvCost: 3500 });
+functional({ id: 0x1EB8, name: 'VvV Trap Kit',                 tagId: 'vvv-trap-kit',             weight: 5,  movable: true, vvvCost: 4000, battleCost: 500 });
+functional({ id: 0x14F0, name: 'VvV Vendor Search Deed',       tagId: 'vvv-vendor-search-deed',   weight: 1,  movable: true, vvvCost: 5000, battleCost: 400 });
+functional({ id: 0x15A0, hue: 0x47E, name: 'VvV Battle Standard',          tagId: 'vvv-battle-standard',      weight: 80, movable: false, vvvCost: 12000, battleCost: 1200 });
+functional({ id: 0x1F2B, hue: 0x47E, light: 1, name: 'VvV Brazier of Battle',        tagId: 'vvv-brazier',              weight: 50, movable: false, vvvCost: 7000, battleCost: 600 });
+functional({ id: 0x0DC8, hue: 0x47E, name: 'VvV Silver Net',               tagId: 'vvv-silver-net',           weight: 4,  movable: true, vvvCost: 3500, battleCost: 250 });
 
 // Phase F.3.13 — VvV reward catalog expansion (ServUO `Engines/VvV/Items/`).
 // 20 additional reward items covering trophies, cosmetics, war kits,
@@ -648,7 +648,7 @@ functional({ id: 0x152F, name: 'VvV Crystal Globe of Power',   tagId: 'vvv-cryst
 functional({ id: 0x14F0, name: 'VvV Battle Field Reward Bag',  tagId: 'vvv-reward-bag',            weight: 2,  movable: true, vvvCost: 0 });
 functional({ id: 0x9A14, name: 'VvV Castle Stronghold Deed',   tagId: 'vvv-stronghold-deed',       weight: 1,  movable: true, vvvCost: 30000 });
 functional({ id: 0x2DB7, name: 'VvV Crystal Lockdown',         tagId: 'vvv-crystal-lockdown',      weight: 5,  movable: true, vvvCost: 11000 });
-functional({ id: 0x4C12, name: 'VvV War Horse Token',          tagId: 'vvv-war-horse-token',       weight: 1,  movable: true, vvvCost: 14000 });
+functional({ id: 0x211F, hue: 0x47E, name: 'VvV War Horse Token',          tagId: 'vvv-war-horse-token',       weight: 1,  movable: true, vvvCost: 14000, battleCost: 700 });
 functional({ id: 0x1413, name: 'VvV Sigil of Honor (Aegis)',   tagId: 'vvv-sigil-aegis',           weight: 2,  movable: false, vvvCost: 10000 });
 functional({ id: 0x1413, name: 'VvV Sigil of Honor (Vile)',    tagId: 'vvv-sigil-vile',            weight: 2,  movable: false, vvvCost: 10000 });
 functional({ id: 0x3140, name: 'VvV Power Potion (Greater)',   tagId: 'vvv-power-potion-g',        weight: 1,  movable: true, vvvCost: 2500, charges: 5 });
@@ -657,7 +657,7 @@ functional({ id: 0x3140, name: 'VvV Invisibility Potion',      tagId: 'vvv-invis
 functional({ id: 0x09C0, name: 'VvV Battle Trumpet',           tagId: 'vvv-battle-trumpet',        weight: 2,  movable: true, vvvCost: 4500 });
 functional({ id: 0x1411, name: 'VvV Pulvereus Defender Shield',tagId: 'vvv-defender-shield',       weight: 8,  movable: true, vvvCost: 13000 });
 functional({ id: 0x13E3, name: 'VvV Conqueror Helm',           tagId: 'vvv-conqueror-helm',        weight: 5,  movable: true, vvvCost: 9500 });
-functional({ id: 0x2249, name: 'VvV Throne of Victory',        tagId: 'vvv-throne-of-victory',     weight: 60, movable: false, vvvCost: 18000 });
+functional({ id: 0x0B32, hue: 0x8A5, name: 'VvV Throne of Victory',        tagId: 'vvv-throne-of-victory',     weight: 60, movable: false, vvvCost: 18000, battleCost: 1500 });
 functional({ id: 0x4255, name: 'VvV Royal Standard',           tagId: 'vvv-royal-standard',        weight: 25, movable: false, vvvCost: 9000 });
 
 // ---- ServUO P1 quest/decorative mechanics ---------------------------

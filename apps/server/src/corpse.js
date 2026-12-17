@@ -186,7 +186,8 @@ export function killMobile(world, mob, killer = null) {
   // stayed empty regardless of kills. Submit on every player-driven
   // kill of a non-player creature. `world._huntmasterSubmit` is set by
   // main.js (late-bound to avoid the cyclic import here).
-  if (killer?.client && !isPlayerCorpse) {
+  const bondedPet = !isPlayerCorpse && mob.bonded && mob.controlMaster;
+  if (killer?.client && !isPlayerCorpse && !bondedPet) {
     try { world?._huntmasterSubmit?.(world, killer, mob); }
     catch (e) { console.error('[corpse] huntmaster submitTrophy threw:', e); }
   }
@@ -246,6 +247,26 @@ export function killMobile(world, mob, killer = null) {
     }
     mob._castDef = null;
     mob._castManaRefund = 0;
+  }
+  // A bonded follower keeps its serial, equipment, training and follower
+  // slots. Never farm a renewable pet for monster drops or kill credit.
+  if (bondedPet) {
+    mob.ghost = true;
+    mob._petLivingHue = mob.hue ?? 0;
+    mob.hue = 0x4001;
+    mob.flags = (mob.flags ?? 0) & ~0xC0;
+    mob.hidden = false;
+    mob.combatant = mob._combatTarget = mob._combatUntil = 0;
+    mob.petCommand = 'follow';
+    const binding = world._ai?.bindings?.get(mob.serial);
+    if (binding?.state) Object.assign(binding.state, { command: 'follow', targetSerial: 0, route: null });
+    clearDamageEntries(mob);
+    refreshBondedPet(world, mob);
+    const owner = world.mobiles.get(mob.controlMaster >>> 0);
+    owner?.client?.sendSystemMessage?.(
+      `${mob.name ?? 'Your bonded pet'} has fallen. Use [petres with a bandage or [petres healer near a healer.`,
+    );
+    return null;
   }
   // Achievements bookkeeping — bump kill counter + check named-mob
   // triggers. Lazy-import so corpse.js stays unit-testable without
@@ -659,6 +680,36 @@ function emitMobileKilled(world, victim, killer, corpse) {
   } catch { /* advisory */ }
 }
 
+function refreshBondedPet(world, pet) {
+  world.markEntityProperties?.(pet, 'mobile');
+  world.markMobileVitals?.(pet);
+  const moving = mobileMoving({
+    serial: pet.serial, body: pet.body, x: pet.x, y: pet.y, z: pet.z,
+    direction: pet.direction, hue: pet.hue, flags: pet.flags, notoriety: pet.notoriety ?? 1,
+  });
+  const hp = healthUpdate({ serial: pet.serial, current: pet.hp, max: pet.hpMax ?? 50 });
+  broadcastInRange(world, pet, client => { client.send(moving); client.send(hp); });
+}
+
+/** Separate from player resurrection. Only the owner can recall a bonded spirit. */
+export function resurrectPet(world, pet, owner, pay) {
+  if (!pet?.ghost || !pet.bonded || pet.mounted || pet.summoned || pet.summonedBy || pet.summonedUntil
+      || pet.isPlayer || pet.client || !owner?.serial || owner.ghost || owner.dead || !(owner.hp > 0)
+      || pet.controlMaster !== owner.serial || world.mobiles.get(owner.serial) !== owner
+      || world.mobiles.get(pet.serial) !== pet || pet.map !== owner.map
+      || (pet.nodeUOWorldLayer ?? 'base') !== (owner.nodeUOWorldLayer ?? 'base')
+      || Math.max(Math.abs(pet.x - owner.x), Math.abs(pet.y - owner.y)) > 2
+      || Math.abs((pet.z ?? 0) - (owner.z ?? 0)) > 12
+      || world._ai?.canSee?.(owner, pet) === false || !pay?.()) return false;
+  pet.ghost = pet.dead = false;
+  pet.hue = pet._petLivingHue ?? pet.hue;
+  delete pet._petLivingHue;
+  pet.hp = Math.max(1, Math.floor((pet.hpMax ?? 50) / 10));
+  world._pets?.add(pet.serial);
+  refreshBondedPet(world, pet);
+  return true;
+}
+
 function runKillHooks(world, victim, killer) {
   for (const hook of _killHooks) {
     try { hook(world, victim, killer); }
@@ -677,7 +728,7 @@ function runKillHooks(world, victim, killer) {
  *        resurrector earns Compassion virtue (PHASE DG).
  */
 export function resurrectMobile(world, mob, resurrector = null) {
-  if (!mob.ghost) return;
+  if (!mob.ghost || mob.controlMaster || mob._petLivingHue != null) return;
   mob.ghost = false;
   // Drop the kill-credit ledger from the previous life so a resurrected
   // player doesn't carry forward damage from the fight that killed them.

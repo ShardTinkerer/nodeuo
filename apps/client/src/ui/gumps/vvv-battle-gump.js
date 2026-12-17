@@ -1,56 +1,40 @@
-// VvVBattleGump — minimal Vice-vs-Virtue battle status. ServUO has 6
-// separate gumps (battle list, capture point, statistics, member list,
-// reward, sigil). For our scope a single multi-pane gump suffices.
-// Phase F.3.11.
-//
-// Players see the current battle state: capture point ownership,
-// participant counts, member list, and a quick "claim reward" button
-// (when a battle has just concluded).
-
+// Vice vs Virtue. Enlistment is explicit for each character.
 import { WindowGump } from './window-gump.js';
 import { Label } from '../controls/label.js';
-import { Button, ButtonAction } from '../controls/button.js';
+import { Button } from '../controls/button.js';
 
 export class VvVBattleGump extends WindowGump {
-  /**
-   * @param {{ ui?: any, net?: any, status?: any }} opts
-   *   status: { city, owner, captureProgress, virtueCount, viceCount, rewardAvailable }
-   */
-  constructor(opts = {}) {
-    super({ title: 'Vice vs Virtue', width: 400, height: 280, x: 200, y: 130 });
-    this._net = opts.net;
-    const s = opts.status ?? {};
-
-    this.addContent(new Label(`Battle City: ${s.city ?? '(none active)'}`, { fontSize: 12, hue: 0xffe0a0 }), 12, 30);
-    this.addContent(new Label(`Owner: ${s.owner ?? 'contested'}`, { fontSize: 11, hue: 0xffffff }), 12, 56);
-    this.addContent(new Label(`Capture progress: ${(s.captureProgress ?? 0) | 0}%`, { fontSize: 11, hue: 0xffffff }), 12, 76);
-    this.addContent(new Label(`Virtue participants: ${s.virtueCount ?? 0}`, { fontSize: 11, hue: 0x80a0ff }), 12, 100);
-    this.addContent(new Label(`Vice participants:   ${s.viceCount ?? 0}`,   { fontSize: 11, hue: 0xff8080 }), 12, 120);
-
-    const btn = (label, x, y, cmd) => {
-      const b = new Button({
-        normalGumpId: 0x0481, pressedGumpId: 0x0482,
-        width: 160, height: 22,
-        label, action: ButtonAction.Activate,
-      });
-      b.setPosition(x, y);
-      b.onClick = () => { this._send(cmd); this.close(); };
-      this.add(b);
+  constructor({ net, status = {}, side = 'none', points = 0 } = {}) {
+    super({ title: 'Vice vs Virtue', width: 424, height: 306, x: 200, y: 130 });
+    this.addSpiritInset();
+    const enrolled = side === 'virtue' || side === 'vice';
+    const line = (text, y, hue = 0xebe4d5, size = 12) =>
+      this.addContent(new Label(text, { fontSize: size, hue }), 18, y);
+    const btn = (label, x, y, action) => {
+      const b = new Button({ width: 188, height: 24, label });
+      b.onClick = () => net?.sendCommand('vvv ' + action);
+      this.addContent(b, x, y);
     };
-
-    btn('Join Virtue', 12,  160, 'vvv join virtue');
-    btn('Join Vice',   200, 160, 'vvv join vice');
-    btn('Member List', 12,  190, 'vvv members');
-    btn('Statistics',  200, 190, 'vvv stats');
-    if (s.rewardAvailable) {
-      btn('Claim Battle Reward', 110, 230, 'vvv claim');
+    const s = status;
+    line(s.city ? `Felucca  /  ${s.city}  ·  ${s.x}, ${s.y}` : 'No active siege', 35, 0xffdfa1, 15);
+    line(s.city ? `Held by ${s.owner ?? 'neither side'}   ·   ${s.contestedBy ?? 'Idle'}   ${s.captureProgress ?? 0}%`
+      : s.nextAt ? 'Next siege  ' + new Date(s.nextAt).toLocaleString() : 'Awaiting the next battle', 61);
+    line(`Virtue   ${s.virtueCount ?? 0}          Vice   ${s.viceCount ?? 0}`, 84, 0x95d3cf);
+    line(enrolled ? `Fighting for ${side}   ·   ${points} battle points` : 'Join to fight within 30 tiles of the standard.', 112, 0xffdfa1);
+    line(enrolled ? 'One mission per siege. Hold the standard for five minutes.' :
+      'Young protection pauses against opposing recruits there.', 130);
+    if (!enrolled) {
+      btn('Join Virtue', 18, 159, 'join virtue');
+      btn('Join Vice', 218, 159, 'join vice');
+    } else {
+      btn('Standard', 18, 159, 'standard');
+      btn('Missions', 218, 159, 'missions');
+      btn('Members', 18, 193, 'members');
+      btn('Statistics', 218, 193, 'stats');
+      if (s.rewardAvailable) btn(`Claim ${s.pending} points`, 18, 227, 'claim');
     }
-  }
-
-  _send(cmd) {
-    if (this._net?.sendCommand) {
-      try { this._net.sendCommand(cmd); } catch { /* */ }
-    }
+    btn('Rewards', 218, 227, 'rewards');
+    btn('Refresh', 218, 261, 'battle');
   }
 
   get type() { return 'vvv-battle'; }

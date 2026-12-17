@@ -626,6 +626,7 @@ const saveCoordinator = createSaveCoordinator({
 });
 const { requestAuxiliarySave, timer: saveTimer } = saveCoordinator;
 const cityLoyalty = new cityLoyaltySystem.CityLoyaltyRegistry(world);
+vvvSystem.attachWorld(world);
 // One shared systems registry for NetState handlers and gameplay scripts.
 // Keeping two hand-maintained object literals caused imported engines such as
 // veteran rewards, camps, addons and revamped dungeons to exist in memory but
@@ -722,7 +723,7 @@ engineSystems.arcaneStage = createArcaneStage({ world, houses, dayNight, guildRe
 every('arcane-stage', 1000, () => engineSystems.arcaneStage.tick());
 every('house-wards', 1000, () => wards.tick());
 const sharedCtx = {
-  wards,
+  wards, isLaboratory,
   world, authKeys, accounts, playerMail, config, handlers, commands, ai, aiGraphs, partyRegistry, partyFinder, scheduler: runtimeScheduler,
   guildRegistry, dayNight, regions, corpse, spawner, loot, monsters,
   cityLoyalty, protocol, items, spellComposer, specializations: specializationsSystem,
@@ -1428,8 +1429,9 @@ const auctionTimer = every('auctions', 60_000, () => {
 });
 auctionTimer.unref();
 
-// VvV siege rotation tick (1h — sieges open every 3 days; cheap check).
-const vvvTimer = every('vvv', 60 * 60 * 1000, () => {
+// A hold ends when the bearer dies, disconnects or leaves the standard.
+// The idle path only checks the siege deadline.
+const vvvTimer = every('vvv', 1000, () => {
   try { vvvSystem.tick(); }
   catch (e) { console.error('[vvv-tick]', e.message); }
 });

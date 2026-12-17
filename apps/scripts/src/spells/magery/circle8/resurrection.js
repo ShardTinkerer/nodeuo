@@ -49,7 +49,7 @@ export default {
         casterSerial: caster.serial,
         expiresAt: Date.now() + ACCEPT_WINDOW_MS,
       };
-      // Sentinel opens the client ResurrectGump (3-option dialog).
+      // Sentinel opens the player-only resurrection offer.
       target.client.sendSystemMessage(
         `@@OPEN_RESURRECT_GUMP@@${caster.name ?? 'Someone'}`,
       );

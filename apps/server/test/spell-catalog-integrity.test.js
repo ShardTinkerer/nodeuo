@@ -16,7 +16,7 @@ const EXPECTED_SCHOOLS = {
 
 describe('spell catalog integrity', () => {
   it('loads every authored spell with unique ids/slugs and executable effects', () => {
-    expect(ALL).toHaveLength(155);
+    expect(ALL).toHaveLength(158);
     expect(new Set(ALL.map((spell) => spell.id)).size).toBe(ALL.length);
     expect(new Set(ALL.map((spell) => spell.slug)).size).toBe(ALL.length);
     for (const spell of ALL) {
@@ -31,8 +31,13 @@ describe('spell catalog integrity', () => {
   it('keeps complete core-school counts stable', () => {
     const counts = Object.fromEntries(Object.keys(EXPECTED_SCHOOLS).map((school) => [
       school,
-      ALL.filter((spell) => spell.school === school).length,
+      ALL.filter((spell) => spell.school === school && !spell.extension).length,
     ]));
     expect(counts).toEqual(EXPECTED_SCHOOLS);
+    expect(ALL.filter((s) => s.extension === 'nodeuo').map((s) => [s.id, s.name])).toEqual([
+      [9001, 'Hammer Form'],
+      [9002, 'Arcane Form'],
+      [9003, 'Arcane Summon'],
+    ]);
   });
 });

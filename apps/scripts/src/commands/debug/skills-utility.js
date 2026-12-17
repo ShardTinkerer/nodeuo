@@ -45,10 +45,12 @@ export default function register(api) {
     name: 'heal-pet', help: '[heal-pet — bandage an adjacent pet.', access: 'Player',
     run(ctx) {
       const mob = ctx.sender;
+      if (mob.ghost || mob.dead || mob.hp <= 0) return ctx.state.sendSystemMessage('You cannot heal while dead.');
       let pet = null;
       for (const candidate of allMobiles(api)) {
         if ((candidate.controlMaster >>> 0) !== (mob.serial >>> 0)) continue;
-        if (distance(candidate, mob) > 1) continue;
+        if (candidate.map !== mob.map || (candidate.nodeUOWorldLayer ?? 'base') !== (mob.nodeUOWorldLayer ?? 'base')
+            || distance(candidate, mob) > 1 || candidate.mounted || api.ai?.canSee?.(mob, candidate) === false) continue;
         pet = candidate;
         break;
       }
@@ -56,16 +58,8 @@ export default function register(api) {
         ctx.state.sendSystemMessage('No pet adjacent.');
         return;
       }
-      if (pet.ghost) {
-        if (!pet.bonded) {
-          ctx.state.sendSystemMessage('That pet has no soul-bond — only bonded pets can be revived.');
-          return;
-        }
-        if (api.ctx?.corpse?.resurrectMobile) {
-          api.ctx.corpse.resurrectMobile(api.world, pet, mob);
-          ctx.state.sendSystemMessage(`${pet.name ?? 'your pet'} returns to your side.`);
-        }
-        api.skillGain?.tryGain?.(mob, SKILLS.VETERINARY, 80);
+      if (pet.ghost || pet.hp <= 0) {
+        ctx.state.sendSystemMessage('Use [petres to revive a bonded pet.');
         return;
       }
       const heal = 20 + Math.floor(skillOf(mob, SKILLS.VETERINARY) / 4);

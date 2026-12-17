@@ -841,6 +841,24 @@
     "fame": 19000
   },
   {
+    "definitionId": "arcane-construct",
+    "name": "arcane construct",
+    "bodyId": 752,
+    "hue": 1234,
+    "hp": 105,
+    "str": 90,
+    "dex": 65,
+    "int": 30,
+    "dmgMin": 8,
+    "dmgMax": 12,
+    "notoriety": 1,
+    "aggroRange": 8,
+    "attackInterval": 1800,
+    "controlSlots": 2,
+    "gold": [0, 0],
+    "tags": ["construct"]
+  },
+  {
     "definitionId": "arcane-daemon",
     "ai": "mage",
     "name": "an arcane daemon",

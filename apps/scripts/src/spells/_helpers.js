@@ -116,7 +116,7 @@ export function findReagent(api, caster, templateName) {
   // "you lack reagent" while the player stared at a full bag. Walk
   // the parent chain so any reagent reachable from the mobile counts.
   for (const it of descendantsOf(api, caster.serial)) {
-    if (it.itemId !== tpl.itemId) continue;
+    if (it.questItem || it.itemId !== tpl.itemId) continue;
     if ((it.amount | 0) <= 0) continue;
     return it;
   }
@@ -325,6 +325,9 @@ export const SPELL_MANTRAS = Object.freeze({
   'animate-dead':   'Uus Corp',
   'summon-familiar':'Kal Xen Bal Beh',
   'vengeful-spirit':'Kal Xen Bal Beh',
+  'mystic-transformation': 'Rel Ylem Vas',
+  'arcane-form': 'Uus Ort Rel',
+  'arcane-summon': 'Kal Xen Ylem',
 });
 
 /**
@@ -465,7 +468,9 @@ export function applySpellDamage(api, target, baseDmg, caster, spell) {
   const reaperSdi = caster?._reaperForm ? (caster._reaperSDI | 0) : 0;
   const mysticSdi = (caster?._mysticTransformUntil ?? 0) > Date.now()
     ? (caster._mysticTransformDmgBonus | 0) : 0;
-  const sdiRaw = (attrBag.spellDamageIncrease | 0) + reaperSdi + mysticSdi;
+  const arcaneSdi = (caster?._arcaneFormUntil ?? 0) > Date.now()
+    ? (caster._arcaneFormSDI | 0) : 0;
+  const sdiRaw = (attrBag.spellDamageIncrease | 0) + reaperSdi + mysticSdi + arcaneSdi;
   const isPvP = !!target?.client && !!caster?.client && target !== caster;
   const sdi = Math.min(isPvP ? 15 : 100, sdiRaw);
   if (sdi > 0) damagePct = damagePct * (100 + sdi) / 100;

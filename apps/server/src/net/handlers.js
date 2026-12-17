@@ -89,6 +89,7 @@ import {
 } from '../combat-formulas.js';
 import { tryGain, tryGainWithDecay, tryGainStat } from '../skill-gain.js';
 import { canDamage as canDamageYoung } from '../systems/young-player.js';
+import { battleOpponents } from '../systems/pvp/vvv-rules.js';
 import { recordDamage } from '../world/damage-tracking.js';
 import { canLootCorpse, canLiftCorpseItem } from '../world/loot-rights.js';
 import { flagCriminal } from '../notoriety.js';
@@ -6165,7 +6166,10 @@ export const combat = {
     // (already set by `[guards`, boat tillermen, vendors).
     if (mob.invulnerable) return 0;
     // PHASE DM: Young player PK immunity.
-    if (attacker && !canDamageYoung(attacker, mob)) {
+    // Two explicitly enlisted opponents consent to this active battlefield.
+    // Neither character permanently gives up protection by joining.
+    const vvvCombat = attacker?.client && mob.client && battleOpponents(attacker, mob);
+    if (attacker && !vvvCombat && !canDamageYoung(attacker, mob)) {
       attacker.client?.sendSystemMessage?.('You may not harm a Young player.');
       return 0;
     }
@@ -6250,7 +6254,7 @@ export const combat = {
         // PvP Arena suppression — combatants inside the same arena match
         // can freely damage each other without flagging. Mirrors ServUO
         // `DuelContext.AllowHarmful` returning true for paired duelists.
-        && !canArenaAttack(attacker, mob)) {
+        && !vvvCombat && !canArenaAttack(attacker, mob)) {
       flagCriminal(attacker);
     }
     // Heat-of-Battle stamp — every successful damage application

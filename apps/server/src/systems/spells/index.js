@@ -38,6 +38,7 @@ import { tryConsumeReagents } from './reagents.js';
 import { lineOfSight } from '../../world/los.js';
 import { manaCost as specializationManaCost, castTimeMs as specializationCastTimeMs } from '../specializations.js';
 import { runtimeGovernor } from '../runtime-governor.js';
+import { masteryLesson } from '../mastery-abilities.js';
 
 /** Resolve the world-space point used for range/LOS checks. Items inside a
  * container carry gump-grid x/y values, so climb their parent chain first. */
@@ -134,6 +135,13 @@ function castSpellCore(ctx) {
   if (!isStaffSkill && skill < requiredSkill) {
     return { ok: false, reason: 'low-skill' };
   }
+  if (!isStaffSkill && (c.isPlayer || c.client) && (def.school === 'mastery' || def.school === 'bard-mastery')) {
+    const lesson = masteryLesson(c, def);
+    if (lesson && !lesson.usable) {
+      c.client?.sendSystemMessage?.(`${def.name}: ${lesson.hint}. See [mastery list ${lesson.school}.`);
+      return { ok: false, reason: lesson.status === 'Train' ? 'low-skill' : 'mastery-locked' };
+    }
+  }
   // Custom spell graphs may attach an additional server-authoritative
   // progression gate.  Keeping the hook in the shared cast pipeline prevents
   // clients from bypassing research ranks by invoking the numeric spell id.
@@ -219,7 +227,8 @@ function castSpellCore(ctx) {
   try {
     const attrs = effectiveAttributes(c) ?? {};
     reagentReduction = Math.max(0, Math.min(100, attrs.lowerReagentCost | 0));
-    const lmc = Math.max(0, Math.min(40, attrs.lowerManaCost | 0));
+    const arcaneLmc = (c._arcaneFormUntil ?? 0) > Date.now() ? (c._arcaneFormLMC | 0) : 0;
+    const lmc = Math.max(0, Math.min(40, (attrs.lowerManaCost | 0) + arcaneLmc));
     let mul = 1 - lmc / 100;
     if ((c._mindRotUntil ?? 0) > Date.now()) mul *= 1.5;
     // Free stances and mastery wrappers (which pay their own move cost)

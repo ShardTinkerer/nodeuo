@@ -69,6 +69,18 @@ export default function (api) {
       };
     },
     tick(ctx, mob, state) {
+      if (mob.ghost || mob.hp <= 0) {
+        if (mob._heardSpeech?.length) mob._heardSpeech.length = 0;
+        // A spirit can follow its owner to a healer, but cannot fight,
+        // guard or accept orders, even if an attacker wakes its binding.
+        state.targetSerial = 0;
+        const owner = mob.bonded && mob.ghost && mobileBySerial(ctx.world, mob.controlMaster);
+        if (owner?.client && mob.map === owner.map
+            && (mob.nodeUOWorldLayer ?? 'base') === (owner.nodeUOWorldLayer ?? 'base')) {
+          approach(api, ctx, mob, state, owner, 300);
+        }
+        return;
+      }
       // PHASE CG: sync command from persisted field if present. Mutators
       // (the [pet command + speech parser) write `mob.petCommand` so
       // both old and new instances see the same intent across restart.
@@ -152,9 +164,11 @@ export default function (api) {
       // Guard only responds to actual aggression. The old notoriety scan
       // selected unrelated passers-by and missed innocent-looking attackers.
       const following = state.command === 'follow';
-      let target = !following && state.targetSerial
-        ? mobileBySerial(ctx.world, state.targetSerial)
-        : null;
+      // The construct mirrors the live attack cursor while following. An
+      // explicit stay, guard or attack order takes precedence over assist.
+      const assist = following && mob.summoned && mob.kind === 'arcane-construct';
+      const selected = assist ? master.client.combatant : following ? 0 : state.targetSerial;
+      let target = selected ? mobileBySerial(ctx.world, selected) : null;
       if (!validTarget(api, mob, master, target)) target = null;
       if (!target && master._lastDamageBy && ctx.now - master._lastDamageAt < DEFENCE_MS) {
         const foe = mobileBySerial(ctx.world, master._lastDamageBy);

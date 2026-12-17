@@ -17,7 +17,8 @@ export function gatherProgress(api, player, entry, def) {
     for (const item of items) {
       if (item.accountBound || item.boundAccount || item.gumpId || item._trophyWeight) continue;
       const key = item.definitionId ?? item.tagId;
-      const exactType = obj.definitionId && item.definitionId === obj.definitionId;
+      const exactType = obj.definitionId && (item.definitionId === obj.definitionId
+        || (Array.isArray(obj.definitionAliases) && obj.definitionAliases.includes(item.definitionId)));
       if (obj.inventory && !exactType) continue;
       if (item.blessed && !(item.questItem && exactType)) continue;
       const matches = exactType || key === obj.target || (template?.definitionId && template.definitionId === key)
@@ -50,6 +51,7 @@ export function gatherMLProgress(api, player, entry, def = entry) {
     extracted: true,
     objectives: goals.map(o => ({
       kind: 'gather', target: o.itemType, definitionId: o.definitionId, count: o.count, inventory: o.inventory,
+      definitionAliases: o.definitionAliases,
     })),
   });
   const ml = api.mlQuests ?? api.systems?.mlQuests;

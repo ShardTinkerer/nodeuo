@@ -22,7 +22,7 @@ function distanceTo(a, b) {
 
 function findGhost(world, healer) {
   for (const other of nearbyMobiles({ world }, healer, healer, RESS_RANGE)) {
-    if (!other.ghost) continue;
+    if (!other.ghost || other.controlMaster) continue;
     if (other.map !== healer.map) continue;
     if (distanceTo(healer, other) > RESS_RANGE) continue;
     return other;
@@ -86,7 +86,7 @@ function canTreat(patient) {
 }
 
 function tryResurrect(api, ctx, healer, ghost, state) {
-  if (!ghost?.ghost || !api.corpse?.resurrectMobile) return false;
+  if (!ghost?.ghost || ghost.controlMaster || !api.corpse?.resurrectMobile) return false;
   if ((ghost.kills | 0) >= 5) {
     ctx.broadcastSpeech(healer, "Thou'rt not a decent and good person. I shall not resurrect thee.", 0x0026);
   } else if ((ghost.criminalUntil ?? 0) > Date.now()) {

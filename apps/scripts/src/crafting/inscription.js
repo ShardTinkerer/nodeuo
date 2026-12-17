@@ -101,7 +101,8 @@ function recipe(spell, index, school) {
 }
 
 function schoolSpells(school) {
-  return SPELLS.filter((spell) => spell.school === school).sort((a, b) => a.id - b.id);
+  // Only classic book slots have a corresponding scroll art ID and recipe.
+  return SPELLS.filter((spell) => spell.school === school && !spell.extension).sort((a, b) => a.id - b.id);
 }
 
 export default function register(api) {

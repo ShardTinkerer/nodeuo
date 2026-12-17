@@ -772,6 +772,7 @@ const STACKABLE_ITEM_IDS = new Set([
   0x1BD7, 0x1BDD, 0x1BD4, 0x1BFB,     // logs / boards / shafts / arrows
   0x1BF2,                              // iron ingot (other ingots same id, different hue)
   0x103B, 0x097B,                      // bread, roll
+  0x469E,                              // wrapped candy (definition-aware)
   0x09D0, 0x09EB, 0x09E9,              // apple, pear, peach
   0x1F4E, 0x1F4F, 0x1F50, 0x1F51,     // gems variants (rough)
   0x14EB, 0x14EE,                      // scroll, blank scroll

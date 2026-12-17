@@ -43,10 +43,57 @@ function skillValue(mob, id) {
 
 /** @type {Map<string, MasterySpec>} */
 const _masteries = new Map();
+const _spellNames = new Map();
+const normalize = name => String(name).toLowerCase().replace(/[\s-]/g, '');
+const LESSON_SKILLS = {
+  bard: [30, 'Musicianship'], melee: [28, 'Tactics'], caster: [26, 'Magery'],
+  ranged: [32, 'Archery'], tame: [36, 'Animal Taming'],
+};
+
+// These quest stages require performing a song before its permanent reward
+// is paid. A trial grants only the current song, plus Tribulation while
+// practising the Despair combination. The loan is never saved as learned.
+const TRIAL_SONGS = {
+  'bard-mastery-2-felean': [['inspire'], ['tribulation'], ['tribulation', 'despair']],
+  'bard-mastery-3-hareus': [['resilience'], ['invigorate'], ['whispering']],
+};
+
+function inBardTrial(mob, song) {
+  for (const [id, stages] of Object.entries(TRIAL_SONGS)) {
+    const progress = mob._chainQuests?.[id];
+    if (progress && !progress.completed && stages[progress.stage]?.includes(song)) return true;
+  }
+  return false;
+}
+
+/** Match only live spellbook definitions. Internal moves have distinct
+ * costs and target handling and must never be directly dispatched by chat. */
+export function masteryLesson(mob, def) {
+  if (def?.school !== 'mastery' && def?.school !== 'bard-mastery') return null;
+  const key = normalize(def.name);
+  const move = _spellNames.get(key);
+  if (!move) return null;
+  // The song Whispering is distinct from the taming move of the same name.
+  const school = def.school === 'bard-mastery' ? 'bard' : move.school;
+  if (!LESSON_SKILLS[school]) return null;
+  const [skill, label] = LESSON_SKILLS[school];
+  const tag = `${school}:${key}`;
+  const unlocked = mob.masteryUnlocked;
+  const learned = Array.isArray(unlocked) ? unlocked.includes(tag) : !!unlocked?.has?.(tag);
+  const trial = !learned && school === 'bard' && inBardTrial(mob, key);
+  const skilled = skillValue(mob, skill) >= 90;
+  const cost = def.mana || move.mana;
+  const hint = school === 'bard' && !learned && !trial
+    ? (key === 'whispering' ? 'Complete Hareus’s Lullaby' : 'Find the Bard Master')
+    : `90 ${label}`;
+  const status = !skilled ? 'Train' : learned ? 'Known' : trial ? 'Trial' : school === 'bard' ? 'Quest' : 'Learn';
+  return { tag, school, cost, status, hint: !skilled ? `90 ${label}` : hint, usable: skilled && (learned || trial) };
+}
 
 export function registerMastery(spec) {
   if (!spec?.name) return;
   _masteries.set(spec.name, spec);
+  _spellNames.set(normalize(spec.name), spec);
   // Mirror into special-moves so combat hooks (cast.js, [combat) can
   // dispatch through the existing pipeline.
   registerSpecialMove({

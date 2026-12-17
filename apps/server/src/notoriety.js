@@ -17,6 +17,8 @@
 // blue to their own faction) is a PHASE L follow-up — for now everyone
 // sees the same colour.
 
+import { battleOpponents } from './systems/pvp/vvv-rules.js';
+
 export const NOTO = Object.freeze({
   Innocent:    1,
   Ally:        2,
@@ -221,6 +223,7 @@ export function viewerNotoriety(target, viewer, world = null) {
   if (target._guild && viewer._guild && target._guild === viewer._guild) {
     return NOTO.Ally;
   }
+  if (battleOpponents(viewer, target)) return NOTO.Enemy;
 
   // BUGFIX #41 (PHASE BY): faction relations were only one-sided — the
   // previous branch returned Enemy for opposing factions but did NOT
@@ -303,6 +306,7 @@ export function recordKill(killer, victim, now = Date.now()) {
   if (!killer?.client) return false;          // NPCs don't accumulate murder counts
   if (!victim?.client) return false;          // killing a monster isn't murder
   if (victim === killer) return false;         // suicide doesn't count
+  if (battleOpponents(killer, victim, now)) return false;
   if ((victim.notoriety | 0) !== NOTO.Innocent) return false; // PK only innocents count
 
   killer.kills = (killer.kills | 0) + 1;

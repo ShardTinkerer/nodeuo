@@ -173,6 +173,10 @@ export default function register(api) {
       state.sendSystemMessage?.('You cannot apply a bandage while dead.');
       return false;
     }
+    if (patient.controlMaster && (patient.ghost || patient.hp <= 0)) {
+      state.sendSystemMessage?.('Use [petres to revive your bonded pet.');
+      return false;
+    }
     if (mobileBySerial(api, patient.serial) !== patient || caster.map !== patient.map
         || Math.max(Math.abs(caster.x - patient.x), Math.abs(caster.y - patient.y)) > BANDAGE_RANGE) {
       state.sendSystemMessage?.('Your patient is too far away.');

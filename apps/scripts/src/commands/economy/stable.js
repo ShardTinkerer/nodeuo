@@ -177,14 +177,13 @@ export default function register(api) {
       mob.stabled ??= mob._stable ?? [];
 
       if (sub === 'gump') {
-        // Open the client-side PetStableGump. The client subscribes to
-        // chat:system, watches for the sentinel `@@OPEN_STABLE_GUMP@@`,
-        // and toggles the gump. We follow up with one STABLE-prefixed
-        // line per slot so the gump can populate its rows without an
-        // extra round-trip.
+        // The panel requests slots once its async import and subscriptions are ready.
+        ctx.state.sendSystemMessage('@@OPEN_STABLE_GUMP@@');
+        return;
+      }
+      if (sub === 'slots') {
         pruneExpired(mob);
         const cap = stableCapFor(mob);
-        ctx.state.sendSystemMessage('@@OPEN_STABLE_GUMP@@');
         for (let i = 0; i < Math.max(cap, mob.stabled.length); i++) {
           const p = mob.stabled[i];
           if (!p) {

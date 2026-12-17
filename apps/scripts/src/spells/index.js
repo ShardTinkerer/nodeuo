@@ -182,7 +182,9 @@ export default function register(rootApi) {
       school:   spell.school,
       skillId:  spell.skillId,
       minSkill: spell.minSkill,
-      canCast: spell.canCast,
+      canCast: spell.canCast
+        ? (ctx) => spell.canCast(ctx, ctx.world && ctx.world !== api.world ? { ...api, world: ctx.world } : api)
+        : undefined,
       trainingDifficulty: spell.skillId ? (spell.minSkill + spell.maxSkill) / 2 : null,
       mana:     spell.mana,
       damageType: spell.damageType,

@@ -60,7 +60,12 @@ export default function register(api) {
     access: 'Player',
     run(ctx) {
       const sub = String(ctx.args[0] ?? '').toLowerCase();
-      const pets = sub === 'accept' ? [] : ownedPets(ctx.sender.serial);
+      const owned = sub === 'accept' ? [] : ownedPets(ctx.sender.serial);
+      const pets = owned.filter(pet => !pet.ghost && !(pet.hp <= 0));
+      if (!pets.length && owned.length) {
+        ctx.state.sendSystemMessage('Your bonded pets have fallen. Use [petres to revive them.');
+        return;
+      }
       if (sub !== 'accept' && pets.length === 0) {
         ctx.state.sendSystemMessage('You have no pets to command.');
         return;
@@ -251,7 +256,8 @@ export default function register(api) {
           const oldMaster = mobileBySerial(api, offer.from);
           const offered = offer.pets.map((serial) => mobileBySerial(api, serial));
           if (!oldMaster?.client || !near(oldMaster, ctx.sender, 2)
-              || !offered.every((pet) => pet?.controlMaster === offer.from && near(pet, oldMaster, 5))) {
+              || !offered.every((pet) => pet?.controlMaster === offer.from && !pet.ghost && !(pet.hp <= 0)
+                  && near(pet, oldMaster, 5))) {
             ctx.state.sendSystemMessage('This pet transfer is no longer available.');
             return;
           }

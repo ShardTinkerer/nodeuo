@@ -6,10 +6,10 @@
 // Server feed: `[quest list-gump` emits MLQ-prefixed system messages:
 //   "MLQ active <chainId> <stageIdx> <stageTitle>"
 //   "MLQ obj <chainId> <objIdx> <progress>/<count> <label>"
+//   "MLQ claim <chainId>" (completed ML quests without a choice)
 //   "MLQ available <chainId> <title>"
 //   "MLQ end"
-// The gump consumes them between the `start` and `end` markers and
-// rebuilds its row list.
+// Only server messages can add actions to the board.
 
 import { Graphics } from 'pixi.js';
 import { WindowGump } from './window-gump.js';
@@ -20,28 +20,32 @@ import { Control } from '../control.js';
 import { net } from '../../net/net-client.js';
 import { bus } from '../../core/event-bus.js';
 
-const ROW_H = 28;
+const ROW_H = 48;
 
 class QuestRow extends Control {
-  constructor({ chainId, stageTitle, progressLine, active, onAbandon }) {
+  constructor({ chainId, stageTitle, progressLine, active, onAbandon, onClaim }) {
     super();
     this.width = 480; this.height = ROW_H;
     const bg = new Graphics();
     bg.rect(0, 0, this.width, this.height).fill({ color: active ? 0x2a2014 : 0x1a1612 });
     this.node.addChild(bg);
     const lbl = new CroppedText(
-      `${active ? '◆' : '○'} ${chainId}  —  ${stageTitle}${progressLine ? '  [' + progressLine + ']' : ''}`,
+      `${active ? '◆' : '○'} ${stageTitle}`,
       { width: active && onAbandon ? this.width - 104 : this.width - 16,
-        height: 22, fontSize: 11, hue: active ? 0xfff0c0 : 0xa8a890 },
+        height: 22, fontSize: 14, hue: active ? 0xfff0c0 : 0xa8a890 },
     );
     lbl.setPosition(8, 3); this.add(lbl);
-    if (active && onAbandon) {
+    const details = new CroppedText(progressLine || chainId, {
+      width: this.width - 16, height: 20, fontSize: 12, hue: 0xd5cfb4,
+    });
+    details.setPosition(8, 25); this.add(details);
+    if (active && (onAbandon || onClaim)) {
       const btn = new Button({
         normalGumpId: 0x0FA8, pressedGumpId: 0x0FAA,
-        width: 80, height: 24, label: 'Abandon', action: ButtonAction.Activate,
+        width: 80, height: 22, label: onClaim ? 'Claim' : 'Abandon', action: ButtonAction.Activate,
       });
       btn.setPosition(this.width - 88, 2); this.add(btn);
-      btn.onClick = () => onAbandon(chainId);
+      btn.onClick = () => (onClaim ?? onAbandon)(chainId);
     }
   }
 }
@@ -61,6 +65,13 @@ export class MLQuestsGump extends WindowGump {
     refresh.setPosition(14, 380); this.add(refresh);
     refresh.onClick = () => this._refresh();
 
+    const guide = new Button({
+      normalGumpId: 0x0FA8, pressedGumpId: 0x0FAA,
+      width: 110, height: 22, label: 'Field guide', action: ButtonAction.Activate,
+    });
+    guide.setPosition(118, 380); this.add(guide);
+    guide.onClick = () => this._issue('[mlquest guide');
+
     const close = new Button({
       normalGumpId: 0x0FA8, pressedGumpId: 0x0FAA,
       width: 90, height: 22, label: 'Close', action: ButtonAction.Activate,
@@ -68,13 +79,12 @@ export class MLQuestsGump extends WindowGump {
     close.setPosition(410, 380); this.add(close);
     close.onClick = () => this.close();
 
-    this._unsub = bus.on('chat:system', (m) => this._consume(m?.text ?? String(m)));
-    this._journalUnsub = bus.on('message:journal', (m) => { if (m?.text) this._consume(m.text); });
+    this._journalUnsub = bus.on('message:journal:system', (m) => this._consume(m.text));
     this._refresh();
   }
 
   get type() { return 'mlquests'; }
-  dispose() { this._unsub?.(); this._journalUnsub?.(); super.dispose?.(); }
+  dispose() { this._journalUnsub?.(); super.dispose(); }
 
   _consume(text) {
     if (!text || !text.startsWith('MLQ ')) return;
@@ -83,7 +93,12 @@ export class MLQuestsGump extends WindowGump {
     const cmd = m[1];
     const rest = m[2] ?? '';
     if (cmd === 'end') { this._rebuild(); return; }
-    if (!rest) return;
+    if (!/^[\w-]+(?: |$)/.test(rest)) return;
+    if (cmd === 'claim') {
+      const entry = this._byChain.get(rest);
+      if (entry?.active) entry.canClaim = true;
+      return;
+    }
     if (cmd === 'active') {
       const [chainId, stageIdx, ...title] = rest.split(' ');
       this._byChain.set(chainId, {
@@ -101,17 +116,15 @@ export class MLQuestsGump extends WindowGump {
       return;
     }
     if (cmd === 'obj') {
-      const [chainId, , progress, ...rest2] = rest.split(' ');
+      const [chainId, idx, progress, ...rest2] = rest.split(' ');
       const label = rest2.join(' ');
       const entry = this._byChain.get(chainId);
-      if (entry) entry.objs.push({ progress, label });
+      if (entry && /^\d{1,2}$/.test(idx)) entry.objs[Number(idx)] = { progress, label };
     }
   }
 
   _rebuild() {
-    for (const r of this._rows) {
-      try { this._scroll.remove?.(r); } catch { /* */ }
-    }
+    for (const r of this._rows) r.dispose();
     this._rows = [];
     let y = 0;
     for (const entry of this._byChain.values()) {
@@ -122,7 +135,8 @@ export class MLQuestsGump extends WindowGump {
         stageTitle: entry.stageTitle,
         progressLine,
         active: entry.active,
-        onAbandon: entry.active ? (id) => this._issue(`[quest abandon ${id}`) : null,
+        onAbandon: entry.active ? (id) => { this._issue(`[quest abandon ${id}`); this._refresh(); } : null,
+        onClaim: entry.canClaim ? (id) => { this._issue(`[mlquest turn ${id}`); this._refresh(); } : null,
       });
       row.setPosition(0, y);
       this._scroll.add?.(row);
@@ -134,9 +148,7 @@ export class MLQuestsGump extends WindowGump {
 
   _refresh() {
     this._byChain.clear();
-    for (const r of this._rows) {
-      try { this._scroll.remove?.(r); } catch { /* */ }
-    }
+    for (const r of this._rows) r.dispose();
     this._rows = [];
     this._issue('[quest list-gump');
   }

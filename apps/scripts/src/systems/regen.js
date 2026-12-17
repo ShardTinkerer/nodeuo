@@ -55,7 +55,9 @@ function manaPerSecond(mob) {
   const focus = effectiveSkill(mob, SKILL_FOCUS) / 200;
   const attrs = readAttributes(mob) ?? {};
   const lichBonus = (mob.lichFormUntil ?? 0) > Date.now() ? 13 : 0;
-  const mysticBonus = timedBonus(mob, '_mysticTransformUntil', '_mysticTransformManaRegen');
+  // The form's removal hook owns this timestamp. Clearing it on a regen
+  // pulse before the expiry sweep would strand the golem body and armour.
+  const mysticBonus = mob._mysticTransformUntil > Date.now() ? Number(mob._mysticTransformManaRegen) || 0 : 0;
   const spiritualityBonus = (mob._spiritualityUntil ?? 0) > Date.now() ? 5 : 0;
   const stonePenalty = mob._stoneForm ? 2 : 0;
   const resilience = (mob._resilienceUntil ?? 0) > Date.now() ? 5 : 0;

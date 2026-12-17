@@ -7,6 +7,7 @@
 // `id`, `text`, optional `choices` / `keywords`, optional onEnter.
 
 import { gatherMLProgress } from './_gather.js';
+import { FIELD_ROUTES } from './_fieldwork.js';
 
 export default function register(api) {
   const reg = api.systems?.questConversation?.registerConversation
@@ -22,8 +23,10 @@ export default function register(api) {
   function grantQuest(ctx, questId) {
     const offer = api.systems?.mlQuests?.offer ?? api.mlQuests?.offer;
     if (!offer) return;
-    try { offer(ctx.playerState.mobile ?? ctx.playerState, questId); }
-    catch { /* ignore */ }
+    const result = offer(ctx.playerState.mobile ?? ctx.playerState, questId);
+    if (result?.ok) ctx.playerState.sendSystemMessage?.('Quest accepted: ' + result.def.title + '. See [mlquest guide ' + questId + '.');
+    else if (result?.reason === 'already-completed') ctx.playerState.sendSystemMessage?.('You have already completed this quest.');
+    else if (result?.reason === 'reward-pending') ctx.playerState.sendSystemMessage?.('Claim your previous reward first.');
   }
 
   // A return conversation can only satisfy the objective offered here.
@@ -60,7 +63,7 @@ export default function register(api) {
         ],
       },
       { id: 'accepted',
-        text: "May the Virtues guide you. Slay five Orc Bombers and bring me the Glowing Crystal from the trove.",
+        text: FIELD_ROUTES['uzeraan-turmoil'].hint,
         onEnter: (ctx) => grantQuest(ctx, 'uzeraan-turmoil'),
         terminal: true,
       },
@@ -93,7 +96,7 @@ export default function register(api) {
         ],
       },
       { id: 'accepted',
-        text: "Then take this — three vials of plague cure. Cleanse the village wells, then descend to the catacombs.",
+        text: FIELD_ROUTES['dark-tides'].hint,
         onEnter: (ctx) => grantQuest(ctx, 'dark-tides'),
         terminal: true,
       },
@@ -128,7 +131,7 @@ export default function register(api) {
         ],
       },
       { id: 'accepted',
-        text: "Slay ten of them, then bring me the Honor Sword. Do not dishonor my house.",
+        text: FIELD_ROUTES['eminos-undertaking'].hint,
         onEnter: (ctx) => grantQuest(ctx, 'eminos-undertaking'),
         terminal: true,
       },
@@ -197,7 +200,7 @@ export default function register(api) {
       { id: 'played', text: 'You found the score and played it well. Claim your mastery from the quest journal.', terminal: true },
       ...['inspire','invigorate','resilience','perseverance','tribulation','despair'].map((s) => ({
         id: `q-${s}`,
-        text: `Find the Ancient Score of ${s.charAt(0).toUpperCase()+s.slice(1)} hidden in the Heartwood library. Return with it and play the piece for me.`,
+        text: FIELD_ROUTES['bard-mastery-' + s].hint,
         onEnter: (ctx) => grantQuest(ctx, `bard-mastery-${s}`),
         terminal: true,
       })),
@@ -220,7 +223,7 @@ export default function register(api) {
         ],
       },
       { id: 'accepted',
-        text: "Slay twenty-five of their swarm and recover the four Sacred Stones.",
+        text: FIELD_ROUTES['eodon-tribesfolk'].hint,
         onEnter: (ctx) => grantQuest(ctx, 'eodon-tribesfolk'),
         terminal: true,
       },
@@ -253,7 +256,7 @@ export default function register(api) {
         ],
       },
       { id: 'accepted',
-        text: "Search the dungeons for forgotten books. Return here when you have five.",
+        text: FIELD_ROUTES['britain-library-collector'].hint,
         onEnter: (ctx) => grantQuest(ctx, 'britain-library-collector'),
         terminal: true,
       },
@@ -331,6 +334,27 @@ export default function register(api) {
     ],
   });
 
-  api.log?.('quests/_dialogues: registered 10 conversation trees');
+  for (const [kind, id, text, keyword] of [
+    ['MadAlchemist', 'heartwood-mad-scientist', 'My last experiment has started singing. Five mandrake roots should quiet it. Will you help?'],
+    ['TreeKeeper', 'heartwood-tree-friend', 'The reapers have taken our young trees. Bring me three living saplings and I will plant them here.'],
+    ['WitchSherry', 'witch-apprentice', 'An imp made off with my potion. A clever apprentice could bring it back.', 'apprentice'],
+    ['ArchmageAcolyte', 'the-summoning', 'A fiend slipped through the circle. Help me close the breach before more follow.'],
+    ['Hierophant', 'the-ritual', 'The gargoyles carried off four pieces of our altar. Will you restore it?', 'place the shards'],
+    ['CovenantRunner', 'exodus-encounter', 'The Covenant needs a hand steady enough to turn the core key and a blade strong enough to stop Exodus.'],
+  ]) {
+    reg(kind, { entry: 'greet', nodes: [
+      { id: 'greet', text, choices: [
+        { key: 'accept', text: 'I will help.', next: 'accepted' },
+        ...(keyword ? [{ key: keyword, text: keyword === 'apprentice' ? 'Your apprentice has the potion.' : 'Place the shards.',
+          next: ctx => report(ctx, id, keyword) ? 'report' : 'reminder' }] : []),
+        { key: 'decline', text: 'Perhaps later.', next: 'farewell' },
+      ] },
+      { id: 'accepted', text: FIELD_ROUTES[id].hint, onEnter: ctx => grantQuest(ctx, id), terminal: true },
+      { id: 'report', text: 'Thank you. Claim your reward with [mlquest turn ' + id + '.', terminal: true },
+      { id: 'reminder', text: FIELD_ROUTES[id].hint, terminal: true },
+      { id: 'farewell', text: 'Safe travels.', terminal: true },
+    ] });
+  }
+  api.log?.('quests/_dialogues: registered 16 conversation trees');
   return () => {};
 }

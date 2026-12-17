@@ -3,7 +3,10 @@ import { World } from '../src/world/world.js';
 import * as items from '../src/world/items.js';
 import { resolveItemType } from '../src/world/item-types.js';
 import { createScriptGameApi } from '../src/script-game-api.js';
+import * as mlQuests from '../src/systems/quests/mlquests.js';
 import registerVendor, { VENDOR_KINDS } from '../../scripts/src/npcs/vendors/vendor.js';
+import registerQuests from '../../scripts/src/quests/_bulk-quests.js';
+import { gatherMLProgress, handInGathered } from '../../scripts/src/quests/_gather.js';
 import buildHeal from '../../scripts/src/items/scripts/consumables/potion-heal.js';
 
 const disposers = [];
@@ -42,6 +45,36 @@ function shop(restored = true, vendorKind = 'provisioner') {
 }
 
 describe('NPC trade after spawn and reload', () => {
+  it.each([['mage', 'reagent-mandrake'], ['herbalist', 'MandrakeRoot']])(
+    'accepts five real mandrakes bought from a %s for the Mad Scientist and leaves lookalikes alone',
+    (kind, definitionId) => {
+      const { state, buyer, world, vendor, put, api } = shop(true, kind);
+      api.mlQuests = mlQuests;
+      api.log = vi.fn();
+      disposers.push(registerQuests(api));
+      const { ok, def } = mlQuests.offer(buyer, 'heartwood-mad-scientist');
+      expect(ok).toBe(true);
+      const [entry] = buyer.mlQuests;
+      const pristine = put({ definitionId: 'pristine-mandrake', itemId: 0x0F86, amount: 5, hue: 0x481 });
+      const fake = put({ name: 'mandrake root', itemId: 0x0F86, amount: 5 });
+      const gold = put({ itemId: 0x0EED, amount: 500 });
+      const row = vendor.listStock().find(item => item.itemId === 0x0F86);
+      vendor.onBuy(state, [{ serial: row.serial, amount: 4 }]);
+      expect(gold.amount).toBe(500 - 4 * row.price);
+      gatherMLProgress(api, buyer, entry, def);
+      expect(entry.progress['collect:mandrake-root']).toBe(4);
+      expect(entry.completed).toBe(false);
+      vendor.onBuy(state, [{ serial: row.serial, amount: 1 }]);
+      const takes = gatherMLProgress(api, buyer, entry, def);
+      expect(entry.completed).toBe(true);
+      expect([...takes.values()].reduce((a, b) => a + b, 0)).toBe(5);
+      for (const item of takes.keys()) expect(item.definitionId).toBe(definitionId);
+      handInGathered(api, buyer, takes);
+      for (const item of takes.keys()) expect(world.items.has(item.serial)).toBe(false);
+      for (const item of [pristine, fake]) expect(world.items.get(item.serial)?.amount).toBe(5);
+    },
+  );
+
   it.each([['scribe', 'Arcane Schema Codex'], ['tailor', 'long pants']])(
     'delivers two independently usable items for %s / %s and rejects a repeat when full',
     (kind, name) => {

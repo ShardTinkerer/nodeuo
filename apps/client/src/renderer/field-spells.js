@@ -36,6 +36,9 @@ export function spellSchool(id) {
   if (id === 700) return 'Gargoyle';
   if (id >= 701 && id <= 710) return 'Mastery';
   if (id >= 720 && id <= 726) return 'Bard';
+  // NodeUO-only invocations never occupy slots in the standard books.
+  if (id === 9001) return 'Mysticism';
+  if (id === 9002 || id === 9003) return 'Spellweaving';
 }
 
 export function matchesRelease(e, caster, cast, now) {

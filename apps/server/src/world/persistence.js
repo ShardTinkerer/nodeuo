@@ -274,7 +274,7 @@ const MOBILE_EXT_KEYS = [
   // 7-day bonding promotion; without it, every restart re-stamped
   // `now` and the bonding sweep would never elapse on a shard with
   // < 7 days uptime. Persist + restore both fields.
-  'bonded', 'tameSince',
+  'bonded', 'tameSince', '_petLivingHue',
   'deleteOnRelease', '_summonedFromCrystal',
   // Notoriety / fame title tracking — `_oldestKillAt` drives the
   // murder decay sweep (8 h per kill); `_lastSeason` caches the last
@@ -430,7 +430,7 @@ const MOBILE_EXT_KEYS = [
   // Live instances are stored once in worldMeta; only personal progression
   // belongs on the mobile row.
   'gameSystems', 'vesperRenown', 'commissionBook', 'coastalLegacy', 'harbourKin',
-  'lineage', 'nextBreedingAt', '_annals',
+  'lineage', 'nextBreedingAt', '_annals', '_treatCooldowns',
 ];
 const ITEM_EXT_KEYS = [
   'nodeUOWorldLayer', '_legend', '_fairSet', '_guildSeal', '_lodgeOrder',
@@ -827,7 +827,7 @@ function normalizePlayerBody(row, transformed) {
       '_mysticTransformManaRegen']) delete row[key];
   }
   // Older saves could contain the living bodyId alongside the ghost flag.
-  if (row.ghost && row.body !== 0x192 && row.body !== 0x193) {
+  if (row.ghost && !row.controlMaster && row.body !== 0x192 && row.body !== 0x193) {
     const female = row.sex === 1 || [0x191, 0x25E, 0x29B].includes(row.body);
     row.body = row.bodyId = female ? 0x193 : 0x192;
   }
@@ -948,6 +948,7 @@ export function serializeWorldMeta(world) {
     festivals: world._festivals ? structuredClone(world._festivals) : null,
     commissions: world._commissions ? structuredClone(world._commissions) : null,
     farming: world._farming ? structuredClone(world._farming) : null,
+    vvv: world._vvv ? structuredClone(world._vvv) : null,
   };
 }
 
@@ -1219,6 +1220,7 @@ export function restoreWorld(world, snap) {
   world._festivals = undefined;
   world._commissions = undefined;
   world._farming = undefined;
+  world._vvv = undefined;
   world._corpseIndexReady = false;
   world._summonIndexReady = false;
   world.multiSpatial?.clear?.();
@@ -1291,11 +1293,11 @@ export function restoreWorld(world, snap) {
     liveMobileSerials.add(m.serial);
     world.serial.observe(m.serial);
     // Re-populate the reverse `world._pets` index for any restored
-    // tamed pet (NPC body with a controlMaster, no client, alive).
+    // tamed pet, including a retained bonded spirit which still occupies slots.
     // Without this the bonding sweep / hunger sweep / pet-guard AI
     // sectors fan-out walk an empty Set on the first hour after every
     // restart — bonded promotions skipped, starvation paused.
-    if (restoredMob.controlMaster && !restoredMob.client && !restoredMob.ghost) {
+    if (restoredMob.controlMaster && !restoredMob.client && (!restoredMob.ghost || restoredMob.bonded)) {
       world._pets?.add?.(restoredMob.serial);
     }
     if ((restoredMob._combatUntil ?? 0) > Date.now()) {
@@ -1424,6 +1426,11 @@ export function restoreWorld(world, snap) {
     if (snap.worldMeta.festivals?.version === 1) world._festivals = structuredClone(snap.worldMeta.festivals);
     if (snap.worldMeta.commissions?.version === 1) world._commissions = structuredClone(snap.worldMeta.commissions);
     if (snap.worldMeta.farming?.version === 1) world._farming = structuredClone(snap.worldMeta.farming);
+    if (snap.worldMeta.vvv?.version === 1) {
+      world._vvv = structuredClone(snap.worldMeta.vvv);
+      // Holding a standard requires an uninterrupted online presence.
+      if (world._vvv.siege) world._vvv.siege.capture = null;
+    }
     if (Object.prototype.hasOwnProperty.call(snap.worldMeta, 'createWorldDone')) {
       world._createWorldDone = snap.worldMeta.createWorldDone === true;
     }

@@ -133,8 +133,9 @@ export function trackKill(mob, kind) {
     const def = getQuest(q.id);
     if (!def) continue;
     for (const obj of def.objectives) {
-      if (obj.type !== 'slay' || obj.kind !== kind) continue;
-      const key = 'slay:' + kind;
+      if (obj.type !== 'slay' || (obj.kind !== kind && !obj.variants?.includes(kind))) continue;
+      const key = 'slay:' + obj.kind;
+      if (q.progress[key] >= (obj.count ?? 1)) continue;
       q.progress[key] = (q.progress[key] ?? 0) + 1;
       if (q.progress[key] >= (obj.count ?? 1)) advanced.push({ q, def, objective: obj });
       _maybeComplete(q, def);

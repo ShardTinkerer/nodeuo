@@ -39,7 +39,7 @@ export function canCreateMobile(apiOrWorld, worldOverride = undefined) {
 // Speech, context menus and the pet command all relinquish the same
 // ownership. Release the follower cost while the master is still known.
 export function releasePet(api, mob, master) {
-  if (!mob?.controlMaster || mob.controlMaster !== master?.serial) return false;
+  if (!mob?.controlMaster || mob.controlMaster !== master?.serial || mob.ghost) return false;
   const world = worldOf(api);
   world.releaseFollowerSlots?.(mob);
   api.systems?.petTraining?.resetPetTraining?.(mob);

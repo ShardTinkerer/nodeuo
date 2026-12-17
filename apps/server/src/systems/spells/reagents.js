@@ -54,6 +54,8 @@ export function tryConsumeReagents(world, caster, spellId) {
   }
   const takes = [];
   for (const it of containerChildrenRecursive(world, backpack.serial)) {
+    // Field finds such as pristine mandrake share ordinary reagent art.
+    if (it.questItem) continue;
     const id = it.itemId | 0;
     const needed = required.get(id);
     if (!needed) continue;

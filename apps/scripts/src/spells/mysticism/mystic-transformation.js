@@ -1,13 +1,5 @@
-// MysticTransformationSpell — ServUO `Spells/Mysticism/Mystic.cs` base
-// transformation. The base ServUO class is abstract; concrete subclasses
-// are Stone Form (already shipped) and (in some shards) an alternate
-// transformation. We surface the "alternate" form here as Hammer Form:
-// a 60-s mystic battle transformation that boosts physical damage and
-// mana regen at the cost of move speed.
-//
-// Mirrors the resist-overlay + body swap pattern used by Stone Form,
-// Reaper Form, and Lich Form so the rest of the engine reads the same
-// fields uniformly.
+// Hammer Form is a NodeUO invocation. The golem shell gives physical
+// resistance, spell damage and mana regeneration for one minute.
 
 import { aura, broadcastEffect, broadcastSound, broadcastBodyChange, skillValue } from '../_helpers.js';
 
@@ -19,7 +11,14 @@ const DURATION_MS     = 60 * 1000;
 export const HAMMER_BODY = 0x2F0;
 
 export default {
-  name: 'mystic-transformation', school: 'mysticism', circle: 5, mana: 23,
+  name: 'mystic-transformation',
+  canCast({ caster }) {
+    if (caster._origBody != null) return { ok: false, reason: 'already-transformed' };
+    if (caster.mountedFrom || caster._mountItemSerial || caster.flying) {
+      return { ok: false, reason: 'dismount-first' };
+    }
+    return { ok: true };
+  },
   cast(api, ctx) {
     const m = ctx.sender;
     if (m.dead || m.ghost || m.mountedFrom || m._mountItemSerial || m.flying) {
@@ -32,8 +31,8 @@ export default {
     }
     const mys = skillValue(m, SKILL_MYSTICISM);
     const sec = Math.max(skillValue(m, SKILL_FOCUS), skillValue(m, SKILL_IMBUING));
-    const dmgBonus = Math.floor((mys + sec) / 12);          // +10..16 % SDI
-    const manaRegen = Math.floor((mys + sec) / 200);        // +0..4 mana/s
+    const dmgBonus = Math.floor((mys + sec) / 12);
+    const manaRegen = (mys + sec) / 200;
     const resBonus = Math.max(2, Math.min(6, Math.floor((mys + sec) / 32)));
 
     m._origBody = m.body ?? m.bodyId;
@@ -76,7 +75,7 @@ export default {
     }
     if (api.statusEffects?.apply) {
       api.statusEffects.apply(m, {
-        name: 'mystic-transformation', durationMs: DURATION_MS,
+        name: 'mystic-transformation', expiresAt: until, icon: 0x41A,
         data: { resistDeltas: { physical: resBonus } }, onRemove,
       });
     } else {

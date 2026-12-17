@@ -16,7 +16,7 @@ export class ResurrectGump extends WindowGump {
    * @param {{ ui?: any, net?: any, caster?: string }} opts
    */
   constructor(opts = {}) {
-    super({ title: 'Resurrection Offered', width: 360, height: 220, x: 220, y: 180 });
+    super({ title: 'Resurrection Offered', width: 360, height: 170, x: 220, y: 180 });
     this.addSpiritInset();
     this._net = opts.net;
     const caster = opts.caster ?? 'A stranger';
@@ -38,8 +38,7 @@ export class ResurrectGump extends WindowGump {
     };
 
     btn('Accept resurrection',      40,  90, () => this._sendCmd('accept'));
-    btn('Resurrect my pet (if any)', 40, 120, () => this._sendCmd('petres'));
-    btn('Decline — remain a ghost',  40, 150, () => this._sendCmd('decline'));
+    btn('Decline — remain a ghost',  40, 120, () => this._sendCmd('decline'));
   }
 
   _sendCmd(cmd) {

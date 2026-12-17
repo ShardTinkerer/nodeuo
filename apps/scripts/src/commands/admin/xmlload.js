@@ -345,7 +345,7 @@ const NAME_OVERRIDES = {
   wildtiger:            'wild-tiger',
   plagueeagle:          'plague-rat',     // closest analog (no plague-eagle in catalog)
   desertscorpion:       'scorpion',
-  myrmidexlarvae:       'wanderer',       // no myrmidex line in catalog
+  myrmidexlarvae:       'myrmidex-larva',
   prisonercamp:         'wanderer',
   // Quest / role NPCs with no combat template.
   executioner:          'wanderer',

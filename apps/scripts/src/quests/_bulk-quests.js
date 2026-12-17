@@ -9,6 +9,8 @@
 // `CloakOfHumility/`, `SolenMatriarch/`, `AmbitiousSolenQueen/`,
 // `StudyOfTheSolenHive/`, `Bard Mastery Quests/`.
 
+import { FIELD_ROUTES, SWARM, fieldFinds } from './_fieldwork.js';
+
 const QUESTS = [
   // ---------- Tutorial / starter chains -----------------------------
   {
@@ -99,7 +101,7 @@ const QUESTS = [
     description: 'Aid the seven tribes against the Myrmidex incursion.',
     giverKind: 'TribalShaman',
     objectives: [
-      { type: 'slay', kind: 'myrmidex',      count: 25 },
+      { type: 'slay', kind: 'myrmidex', variants: SWARM, count: 25 },
       { type: 'collect', itemType: 'sacred-stone', count: 4 },
     ],
     rewards: [
@@ -179,14 +181,17 @@ const QUESTS = [
     title: 'The Mad Scientist',
     description: 'Acquire 5 alchemy reagents for the alchemist.',
     giverKind: 'MadAlchemist',
-    objectives: [{ type: 'collect', itemType: 'mandrake-root', definitionId: 'reagent-mandrake', count: 5 }],
+    objectives: [{
+      type: 'collect', itemType: 'mandrake-root', count: 5,
+      definitionId: 'reagent-mandrake', definitionAliases: ['MandrakeRoot'],
+    }],
     rewards: [{ type: 'item', itemType: 'heartwood-trinket' }],
     unique: false,
   },
   {
     id: 'heartwood-tree-friend',
     title: 'A Friend to the Trees',
-    description: 'Plant 3 saplings around the Heartwood.',
+    description: 'Recover three saplings for the Heartwood planting.',
     giverKind: 'TreeKeeper',
     objectives: [{ type: 'collect', itemType: 'sapling', count: 3 }],
     rewards: [{ type: 'item', itemType: 'heartwood-cape' }],
@@ -233,7 +238,7 @@ const QUESTS = [
     objectives: [
       { type: 'collect', itemType: 'soul-shard',     count: 3 },
       { type: 'collect', itemType: 'pristine-mandrake', count: 5 },
-      { type: 'slay',    kind: 'summoned-fiend',    count: 1 },
+      { type: 'slay',    kind: 'summoned-fiend', variants: ['summoned-daemon'], count: 1 },
     ],
     rewards: [
       { type: 'gold',  amount: 500 },
@@ -370,7 +375,7 @@ export default function register(api) {
     const objectives = q.objectives.map(o => o.type === 'collect'
       ? { ...o, inventory: true, definitionId: o.definitionId ?? o.itemType }
       : o);
-    try { reg({ ...q, objectives }); registered.push(q.id); }
+    try { reg({ ...q, objectives, description: FIELD_ROUTES[q.id]?.hint ?? q.description }); registered.push(q.id); }
     catch (e) {
       // Quest already registered (hot-reload race) — ignore.
       if (!String(e?.message ?? '').includes('Duplicate')) {
@@ -378,11 +383,14 @@ export default function register(api) {
       }
     }
   }
-  const removeKillHook = api.corpse?.addKillHook?.((_world, victim, killer) => {
-    if (!killer?.client || victim?.client || !victim?.kind) return;
-    const advanced = api.mlQuests?.trackKill?.(killer, victim.kind)
-      ?? api.systems?.mlQuests?.trackKill?.(killer, victim.kind)
-      ?? [];
+  const ml = api.mlQuests ?? api.systems.mlQuests;
+  const removeKillHook = api.corpse?.addKillHook?.((_world, victim, attacker) => {
+    if (!victim?.kind || victim.isPlayer || victim.client || victim.controlled || victim.controlMaster
+      || victim.summoned || victim.summonMaster || victim.invulnerable) return;
+    const killer = attacker?.controlMaster ? api.game.mobileBySerial(attacker.controlMaster) : attacker;
+    if (!killer?.client || !killer.mlQuests?.length || killer.ghost) return;
+    const advanced = ml.trackKill(killer, victim.kind);
+    fieldFinds(api, ml, killer, victim.kind);
     for (const row of advanced) {
       if (row.q?.completed) {
         killer.client.sendSystemMessage?.(`Quest objective complete: ${row.def?.title ?? row.q.id}.`);

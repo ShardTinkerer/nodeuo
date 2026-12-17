@@ -29,8 +29,8 @@ function showVvV(ctx, mob, vvv) {
   ctx.state.sendSystemMessage?.(`  VvV side: ${side}  points: ${vvv.points(mob) ?? 0}`);
   // Cities currently held.
   try {
-    const holders = vvv.VVV_CONST.cities
-      ? vvv.VVV_CONST.cities.map((c) => `${c}:${vvv.holderOf(c) ?? '-'}`).join(' / ')
+    const holders = vvv.VVV_CONST.CITIES
+      ? vvv.VVV_CONST.CITIES.map((c) => `${c}:${vvv.holderOf(c, ctx.world) ?? '-'}`).join(' / ')
       : '(no city table)';
     ctx.state.sendSystemMessage?.(`  Cities: ${holders}`);
   } catch { /* tolerate */ }
@@ -65,7 +65,7 @@ export default function register(api) {
     points: () => 0,
     citiesUnderSide: () => [],
     leave: () => false,
-    VVV_CONST: { cities: [] },
+    VVV_CONST: { CITIES: [] },
   };
   const ethics = api.systems?.ethics ?? {
     alignmentOf: () => null,
@@ -77,6 +77,50 @@ export default function register(api) {
     isInMatch: () => false,
     leave: () => false,
   };
+
+  const onKill = ({ killer, victim }) => {
+    if (victim?.isPlayer) vvv.recordKill?.(killer, victim);
+  };
+  api.events?.on?.('mobile:killed', onKill);
+  api.commands.register({
+    name: 'vvv',
+    help: '[vvv join vice|virtue / leave / members / stats / missions / rewards / buy <tag> / claim / standard / capture / contest',
+    access: 'Player',
+    run(ctx) {
+      const [action = 'battle', arg, value, extra] = ctx.args.map(a => a.toLowerCase());
+      if (!vvv.panel) return ctx.state.sendSystemMessage('VvV is unavailable on this shard.');
+      if (VIEWS.has(action)) return showPanel(ctx, vvv, action, arg);
+      const mob = ctx.sender;
+      const tell = message => ctx.state.sendSystemMessage(message);
+      if (mob.ghost || mob.dead || mob.hp <= 0 || mob.client !== ctx.state || !mob.isPlayer) {
+        return tell('You must be alive and in the world.');
+      }
+      if (action === 'join' && !value) {
+        const result = vvv.signUp(mob, arg);
+        if (!result.ok) {
+          if (result.expiresAt) return tell('You may rejoin on ' + new Date(result.expiresAt).toISOString());
+          if (result.reason === 'other-side') return tell('Your account is already enlisted with the other side.');
+          if (result.reason === 'already-joined') return tell('You are already enlisted.');
+          return tell('Use [vvv join vice or [vvv join virtue.');
+        }
+        tell(`Joined ${arg}. Opposing recruits can fight in the active Felucca battle, even while Young.`);
+        return showPanel(ctx, vvv, 'battle');
+      }
+      if (action === 'leave' && !arg) {
+        tell(vvv.leave(mob) ? 'You left VvV. Leaving your last character starts a seven-day cooldown.' : 'You are not enlisted.');
+        return;
+      }
+      const mission = action === 'mission' && arg === 'accept' && !!value && !extra;
+      if (!(mission || (action === 'buy' && arg && !value) || (['claim', 'capture', 'contest'].includes(action) && !arg))) {
+        return tell('Use [vvv missions, [vvv mission accept <id>, [vvv rewards or [vvv buy <tag>.');
+      }
+      tell(vvv.act(mob, action, mission ? value : arg));
+      if (ctx.state.supportsNodeUO?.('ui.rich-gumps')) {
+        const view = { buy: 'rewards', mission: 'missions', capture: 'standard', contest: 'standard' }[action];
+        showPanel(ctx, vvv, view ?? 'battle');
+      }
+    },
+  });
 
   api.commands.register({
     name: 'pvp',
@@ -102,6 +146,7 @@ export default function register(api) {
       // Views: battle (default) / members / stats / rewards / missions / standard.
       if (sub === 'gump') {
         const view = String(ctx.args[1] ?? 'battle').toLowerCase();
+        if (vvv.panel) return showPanel(ctx, vvv, view);
         const side = vvv.sideOf?.(mob) ?? 'none';
         const pts  = vvv.points?.(mob) ?? 0;
         const cities = vvv.citiesUnderSide?.(side)?.join(',') ?? '';
@@ -118,5 +163,49 @@ export default function register(api) {
     },
   });
 
-  return () => api.commands.unregister('pvp');
+  return () => {
+    api.commands.unregister('pvp');
+    api.commands.unregister('vvv');
+    api.events?.off?.('mobile:killed', onKill);
+  };
+}
+
+const VIEWS = new Set(['battle', 'members', 'stats', 'rewards', 'missions', 'standard']);
+
+function showPanel(ctx, vvv, view, page) {
+  const { sender, state } = ctx;
+  const tell = line => state.sendSystemMessage(line);
+  if (!VIEWS.has(view)) return tell('VvV views: battle, members, stats, rewards, missions, standard.');
+  const data = vvv.panel(sender, view, page);
+  if (state.supportsNodeUO?.('ui.rich-gumps')) {
+    // Preserve the first four fields for older clients.
+    tell(`@@OPEN_VVV_GUMP@@${view}|${data.side}|${data.points}|${data.cities.join(',')}|${JSON.stringify(data)}`);
+    return;
+  }
+  tell(`VvV — ${data.side}, ${data.points} points.`);
+  if (data.side === 'none') tell('[vvv join vice or [vvv join virtue to consent to battle in Felucca, including Young characters.');
+  if (data.rewards) for (const r of data.rewards) tell(`[vvv buy ${r.tag} — ${r.cost} points`);
+  if (data.missions) {
+    if (!data.missions.length) tell('No active siege.');
+    for (const m of data.missions) {
+      tell(`${m.goal} — ${m.reward} ${m.progress}`);
+      if (m.active) tell('[vvv mission accept ' + m.id);
+    }
+  }
+  if (data.members) {
+    for (const m of data.members) tell(`${m.name}: ${m.kills} kills, ${m.deaths} deaths, ${m.points} points`);
+    if (data.page < data.pages) tell('[vvv members ' + (data.page + 1));
+  }
+  if (data.stats) {
+    const s = data.stats;
+    tell(`${s.rank} — ${s.wins}/${s.battles} wins, ${s.kills} kills, ${s.deaths} deaths, ${s.captureSeconds}s held.`);
+  }
+  const s = data.status ?? data.sigil;
+  if (s) {
+    tell(s.city ? `${s.city} in Felucca (${s.x}, ${s.y}), owner: ${s.owner ?? 'none'}, capture: ${s.captureProgress}% by ${s.contestedBy ?? 'none'}.`
+      : 'Next siege: ' + new Date(s.nextAt).toISOString());
+    if (s.city) tell('Battle within 30 tiles. Use [vvv capture or [vvv contest within 5 tiles of the standard.');
+    if (s.rewardAvailable) tell(`[vvv claim — ${s.pending} points`);
+    tell('[vvv missions / rewards / stats / members / leave');
+  }
 }

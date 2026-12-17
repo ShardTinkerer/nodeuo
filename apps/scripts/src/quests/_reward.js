@@ -9,6 +9,7 @@ export function rewardAmount(qty) {
 // RewardBag.cs defines 1/2/3/4 rolls. Use ordinary local equipment
 // definitions and the shard's magic property roller.
 const BAG_COUNTS = new Map([
+  ['blessed-bag-of-rewards', 2],
   ['SmallTrinketBag', 1], ['TrinketBag', 2], ['TreasureBag', 3], ['LargeTreasureBag', 4], ['RewardBox', 6],
 ]);
 const POOLS = [

@@ -52,6 +52,8 @@
 import { mobileBySerial } from '../_entities.js';
 import { createMobile, destroyMobileBySerial } from '../_mobiles.js';
 import { allMobiles } from '../_spatial.js';
+import { spawnNPC } from '../npcs/vendors/_spawn.js';
+import { FIELD_NPCS, FIELD_ROUTES, FIELD_SPAWNS } from './_fieldwork.js';
 
 /** @param {import('@uo/server/src/scripts.js').ScriptAPI} api */
 export default function register(api) {
@@ -105,7 +107,30 @@ export default function register(api) {
   }
 
   // ============== ITEMS ==============
+  // Keep the local wearable's layer and paperdoll graphics while giving
+  // each reward a stable identity independent of its base artwork.
+  const wearable = (name, label, base, itemId, hue, extras = {}) => {
+    const ref = api.templates?.get?.(base) ?? {};
+    return { name, label, itemId: ref.artId ?? itemId, hue,
+      clothing: true, equipLayer: ref.equipLayer, slot: ref.slot, weight: ref.weight ?? 1,
+      paperdollGumpId: ref.paperdollGumpId, paperdollMaleGumpId: ref.paperdollMaleGumpId,
+      paperdollFemaleGumpId: ref.paperdollFemaleGumpId, ...extras };
+  };
   const items = [
+    ...Object.values(FIELD_ROUTES).flatMap(r => (r.finds ?? []).map(drop => ({
+      name: drop.item, label: drop.label, itemId: drop.art, hue: drop.hue, weight: 1, questItem: true,
+    }))),
+    { name: 'blessed-bag-of-rewards', label: 'Uzeraan’s Blessed Bag', itemId: 0x0e76, hue: 0x47f, blessed: true },
+    wearable('samurai-do-armor', 'Do of Honor', 'plate-do', 0x277d, 0x455, { ar: 22 }),
+    wearable('eodon-headdress', 'Headdress of the Seven Tribes', 'feathered-hat', 0x171a, 0x48e, { ar: 8 }),
+    { name: 'library-donation-token', label: 'Britain Library Donation Token', itemId: 0x2aaa, hue: 0x47f },
+    { name: 'heartwood-trinket', label: 'Heartwood Amber', itemId: 0x0f25, hue: 0x59 },
+    wearable('heartwood-cape', 'Heartwood Cape', 'cloak', 0x1515, 0x59),
+    wearable('witch-hat', 'Sherry’s Witch Hat', 'wizard-hat', 0x1718, 0x495),
+    { name: 'mage-summon-token', label: 'Seal of the Mage Council', itemId: 0x2aaa, hue: 0x48f },
+    wearable('sanctified-amulet', 'Sanctified Amulet', 'leather-gorget', 0x13c7, 0x481, { ar: 6 }),
+    wearable('major-artifact', 'Mantle of the Clockwork Heart', 'cloak', 0x1515, 0x47e,
+      { artifactRarity: 11, attributes: { defenseChanceIncrease: 5, hitPointIncrease: 5 } }),
     {
       name: 'pixie-wing', label: 'a pixie wing',
       itemId: 0x1BD1, weight: 1, hue: 0x4F2, stackable: true,
@@ -208,6 +233,12 @@ export default function register(api) {
   // ============== SPAWNS ==============
   if (api.spawner) {
     const spawnGroups = [
+      ...(api.ctx?.isLaboratory ? [] : FIELD_SPAWNS).map(({ kind, map, x, y, z, count, radius }) => ({
+        id: 'ml-field:' + kind, map, walkable: true, fixedCount: true,
+        rect: { x1: x-radius, y1: y-radius, x2: x+radius, y2: y+radius },
+        maxCount: count, respawnMs: [10_000, 20_000], proximityRange: 32,
+        homeRange: 5, roaming: 'home', kinds: [{ kind, z }],
+      })),
       // ML — Twisted Weald (Trammel forest north of Yew, OSI: ~map 1, around 2240, 1240).
       {
         id: 'twisted-weald-pixies', map: 1,
@@ -266,6 +297,7 @@ export default function register(api) {
   // `[spawnnamed` command uses NAMED from named.js, so we publish the
   // additions via api.questNamed for [questspawn to consume.
   const namedQuestNPCs = {
+    ...FIELD_NPCS,
     // Opt-in via [questnpc. No fixed coordinates on custom shards.
     'mint-master': {
       kind: 'MintMaster', name: 'the Mint Master', body: 0x190,
@@ -388,20 +420,27 @@ export default function register(api) {
   // duplicating the schema.
   api.questNamed = namedQuestNPCs;
   const spawned = new Set();
+  const placeGiver = (cfg, pos) => spawnNPC(api, pos, {
+    ...cfg, title: '', fields: { name: cfg.name, kind: cfg.kind, _questGiver: cfg.questGiver },
+  });
   const placeCanonicalNpcs = () => {
     let added = 0;
     let skipped = 0;
+    const present = new Map();
+    const key = m => [m.map, m.x, m.y, m.name].join(':');
+    for (const m of allMobiles(api)) {
+      if (!m.isPlayer && !m.client) present.set(key(m), m);
+    }
     for (const [id, cfg] of Object.entries(namedQuestNPCs)) {
       const hint = cfg.mapHint;
-      if (!hint) continue;
-      const existing = [...allMobiles(api)].find((m) =>
-        !m.isPlayer && !m.client && m.name === cfg.name && m.x === hint.x && m.y === hint.y && m.map === hint.map);
+      if (!hint || (api.ctx?.isLaboratory && FIELD_NPCS[id])) continue;
+      const existing = present.get(key({ ...hint, name: cfg.name }));
       if (existing) {
-        spawned.add(existing.serial);
+        if (existing.kind === (cfg.kind ?? id)) spawned.add(existing.serial);
         skipped++;
         continue;
       }
-      const mob = createMobile(api, api.world, {
+      const mob = FIELD_NPCS[id] ? placeGiver(cfg, hint) : createMobile(api, api.world, {
         definitionId: id, kind: id, name: cfg.name, body: cfg.body, hue: cfg.hue ?? 0,
         notoriety: cfg.notoriety ?? 7,
         invulnerable: (cfg.notoriety ?? 7) === 7,
@@ -444,7 +483,7 @@ export default function register(api) {
           ctx.state.sendSystemMessage(`Unknown quest NPC '${id}'. Try one of: ${Object.keys(api.questNamed).join(', ')}`);
           return;
         }
-        const mob = createMobile(api, api.world, {
+        const mob = FIELD_NPCS[id] ? placeGiver(cfg, ctx.sender) : createMobile(api, api.world, {
           definitionId: cfg.kind ?? id, kind: cfg.kind ?? id, name: cfg.name, body: cfg.body, hue: cfg.hue ?? 0,
           notoriety: cfg.notoriety ?? 7,
           invulnerable: (cfg.notoriety ?? 7) === 7,

@@ -4,6 +4,7 @@ import registerSpells, { ALL } from '../../scripts/src/spells/index.js';
 import registerReagents from '../../scripts/src/spells/reagents.js';
 import registerPolymorph from '../../scripts/src/commands/combat/polymorph.js';
 import skills from '../../scripts/src/data/config/skills.json';
+import monsters from '../../scripts/src/data/config/monsters.json';
 import { combat, dispatchCastFromMacro } from '../src/net/handlers.js';
 import { effectiveWeaponSkill, primaryWeaponSkillId } from '../src/combat-formulas.js';
 import { SKILL_ACTION_IDS } from '../src/net/skill-actions.js';
@@ -22,6 +23,7 @@ let unloadSpells, unloadReagents;
 beforeAll(async () => {
   const api = {
     protocol, items, poison, attributes, statusEffects, combat, systems: { spells, spellReagents },
+    monsters: new Map(monsters.map((row) => [row.definitionId, row])),
     log(message) {
       if (message.includes('threw') || message.includes('unknown tag')) errors.push(message);
     },
@@ -49,6 +51,14 @@ function fixture() {
     hp: 100, hpMax: 100, x: 100, y: 100, skills: Object.fromEntries(skills.map(s => [s.id, 120])),
   });
   caster.isPlayer = true;
+  // Prepared character for the complete effect/resource sweep. Unlearned
+  // casts are exercised separately in mastery-learning.test.js.
+  caster.masteryUnlocked = new Set([
+    'bard:despair', 'bard:inspire', 'bard:invigorate', 'bard:perseverance', 'bard:resilience',
+    'bard:tribulation', 'bard:whispering', 'melee:rampage', 'melee:onslaught', 'melee:stagger',
+    'melee:toughness', 'caster:manashield', 'caster:mysticweapon', 'caster:heightensenses',
+    'tame:combattraining', 'tame:bodyguard', 'ranged:pierce',
+  ]);
   caster.tithingPoints = 20;
   const target = world.createMobile({ name: 'Target', x: 101, y: 100, hp: 250, hpMax: 250, notoriety: 5 });
   caster.youngOptOut = true;

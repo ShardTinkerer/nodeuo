@@ -189,7 +189,9 @@ export default function register(api) {
   // Run the migration at script load as well as during [doorgen], so a shard
   // with an existing persisted createworld save repairs blocked portals on
   // its next normal restart without requiring an admin command.
-  if (repairGeneratedDoors(api, loadDoorEntries()).removed > 0) {
+  // An empty shard has no generated doors to migrate. Parsing the entire
+  // decoration catalogue here could exhaust the script startup budget.
+  if (api.world?._groundItemCount !== 0 && repairGeneratedDoors(api, loadDoorEntries()).removed > 0) {
     refreshOnlineClients(api);
     queueSave(api);
   }

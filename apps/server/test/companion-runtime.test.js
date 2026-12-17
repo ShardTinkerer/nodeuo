@@ -59,6 +59,17 @@ function setup(command = 'attack') {
 }
 
 describe('companion orders through the shard combat API', () => {
+  it('lets a bonded spirit follow its owner to a healer without attacking or accepting release orders', () => {
+    const { master, pet, enemy, tick, state } = setup('attack');
+    Object.assign(pet, { bonded: true, ghost: true, hp: 0,
+      _heardSpeech: [{ speaker: master, text: 'all release' }] });
+    master.x = 96;
+    tick();
+    expect(pet.x).toBe(99);
+    expect(pet.controlMaster).toBe(master.serial);
+    expect(state.targetSerial).toBe(0);
+    expect(enemy.hp).toBe(50);
+  });
   it('respects protection, real creature damage, hit attribution, poison and kill ownership', () => {
     const { api, ctx, world, pet, enemy, tick, state } = setup();
     vi.spyOn(Math, 'random').mockReturnValue(0);

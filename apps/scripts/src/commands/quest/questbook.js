@@ -14,6 +14,35 @@ import { destroyItemBySerial } from '../../_items.js';
 import { giveQuestReward } from '../../quests/_reward.js';
 import { gatherMLProgress, handInGathered } from '../../quests/_gather.js';
 import { openStandardList } from '../_standard-list-gump.js';
+import { FIELD_NPCS, FIELD_ROUTES } from '../../quests/_fieldwork.js';
+
+const FACETS = ['Felucca', 'Trammel', 'Ilshenar', 'Malas', 'Tokuno', 'Ter Mur'];
+
+function fieldGuide(api, ml, ctx, id) {
+  const rows = Object.entries(FIELD_ROUTES).flatMap(([key, route]) => {
+    const def = ml.getQuest(key);
+    const npc = def && Object.values(FIELD_NPCS).find(n => n.kind === def.giverKind);
+    if (!npc) return [];
+    const entry = ctx.sender.mlQuests?.find(q => q.id === key);
+    const status = entry?.turnedIn && def.unique ? 'Done' : entry && !entry.turnedIn ? 'Active' : npc.city;
+    return [{ label: def.title + '  /  ' + status, key, npc, def, route }];
+  });
+  const show = row => {
+    const { npc, key, def, route } = row;
+    const { map, x, y } = npc.mapHint;
+    ctx.state.sendSystemMessage?.(`${def.title} — ${npc.name}, ${npc.city}, ${FACETS[map]} (${x}, ${y}).`);
+    ctx.state.sendSystemMessage?.(route.hint);
+    ctx.state.sendSystemMessage?.('Claim with [mlquest turn ' + key + '.');
+    if (ctx.sender.map === map) api.quest?.show?.(ctx.state, x, y);
+  };
+  if (id) {
+    const row = rows.find(r => r.key === id);
+    if (row) return show(row);
+    return ctx.state.sendSystemMessage?.('Unknown field quest. Try [mlquest guide.');
+  }
+  openStandardList(api, ctx.state, { title: 'Field guide · Select a quest to locate its giver',
+    rows, onSelect: show, gumpId: 0x4d4c4647 });
+}
 
 export default function register(api) {
   if (!api.commands) return () => {};
@@ -69,11 +98,12 @@ export default function register(api) {
   // for status, abandon and reward collection.
   if (ml) api.commands.register({
     name: 'mlquest',
-    help: '[mlquest status|abandon|turn <id> [choice] — manage Mondain quests.',
+    help: '[mlquest guide [id] | status | abandon <id> | turn <id> [choice] — manage Mondain quests.',
     access: 'Player',
     run(ctx) {
       const action = String(ctx.args?.[0] ?? 'status').toLowerCase();
       const id = String(ctx.args?.[1] ?? '');
+      if (action === 'guide') return fieldGuide(api, ml, ctx, id);
       if (action === 'status') {
         const rows = ml.listActive?.(ctx.sender) ?? [];
         for (const q of rows) gatherMLProgress(api, ctx.sender, q);
@@ -95,6 +125,8 @@ export default function register(api) {
         return;
       }
       const def = ml.getQuest?.(id);
+      if (!def) return ctx.state.sendSystemMessage?.('This quest is currently unavailable.');
+      if (ctx.sender.ghost || ctx.sender.dead) return ctx.state.sendSystemMessage?.('Return to life before claiming a reward.');
       const takes = gatherMLProgress(api, ctx.sender, progress, def);
       if (!progress.completed || progress.turnedIn) {
         ctx.state.sendSystemMessage?.(progress.turnedIn

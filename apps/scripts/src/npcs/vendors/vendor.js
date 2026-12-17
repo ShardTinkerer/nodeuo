@@ -16,6 +16,7 @@ const GREET_COOLDOWN_MS = 45_000;
 const WANDER_RADIUS = 4;
 const STEP_MIN_MS   = 2500;
 const STEP_JITTER_MS = 2500;
+const MANDRAKE_ROOT = { itemId: 0x0F86, name: 'mandrake root', definitionId: 'reagent-mandrake', stackable: true };
 
 const GREETINGS = [
   'Greetings, traveler.',
@@ -375,7 +376,7 @@ export const VENDOR_KINDS = {
       { itemId: 0x0F7B, name: 'blood moss',     price: 5 },
       { itemId: 0x0F84, name: 'garlic',         price: 3 },
       { itemId: 0x0F85, name: 'ginseng',        price: 3 },
-      { itemId: 0x0F86, name: 'mandrake root',  price: 6 },
+      { ...MANDRAKE_ROOT, price: 6 },
       { itemId: 0x0F88, name: 'nightshade',     price: 5 },
       { itemId: 0x0F8D, name: 'spider silk',    price: 4 },
       { itemId: 0x0F8C, name: 'sulfurous ash',  price: 4 },
@@ -491,7 +492,7 @@ export const VENDOR_KINDS = {
       { itemId: 0x0F7B, name: 'blood moss',          price: 3, amount: 50 },
       { itemId: 0x0F84, name: 'garlic',              price: 3, amount: 50 },
       { itemId: 0x0F85, name: 'ginseng',             price: 3, amount: 50 },
-      { itemId: 0x0F86, name: 'mandrake root',       price: 3, amount: 50 },
+      { ...MANDRAKE_ROOT, price: 3, amount: 50 },
       { itemId: 0x0F88, name: 'nightshade',          price: 3, amount: 50 },
       { itemId: 0x0F8D, name: 'spider silk',         price: 3, amount: 50 },
       { itemId: 0x0F8C, name: 'sulfurous ash',       price: 3, amount: 50 },
@@ -530,7 +531,7 @@ export const VENDOR_KINDS = {
       { itemId: 0x0F07, definitionId: 'potion-cure', script: 'potion-cure', name: 'cure potion',         price: 35 },
       { itemId: 0x0F0A, name: 'poison potion',       price: 62 },
       { itemId: 0x0F0C, definitionId: 'potion-lesser-heal', script: 'potion-heal', name: 'lesser heal potion',  price: 25 },
-      { itemId: 0x0F86, name: 'mandrake root',       price: 6 },
+      { ...MANDRAKE_ROOT, price: 6 },
       { itemId: 0x0F88, name: 'nightshade',          price: 5 },
     ],
   },
@@ -768,7 +769,7 @@ export const VENDOR_KINDS = {
       { itemId: 0x0F7B, name: 'blood moss',      price: 4, amount: 100 },
       { itemId: 0x0F84, name: 'garlic',          price: 2, amount: 100 },
       { itemId: 0x0F85, name: 'ginseng',         price: 2, amount: 100 },
-      { itemId: 0x0F86, name: 'mandrake root',   price: 5, amount: 100 },
+      { ...MANDRAKE_ROOT, price: 5, amount: 100 },
       { itemId: 0x0F88, name: 'nightshade',      price: 4, amount: 100 },
       { itemId: 0x0F8D, name: 'spider silk',     price: 3, amount: 100 },
       { itemId: 0x0F8C, name: 'sulfurous ash',   price: 3, amount: 100 },
@@ -782,7 +783,7 @@ export const VENDOR_KINDS = {
       { itemId: 0x0F7B, name: 'blood moss',      price: 4, amount: 100 },
       { itemId: 0x0F84, name: 'garlic',          price: 2, amount: 100 },
       { itemId: 0x0F85, name: 'ginseng',         price: 2, amount: 100 },
-      { itemId: 0x0F86, name: 'mandrake root',   price: 5, amount: 100 },
+      { ...MANDRAKE_ROOT, price: 5, amount: 100 },
       { itemId: 0x0F88, name: 'nightshade',      price: 4, amount: 100 },
       { itemId: 0x0F8D, name: 'spider silk',     price: 3, amount: 100 },
       { itemId: 0x0F8C, name: 'sulfurous ash',   price: 3, amount: 100 },
@@ -796,7 +797,7 @@ export const VENDOR_KINDS = {
       { itemId: 0x0F7B, name: 'blood moss',      price: 4, amount: 100 },
       { itemId: 0x0F84, name: 'garlic',          price: 2, amount: 100 },
       { itemId: 0x0F85, name: 'ginseng',         price: 2, amount: 100 },
-      { itemId: 0x0F86, name: 'mandrake root',   price: 5, amount: 100 },
+      { ...MANDRAKE_ROOT, price: 5, amount: 100 },
       { itemId: 0x0F88, name: 'nightshade',      price: 4, amount: 100 },
       { itemId: 0x0F8D, name: 'spider silk',     price: 3, amount: 100 },
       { itemId: 0x0F8C, name: 'sulfurous ash',   price: 3, amount: 100 },
@@ -810,7 +811,7 @@ export const VENDOR_KINDS = {
       { itemId: 0x0F7B, name: 'blood moss',      price: 4, amount: 100 },
       { itemId: 0x0F84, name: 'garlic',          price: 2, amount: 100 },
       { itemId: 0x0F85, name: 'ginseng',         price: 2, amount: 100 },
-      { itemId: 0x0F86, name: 'mandrake root',   price: 5, amount: 100 },
+      { ...MANDRAKE_ROOT, price: 5, amount: 100 },
       { itemId: 0x0F88, name: 'nightshade',      price: 4, amount: 100 },
       { itemId: 0x0F8D, name: 'spider silk',     price: 3, amount: 100 },
       { itemId: 0x0F8C, name: 'sulfurous ash',   price: 3, amount: 100 },

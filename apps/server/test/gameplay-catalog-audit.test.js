@@ -53,7 +53,7 @@ describe('gameplay data catalog audit', () => {
       actual[kind] = binding?.behavior;
       if (!ai.behaviors.has(desired) || binding?.behavior !== desired) unresolved.push(`${kind}:${desired}`);
     }
-    expect(monsters).toHaveLength(833);
+    expect(monsters).toHaveLength(834);
     expect(ai.bindings.size).toBe(registry.kinds().length);
     expect(unresolved).toEqual([]);
     expect(actual).toMatchObject({

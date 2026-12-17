@@ -989,6 +989,7 @@ export class GameScene extends Scene {
             VVV:            'ui:vvv:open',
             PETTRAINING:    'ui:pet-training:open',
             MLQUESTS:       'ui:mlquests-overlay:open',
+            MASTERY:        'ui:mastery:open',
             ACHIEVEMENTS:   'ui:achievements-panel:open',
             LARGEBOD:       'ui:large-bod:open',
             BODREWARDS:     'ui:bod-rewards:open',
@@ -1074,18 +1075,21 @@ export class GameScene extends Scene {
         return new (await lazyKrampusGump())({ net: this._net, nice: nice | 0, naughty: naughty | 0 });
       });
     });
-    this._sub('ui:trick-or-treat:open', () => {
-      this._toggleGump('trick-or-treat',
-        async () => new (await lazyTotGump())({ net: this._net }));
+    this._sub('ui:trick-or-treat:open', ({ payload } = {}) => {
+      this._showServerPanel('trick-or-treat', async () => {
+        const view = payload ? JSON.parse(payload) : {};
+        return new (await lazyTotGump())({ ...view, net: this._net });
+      });
     });
     this._sub('ui:casino:open', () => {
       this._toggleGump('casino',
         async () => new (await lazyCasinoGump())({ net: this._net }));
     });
     this._sub('ui:vvv:open', ({ payload }) => {
-      this._toggleGump('vvv', async () => {
-        const [view, side, pts, cities] = (payload ?? '|none|0|').split('|');
-        const opts = { net: this._net, side, points: pts | 0, cities: (cities ?? '').split(',').filter(Boolean) };
+      this._showServerPanel('vvv', async () => {
+        const [view, side, pts, cities, ...tail] = (payload ?? '|none|0|').split('|');
+        const opts = { side, points: pts | 0, cities: (cities ?? '').split(',').filter(Boolean),
+          ...(tail.length ? JSON.parse(tail.join('|')) : {}), net: this._net };
         if (view === 'members')   return new (await lazyVvVExtraGumps()).VvVMemberListGump(opts);
         if (view === 'stats')     return new (await lazyVvVExtraGumps()).VvVStatisticsGump(opts);
         if (view === 'rewards')   return new (await lazyVvVExtraGumps()).VvVRewardStoreGump(opts);
@@ -3408,6 +3412,30 @@ export class GameScene extends Scene {
    *  either a gump instance (eager import) or a Promise resolving to one
    *  (lazy `await import(...)`). Lazy mode lets rarely-opened gumps stay
    *  out of the main bundle until the player first opens them. */
+  // Server replies refresh a window or change its page. Only the latest
+  // reply may mount after a lazy import, even across a disconnect.
+  async _showServerPanel(key, factory) {
+    const ui = this._ui;
+    if (!ui) return;
+    const pending = this._panelRequests ??= new Map();
+    pending.set(key, factory);
+    try {
+      const panel = await factory();
+      if (ui !== this._ui || pending.get(key) !== factory) return panel.destroy?.();
+      const old = ui.findGump(g => g._toggleKey === key);
+      if (old) {
+        if (old.type === panel.type) panel.setPosition(old.x, old.y);
+        ui.removeGump(old);
+      }
+      panel._toggleKey = key;
+      ui.addGump(panel);
+    } catch (e) {
+      console.error(`[gump:${key}] refresh failed:`, e);
+    } finally {
+      if (pending.get(key) === factory) pending.delete(key);
+    }
+  }
+
   _toggleGump(key, factory) {
     if (!this._ui) return null;
     const existing = this._ui.findGump((g) => g._toggleKey === key);

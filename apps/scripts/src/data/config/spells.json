@@ -2700,5 +2700,53 @@
     "requiresTarget": false,
     "reagents": [],
     "script": "bard/whispering.js"
+  },
+  "9001": {
+    "id": 9001,
+    "name": "Hammer Form",
+    "school": "mysticism",
+    "extension": "nodeuo",
+    "skillId": 56,
+    "circle": 5,
+    "minSkill": 60,
+    "maxSkill": 100,
+    "mana": 23,
+    "delayMs": 2000,
+    "soundId": 1627,
+    "requiresTarget": false,
+    "reagents": ["reagent-garlic", "reagent-mandrake", "reagent-sulfurous-ash"],
+    "script": "mysticism/mystic-transformation.js"
+  },
+  "9002": {
+    "id": 9002,
+    "name": "Arcane Form",
+    "school": "spellweaving",
+    "extension": "nodeuo",
+    "skillId": 55,
+    "circle": 1,
+    "minSkill": 40,
+    "maxSkill": 80,
+    "mana": 14,
+    "delayMs": 1500,
+    "soundId": 1472,
+    "requiresTarget": false,
+    "reagents": ["reagent-bloodmoss", "reagent-ginseng", "reagent-mandrake"],
+    "script": "spellweaving/arcane-form.js"
+  },
+  "9003": {
+    "id": 9003,
+    "name": "Arcane Summon",
+    "school": "spellweaving",
+    "extension": "nodeuo",
+    "skillId": 55,
+    "circle": 3,
+    "minSkill": 60,
+    "maxSkill": 100,
+    "mana": 24,
+    "delayMs": 2000,
+    "soundId": 1477,
+    "requiresTarget": false,
+    "reagents": [],
+    "script": "spellweaving/arcane-summon.js"
   }
 }

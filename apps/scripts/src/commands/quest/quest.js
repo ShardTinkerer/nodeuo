@@ -29,6 +29,7 @@ function sendJournal(api, ctx) {
     gatherMLProgress(api, sender, q);
     active.add(q.id);
     send(`active ${q.id} 0 ${q.title ?? q.id}${q.completed ? ' (complete)' : ''}`);
+    if (q.completed && !q.rewardChoices?.length) send('claim ' + q.id);
     (q.objectives ?? []).forEach((obj, index) => {
       const label = obj.kind ?? obj.itemType ?? obj.keyword ?? obj.toRegion ?? '?';
       const key = obj.type === 'escort' ? 'escort' : `${obj.type}:${label}`;

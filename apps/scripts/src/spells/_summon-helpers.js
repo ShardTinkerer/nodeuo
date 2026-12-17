@@ -7,7 +7,7 @@
 
 import { broadcastSound, clientsNear, skillValue } from './_helpers.js';
 import { createMobile, destroyMobileBySerial } from '../_mobiles.js';
-import { allMobiles } from '../_spatial.js';
+import { allMobiles, nearbyMobiles } from '../_spatial.js';
 
 const SUMMON_OFFSETS = [
   [1, 0], [1, 1], [0, 1], [-1, 1],
@@ -19,23 +19,32 @@ const SUMMON_OFFSETS = [
  * legal tile near the caster. Preserve that behavior and avoid materialising
  * pets inside a wall or on top of another mobile. Explicit spots (EV) are
  * validated but are not silently moved away from the selected tile. */
-function findSummonSpot(api, caster, requested = null) {
+export function findSummonSpot(api, caster, requested = null) {
   const base = requested ?? caster;
   const facet = base.map ?? caster.map ?? 1;
   const candidates = requested
     ? [[base.x | 0, base.y | 0, base.z ?? caster.z]]
     : SUMMON_OFFSETS.map(([dx, dy]) => [caster.x + dx, caster.y + dy, caster.z]);
   const resolve = api.game?.movement?.findStandingZ;
+  const step = !requested && api.game?.movement?.resolveStep;
+  const occupied = new Set();
+  const center = { x: base.x, y: base.y, map: facet, nodeUOWorldLayer: caster.nodeUOWorldLayer };
+  for (const other of nearbyMobiles(api, center, null, requested ? 0 : 2)) {
+    if ((other.hp ?? 1) > 0) occupied.add(other.x * 65536 + other.y);
+  }
   for (const [x, y, requestedZ] of candidates) {
-    let occupied = false;
-    for (const other of allMobiles(api)) {
-      if (other.map === facet && other.x === x && other.y === y && (other.hp ?? 1) > 0) {
-        occupied = true;
-        break;
-      }
+    if (occupied.has(x * 65536 + y)) continue;
+    let z;
+    if (step) {
+      // The teleport resolver can snap to a roof above us. Walk one or
+      // two terrain steps instead so the summoned ally can reach its owner.
+      const nx = caster.x + Math.sign(x - caster.x);
+      const ny = caster.y + Math.sign(y - caster.y);
+      z = step(facet, caster.x, caster.y, caster.z, nx, ny);
+      if (z != null && (nx !== x || ny !== y)) z = step(facet, nx, ny, z, x, y);
+    } else {
+      z = resolve ? resolve(facet, x, y, requestedZ) : requestedZ;
     }
-    if (occupied) continue;
-    const z = resolve ? resolve(facet, x, y, requestedZ) : requestedZ;
     if (z == null) continue;
     return { x, y, z, map: facet };
   }
@@ -65,6 +74,9 @@ function manualSummonFallback(api, kind, spot) {
     mana: tmpl.manaMax ?? 0, manaMax: tmpl.manaMax ?? 0,
   });
   if (!mob) return null;
+  mob.controlSlots = tmpl.controlSlots ?? 1;
+  mob.weaponSkill = tmpl.weaponSkill ?? Math.min(100, Math.floor(mob.str * 0.7));
+  if (spot.nodeUOWorldLayer) mob.nodeUOWorldLayer = spot.nodeUOWorldLayer;
   // Broadcast incoming so nearby clients get a sprite. Mirror what
   // `spawnAggressive` does — 18-tile cap, same map.
   if (api.protocol?.mobileIncoming) {
@@ -81,6 +93,19 @@ function manualSummonFallback(api, kind, spot) {
   return mob;
 }
 
+// Never trust a stale saved count. A creature that was released explicitly
+// has _followerCost=0 even when it still carries a summonedBy serial.
+export function liveFollowerSlots(api, caster) {
+  let slots = 0;
+  for (const follower of allMobiles(api)) {
+    if (follower === caster || follower.ghost || (follower.hp ?? 1) <= 0) continue;
+    const owner = (follower.controlMaster || follower.summonedBy) >>> 0;
+    if (owner !== (caster.serial >>> 0)) continue;
+    slots += Math.max(0, (follower._followerCost ?? follower.controlSlots) | 0);
+  }
+  return slots;
+}
+
 /**
  * @param {*} api
  * @param {*} ctx          spells context (`ctx.sender`, `ctx.state`)
@@ -89,6 +114,7 @@ function manualSummonFallback(api, kind, spot) {
  * @param {number}  opts.soundId       cast sound
  * @param {number}  [opts.durationMs]  despawn timer (default 120 s)
  * @param {boolean} [opts.aggressive]  attach `aggressive` AI instead of pet
+ * @param {boolean} [opts.templateOnly] create directly without wild loot, AI or paragon rolls
  * @param {string}  [opts.label]       sysmsg name override
  * @param {{x:number,y:number,z:number,map:number}} [opts.spot] override spawn tile
  */
@@ -106,14 +132,7 @@ export function summonOne(api, ctx, opts) {
   // derived from live, individually identified follower mobiles; a summon
   // removed by an old admin path may no longer exist and therefore must not
   // reserve slots forever.
-  let liveFollowerSlots = 0;
-  for (const follower of allMobiles(api)) {
-    if (follower === caster || follower.ghost || (follower.hp ?? 1) <= 0) continue;
-    const owner = (follower.controlMaster || follower.summonedBy) >>> 0;
-    if (owner !== (caster.serial >>> 0)) continue;
-    liveFollowerSlots += Math.max(0, follower._followerCost | 0);
-  }
-  caster.followers = liveFollowerSlots;
+  caster.followers = liveFollowerSlots(api, caster);
   const followersMax = caster.followersMax ?? 5;
   if (((caster.followers | 0) + followerCost) > followersMax) {
     ctx.state.sendSystemMessage?.('You have too many followers to summon that creature.');
@@ -139,7 +158,8 @@ export function summonOne(api, ctx, opts) {
   // creature visible to nearby players. Marcin reported "vortex unavailable"
   // even though monsters.json has the kind: this fallback closes that path.
   let mob = null;
-  if (factory) {
+  if (caster.nodeUOWorldLayer) spot.nodeUOWorldLayer = caster.nodeUOWorldLayer;
+  if (factory && !opts.templateOnly) {
     try { mob = factory(api.world, opts.kind, spot); }
     catch (e) { console.error(`[summon] factory threw for ${opts.kind}:`, e?.message ?? e); }
   }

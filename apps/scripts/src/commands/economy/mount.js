@@ -85,7 +85,7 @@ function adjacentMyPet(api, mob) {
   const preferred = mob._requestedMountSerial >>> 0;
   let fallback = null;
   for (const m of nearbyMobiles(api, mob, mob, 1)) {
-    if (m === mob || m.mounted || !canRide(m.kind)) continue;
+    if (m === mob || m.mounted || m.ghost || m.hp <= 0 || !canRide(m.kind)) continue;
     if ((m.controlMaster >>> 0) !== (mob.serial >>> 0)) continue;
     if (m.map !== mob.map) continue;
     if (Math.abs(m.x - mob.x) > 1 || Math.abs(m.y - mob.y) > 1) continue;

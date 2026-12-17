@@ -96,24 +96,57 @@ export class QuestLogGump extends CommandPanel {
 // =====================================================================
 //  Mastery learning
 // =====================================================================
-export class MasteryLearningGump extends CommandPanel {
+export class MasteryLearningGump extends WindowGump {
   constructor() {
-    super({ title: 'Mastery' });
-    // The schools available — clicking a button sets the chosen
-    // mastery via the existing skill-mastery engine.
-    let x = 12;
-    for (const s of ['bard', 'melee', 'caster', 'ranged', 'tame']) {
-      const btn = new Button({
-        normalGumpId: 0x0FA8, pressedGumpId: 0x0FAA,
-        width: 76, height: 22, label: s, action: ButtonAction.Activate,
-      });
-      btn.setPosition(x, 4);
-      btn.onClick = () => { this._clearLines(); this._issue(`[mastery list ${s}`); };
-      this._actions.add(btn);
-      x += 84;
+    super({ title: 'Book of Masteries', width: 476, height: 394, x: 120, y: 120 });
+    this._scroll = new ScrollArea({ width: 448, height: 305 });
+    this.addContent(this._scroll, 14, 69);
+    this._tabs = new Map();
+    this._rows = new Map();
+    for (const school of ['bard', 'melee', 'caster', 'ranged', 'tame']) {
+      const label = school === 'tame' ? 'Taming' : school[0].toUpperCase() + school.slice(1);
+      const btn = new Button({ width: 85, height: 24, label, action: ButtonAction.Activate });
+      btn.onClick = () => this._select(school);
+      this.addContent(btn, 14 + this._tabs.size * 90, 32);
+      this._tabs.set(school, btn);
     }
-    this._issue('[mastery list bard');
+    this._unsub = bus.on('message:journal:system', m => this._consume(m.text));
+    this._select('bard');
   }
+  _select(school) {
+    this._school = school;
+    for (const [key, tab] of this._tabs) tab.selected = key === school;
+    for (const row of this._rows.values()) row.dispose();
+    this._rows.clear();
+    net.sendCommand(`[mastery list ${school}`);
+  }
+  _consume(text) {
+    // Same human-readable rows as the classic client. Only the server's
+    // system channel can populate controls. Actions send a numeric ID only.
+    const match = /^Mastery \(([a-z]+)\) #(\d{1,5}) (.{1,30}) \| (\d+) mana \| (Known|Learn|Trial|Quest|Train) \| (.{1,50})$/.exec(text);
+    if (!match || match[1] !== this._school) return;
+    const [, , id, name, mana, status, hint] = match;
+    const old = this._rows.get(id);
+    const y = old?.y ?? this._rows.size * 43;
+    old?.dispose();
+    const row = new Control();
+    row.setSize(423, 40);
+    row.setPosition(3, y);
+    const title = new Label(`${name}  ·  ${mana} mana`, { fontSize: 13, hue: 0xffe6ae, stroke: true });
+    const subtitle = new Label(hint, { fontSize: 11, hue: 0xc3e6dc, stroke: true });
+    subtitle.setPosition(0, 18);
+    row.add(title);
+    row.add(subtitle);
+    const button = new Button({ width: 94, height: 25,
+      label: status === 'Known' ? 'Cast' : status, action: ButtonAction.Activate });
+    button.setPosition(326, 4);
+    button.enabled = ['Known', 'Learn', 'Trial'].includes(status);
+    button.onClick = () => net.sendCommand(`[mastery ${status === 'Learn' ? 'learn' : 'use'} ${id}`);
+    row.add(button);
+    this._rows.set(id, row);
+    this._scroll.add(row);
+  }
+  dispose() { this._unsub?.(); super.dispose(); }
   get type() { return 'mastery'; }
 }
 

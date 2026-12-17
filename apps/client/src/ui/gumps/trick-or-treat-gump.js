@@ -20,37 +20,27 @@ const COSTUMES = [
 ];
 
 export class TrickOrTreatGump extends WindowGump {
-  /**
-   * @param {{ ui?: any, net?: any, candyCount?: number }} opts
-   */
-  constructor(opts = {}) {
-    const count = opts.candyCount ?? 0;
-    super({ title: 'Trick-or-Treat Bazaar', width: 340, height: 60 + 28 * COSTUMES.length, x: 220, y: 120 });
-    this._net = opts.net;
-
-    this.addContent(new Label(`Your candy bag: ${count}`, { fontSize: 11, hue: 0xffe0a0 }), 12, 28);
-
-    let y = 56;
-    for (const c of COSTUMES) {
-      const can = count >= c.cost;
-      const lbl = new Label(`${c.label} — ${c.cost} candies`, { fontSize: 11, hue: can ? 0xffffff : 0x808080 });
-      this.addContent(lbl, 36, y + 4);
-      const b = new Button({
-        normalGumpId: can ? 0x0481 : 0x0483, pressedGumpId: 0x0482,
-        width: 14, height: 14,
-        label: '+', action: ButtonAction.Activate,
-      });
+  constructor({ net, candyCount = 0, active = true, costumes = COSTUMES } = {}) {
+    super({ title: 'Trick-or-Treat Bazaar', width: 364, height: 282, x: 220, y: 120 });
+    this.addSpiritInset();
+    this.addContent(new Label(`Candy bag     ${candyCount}${active ? '' : '    ·    Bazaar closed'}`,
+      { fontSize: 13, hue: 0xffdfa1 }), 18, 34);
+    let y = 64;
+    for (const c of costumes.slice(0, 6)) {
+      const can = active && candyCount >= c.cost && /^[a-z-]+$/.test(c.key);
+      this.addContent(new Label(c.label, { fontSize: 12, hue: 0xebe4d5 }), 18, y + 4);
+      this.addContent(new Label(c.cost + ' candies', { fontSize: 12, hue: can ? 0x90d6bb : 0xe9a9a0 }), 150, y + 4);
+      const b = new Button({ width: 90, height: 24,
+        label: can ? 'Exchange' : 'Locked', action: ButtonAction.Activate });
       b.enabled = can;
-      b.setPosition(12, y);
-      if (can) b.onClick = () => { this._redeem(c.key); this.close(); };
-      this.add(b);
-      y += 28;
-    }
-  }
-
-  _redeem(key) {
-    if (this._net?.sendCommand) {
-      try { this._net.sendCommand(`trickortreat ${key}`); } catch { /* */ }
+      b.onClick = () => {
+        if (b.enabled && net?.sendCommand(`trickortreat ${c.key}`) !== false) {
+          b.enabled = false;
+          this.close();
+        }
+      };
+      this.addContent(b, 255, y);
+      y += 34;
     }
   }
 

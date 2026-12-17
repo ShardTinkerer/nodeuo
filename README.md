@@ -91,6 +91,8 @@ times, capture a local take and export a silent WebM. The world stays live.
 
 Follow the [five-minute route](docs/field-rehearsal.md), explore the
 [Field kit](docs/2d-enhanced.md) or test [workshop repairs and house spells](docs/3d-living-world.md).
+Open the [Mondain field guide](docs/mondain-field-guide.md) for quest locations,
+masteries, bonded pet resurrection, arcane invocations, Halloween and VvV.
 
 ## What you can do
 

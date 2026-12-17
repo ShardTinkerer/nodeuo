@@ -1,4 +1,4 @@
-// `[cast <spell>` — cast a Magery spell.
+// `[cast <spell>` — cast a registered spell.
 //
 // Pipeline: mana check + deduction → reagent check + consumption → fizzle
 // roll (skill-based) → optional target cursor → effect/damage/heal.
@@ -13,6 +13,47 @@ import {
   consumeReagents, fizzleChance, magerySkill, SKILL_MAGERY,
 } from '../../spells/_helpers.js';
 
+// No extra bits in the classic books. Every client can open this server
+// gump, and its buttons use the same cast dispatcher as ordinary macros.
+const invocations = Object.values(SPELLS).filter((spell) => spell.extension === 'nodeuo');
+const summaries = {
+  'mystic-transformation': 'Golem shell, physical resist, spell damage and mana regen for 60s.',
+  'arcane-form': '+10% spell damage and 5% lower mana cost for 60s.',
+  'arcane-summon': 'A construct assists your attacks for 90s. Uses two follower slots.',
+};
+const commandName = (spell) => spell.name.toLowerCase().replaceAll(' ', '-');
+
+function openInvocations(api, state) {
+  const caster = state.mobile;
+  const lines = ['{ page 0 }', '{ resizepic 0 0 5054 570 367 }', '{ checkertrans 12 12 546 343 }'];
+  const texts = [];
+  function text(x, y, hue, value) {
+    lines.push(`{ text ${x} ${y} ${hue} ${texts.length} }`);
+    texts.push(value);
+  }
+  text(24, 18, 53, 'Arcane invocations');
+  text(24, 41, 1152, 'Choose a rune to cast. Mana costs below are base values.');
+  lines.push('{ button 512 20 4017 4019 1 0 0 }');
+  for (const [i, spell] of invocations.entries()) {
+    const y = 78 + i * 92;
+    const school = spell.school[0].toUpperCase() + spell.school.slice(1);
+    const reagents = spell.reagents.map((key) => key.replace(/^reagent-/, '').replaceAll('-', ' '));
+    lines.push(`{ button 24 ${y} 4005 4007 1 0 ${spell.id} }`);
+    text(60, y, 53, spell.name);
+    text(232, y, 70, `${school} ${spell.minSkill}  |  ${spell.mana} mana`);
+    text(60, y + 22, 1153, summaries[spell.slug] ?? spell.name);
+    text(60, y + 44, 1152, `[cast ${commandName(spell)}  |  ${reagents.join(', ') || 'no reagents'}`);
+  }
+  api.gumps.send(state, {
+    definitionId: 'server:commands-magic-cast:invocations', gumpId: 0x4E554956,
+    layout: lines.join(' '), texts,
+  }, ({ buttonId }) => {
+    if (state._closed || state.mobile !== caster || caster.client !== state) return;
+    const selected = invocations.find((spell) => spell.id === buttonId);
+    if (selected) api.ctx.handlers.dispatchCast(state, selected.id);
+  });
+}
+
 /** @param {import('@uo/server/src/scripts.js').ScriptAPI} api */
 export default function register(api) {
   if (!api.protocol || !api.combat || !api.targeting) {
@@ -22,16 +63,20 @@ export default function register(api) {
 
   api.commands.register({
     name: 'cast',
-    help: 'cast <name> — cast a magery spell (consumes mana + reagents)',
+    help: 'cast <name> — cast a spell. Use [cast extras to open the arcane invocations.',
     access: 'Player',
     run(ctx, args) {
       const state = ctx.state;
       const caster = ctx.sender;
       if (!state?.mobile) return;
-      const name = (args[0] ?? '').trim().toLowerCase();
-      const spell = SPELLS[name];
+      const name = args.join('-').trim().toLowerCase();
+      if ((!name || name === 'extras') && api.gumps?.send && api.ctx?.handlers?.dispatchCast) {
+        return openInvocations(api, state);
+      }
+      const spell = Object.hasOwn(SPELLS, name) ? SPELLS[name]
+        : invocations.find((row) => commandName(row) === name);
       if (!spell) {
-        state.sendSystemMessage(`Usage: [cast ${Object.keys(SPELLS).join('|')}`);
+        state.sendSystemMessage('Try [cast fireball or [cast extras for Hammer Form, Arcane Form and Arcane Summon.');
         return;
       }
       // Live server path: delegate to the exact dispatcher used by spellbook

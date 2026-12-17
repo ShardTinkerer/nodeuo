@@ -1,6 +1,13 @@
 // UI adapters for standard UO sign/death/resurrection events. Kept outside
 // GameScene's orchestration file so wire-specific windows stay isolated.
 export function installStandardGumpEvents(scene) {
+  scene._sub('ui:mastery:open', () => {
+    scene._toggleGump('mastery', async () => {
+      const { MasteryLearningGump } = await import('../ui/gumps/learning-gumps.js');
+      return new MasteryLearningGump();
+    });
+  });
+
   scene._sub('sign:open', (info) => {
     const key = `sign:${info.serial >>> 0}`;
     const existing = scene._ui?.findGump((g) => g._toggleKey === key);

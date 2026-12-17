@@ -269,7 +269,11 @@ function installSpellMetadata(api) {
   if (!spellSys?.registerSpell || !spellSys?.getSpell) return new Map();
   const byAlias = new Map();
   for (const row of SERVUO_P1_SPELL_PARITY) {
-    const extra = row.spellId ? extraSpellDef(api, row) : null;
+    // Aliases for existing authored masteries must not replace the live
+    // book spell with a second implementation, cost or target cursor.
+    const authored = SPELLS[row.slug];
+    const hasBookSpell = authored?.id === row.spellId && authored?.script && spellSys.getSpell(row.spellId);
+    const extra = row.spellId && !hasBookSpell ? extraSpellDef(api, row) : null;
     if (extra) {
       // Re-register on every script reload so the effect closure points at
       // the current ScriptAPI instance.

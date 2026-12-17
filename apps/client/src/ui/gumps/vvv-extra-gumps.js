@@ -1,80 +1,75 @@
-// VvV extra gumps — the 5 panels missing from `vvv-battle-gump.js`
-// to reach full parity with ServUO `Services/ViceVsVirtue/Gumps/`:
-//
-//   • VvVMemberListGump      — roster of active members per side
-//   • VvVStatisticsGump      — personal/team stats (kills, deaths, points)
-//   • VvVRewardStoreGump     — purchase items with battle points
-//   • VvVMissionBoardGump    — active missions (capture city, hold sigil)
-//   • VvVBattleStandardGump  — sigil-stone interaction (capture / contest)
-//
-// Phase G #10.
-
+// The standard, roster, mission board and store share one refreshed
+// window. No operation changes the balance until the shard confirms it.
 import { WindowGump } from './window-gump.js';
 import { Label } from '../controls/label.js';
-import { Button, ButtonAction } from '../controls/button.js';
+import { Button } from '../controls/button.js';
 
-// ============================================================
-//  Member List
-// ============================================================
-export class VvVMemberListGump extends WindowGump {
-  /**
-   * @param {{ net?: any, side?: 'virtue'|'vice', members?: Array<{name:string,kills?:number,deaths?:number,points?:number}> }} opts
-   */
-  constructor(opts = {}) {
-    const side = opts.side ?? 'virtue';
-    super({ title: `VvV — ${side === 'virtue' ? 'Virtue' : 'Vice'} Members`, width: 420, height: 360, x: 220, y: 110 });
-    this._net = opts.net;
-    const members = opts.members ?? [];
-    this.addContent(new Label(`${members.length} members`, { fontSize: 11, hue: 0xffe0a0 }), 14, 30);
-    this.addContent(new Label('Name', { fontSize: 10, hue: 0xc0c0c0 }), 24, 52);
-    this.addContent(new Label('K', { fontSize: 10, hue: 0xc0c0c0 }), 220, 52);
-    this.addContent(new Label('D', { fontSize: 10, hue: 0xc0c0c0 }), 260, 52);
-    this.addContent(new Label('Pts', { fontSize: 10, hue: 0xc0c0c0 }), 300, 52);
-    let y = 72;
+class BattlePage extends WindowGump {
+  constructor(net, title, height = 318) {
+    super({ title, width: 424, height, x: 200, y: 130 });
+    this.addSpiritInset();
+    this._net = net;
+    this.button('Close', 317, height - 38, null);
+  }
+
+  line(text, x, y, hue = 0xebe4d5) {
+    this.addContent(new Label(String(text), { fontSize: 12, hue }), x, y);
+  }
+
+  button(label, x, y, action, enabled = true, width = 90) {
+    const b = new Button({ width, height: 23, label });
+    b.enabled = enabled;
+    b.onClick = () => {
+      if (!b.enabled) return;
+      if (!action) return this.close();
+      if (this._net?.sendCommand('vvv ' + action) !== false) b.enabled = false;
+    };
+    this.addContent(b, x, y);
+  }
+}
+
+export class VvVMemberListGump extends BattlePage {
+  constructor({ net, side, members = [], page = 1, pages = 1 } = {}) {
+    super(net, 'VvV — ' + (side ?? 'unassigned') + ' members', 392);
+    this.line('Members  ·  ' + page + ' / ' + pages, 18, 38, 0xffe0a0);
+    this.line('Kills', 203, 38);
+    this.line('Deaths', 267, 38);
+    this.line('Points', 343, 38);
+    let y = 62;
     for (const m of members.slice(0, 14)) {
-      this.addContent(new Label(m.name, { fontSize: 11, hue: 0xffffff }), 24, y);
-      this.addContent(new Label(String(m.kills ?? 0), { fontSize: 11, hue: 0xa0ffa0 }), 220, y);
-      this.addContent(new Label(String(m.deaths ?? 0), { fontSize: 11, hue: 0xffa0a0 }), 260, y);
-      this.addContent(new Label(String(m.points ?? 0), { fontSize: 11, hue: 0xffe080 }), 300, y);
-      y += 16;
+      this.line(m.name, 18, y);
+      this.line(m.kills, 203, y, 0x90d6bb);
+      this.line(m.deaths, 267, y, 0xffa0a0);
+      this.line(m.points, 343, y, 0xffdf8d);
+      y += 20;
     }
-    const close = new Button({ normalGumpId: 0x0481, pressedGumpId: 0x0482, width: 80, height: 22, label: 'Close', action: ButtonAction.Cancel });
-    close.setPosition(320, 320); close.onClick = () => this.close();
-    this.add(close);
+    if (page > 1) this.button('Previous', 118, 354, 'members ' + (page - 1));
+    if (page < pages) this.button('Next', 217, 354, 'members ' + (page + 1));
+    this.button('Battle', 18, 354, 'battle');
   }
   get type() { return 'vvv-members'; }
 }
 
-// ============================================================
-//  Personal Statistics
-// ============================================================
-export class VvVStatisticsGump extends WindowGump {
-  /** @param {{ net?: any, stats?: any }} opts */
-  constructor(opts = {}) {
-    super({ title: 'VvV — Your Statistics', width: 360, height: 240, x: 240, y: 140 });
-    this._net = opts.net;
-    const s = opts.stats ?? {};
-    const row = (label, value, y, hue = 0xffffff) => {
-      this.addContent(new Label(label,         { fontSize: 11, hue: 0xffe0a0 }), 20, y);
-      this.addContent(new Label(String(value), { fontSize: 11, hue }),           200, y);
-    };
-    row('Battles Joined',  s.battles      ?? 0,  40);
-    row('Battles Won',     s.wins         ?? 0,  60, 0xa0ffa0);
-    row('Kills',           s.kills        ?? 0,  80);
-    row('Deaths',          s.deaths       ?? 0, 100, 0xffa0a0);
-    row('Capture Time',    `${(s.captureSeconds ?? 0) | 0}s`, 120);
-    row('Battle Points',   s.points       ?? 0, 140, 0xffe080);
-    row('Lifetime Rank',   s.rank         ?? 'Initiate', 160);
-    const close = new Button({ normalGumpId: 0x0481, pressedGumpId: 0x0482, width: 80, height: 22, label: 'Close', action: ButtonAction.Cancel });
-    close.setPosition(260, 200); close.onClick = () => this.close();
-    this.add(close);
+export class VvVStatisticsGump extends BattlePage {
+  constructor({ net, stats = {} } = {}) {
+    super(net, 'VvV — Field record', 260);
+    this.button('Battle', 18, 222, 'battle');
+    let y = 38;
+    for (const [label, value] of [
+      ['Battles joined', stats.battles], ['Standards captured', stats.wins],
+      ['Scored kills', stats.kills], ['Scored deaths', stats.deaths],
+      ['Successful holds', (stats.captureSeconds ?? 0) + ' s'],
+      ['Battle points', stats.points], ['Lifetime rank', stats.rank ?? 'Initiate'],
+    ]) {
+      this.line(label, 18, y);
+      this.line(value ?? 0, 220, y, 0xffe0a0);
+      y += 24;
+    }
   }
   get type() { return 'vvv-stats'; }
 }
 
-// ============================================================
-//  Reward Store
-// ============================================================
+// Four-field legacy payloads contain the balance only.
 const REWARD_CATALOG = [
   { tag: 'vvv-crimson-cincture',  name: 'Crimson Cincture',          cost: 800 },
   { tag: 'vvv-banner-virtue',     name: 'Virtue Banner',              cost: 300 },
@@ -88,97 +83,56 @@ const REWARD_CATALOG = [
   { tag: 'vvv-war-horse-token',   name: 'War Horse Token',            cost: 700 },
 ];
 
-export class VvVRewardStoreGump extends WindowGump {
-  /** @param {{ net?: any, points?: number }} opts */
-  constructor(opts = {}) {
-    super({ title: 'VvV — Reward Store', width: 400, height: 420, x: 220, y: 100 });
-    this._net = opts.net;
-    const points = opts.points ?? 0;
-    this.addContent(new Label(`Your Battle Points: ${points}`, { fontSize: 12, hue: 0xffe080 }), 14, 30);
-    let y = 64;
-    for (const r of REWARD_CATALOG) {
-      const affordable = points >= r.cost;
-      this.addContent(new Label(r.name, { fontSize: 11, hue: 0xffffff }), 14, y + 4);
-      this.addContent(new Label(`${r.cost} pts`, { fontSize: 10, hue: affordable ? 0xa0ffa0 : 0xff8080 }), 220, y + 4);
-      const b = new Button({
-        normalGumpId: affordable ? 0x0481 : 0x0480,
-        pressedGumpId: 0x0482, width: 90, height: 20,
-        label: affordable ? 'Buy' : 'Need pts', action: ButtonAction.Activate,
-      });
-      b.enabled = affordable;
-      b.setPosition(300, y);
-      b.onClick = () => { if (affordable) this._sendCmd(`vvv buy ${r.tag}`); };
-      this.add(b);
-      y += 28;
+export class VvVRewardStoreGump extends BattlePage {
+  constructor({ net, points = 0, rewards = REWARD_CATALOG, side } = {}) {
+    super(net, 'VvV — Reward store', 414);
+    this.line(`Battle points    ${points}`, 18, 35, 0xffe0a0);
+    let y = 66;
+    for (const r of rewards.slice(0, 10)) {
+      const affordable = side !== 'none' && points >= r.cost && /^vvv-[a-z-]+$/.test(r.tag);
+      this.line(r.name, 18, y + 4);
+      this.line(r.cost + ' pts', 236, y + 4, affordable ? 0x90d6bb : 0xe9a9a0);
+      this.button(affordable ? 'Buy' : 'Locked', 317, y, 'buy ' + r.tag, affordable);
+      y += 30;
     }
-    const close = new Button({ normalGumpId: 0x0481, pressedGumpId: 0x0482, width: 80, height: 22, label: 'Close', action: ButtonAction.Cancel });
-    close.setPosition(300, 380); close.onClick = () => this.close();
-    this.add(close);
+    this.button('Battle', 18, 376, 'battle');
   }
-  _sendCmd(cmd) { if (this._net?.sendCommand) { try { this._net.sendCommand(cmd); } catch { /* */ } } }
   get type() { return 'vvv-store'; }
 }
 
-// ============================================================
-//  Mission Board
-// ============================================================
-export class VvVMissionBoardGump extends WindowGump {
-  /** @param {{ net?: any, missions?: Array<{title:string,goal:string,reward:string,active?:boolean}> }} opts */
-  constructor(opts = {}) {
-    super({ title: 'VvV — Mission Board', width: 420, height: 360, x: 220, y: 110 });
-    this._net = opts.net;
-    const ms = opts.missions ?? [
-      { title: 'Capture Britain Stronghold', goal: 'Hold sigil for 5 min',      reward: '200 battle points', active: true },
-      { title: 'Slay 3 enemy guards',        goal: 'Eliminate enemy NPC guards', reward: '50 battle points',  active: true },
-      { title: 'Defend the Banner',          goal: 'Repel 2 attacks',            reward: '100 battle points', active: false },
-    ];
-    let y = 40;
-    for (const m of ms) {
-      const hue = m.active ? 0xffffff : 0x808080;
-      this.addContent(new Label(m.title,                       { fontSize: 12, hue }), 14, y);
-      this.addContent(new Label(`Goal: ${m.goal}`,             { fontSize: 10, hue: 0xc0c0c0 }), 26, y + 16);
-      this.addContent(new Label(`Reward: ${m.reward}`,         { fontSize: 10, hue: 0xffe080 }), 26, y + 30);
-      if (m.active) {
-        const accept = new Button({ normalGumpId: 0x0481, pressedGumpId: 0x0482, width: 80, height: 20, label: 'Accept', action: ButtonAction.Activate });
-        accept.setPosition(310, y + 18);
-        accept.onClick = () => this._sendCmd(`vvv mission accept ${m.title.toLowerCase().replace(/\s+/g, '-')}`);
-        this.add(accept);
-      }
-      y += 60;
+export class VvVMissionBoardGump extends BattlePage {
+  constructor({ net, missions = [] } = {}) {
+    super(net, 'VvV — Mission board');
+    this.button('Battle', 18, 280, 'battle');
+    this.line(missions.length ? 'Choose one mission per siege.' : 'No active siege.', 18, 37, 0xffe0a0);
+    let y = 67;
+    for (const m of missions.slice(0, 3)) {
+      this.line(m.title, 18, y, 0x90d6bb);
+      this.line(m.goal, 18, y + 18);
+      this.line(m.reward, 18, y + 36, 0xffdf8d);
+      if (m.active && /^[a-z0-9-]+$/.test(m.id)) this.button('Accept', 317, y + 14, 'mission accept ' + m.id);
+      if (m.progress) this.line(m.progress, 340, y + 18, 0xffe0a0);
+      y += 68;
     }
-    const close = new Button({ normalGumpId: 0x0481, pressedGumpId: 0x0482, width: 80, height: 22, label: 'Close', action: ButtonAction.Cancel });
-    close.setPosition(320, 320); close.onClick = () => this.close();
-    this.add(close);
   }
-  _sendCmd(cmd) { if (this._net?.sendCommand) { try { this._net.sendCommand(cmd); } catch { /* */ } } }
   get type() { return 'vvv-missions'; }
 }
 
-// ============================================================
-//  Battle Standard / Sigil Stone Interaction
-// ============================================================
-export class VvVBattleStandardGump extends WindowGump {
-  /** @param {{ net?: any, sigil?: {city:string,owner:string,captureProgress:number,contestedBy?:string} }} opts */
-  constructor(opts = {}) {
-    super({ title: 'Battle Standard', width: 340, height: 240, x: 240, y: 140 });
-    this._net = opts.net;
-    const sg = opts.sigil ?? {};
-    this.addContent(new Label(`City: ${sg.city ?? '(unknown)'}`,     { fontSize: 12, hue: 0xffe080 }), 14, 30);
-    this.addContent(new Label(`Owner: ${sg.owner ?? '(none)'}`,      { fontSize: 11, hue: 0xffffff }), 14, 56);
-    this.addContent(new Label(`Capture: ${(sg.captureProgress ?? 0) | 0}%`, { fontSize: 11, hue: 0xa0ffa0 }), 14, 76);
-    if (sg.contestedBy) {
-      this.addContent(new Label(`Contested by ${sg.contestedBy}!`,   { fontSize: 11, hue: 0xff8080 }), 14, 96);
+export class VvVBattleStandardGump extends BattlePage {
+  constructor({ net, sigil: s = {}, side } = {}) {
+    super(net, 'VvV — Battle standard', 232);
+    this.button('Battle', 18, 194, 'battle');
+    if (!s.city) {
+      this.line('No active siege.', 18, 38);
+      return;
     }
-    const claim = new Button({ normalGumpId: 0x0481, pressedGumpId: 0x0482, width: 120, height: 22, label: 'Begin Capture', action: ButtonAction.Activate });
-    claim.setPosition(14, 140); claim.onClick = () => { this._sendCmd('vvv capture'); this.close(); };
-    this.add(claim);
-    const contest = new Button({ normalGumpId: 0x0481, pressedGumpId: 0x0482, width: 120, height: 22, label: 'Contest', action: ButtonAction.Activate });
-    contest.setPosition(150, 140); contest.onClick = () => { this._sendCmd('vvv contest'); this.close(); };
-    this.add(contest);
-    const close = new Button({ normalGumpId: 0x0481, pressedGumpId: 0x0482, width: 80, height: 22, label: 'Close', action: ButtonAction.Cancel });
-    close.setPosition(240, 200); close.onClick = () => this.close();
-    this.add(close);
+    this.line(`Felucca   /   ${s.city}   (${s.x}, ${s.y})`, 18, 38, 0xffe0a0);
+    this.line('Owner   ' + (s.owner ?? 'Unclaimed'), 18, 62);
+    this.line(`Capture   ${s.captureProgress}%     ${s.contestedBy ?? 'Idle'}`, 18, 86, 0x90d6bb);
+    this.line('Remain visible within five tiles for five minutes.', 18, 116);
+    this.button('Begin capture', 18, 148, 'capture', !s.contestedBy && side !== 'none', 180);
+    this.button('Contest', 222, 148, 'contest', !!s.contestedBy && side !== s.contestedBy && side !== 'none', 184);
+    this.button('Refresh', 161, 194, 'standard');
   }
-  _sendCmd(cmd) { if (this._net?.sendCommand) { try { this._net.sendCommand(cmd); } catch { /* */ } } }
   get type() { return 'vvv-standard'; }
 }
