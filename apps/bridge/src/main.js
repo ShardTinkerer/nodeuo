@@ -11,7 +11,7 @@
 // servers without restart. Targets are validated against an allowlist if one
 // is configured (UO_BRIDGE_ALLOW). An observed 0x8C game-server relay gets a
 // short one-use exception for its exact address and auth key. Loopback is the
-// default bind; a public bind requires an explicit target allowlist.
+// default bind; a public bind or NODE_ENV=production requires an explicit target allowlist.
 //
 // Env vars:
 //   UO_BRIDGE_HOST     bind interface (default 127.0.0.1 — local-only)
@@ -22,19 +22,21 @@
 //   UO_BRIDGE_ALLOW    optional comma-separated allowlist of host:port pairs
 //                      (e.g. "uoshard.example:2593,127.0.0.1:2593"). When
 //                      set, requests for any other target are refused with
-//                      403. When empty, all targets are accepted.
+//                      HTTP 400. Development loopback may omit this list.
 //   UO_BRIDGE_DEFAULT  fallback target when client doesn't pass ?target=...
 //                      (host:port). Useful if you want to dedicate the bridge
 //                      to one shard.
 //   UO_BRIDGE_ORIGINS  optional comma-separated browser Origin allowlist.
 //                      By default only pages served from loopback may connect.
-//   UO_BRIDGE_DEBUG    when "1", dump first bytes of every decompressed
+//   UO_BRIDGE_DEBUG    local development only. When "1", dump first bytes of each decompressed
 //                      server→client chunk and every ws→tcp packet. Use this
 //                      to confirm what's actually on the wire when the client
 //                      reports framing drift.
 //   UO_BRIDGE_DEBUG_BYTES  how many bytes of each chunk to dump (default 64).
 //   UO_BRIDGE_WORKERS  supervised worker count (default 1; protocol unchanged).
 //   UO_BRIDGE_CONNECT_TIMEOUT_MS  target TCP connect timeout (default 10000).
+//   UO_BRIDGE_FIRST_PACKET_TIMEOUT_MS  initial client packet timeout after connect (default 30000).
+//   UO_BRIDGE_MAX_CONNECTIONS  simultaneous WebSocket sessions per worker (default 1024).
 
 import http from 'node:http';
 import net from 'node:net';
@@ -42,21 +44,34 @@ import cluster from 'node:cluster';
 import os from 'node:os';
 import { WebSocketServer } from 'ws';
 import { isPrivateClassicOpcode, UOHuffmanStreamDecoder } from '@uo/protocol';
-import { LoginRelayReader } from './login-relay.js';
+import { LoginRelayReader, RelayGrants } from './login-relay.js';
+import { bridgeTarget, readBridgeConfig } from './config.js';
 
-const BRIDGE_WORKERS = Math.max(1, Math.min(32, Number(process.env.UO_BRIDGE_WORKERS ?? 1) | 0));
+const {
+  workers: BRIDGE_WORKERS, host: HOST, port: PORT, path: PATH,
+  allow: ALLOWLIST, allowedOrigin, defaultTarget: DEFAULT_TARGET,
+  debug: DEBUG, debugBytes: DEBUG_BYTES,
+  maxPayload: MAX_WS_PAYLOAD, preconnectBytes: MAX_PRECONNECT_BYTES,
+  softBytes: WS_SOFT_PENDING_BYTES, hardBytes: WS_HARD_PENDING_BYTES,
+  connectTimeout: TCP_CONNECT_TIMEOUT_MS, firstPacketTimeout: FIRST_PACKET_TIMEOUT_MS,
+  maxConnections: MAX_CONNECTIONS,
+} = readBridgeConfig();
+
+const relayGrants = cluster.isPrimary ? new RelayGrants() : null;
 if (cluster.isPrimary && BRIDGE_WORKERS > 1) {
   let stopping = false;
-  for (let index = 0; index < Math.min(BRIDGE_WORKERS, os.availableParallelism?.() ?? os.cpus().length); index++) cluster.fork();
-  cluster.on('exit', () => { if (!stopping) cluster.fork(); });
   // A login connection and its relayed game connection may land on different
-  // workers. Share one-use relay grants without widening the target allowlist.
+  // workers. Claim the grant atomically here instead of replicating auth keys
+  // and coordinating deletions across workers.
   cluster.on('message', (sender, message) => {
-    if (!['relay-grant', 'relay-consume'].includes(message?.type)) return;
-    for (const worker of Object.values(cluster.workers)) {
-      if (worker?.id !== sender.id) worker.send(message);
+    if (typeof message?.id !== 'string') return;
+    if (message.type === 'relay-grant') relayGrants.issue(message.id);
+    if (message.type === 'relay-consume' && sender.isConnected()) {
+      sender.send({ type: 'relay-result', seq: message.seq, ok: relayGrants.take(message.id) }, () => {});
     }
   });
+  for (let index = 0; index < Math.min(BRIDGE_WORKERS, os.availableParallelism?.() ?? os.cpus().length); index++) cluster.fork();
+  cluster.on('exit', () => { if (!stopping) cluster.fork(); });
   const stopCluster = () => {
     if (stopping) return;
     stopping = true;
@@ -68,36 +83,7 @@ if (cluster.isPrimary && BRIDGE_WORKERS > 1) {
   await new Promise(() => {});
 }
 
-const HOST = process.env.UO_BRIDGE_HOST ?? '127.0.0.1';
-const PORT = Number(process.env.UO_BRIDGE_PORT ?? 2595);
-const PATH = process.env.UO_BRIDGE_PATH ?? '/bridge';
-const DEFAULT_TARGET = process.env.UO_BRIDGE_DEFAULT ?? '';
-const ALLOWLIST = (process.env.UO_BRIDGE_ALLOW ?? '')
-  .split(',')
-  .map((s) => s.trim())
-  .filter(Boolean);
-const ORIGIN_ALLOWLIST = (process.env.UO_BRIDGE_ORIGINS ?? '')
-  .split(',')
-  .map((s) => s.trim())
-  .filter(Boolean);
-const LOOPBACK_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const LOGIN_PACKET_LENGTHS = Object.freeze({ 0xEF: 21, 0x80: 62, 0x91: 65 });
-if (!LOOPBACK_HOSTS.has(HOST) && ALLOWLIST.length === 0) {
-  throw new Error('Public bridge bind requires UO_BRIDGE_ALLOW with explicit target host:port entries.');
-}
-
-function allowedOrigin(rawOrigin) {
-  if (rawOrigin == null) return true; // Native WebSocket clients do not send Origin.
-  try {
-    const origin = new URL(rawOrigin);
-    if (!['http:', 'https:'].includes(origin.protocol)) return false;
-    if (ORIGIN_ALLOWLIST.length) return ORIGIN_ALLOWLIST.includes(origin.origin);
-    return LOOPBACK_HOSTS.has(origin.hostname);
-  } catch {
-    return false;
-  }
-}
-
 function initialClientPacketHasSeed(bytes) {
   if (bytes.length < 5 || !LOGIN_PACKET_LENGTHS[bytes[4]]) return false;
   if (!LOGIN_PACKET_LENGTHS[bytes[0]]) return true;
@@ -109,23 +95,6 @@ function initialClientPacketHasSeed(bytes) {
   }
   return bytes.length === LOGIN_PACKET_LENGTHS[bytes[4]] + 4;
 }
-// Wire-level debug: when set, log the first bytes of each decompressed chunk
-// from server→client. Used to diagnose framing drift. Off by default — noisy.
-// Accepts both env var (UO_BRIDGE_DEBUG=1) and CLI flag (--debug) so it works
-// the same in bash, cmd and PowerShell without env-var-syntax gymnastics.
-const argv = process.argv.slice(2);
-const cliDebug = argv.includes('--debug');
-const cliBytesArg = argv.find((a) => a.startsWith('--debug-bytes='));
-const DEBUG = cliDebug || process.env.UO_BRIDGE_DEBUG === '1';
-const DEBUG_BYTES = Number(
-  cliBytesArg ? cliBytesArg.split('=')[1] : (process.env.UO_BRIDGE_DEBUG_BYTES ?? 64),
-);
-const MAX_WS_PAYLOAD = Math.max(64 * 1024, Number(process.env.UO_BRIDGE_MAX_PAYLOAD ?? 256 * 1024));
-const MAX_PRECONNECT_BYTES = Math.max(64 * 1024, Number(process.env.UO_BRIDGE_PRECONNECT_BYTES ?? 512 * 1024));
-const WS_SOFT_PENDING_BYTES = Math.max(64 * 1024, Number(process.env.UO_BRIDGE_WS_SOFT_BYTES ?? 512 * 1024));
-const WS_HARD_PENDING_BYTES = Math.max(WS_SOFT_PENDING_BYTES, Number(process.env.UO_BRIDGE_WS_HARD_BYTES ?? 2 * 1024 * 1024));
-const TCP_CONNECT_TIMEOUT_MS = Math.max(1000, Math.min(60_000, Number(process.env.UO_BRIDGE_CONNECT_TIMEOUT_MS ?? 10_000)));
-
 let nextId = 1;
 const bridgeStats = {
   opened: 0, closed: 0, active: 0, rejected: 0,
@@ -135,16 +104,11 @@ const bridgeStats = {
 // A locked login endpoint may redirect the client to a separate game endpoint.
 // Permit only the exact 0x8C relay advertised by that trusted login server,
 // for the same browser address and auth key, and consume it once.
-const relayGrants = new Map();
-const RELAY_GRANT_MS = 30_000;
+let nextClaim = 0;
+const pendingClaims = new Map();
 if (cluster.isWorker) {
   process.on('message', (message) => {
-    if (message?.type === 'relay-grant' && typeof message.id === 'string'
-        && Number.isSafeInteger(message.expiresAt)) {
-      relayGrants.set(message.id, message.expiresAt);
-    } else if (message?.type === 'relay-consume' && typeof message.id === 'string') {
-      relayGrants.delete(message.id);
-    }
+    if (message?.type === 'relay-result') pendingClaims.get(message.seq)?.(message.ok === true);
   });
 }
 function relayGrantId(address, host, port, authKey) {
@@ -157,51 +121,41 @@ function grantRelay(address, loginHost, packet) {
   const port = packet.readUInt16BE(5);
   if (!port) return;
   const authKey = packet.readUInt32BE(7);
-  if (relayGrants.size >= 1024) {
-    const now = Date.now();
-    for (const [id, expiresAt] of relayGrants) if (expiresAt < now) relayGrants.delete(id);
-    if (relayGrants.size >= 1024) relayGrants.delete(relayGrants.keys().next().value);
-  }
   const id = relayGrantId(address, host, port, authKey);
-  const expiresAt = Date.now() + RELAY_GRANT_MS;
-  relayGrants.set(id, expiresAt);
-  process.send?.({ type: 'relay-grant', id, expiresAt });
+  if (relayGrants) relayGrants.issue(id);
+  else if (process.connected) process.send({ type: 'relay-grant', id }, () => {});
 }
 
-function consumeRelay(address, host, port, authKey) {
-  const id = relayGrantId(address, host, port, authKey);
-  const expiresAt = relayGrants.get(id);
-  relayGrants.delete(id);
-  if (expiresAt != null) process.send?.({ type: 'relay-consume', id });
-  return expiresAt != null && expiresAt >= Date.now();
+function consumeRelay(id, done) {
+  if (relayGrants) return done(relayGrants.take(id));
+  if (!process.connected) return done(false);
+  const seq = ++nextClaim;
+  const timer = setTimeout(() => settle(false), 2000);
+  function settle(ok) {
+    if (!pendingClaims.delete(seq)) return;
+    clearTimeout(timer);
+    done(ok);
+  }
+  pendingClaims.set(seq, settle);
+  process.send({ type: 'relay-consume', id, seq }, err => { if (err) settle(false); });
 }
 
-function parseTarget(req) {
-  let raw = '';
-  let relayKey = '';
-  try {
-    const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
-    raw = u.searchParams.get('target') ?? '';
-    relayKey = u.searchParams.get('relayKey') ?? '';
-  } catch { /* ignore */ }
-  if (!raw && DEFAULT_TARGET) raw = DEFAULT_TARGET;
-  if (!raw) return { error: 'missing ?target=host:port' };
-
-  // Allow plain `host:port` or full `tcp://host:port`.
-  const m = /^(?:tcp:\/\/)?([^:/]+):(\d+)$/.exec(raw);
-  if (!m) return { error: `bad target "${raw}", expected host:port` };
-  const host = m[1];
-  const port = Number(m[2]);
-  if (!Number.isInteger(port) || port <= 0 || port > 65535) {
-    return { error: `bad port ${port}` };
-  }
-  if (ALLOWLIST.length && !ALLOWLIST.includes(`${host}:${port}`)) {
-    if (!/^\d{1,10}$/.test(relayKey) || Number(relayKey) > 0xffffffff
-        || !consumeRelay(req.socket.remoteAddress || '', host, port, Number(relayKey))) {
-      return { error: `target ${host}:${port} not in allowlist or authorized relay` };
+function parseTarget(req, url) {
+  const raw = url.searchParams.get('target');
+  const target = raw ? bridgeTarget(raw) : DEFAULT_TARGET;
+  if (!target) return { error: 'expected target host:port' };
+  const { host, port, endpoint } = target;
+  if (ALLOWLIST.size && !ALLOWLIST.has(endpoint)) {
+    const relayKey = url.searchParams.get('relayKey') ?? '';
+    if (!/^\d{1,10}$/.test(relayKey) || Number(relayKey) > 0xffffffff) {
+      return { error: 'target not in allowlist or authorized relay' };
     }
+    // A one-use game handoff does not turn the destination into an
+    // additional trusted login server.
+    return { ...target, relayed: true,
+      relayId: relayGrantId(req.socket.remoteAddress || '', host, port, Number(relayKey)) };
   }
-  return { host, port };
+  return target;
 }
 
 const httpServer = http.createServer((req, res) => {
@@ -222,9 +176,9 @@ const wss = new WebSocketServer({
 
 httpServer.on('upgrade', (req, socket, head) => {
   // Accept upgrades only on our path.
-  let path = '/';
-  try { path = new URL(req.url, 'http://x').pathname; } catch { /* ignore */ }
-  if (path !== PATH) {
+  let url;
+  try { url = new URL(req.url, 'http://localhost'); } catch { /* reject below */ }
+  if (url?.pathname !== PATH) {
     bridgeStats.rejected++;
     socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
     socket.destroy();
@@ -245,21 +199,34 @@ httpServer.on('upgrade', (req, socket, head) => {
     socket.destroy();
     return;
   }
-  const parsed = parseTarget(req);
-  if (parsed.error) {
+  // Count closing sockets as well. Check capacity before consuming a
+  // one-use relay so the browser can still retry after a transient 503.
+  if (wss.clients.size + pendingClaims.size >= MAX_CONNECTIONS) {
     bridgeStats.rejected++;
-    socket.write(`HTTP/1.1 400 Bad Request\r\n\r\n${parsed.error}\n`);
-    socket.destroy();
-    console.warn(`[bridge] reject upgrade: ${parsed.error}`);
+    socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nRetry-After: 1\r\n\r\n');
     return;
   }
-  wss.handleUpgrade(req, socket, head, (ws) => {
-    bridge(ws, parsed.host, parsed.port, req.socket.remoteAddress || '?');
-  });
+  const parsed = parseTarget(req, url);
+  function onError() { socket.destroy(); }
+  function complete(allowed) {
+    socket.off('error', onError);
+    if (socket.destroyed) return;
+    if (!allowed) {
+      bridgeStats.rejected++;
+      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
+      return;
+    }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      bridge(ws, parsed, req.socket.remoteAddress || '?');
+    });
+  }
+  if (!parsed.relayed) return complete(!parsed.error);
+  socket.once('error', onError);
+  consumeRelay(parsed.relayId, complete);
 });
 
 /** @param {import('ws').WebSocket} ws */
-function bridge(ws, host, port, fromAddr) {
+function bridge(ws, { host, port, relayed }, fromAddr) {
   const id = nextId++;
   const tag = `[bridge#${id}]`;
   console.log(`${tag} ws ${fromAddr} -> tcp ${host}:${port}`);
@@ -269,6 +236,7 @@ function bridge(ws, host, port, fromAddr) {
   tcp.setKeepAlive(true, 30_000);
   const connectTimer = setTimeout(() => fail(1013, 'tcp connect timeout'), TCP_CONNECT_TIMEOUT_MS);
   connectTimer.unref?.();
+  let firstPacketTimer;
   let tcpReady = false;
   let tcpBlocked = false;
   let closed = false;
@@ -287,7 +255,7 @@ function bridge(ws, host, port, fromAddr) {
   let serverHuffman = false;
   let sawGameLogin = false;
   let gameEntered = false;
-  const relayReader = ALLOWLIST.length ? new LoginRelayReader() : null;
+  const relayReader = ALLOWLIST.size && !relayed ? new LoginRelayReader() : null;
   const huffmanDecoder = new UOHuffmanStreamDecoder();
   // ServUO MessagePump.HandleSeed accepts either the modern 0xEF packet
   // or a four-byte seed. For a fresh 0x91 GameLogin the seed must equal
@@ -309,6 +277,7 @@ function bridge(ws, host, port, fromAddr) {
     if (closed) return;
     closed = true;
     clearTimeout(connectTimer);
+    clearTimeout(firstPacketTimer);
     bridgeStats.active = Math.max(0, bridgeStats.active - 1);
     bridgeStats.closed++;
     wsPending.length = 0;
@@ -387,6 +356,11 @@ function bridge(ws, host, port, fromAddr) {
 
   tcp.on('connect', () => {
     clearTimeout(connectTimer);
+    if (closed) return;
+    if (!seedSent) {
+      firstPacketTimer = setTimeout(() => fail(1008, 'initial packet timeout'), FIRST_PACKET_TIMEOUT_MS);
+      firstPacketTimer.unref?.();
+    }
     tcpReady = true;
     flushTcpQueue();
   });
@@ -475,13 +449,14 @@ function bridge(ws, host, port, fromAddr) {
     if (DEBUG) {
       const sensitive = !gameEntered || isPrivateClassicOpcode(opcode);
       const hex = sensitive ? '[login payload redacted]'
-        : Array.from(buf.subarray(0, Math.min(buf.length, 32))).map((b) => b.toString(16).padStart(2, '0')).join(' ');
+        : Array.from(buf.subarray(0, Math.min(buf.length, DEBUG_BYTES))).map((b) => b.toString(16).padStart(2, '0')).join(' ');
       console.log(`${tag} ws→tcp ${buf.length}B op=0x${opcode.toString(16).padStart(2, '0')} | ${hex}`);
       if (sawGameLogin && [0x5D, 0x00, 0xF8, 0x8D].includes(opcode)) gameEntered = true;
     }
     let toSend = buf;
     if (!seedSent) {
       seedSent = true;
+      clearTimeout(firstPacketTimer);
       if (!prefixedLogin && opcode !== 0xEF) {
         const seed = opcode === 0x91 ? buf.subarray(1, 5) : bareSeed;
         toSend = Buffer.concat([seed, buf]);
@@ -504,8 +479,8 @@ function bridge(ws, host, port, fromAddr) {
 }
 
 httpServer.listen(PORT, HOST, () => {
-  const allow = ALLOWLIST.length ? `allowlist=${ALLOWLIST.join(',')}` : 'allowlist=*';
-  const def = DEFAULT_TARGET ? ` default=${DEFAULT_TARGET}` : '';
+  const allow = ALLOWLIST.size ? `allowlist=${[...ALLOWLIST].join(',')}` : 'allowlist=*';
+  const def = DEFAULT_TARGET ? ` default=${DEFAULT_TARGET.endpoint}` : '';
   const dbg = DEBUG ? ` debug=on(${DEBUG_BYTES}B)` : '';
   console.log(`[bridge] ws://${HOST}:${PORT}${PATH}?target=HOST:PORT  (${allow}${def}${dbg})`);
 });

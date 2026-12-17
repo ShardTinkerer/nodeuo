@@ -133,6 +133,45 @@ describe('browser to classic-UO TCP bridge', () => {
     expect(child.stderr).toContain('Public bridge bind requires UO_BRIDGE_ALLOW');
   });
 
+  it('reserves one upstream per accepted session and releases an unused connection after its greeting deadline', async () => {
+    let accepted = 0;
+    const target = net.createServer(socket => {
+      accepted++;
+      socket.on('error', () => {});
+      socket.once('data', () => socket.end());
+    });
+    const endpoint = `127.0.0.1:${await listen(target)}`;
+    const port = await freePort();
+    const child = spawn(process.execPath, [bridgeMain], {
+      env: {
+        ...process.env, NODE_ENV: 'production',
+        UO_BRIDGE_HOST: '127.0.0.1', UO_BRIDGE_PORT: String(port), UO_BRIDGE_WORKERS: '1',
+        UO_BRIDGE_MAX_CONNECTIONS: '1', UO_BRIDGE_FIRST_PACKET_TIMEOUT_MS: '1000',
+        UO_BRIDGE_DEFAULT: endpoint, UO_BRIDGE_ALLOW: endpoint,
+        UO_BRIDGE_ORIGINS: 'https://client.example',
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    children.add(child);
+    const url = `ws://127.0.0.1:${port}/bridge`;
+    try {
+      await waitForLine(child, /\[bridge\] ws:\/\//);
+      const idle = await openWebSocket(url, undefined, { origin: 'https://client.example' });
+      const deadline = new Promise(resolve => idle.once('close', resolve));
+      await expect(openWebSocket(url)).rejects.toThrow('503');
+      expect(await deadline).toBe(1008);
+      expect(accepted).toBe(1);
+      const active = await openWebSocket(url);
+      const finished = new Promise(resolve => active.once('close', resolve));
+      active.send(buildLoginSeed());
+      expect(await finished).toBe(1000);
+      expect(accepted).toBe(2);
+    } finally {
+      child.kill('SIGTERM');
+      await new Promise(resolve => target.close(resolve));
+    }
+  }, 15_000);
+
   it.each([0, 0x80, 0x91, 0xEF])('uses the game auth key as seed with suffix %i and streams fragmented Huffman replies', async (keySuffix) => {
     const expectedReply = Uint8Array.of(0x82, 0x00, 0x1b, 0xff, 0x00, 0x73);
     const compressedReply = huffmanCompress(expectedReply);

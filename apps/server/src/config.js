@@ -1,4 +1,5 @@
 // Server configuration. Everything overridable via env vars for simple deployments.
+import { gameOriginPolicy, isLoopback } from './net/browser-origin.js';
 
 function jsonSetting(name, fallback) {
   try { return process.env[name] ? JSON.parse(process.env[name]) : fallback; }
@@ -8,6 +9,7 @@ function jsonSetting(name, fallback) {
 export const config = Object.freeze({
   host: process.env.UO_HOST ?? '127.0.0.1',
   port: Number(process.env.UO_PORT ?? 2593),
+  gameOrigins: process.env.UO_GAME_ORIGINS ?? '',
   protocolMode: 'uo',
   // Optional raw-TCP listener for legacy UO clients (Razor / Steam / OSI /
   // ClassicUO desktop). When set, the server starts a second listener on
@@ -32,7 +34,7 @@ export const config = Object.freeze({
   huffmanOutgoing: (process.env.UO_HUFFMAN ?? '1') !== '0',
   // Auto-create unknown accounts for local development. Existing account
   // passwords are always verified by AccountDB.
-  devAutoAccept: (process.env.UO_DEV_AUTO_ACCEPT ?? '1') === '1',
+  devAutoAccept: (process.env.UO_DEV_AUTO_ACCEPT ?? (process.env.NODE_ENV === 'production' ? '0' : '1')) === '1',
   logPackets: (process.env.UO_LOG_PACKETS ?? '0') === '1',
   nodeUOTheme: jsonSetting('UO_NODEUO_THEME', { variables: {} }),
   nodeUOLocalization: jsonSetting('UO_NODEUO_LOCALIZATION', {}),
@@ -54,32 +56,48 @@ export function validateConfig(value = config) {
   if (value.nodeUOWebTransportUrl && !/^https:\/\//i.test(value.nodeUOWebTransportUrl)) {
     errors.push('UO_NODEUO_WEBTRANSPORT_URL must use https://');
   }
-  const isLoopback = (host) => ['127.0.0.1', '::1', 'localhost'].includes(String(host).toLowerCase());
+  try { gameOriginPolicy(value); }
+  catch (error) { errors.push(error.message); }
+  if (!String(value.host ?? '').trim()) errors.push('UO_HOST cannot be empty');
+  if (value.tcpPort != null && !String(value.tcpHost ?? '').trim()) errors.push('UO_TCP_HOST cannot be empty');
+  const production = process.env.NODE_ENV === 'production';
+  if (production && process.env.UO_CONTROL_TOKEN != null && process.env.UO_CONTROL_TOKEN.trim().length < 32) {
+    errors.push('production requires UO_CONTROL_TOKEN of at least 32 characters when configured');
+  }
   const publicGameBind = !isLoopback(value.host)
     || (value.tcpPort != null && !isLoopback(value.tcpHost));
   if (value.devAutoAccept) {
-    if (process.env.NODE_ENV === 'production') errors.push('UO_DEV_AUTO_ACCEPT must be disabled in production');
+    if (production) errors.push('UO_DEV_AUTO_ACCEPT must be disabled in production');
     if (publicGameBind) {
       errors.push('UO_DEV_AUTO_ACCEPT requires loopback-only WebSocket and TCP listeners');
     }
   }
   const bootstrapPass = process.env.UO_BOOTSTRAP_ADMIN_PASSWORD;
-  if (publicGameBind && bootstrapPass != null && bootstrapPass.length < 12) {
-    errors.push('public game listeners require UO_BOOTSTRAP_ADMIN_PASSWORD of at least 12 characters');
+  if ((publicGameBind || production) && bootstrapPass != null && bootstrapPass.trim().length < 12) {
+    errors.push((publicGameBind ? 'public game listeners require' : 'production requires') + ' UO_BOOTSTRAP_ADMIN_PASSWORD of at least 12 characters');
   }
   const adminEnabled = Boolean(process.env.UO_ADMIN_PORT || process.env.UO_ADMIN_PASS);
   const adminHost = process.env.UO_ADMIN_HOST ?? '127.0.0.1';
+  if (adminEnabled && !adminHost.trim()) errors.push('UO_ADMIN_HOST cannot be empty');
+  const adminPort = Number(process.env.UO_ADMIN_PORT ?? 2596);
+  if (adminEnabled && !validPort(adminPort, allowEphemeralPort)) errors.push('UO_ADMIN_PORT must be a valid listener port');
+  if (adminEnabled && adminPort > 0 && ((adminHost === value.host && adminPort === value.port)
+      || (adminHost === value.tcpHost && adminPort === value.tcpPort))) {
+    errors.push('Admin and game listeners cannot bind the same address and port');
+  }
+  const adminPass = process.env.UO_ADMIN_PASS?.trim();
   if (adminEnabled && !isLoopback(adminHost)) {
-    const adminPass = String(process.env.UO_ADMIN_PASS ?? '');
-    if (adminPass.length < 12 || adminPass.toLowerCase() === 'admin') {
+    if (!adminPass || adminPass.length < 12) {
       errors.push('public UO_ADMIN_HOST requires an explicit UO_ADMIN_PASS of at least 12 characters');
     }
     if (!/^(1|true|yes)$/i.test(String(process.env.UO_ADMIN_HTTPS_TERMINATED ?? ''))) {
       errors.push('public UO_ADMIN_HOST requires UO_ADMIN_HTTPS_TERMINATED=1');
     }
+  } else if (production && adminPass != null && adminPass.length < 12) {
+    errors.push('production requires UO_ADMIN_PASS of at least 12 characters when configured');
   }
   for (const [key, entry] of Object.entries(process.env)) {
-    if (/^(UO_.*(?:PASS|PASSWORD|SECRET|TOKEN|KEY))$/i.test(key) && entry === '') errors.push(`${key} is configured but empty`);
+    if (/^(UO_.*(?:PASS|PASSWORD|SECRET|TOKEN|KEY))$/i.test(key) && !entry.trim()) errors.push(`${key} is configured but empty`);
   }
   return { ok: errors.length === 0, errors, warnings };
 }

@@ -5,10 +5,10 @@ REM The admin panel is a single-page UI on http://127.0.0.1:2596/ that lets
 REM you browse accounts, characters, items, spawners, edit gameplay scripts
 REM live, force a save, broadcast messages, kick players, etc. Mutations are
 REM gated by Basic auth against UO_ADMIN_USER (default "admin") and
-REM UO_ADMIN_PASS (no default - this bat sets one).
+REM UO_ADMIN_PASS (the development default applies only on loopback).
 REM
 REM Override before calling:
-REM   set "UO_ADMIN_PASS=secret"     change the password (recommended)
+REM   UO_ADMIN_PASS                  supply a strong password via the environment
 REM   set "UO_ADMIN_USER=admin"      change the username
 REM   set "UO_ADMIN_HOST=0.0.0.0"    bind to LAN (default 127.0.0.1, local-only)
 REM   set "UO_ADMIN_PORT=2596"       change the panel port
@@ -23,10 +23,11 @@ cd /d "%~dp0..\..\"
 if "%UO_PORT%"=="" set "UO_PORT=2593"
 if "%UO_TCP_PORT%"=="" set "UO_TCP_PORT=2594"
 if "%UO_HOST%"=="" set "UO_HOST=127.0.0.1"
-if "%UO_ADMIN_PASS%"=="" set "UO_ADMIN_PASS=admin"
 if "%UO_ADMIN_USER%"=="" set "UO_ADMIN_USER=admin"
 if "%UO_ADMIN_HOST%"=="" set "UO_ADMIN_HOST=127.0.0.1"
 if "%UO_ADMIN_PORT%"=="" set "UO_ADMIN_PORT=2596"
+if not defined UO_TCP_HOST set "UO_TCP_HOST=%UO_HOST%"
+if /i not "%NODE_ENV%"=="production" if "%UO_HOST%"=="127.0.0.1" if "%UO_TCP_HOST%"=="127.0.0.1" if "%UO_ADMIN_HOST%"=="127.0.0.1" if not defined UO_ADMIN_PASS set "UO_ADMIN_PASS=admin"
 
 echo [server] WebSocket on %UO_HOST%:%UO_PORT%      (browser client)
 echo [server] Raw TCP    on %UO_HOST%:%UO_TCP_PORT% (CUO/Razor/OSI)

@@ -68,6 +68,7 @@ describe('admin HTTP session authorization', () => {
     vi.stubEnv('UO_ADMIN_HTTPS_TERMINATED', '1');
     const secure = await authenticatedPanel();
     expect(secure.login.headers.get('set-cookie')).toContain('; Secure');
+    expect(secure.login.headers.get('content-security-policy')).toContain(`connect-src 'self' ${secure.base.replace('http:', 'wss:')};`);
     expect(secure.login.headers.get('cache-control')).toBe('no-store');
     const logout = await fetch(`${secure.base}/api/auth/logout`, { method: 'POST',
       headers: { cookie: secure.cookie, origin: secure.base.replace('http:', 'https:') } });
@@ -76,6 +77,16 @@ describe('admin HTTP session authorization', () => {
     vi.stubEnv('UO_ADMIN_HTTPS_TERMINATED', '0');
     const plain = await authenticatedPanel();
     expect(plain.login.headers.get('set-cookie')).not.toContain('; Secure');
+    expect(plain.login.headers.get('content-security-policy')).toContain(`connect-src 'self' ${plain.base.replace('http:', 'ws:')};`);
+  });
+
+  it('does not expose account-specific login details to unauthenticated callers', async () => {
+    const { base } = await authenticatedPanel();
+    const result = await fetch(`${base}/api/auth/login`, { method: 'POST',
+      headers: { origin: base, 'content-type': 'application/json' },
+      body: JSON.stringify({ username: 'test', password: 'example' }) });
+    expect(result.status).toBe(401);
+    expect(await result.json()).toEqual({ error: 'unauthorized', reason: 'invalid credentials' });
   });
 
   it('rejects foreign login and cross-scheme session mutations', async () => {

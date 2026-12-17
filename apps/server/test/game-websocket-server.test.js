@@ -5,6 +5,16 @@ import { NODEUO_JSON_MAX_BYTES, NODEUO_JSON_SUBPROTOCOL } from '@uo/nodeuo-proto
 import { createGameWebSocketServer } from '../src/net/websocket-server.js';
 
 describe('game WebSocket receive limits', () => {
+  it('uses the game origin policy for browser upgrades and preserves native WebSockets', () => {
+    const wss = createGameWebSocketServer({ config: { gameOrigins: 'https://play.example' } });
+    try {
+      const verify = (origin) => wss.options.verifyClient({ req: { headers: { origin, host: 'game.example' } } });
+      expect(verify('https://play.example')).toBe(true);
+      expect(verify('https://other.example')).toBe(false);
+      expect(verify(undefined)).toBe(true);
+    } finally { wss.close(); }
+  });
+
   it('rejects an oversized message before dispatch and accepts a subsequent classic connection', async () => {
     const connections = new Set();
     const wss = createGameWebSocketServer({ connections, world: { mobiles: new Map() }, handlers: {},

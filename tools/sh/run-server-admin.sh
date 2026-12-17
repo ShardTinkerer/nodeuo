@@ -10,7 +10,10 @@ export UO_HOST=${UO_HOST:-127.0.0.1}
 export UO_ADMIN_HOST=${UO_ADMIN_HOST:-127.0.0.1}
 export UO_ADMIN_PORT=${UO_ADMIN_PORT:-2596}
 export UO_ADMIN_USER=${UO_ADMIN_USER:-admin}
-export UO_ADMIN_PASS=${UO_ADMIN_PASS:-admin}
+if [ "${NODE_ENV:-}" != production ] && [ "$UO_HOST" = 127.0.0.1 ] &&
+   [ "${UO_TCP_HOST:-$UO_HOST}" = 127.0.0.1 ] && [ "$UO_ADMIN_HOST" = 127.0.0.1 ]; then
+  export UO_ADMIN_PASS=${UO_ADMIN_PASS:-admin}
+fi
 
 echo "[server] WebSocket: ws://$UO_HOST:$UO_PORT/game"
 echo "[server] Raw TCP:   $UO_HOST:$UO_TCP_PORT"

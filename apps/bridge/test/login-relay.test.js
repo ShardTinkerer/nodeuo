@@ -1,6 +1,27 @@
 import { describe, expect, it } from 'vitest';
 import { playServerAck, serverList } from '@uo/protocol';
-import { LoginRelayReader } from '../src/login-relay.js';
+import { LoginRelayReader, RelayGrants } from '../src/login-relay.js';
+
+describe('bridge relay grants', () => {
+  it('reserves one claim per handoff and expires after 30 seconds', () => {
+    const grants = new RelayGrants();
+    grants.issue('one', 0);
+    grants.issue('two', 0);
+    expect(grants.take('one', 29_999)).toBe(true);
+    expect(grants.take('one', 29_999)).toBe(false);
+    expect(grants.take('two', 30_000)).toBe(false);
+  });
+
+  it('retains the most recent 1024 handoffs including renewals', () => {
+    const grants = new RelayGrants();
+    for (let i = 0; i < 1024; i++) grants.issue(String(i), i);
+    grants.issue('0', 1024);
+    grants.issue('new', 1025);
+    expect(grants.take('1', 1026)).toBe(false);
+    expect(grants.take('0', 1026)).toBe(true);
+    expect(grants.take('new', 1026)).toBe(true);
+  });
+});
 
 describe('bridge login stream boundaries', () => {
   const relay = Buffer.from(playServerAck('192.0.2.9', 2594, 0x12345678));

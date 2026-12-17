@@ -51,6 +51,9 @@ import {
 import { ConnectionBandwidthBudget, nodeUOTrafficClass } from './connection-bandwidth.js';
 import { classicPacketForClient } from './classic-packet-compatibility.js';
 
+const safeLog = (value, fallbackValue) => String(value ?? fallbackValue)
+  .replace(/[\u0000-\u001f\u007f]/g, '?').slice(0, 160);
+
 /** Convert historical script-side UI sentinels into a typed JSON command.
  * Classic UO peers receive a human-readable compatibility notice instead. */
 function privateUiCommand(text) {
@@ -253,23 +256,20 @@ export class NetState {
       }
       this._feed(new Uint8Array(data instanceof ArrayBuffer ? data : data.buffer, data.byteOffset ?? 0, data.byteLength ?? data.length));
     });
-    ws.on('close', (code, reason) => {
+    ws.on('close', (code) => {
       // Capture WHY the WS closed. RFC 6455 close codes:
       //   1000 normal      1001 going-away   1002 protocol-error
       //   1006 abnormal    1008 policy-vio   1011 server-error
       // `1006` (abnormal closure) is the typical browser-side timeout
       // / network drop — user closed tab, OS suspended, ISP flap, etc.
-      // Reason is a Buffer; toString gives any server-supplied detail.
-      const reasonStr = reason && reason.length > 0
-        ? (typeof reason === 'string' ? reason : reason.toString('utf8'))
-        : '(none)';
-      console.log(`[net#${this.id}] ws close code=${code} reason=${reasonStr}`);
+      // The peer supplies the optional reason. Keep only the numeric code.
+      console.log(`[net#${this.id}] ws close code=${code}`);
       this._onClose();
     });
     ws.on('error', (err) => {
       // Always log WS errors — these point at protocol corruption,
       // payload-too-large, or socket-level failures that precede a close.
-      console.warn(`[net#${this.id}] ws error: ${err?.message ?? err} (${err?.code ?? '?'})`);
+      console.warn(`[net#${this.id}] ws error: ${safeLog(err?.code, 'unknown')}`);
     });
     // WebSocket control-frame RTT is transport metadata, not a custom UO
     // opcode. Desktop/TCP clients remain byte-for-byte standard and simply
@@ -343,7 +343,7 @@ export class NetState {
     } catch (e) {
       const offRaw = (typeof e.offset === 'number' && e.offset >= 0) ? e.offset : -1;
       if (offRaw < 0) {
-        console.warn(`[net#${this.id}] protocol error: ${e.message} — dropping connection`);
+        console.warn(`[net#${this.id}] protocol error — dropping connection`);
         diagnostics.protocolError();
         this.close('protocol error');
         return;
@@ -361,13 +361,9 @@ export class NetState {
       // resume cleanly with the next batch.
       packets = Array.isArray(e.packets) ? e.packets : [];
       consumed = typeof e.consumed === 'number' ? e.consumed : offRaw;
-      const start = Math.max(0, offRaw - 16);
-      const end = Math.min(merged.length, offRaw + 32);
-      const hex = Array.from(merged.subarray(start, end))
-        .map((b, i) => ((start + i) === offRaw ? '>' : '') + b.toString(16).padStart(2, '0'))
-        .join(' ');
+      // Even a small window around a framing error can contain login data.
       console.warn(
-        `[net#${this.id}] protocol error: ${e.message} at rx[${offRaw}] of ${merged.length} bytes; window=${hex} — dispatched ${packets.length} valid prefix packet(s), discarded malformed tail`,
+        `[net#${this.id}] protocol error at rx[${offRaw}] of ${merged.length} bytes — dispatched ${packets.length} valid prefix packet(s), discarded malformed tail`,
       );
       diagnostics.protocolError();
       this._rx = new Uint8Array(0);
@@ -944,8 +940,6 @@ export class NetState {
       .slice(0, 1000);
     this.send(unicodeMessage({ text: message, hue: 0x03b2 }));
     diagnostics.compatibilityNotice(key, true);
-    const safeLog = (value, fallbackValue) => String(value ?? fallbackValue)
-      .replace(/[\u0000-\u001f\u007f]/g, '?').slice(0, 160);
     console.info(`[compat#${this.id}] optional NodeUO feature unavailable; account=${safeLog(this.accountName, '-')} client=${safeLog(this.clientVersionString, 'unknown')} transport=${safeLog(this.nodeUOTransportVersion || this.transportKind, 'unknown')} feature=${safeLog(key, 'unknown')}; standard UO session continues`);
     return true;
   }
@@ -1205,6 +1199,6 @@ export class NetState {
         }
       }
     } catch { /* trade module not wired */ }
-    console.log(`[net#${this.id}] disconnected (stage=${this.stage}, account=${this.accountName})`);
+    console.log(`[net#${this.id}] disconnected (stage=${this.stage}, account=${safeLog(this.accountName, '-')})`);
   }
 }

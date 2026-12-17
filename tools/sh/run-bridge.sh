@@ -16,4 +16,4 @@ if [ -n "${1:-}" ]; then
 elif [ -n "${UO_BRIDGE_DEFAULT:-}" ]; then
   echo "[bridge] fallback target: $UO_BRIDGE_DEFAULT"
 fi
-pnpm --filter @uo/bridge start:debug
+pnpm --filter @uo/bridge start

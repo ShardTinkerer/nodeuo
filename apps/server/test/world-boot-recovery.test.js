@@ -36,6 +36,16 @@ function mutate(sql) {
   try { db.exec(sql); } finally { db.close(); }
 }
 
+function startIsolatedShard() {
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^UO_|^NODE_OPTIONS$/i.test(key)));
+  const main = fileURLToPath(new URL('../src/main.js', import.meta.url));
+  return spawnSync(process.execPath, [main], {
+    cwd: dir, timeout: 15_000, encoding: 'utf8', windowsHide: true,
+    env: { ...env, UO_HOST: '127.0.0.1', UO_PORT: '0', UO_ALLOW_EPHEMERAL_PORT: '1',
+      UO_SAVE_DIR: dir, UO_DEV_AUTO_ACCEPT: '0' },
+  });
+}
+
 describe('world bootstrap recovery', () => {
   it('initialises an absent save directory once and restores even a deliberately empty world', () => {
     const fresh = path.join(dir, 'fresh');
@@ -130,18 +140,25 @@ describe('world bootstrap recovery', () => {
     mutate("UPDATE entities SET payload = '{'");
     const file = worldDatabasePath(dir);
     const before = fs.readFileSync(file);
-    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^UO_|^NODE_OPTIONS$/i.test(key)));
-    const main = fileURLToPath(new URL('../src/main.js', import.meta.url));
-    const boot = spawnSync(process.execPath, [main], {
-      cwd: dir, timeout: 15_000, encoding: 'utf8', windowsHide: true,
-      env: { ...env, UO_HOST: '127.0.0.1', UO_PORT: '0', UO_ALLOW_EPHEMERAL_PORT: '1',
-        UO_SAVE_DIR: dir, UO_DEV_AUTO_ACCEPT: '0' },
-    });
+    const boot = startIsolatedShard();
     expect(boot.error).toBeUndefined();
     expect(boot.status).toBe(1);
     expect(boot.stderr).toContain('Startup aborted before autosave');
     expect(boot.stderr).toContain('corrupt entity row');
     expect(boot.stdout).not.toMatch(/account\(s\)|listening/i);
     expect(fs.readFileSync(file).equals(before)).toBe(true);
+  }, 20_000);
+
+  it('stops before first login and autosave when the account import fails, without logging its contents', () => {
+    const file = path.join(dir, 'accounts.json');
+    fs.writeFileSync(file, 'private-account-fixture');
+    const boot = startIsolatedShard();
+    expect(boot.error).toBeUndefined();
+    expect(boot.status).toBe(1);
+    expect(boot.stderr).toContain('account initialization failed');
+    expect(boot.stdout + boot.stderr).not.toContain('private-account-fixture');
+    expect(boot.stdout).not.toMatch(/account\(s\)|listening|final save written/i);
+    expect(fs.readFileSync(file, 'utf8')).toBe('private-account-fixture');
+    expect(getSchemaValueSync(dir, 'legacy_accounts_imported')).not.toBe('1');
   }, 20_000);
 });

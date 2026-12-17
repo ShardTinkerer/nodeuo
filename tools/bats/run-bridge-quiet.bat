@@ -1,9 +1,8 @@
 @echo off
-REM run-bridge-quiet.bat - same as run-bridge.bat but without per-packet debug
-REM dumps. Use this once handshake/framing is stable and the noise just gets
-REM in the way of normal play sessions.
+REM Compatibility entry point that also clears an inherited debug flag.
 
 setlocal
+set "UO_BRIDGE_DEBUG=0"
 cd /d "%~dp0..\..\"
 
 set "BRIDGE_TARGET=%~1"

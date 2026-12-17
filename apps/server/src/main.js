@@ -22,6 +22,7 @@ import { createScriptItemsFacade, createScriptQuestsFacade } from './script-faca
 import { NetState } from './net/net-state.js';
 import { startTcpListener } from './net/tcp-listener.js';
 import { TcpAdapter } from './net/tcp-adapter.js';
+import { routeGameSocket } from './net/game-socket.js';
 import { AuthKeyRegistry } from './net/auth.js';
 import { createLocalControlHandler } from './net/local-control.js';
 import { buildHandlers, targeting, gumps, contextMenus, vendors, books, spellbooks, combat, buildScriptCombatApi, prompts, trade, properties, effects, quest, refreshSurroundings, dispatchCastFromMacro, handleNodeUOText, handleNodeUOFeatureRequest, cleanupNodeUOFeatureState } from './net/handlers.js';
@@ -427,6 +428,19 @@ try {
   // journal, listeners or shutdown checkpoint on an incomplete restore.
   throw new Error(`[uo-node] world restore failed in ${saveDir}. Startup aborted before autosave.`, { cause });
 }
+const accounts = new AccountDB(saveDir);
+try {
+  accounts.load();
+  // Config validation guarantees devAutoAccept only on loopback. Keep the
+  // one-click local admin workflow without reusing its UI password on LAN.
+  const bootstrapAdmin = accounts.ensureBootstrapAdmin({ allowLocalAdminFallback: config.devAutoAccept });
+  if (bootstrapAdmin) console.log('[uo-node] created bootstrap Admin account in world.sqlite');
+  console.log(`[uo-node] loaded ${accounts.accounts.size} account(s)`);
+} catch (error) {
+  // A partial account registry must never be treated as a fresh shard.
+  // eslint-disable-next-line preserve-caught-error -- JSON parse errors can quote private account records.
+  throw new Error(`[uo-node] account initialization failed in ${saveDir} (${error.code ?? error.name}). Startup aborted before autosave.`);
+}
 // Runtime bootstrap owns this gate. A pristine save directory must stay
 // empty until `[createworld`, while reusable World fixtures retain their
 // historical "undefined means enabled" behavior for isolated subsystem tests.
@@ -466,18 +480,6 @@ try {
   const r = landProvider.loadEditsSync(path.join(saveDir, 'map-edits.json'));
   if (r.loaded > 0) console.log(`[uo-node] restored ${r.loaded} map-tile edit(s)`);
 } catch (e) { console.error(`[uo-node] map-edits load failed: ${e.message}`); }
-
-const accounts = new AccountDB(saveDir);
-try {
-  accounts.load();
-  // Config validation guarantees devAutoAccept only on loopback. Keep the
-  // one-click local admin workflow without reusing its UI password on LAN.
-  const bootstrapAdmin = accounts.ensureBootstrapAdmin({ allowLocalAdminFallback: config.devAutoAccept });
-  if (bootstrapAdmin) console.log(`[uo-node] created bootstrap Admin account "${bootstrapAdmin.username}" in world.sqlite`);
-  console.log(`[uo-node] loaded ${accounts.accounts.size} account(s)`);
-} catch (e) {
-  console.error(`[uo-node] failed to load accounts: ${e.message}`);
-}
 
 const playerMail = new PlayerMail(saveDir, accounts);
 
@@ -1544,76 +1546,28 @@ const http_server = http.createServer((req, res) => {
   res.writeHead(404); res.end();
 });
 
-// Peek + classify EVERY raw TCP connection that lands on the WS port.
-// We attach a one-shot `data` listener BEFORE the http parser sees the
-// bytes, snapshot the first chunk, then let the chunk flow normally —
-// if it's a valid HTTP request the parser handles it (WebSocket
-// upgrade fires), otherwise the http parser will throw `clientError`
-// and we already have the bytes logged. This catches the classic
-// "ClassicUO points at the WS port" mistake AND a worse mistake we
-// kept missing: the CUO Launcher pinging the WS port for "is shard
-// online?" while the actual game session uses the configured TCP
-// port. Without the dump we can't tell those apart.
-// CUO/Razor/OSI desktop fallback for the WS port. We REPLACE Node's
-// default `connection` handler with our own so the http parser is
-// never attached until we've decided the socket actually carries
-// HTTP. Earlier attempts (`pause()` + `once('readable')`,
-// `clientError` re-read) all lost the race: as soon as Node's
-// internal connection handler attached `socket.on('data', parser)`,
-// the stream auto-resumed and the bytes were consumed/discarded
-// before our peek could fire. Saving + clearing + re-firing the
-// internal handler is the only reliable way to interpose.
+// Attach the HTTP parser only after classification. Otherwise it consumes
+// the seed before the classic adapter has a chance to see it.
 let cuoFallbackId = 0;
-function _looksLikeUoOpcode(b) {
-  return b === 0xEF || b === 0x80 || b === 0x91 || b === 0x73;
-}
 const _internalHttpConn = http_server.listeners('connection').slice();
 http_server.removeAllListeners('connection');
-http_server.on('connection', (socket) => {
-  const peer = `${socket.remoteAddress}:${socket.remotePort}`;
-  socket.once('data', (chunk) => {
-    const firstByte = chunk[0];
-    // ASCII A-Z 0x41-0x5A — HTTP method ("GET", "POST", ...).
-    const looksHttp = firstByte >= 0x41 && firstByte <= 0x5A;
-    if (looksHttp) {
-      // Real HTTP — put bytes back and fire Node's internal
-      // connection handler so the parser attaches and reads them.
-      socket.unshift(chunk);
-      for (const h of _internalHttpConn) h.call(http_server, socket);
-      return;
-    }
-    const byteAt4 = chunk[4];
-    const isUoDirect     = _looksLikeUoOpcode(firstByte);
-    const isUoBareSeeded = chunk.length >= 5 && _looksLikeUoOpcode(byteAt4);
-    const head = chunk.subarray(0, Math.min(48, chunk.length));
-    const hex = Array.from(head).map((b) => b.toString(16).padStart(2, '0')).join(' ');
-    const ascii = Array.from(head).map((b) => (b >= 0x20 && b < 0x7f) ? String.fromCharCode(b) : '.').join('');
-
-    if (isUoDirect || isUoBareSeeded) {
-      const cid = ++cuoFallbackId;
-      console.warn(`[uo-node] WS port fallback: UO client landed on ws://${config.port} (peer ${peer}). Handing off to TcpAdapter+NetState. NB: CUO/Razor/OSI normally connect to ${config.tcpHost}:${config.tcpPort ?? 2594} — pointing your launcher there avoids this fallback path entirely.`);
-      console.warn(`[uo-node]   first ${head.length}B hex   : ${hex}`);
-      const adapter = new TcpAdapter(socket);
-
-      new NetState(adapter, { ...sharedCtx, id: `tcp-fb${cid}`, remoteAddress: socket.remoteAddress });
-      // Feed the chunk we already consumed off the socket. Future
-      // chunks reach the adapter via its own `on('data')` listener.
-      adapter._onData(chunk);
-      return;
-    }
-
-    console.warn(`[uo-node] WS port got a non-HTTP, non-UO request from ${peer} — dropping.`);
-    console.warn(`[uo-node]   first ${head.length}B hex   : ${hex}`);
-    console.warn(`[uo-node]   first ${head.length}B ascii : ${ascii}`);
-    try { socket.destroy(); } catch { /* ignore */ }
-  });
-});
+function acceptHttp(socket) {
+  for (const h of _internalHttpConn) h.call(http_server, socket);
+}
+function acceptClassic(socket, chunk) {
+  const id = `tcp-fb${++cuoFallbackId}`;
+  console.log(`[net#${id}] classic fallback from ${socket.remoteAddress}`);
+  const adapter = new TcpAdapter(socket);
+  new NetState(adapter, { ...sharedCtx, id, remoteAddress: socket.remoteAddress });
+  adapter._onData(chunk);
+}
+http_server.on('connection', (socket) => routeGameSocket(socket, acceptHttp, acceptClassic));
 
 // Belt-and-suspenders: keep clientError around for legitimate HTTP
 // parse failures (truncated requests, bad versions, etc).
 http_server.on('clientError', (err, socket) => {
   const peer = `${socket.remoteAddress}:${socket.remotePort}`;
-  console.warn(`[uo-node] WS port clientError from ${peer} (${err.code || err.message})`);
+  console.warn(`[uo-node] WS port clientError from ${peer} (${err.code || 'parse error'})`);
   try { socket.destroy(); } catch { /* ignore */ }
 });
 
@@ -1622,8 +1576,7 @@ const wss = createGameWebSocketServer(sharedCtx);
 wsRoutes.set('/game', wss);
 
 http_server.on('upgrade', (req, socket, head) => {
-  const url = new URL(req.url ?? '/', `ws://${req.headers.host ?? 'localhost'}`);
-  const target = wsRoutes.get(url.pathname);
+  const target = wsRoutes.get(req.url?.split('?', 1)[0]);
   if (!target) {
     socket.write('HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n');
     socket.destroy();

@@ -31,7 +31,7 @@ const DEFAULTS = Object.freeze({
   UO_ADMIN_HOST:      '127.0.0.1',
   UO_ADMIN_PORT:      '2596',
   UO_ADMIN_USER:      'admin',
-  UO_ADMIN_PASS:      'admin',
+  UO_ADMIN_PASS:      '',
   UO_ADMIN_HTTPS_TERMINATED: '0',
   UO_BOOTSTRAP_ADMIN_PASSWORD: '',
   UO_BRIDGE_HOST:     '127.0.0.1',
@@ -102,7 +102,6 @@ const SERVICES = {
       UO_ADMIN_HOST: DEFAULTS.UO_ADMIN_HOST,
       UO_ADMIN_PORT: DEFAULTS.UO_ADMIN_PORT,
       UO_ADMIN_USER: DEFAULTS.UO_ADMIN_USER,
-      UO_ADMIN_PASS: DEFAULTS.UO_ADMIN_PASS,
     },
     ports: [Number(DEFAULTS.UO_PORT), Number(DEFAULTS.UO_ADMIN_PORT)],
     info: `Co-started by Browser Client when "+ Admin" is ticked. Admin panel at http://${DEFAULTS.UO_ADMIN_HOST}:${DEFAULTS.UO_ADMIN_PORT}/.`,
@@ -184,22 +183,57 @@ const SERVICES = {
     group: 'bridge',
     hidden: true,
     label: 'Client TCP Bridge',
-    cmd: 'pnpm', args: ['--filter', '@uo/bridge', 'start:debug'],
+    cmd: 'pnpm', args: ['--filter', '@uo/bridge', 'start'],
     env: {
       UO_BRIDGE_HOST: DEFAULTS.UO_BRIDGE_HOST,
       UO_BRIDGE_PORT: DEFAULTS.UO_BRIDGE_PORT,
       UO_BRIDGE_DIRECTION: 'out',
-      // Always-on hex dump in the bridge tab — the operator wants to
-      // SEE what's flowing (Marcin: "żeby było widać co wysyła klient").
-      // 64 bytes per chunk is enough to read the opcode + name fields
-      // of every UO packet header.
-      UO_BRIDGE_DEBUG: '1',
-      UO_BRIDGE_DEBUG_BYTES: '64',
     },
     ports: [Number(DEFAULTS.UO_BRIDGE_PORT)],
-    info: 'Auto-started when Server / Admin / Client TCP toggle is on. Browser opens ws://localhost:2595/bridge?target=host:port; bridge opens raw TCP to it. Hex-dump enabled so the tab shows every packet.',
+    info: 'The Client TCP toggle starts a local WebSocket bridge to the selected TCP shard. Packet dumps are off by default.',
   },
 };
+
+const GAME_FIELDS = ['UO_SRC', 'UO_HOST', 'UO_PORT', 'UO_TCP_PORT', 'UO_SHARD_NAME',
+  'UO_CHARACTER_SLOTS', 'UO_BOOTSTRAP_ADMIN_PASSWORD'];
+const SERVICE_FIELDS = {
+  server: GAME_FIELDS,
+  admin: [...GAME_FIELDS, 'UO_ADMIN_HOST', 'UO_ADMIN_PORT', 'UO_ADMIN_USER',
+    'UO_ADMIN_PASS', 'UO_ADMIN_HTTPS_TERMINATED'],
+  assets: ['UO_SRC', 'KTX2_TOKTX'],
+  tools: ['KTX2_TOKTX'],
+  bridge: ['UO_BRIDGE_PORT', 'UO_BRIDGE_DEFAULT'],
+};
+
+// Renderer settings are untrusted. Keep process options and service credentials
+// out of IPC overrides, and scope inherited shard settings even on Windows.
+function serviceEnvironment(service, overrides) {
+  const fields = SERVICE_FIELDS[service.group] ?? [];
+  if (typeof overrides !== 'object' || Array.isArray(overrides)
+    || Object.entries(overrides).some(([key, value]) =>
+      !fields.includes(key) || typeof value !== 'string' || value.includes('\0'))) return null;
+  const shard = service.group === 'server' || service.group === 'admin';
+  const env = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    const name = key.toUpperCase();
+    if (name === 'UO_CONTROL_TOKEN' || name === 'UO_TCP_PORT') continue;
+    if (name.startsWith('UO_ADMIN_') && service.group !== 'admin'
+        && !(shard && name === 'UO_ADMIN_USER')) continue;
+    if (name === 'UO_BOOTSTRAP_ADMIN_PASSWORD' && !shard) continue;
+    env[fields.includes(name) ? name : key] = value;
+  }
+  return Object.assign(env, service.env, overrides);
+}
+
+function validServiceArgs(id, args) {
+  if (!Array.isArray(args)) return false;
+  if (args.length === 0) return true;
+  const stepList = (value) => typeof value === 'string' && /^[a-z][a-z0-9-]*(,[a-z][a-z0-9-]*)*$/.test(value);
+  if (id !== 'extract' || args[0] !== '--only' || !stepList(args[1])) return false;
+  if (args.length === 2) return true;
+  if (args[2] !== '--ktx2') return false;
+  return args.length === 3 || (args.length === 5 && args[3] === '--ktx2-only' && stepList(args[4]));
+}
 
 /** @type {Map<string, { proc: import('child_process').ChildProcess }>} */
 const running = new Map();
@@ -319,6 +353,7 @@ ipcMain.handle('list-services', () => {
       label: s.label,
       group: s.group ?? 'other',
       info: s.info,
+      fields: SERVICE_FIELDS[s.group] ?? [],
       env: s.env || {},
       oneShot: !!s.oneShot,
       hidden: !!s.hidden,
@@ -448,13 +483,14 @@ function startService(id, envOverride, options = {}) {
 
 async function performStartService(id, envOverride, options = {}) {
   if (stopAllPromise) return { ok: false, error: 'Services are stopping.' };
+  if (typeof id !== 'string' || !Object.hasOwn(SERVICES, id)) return { ok: false, error: 'Unknown service.' };
   const s = SERVICES[id];
-  if (!s) return { ok: false, error: `Unknown service: ${id}` };
   if (running.has(id)) return { ok: false, error: `${s.label} is already running.` };
-  if (id !== 'extract' && Array.isArray(options.extraArgs) && options.extraArgs.length) {
-    return { ok: false, error: 'Extra command arguments are supported only by the extractor.' };
+  if (!validServiceArgs(id, options.extraArgs ?? [])) {
+    return { ok: false, error: 'Invalid extraction options.' };
   }
-  const env = { ...process.env, ...(s.env || {}), ...envOverride };
+  const env = serviceEnvironment(s, envOverride);
+  if (!env) return { ok: false, error: 'Invalid settings for this service.' };
   if (id === 'server' || id === 'admin') {
     const slots = Number(env.UO_CHARACTER_SLOTS ?? DEFAULTS.UO_CHARACTER_SLOTS);
     if (!Number.isInteger(slots) || slots < 1 || slots > 7) {
@@ -465,6 +501,8 @@ async function performStartService(id, envOverride, options = {}) {
     const local = (host) => ['127.0.0.1', '::1', 'localhost'].includes(String(host).toLowerCase());
     const publicGameBind = !local(env.UO_HOST)
       || (env.UO_TCP_PORT && !local(env.UO_TCP_HOST ?? env.UO_HOST));
+    if (id === 'admin' && env.NODE_ENV !== 'production' && local(env.UO_ADMIN_HOST)
+        && !publicGameBind && env.UO_ADMIN_PASS == null) env.UO_ADMIN_PASS = 'admin';
     if (publicGameBind) {
       env.UO_DEV_AUTO_ACCEPT = '0';
       emitLog(id, '[launcher] LAN bind disables automatic account creation. Use an existing account or set a bootstrap Admin password.\n');

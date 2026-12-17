@@ -15,11 +15,12 @@ const SOURCE_DIR = resolve(HERE, '..', 'src');
 const source = readFileSync(resolve(SOURCE_DIR, 'main.cjs'), 'utf8');
 const nodeRequire = createRequire(import.meta.url);
 
-function createLauncher({ platform = process.platform } = {}) {
+function createLauncher({ platform = process.platform, inherited = {} } = {}) {
   const handlers = new Map();
   const children = [];
   const signals = [];
   const childProcess = Object.create(process);
+  Object.defineProperty(childProcess, 'env', { value: { ...process.env, ...inherited } });
   Object.defineProperty(childProcess, 'platform', { value: platform });
   childProcess.kill = (pid, signal) => {
     signals.push({ pid, signal });
@@ -77,6 +78,26 @@ function stopFakeChild(child) {
   child.emit('exit', 0, null);
 }
 
+test('IPC accepts only the settings and extraction switches for each service', async () => {
+  const { handlers, children } = createLauncher();
+  for (const request of [
+    { id: 'constructor' },
+    { id: 'client', envOverride: { NODE_OPTIONS: 'unexpected' } },
+    { id: 'server', envOverride: { UO_ADMIN_PORT: '2596' } },
+    { id: 'admin', envOverride: { UO_ADMIN_PASS: ['unexpected'] } },
+    { id: 'bridge-out', envOverride: { UO_BRIDGE_DEBUG: '1' } },
+    { id: 'extract', options: { extraArgs: ['--only', 'art', '--out', 'other'] } },
+  ]) {
+    assert.equal((await handlers.get('start-service')(null, request)).ok, false);
+  }
+  assert.equal(children.length, 0);
+  const refresh = await handlers.get('start-service')(null, {
+    id: 'extract', options: { extraArgs: ['--only', 'decoration,servuo-quests'] },
+  });
+  assert.equal(refresh.ok, true);
+  assert.equal(children[0].args.at(-1), 'decoration,servuo-quests');
+});
+
 test('launcher leaves an unrelated listener untouched when a service port is occupied', async () => {
   const listener = net.createServer();
   const port = await listen(listener);
@@ -127,7 +148,10 @@ test('LAN game bind disables development account creation and bridge target is l
   const bridgeProbe = net.createServer();
   const bridgePort = await listen(bridgeProbe);
   await new Promise((resolve) => bridgeProbe.close(resolve));
-  const { handlers, children } = createLauncher();
+  const { handlers, children } = createLauncher({ inherited: {
+    UO_ADMIN_PORT: '2596', uo_admin_pass: 'private', UO_CONTROL_TOKEN: 'private', UO_ADMIN_USER: 'shard-owner',
+    UO_TCP_PORT: '2594', UO_BOOTSTRAP_ADMIN_PASSWORD: 'private',
+  } });
   const game = await handlers.get('start-service')(null, {
     id: 'server', envOverride: {
       UO_HOST: '0.0.0.0', UO_PORT: String(gamePort),
@@ -136,6 +160,11 @@ test('LAN game bind disables development account creation and bridge target is l
   });
   assert.equal(game.ok, true);
   assert.equal(children[0].options.env.UO_DEV_AUTO_ACCEPT, '0');
+  assert.equal(children[0].options.env.UO_BOOTSTRAP_ADMIN_PASSWORD, 'a-long-bootstrap-secret');
+  assert.equal(children[0].options.env.UO_TCP_PORT, undefined);
+  assert.equal(children[0].options.env.UO_ADMIN_PORT, undefined);
+  assert.equal(children[0].options.env.UO_ADMIN_USER, 'shard-owner');
+  assert.equal(children[0].options.env.uo_admin_pass, undefined);
   const bridge = await handlers.get('start-service')(null, {
     id: 'bridge-out', envOverride: {
       UO_BRIDGE_PORT: String(bridgePort),
@@ -144,6 +173,24 @@ test('LAN game bind disables development account creation and bridge target is l
   });
   assert.equal(bridge.ok, true);
   assert.equal(children[1].options.env.UO_BRIDGE_ALLOW, '127.0.0.1:2594');
+  assert.equal(children[1].args.at(-1), 'start');
+  for (const key of ['UO_ADMIN_PORT', 'UO_ADMIN_USER', 'uo_admin_pass', 'UO_CONTROL_TOKEN', 'UO_BOOTSTRAP_ADMIN_PASSWORD']) {
+    assert.equal(children[1].options.env[key], undefined);
+  }
+});
+
+test('production admin inherits the selected credential without exposing it through IPC', async () => {
+  const secret = 'operator-password';
+  const { handlers, children } = createLauncher({ inherited: { NODE_ENV: 'production', UO_ADMIN_PASS: secret } });
+  const services = handlers.get('list-services')();
+  assert.ok(services.admin.fields.includes('UO_ADMIN_PASS'));
+  assert.ok(!JSON.stringify(services).includes(secret));
+  assert.ok(!JSON.stringify(handlers.get('defaults')()).includes(secret));
+  const game = net.createServer(), admin = net.createServer();
+  const envOverride = { UO_PORT: String(await listen(game)), UO_ADMIN_PORT: String(await listen(admin)) };
+  await Promise.all([game, admin].map(server => new Promise(resolve => server.close(resolve))));
+  assert.equal((await handlers.get('start-service')(null, { id: 'admin', envOverride })).ok, true);
+  assert.equal(children[0].options.env.UO_ADMIN_PASS, secret);
 });
 
 test('launcher validates the character-slot limit before probing or starting a shard', async () => {

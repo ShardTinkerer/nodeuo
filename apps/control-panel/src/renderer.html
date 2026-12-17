@@ -1535,35 +1535,10 @@ const SETTINGS_FIELDS = [
 ];
 const SECRET_SETTINGS_FIELDS = new Set(['UO_ADMIN_PASS', 'UO_BOOTSTRAP_ADMIN_PASSWORD']);
 
-// Per-service-group field allowlist. Without this, the settings drawer
-// auto-fills DEFAULTS for every field (UO_ADMIN_PASS=admin, etc.) and
-// readEnvOverride blasted ALL of them to every spawn — so clicking
-// "Server (WS)" actually started the server WITH the admin panel
-// because UO_ADMIN_PASS leaked through (server's main.js gates on
-// `if (process.env.UO_ADMIN_PASS || UO_ADMIN_PORT)`). The fix gates which
-// settings fields a given service group sees:
-//   server  → core network only (no admin password)
-//   admin   → core network + admin auth
-//   client  → none (Vite ignores all UO_* anyway)
-//   assets  → UO_SRC + optional toktx path for KTX2 conversion
-//   bridge-out → bridge fields only
-const SERVICE_FIELD_WHITELIST = {
-  server:  ['UO_SRC', 'UO_HOST', 'UO_PORT', 'UO_SHARD_NAME', 'UO_CHARACTER_SLOTS', 'UO_BOOTSTRAP_ADMIN_PASSWORD'],
-  admin:   ['UO_SRC', 'UO_HOST', 'UO_PORT', 'UO_SHARD_NAME', 'UO_CHARACTER_SLOTS',
-            'UO_ADMIN_HOST', 'UO_ADMIN_PORT', 'UO_ADMIN_USER', 'UO_ADMIN_PASS',
-            'UO_BOOTSTRAP_ADMIN_PASSWORD', 'UO_ADMIN_HTTPS_TERMINATED'],
-  client:  [],
-  extract: ['UO_SRC', 'KTX2_TOKTX'],
-  assets:  ['UO_SRC', 'KTX2_TOKTX'],
-  tools:   ['KTX2_TOKTX'],
-  deps:    [],
-  bridge:  ['UO_BRIDGE_PORT', 'UO_BRIDGE_DEFAULT'],
-};
-
 function readEnvOverride(serviceId) {
   const env = {};
   const svc = SERVICES_INFO[serviceId];
-  const allowed = SERVICE_FIELD_WHITELIST[serviceId] ?? SERVICE_FIELD_WHITELIST[svc?.group] ?? [];
+  const allowed = svc?.fields ?? [];
   for (const k of allowed) {
     const v = document.getElementById('env-' + k)?.value?.trim();
     if (v) env[k] = v;
@@ -1580,12 +1555,6 @@ function readEnvOverride(serviceId) {
       || (svc.group === 'admin' ? document.getElementById('tcp-enable-server') : null);
     if (cb?.checked) {
       env.UO_TCP_PORT = DEFAULTS.UO_TCP_PORT || '2594';
-      // Verbose packet logging so the Server TCP virtual tab gets the
-      // per-packet `[net#tcpN] << 0xXX (NB) stage=...` chatter — gives
-      // the operator full visibility into what desktop UO clients send
-      // / receive over the legacy TCP listener. Off by default to keep
-      // the WS-only path quiet.
-      env.UO_LOG_PACKETS = '1';
     }
   }
   return env;

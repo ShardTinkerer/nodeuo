@@ -17,9 +17,7 @@ REM   5. enter account / password, hit Play
 REM
 REM Settings persist in localStorage so subsequent runs prefill the form.
 REM
-REM Bridge runs with --debug so its window shows hex dumps of every chunk on
-REM the wire - invaluable when the client reports "unknown opcode" errors.
-REM Switch the bridge invocation to `start` (without :debug) once stable.
+REM Packet dumps are off by default because login frames carry credentials.
 
 setlocal
 set "ROOT=%~dp0..\.."
@@ -40,7 +38,7 @@ REM `start /D` sets the working directory of the new console BEFORE cmd /k
 REM runs - without it the new window inherits its parent's CWD (typically
 REM system32 when launched from Explorer / Windows Terminal) and any relative
 REM lookup fails silently, leaving a black empty terminal.
-start "UO Bridge" /D "%ROOT%" cmd /k pnpm --filter @uo/bridge start:debug
+start "UO Bridge" /D "%ROOT%" cmd /k pnpm --filter @uo/bridge start
 timeout /t 2 >NUL
 start "UO Client" /D "%ROOT%" cmd /k pnpm --filter @uo/client dev
 

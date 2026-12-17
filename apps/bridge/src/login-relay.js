@@ -1,3 +1,24 @@
+// One owner per bridge, including clustered deployments. All grants have the
+// same lifetime, so insertion order also gives us cheap expiry and eviction.
+export class RelayGrants {
+  #entries = new Map();
+
+  issue(id, now = Date.now()) {
+    this.#entries.delete(id);
+    for (const [key, expires] of this.#entries) {
+      if (expires > now && this.#entries.size < 1024) break;
+      this.#entries.delete(key);
+    }
+    this.#entries.set(id, now + 30_000);
+  }
+
+  take(id, now = Date.now()) {
+    const expires = this.#entries.get(id);
+    this.#entries.delete(id);
+    return expires != null && expires > now;
+  }
+}
+
 // Observe the raw login stream without changing or delaying the bytes sent
 // to the client. A TCP read can split any header or contain several packets.
 // Only an 0x8C at a packet boundary can authorize a different game endpoint.

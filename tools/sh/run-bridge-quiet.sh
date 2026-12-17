@@ -9,6 +9,7 @@ if [ "${1:-}" != "" ]; then
   export UO_BRIDGE_ALLOW=$1
 fi
 export UO_BRIDGE_PORT=${UO_BRIDGE_PORT:-2595}
+export UO_BRIDGE_DEBUG=0
 
 echo "[bridge] WebSocket bridge: ws://127.0.0.1:$UO_BRIDGE_PORT/bridge"
 pnpm --filter @uo/bridge start

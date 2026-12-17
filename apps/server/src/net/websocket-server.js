@@ -1,11 +1,16 @@
 import { WebSocketServer } from 'ws';
 import { NODEUO_JSON_MAX_BYTES, NODEUO_JSON_SUBPROTOCOL } from '@uo/nodeuo-protocol';
 import { NetState } from './net-state.js';
+import { gameOriginPolicy } from './browser-origin.js';
 
 export function createGameWebSocketServer(sharedCtx) {
   let connectionId = 0;
+  const acceptsOrigin = gameOriginPolicy(sharedCtx.config);
   const server = new WebSocketServer({
     noServer: true,
+    verifyClient({ req, origin }) {
+      return acceptsOrigin(req.headers.origin ?? origin, req.headers.host);
+    },
     // Enforce the envelope limit while ws receives/decompresses the message,
     // before JSON parsing or NetState's binary receive-buffer allocation.
     maxPayload: NODEUO_JSON_MAX_BYTES,

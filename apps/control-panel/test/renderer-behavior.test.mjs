@@ -16,9 +16,11 @@ async function renderer(defaults = {}) {
   window.requestAnimationFrame = (callback) => { frames.push(callback); return frames.length; };
   window.uo = {
     defaults: async () => defaults,
-    listServices: async () => ({ server: { label: 'Server', group: 'server', running: false },
-      admin: { label: 'Admin', group: 'admin', hidden: true }, client: { label: 'Client', group: 'client' },
-      'bridge-out': { label: 'Client TCP Bridge', group: 'bridge', hidden: true } }),
+    listServices: async () => ({ server: { label: 'Server', group: 'server', running: false, fields: ['UO_CHARACTER_SLOTS'] },
+      admin: { label: 'Admin', group: 'admin', hidden: true, fields: ['UO_CHARACTER_SLOTS'] },
+      client: { label: 'Client', group: 'client', fields: [] },
+      'bridge-out': { label: 'Client TCP Bridge', group: 'bridge', hidden: true,
+        fields: ['UO_BRIDGE_PORT', 'UO_BRIDGE_DEFAULT'] } }),
     preflightStatus: async () => ({ uoSourceReady: false, servuoReady: false, ktx2Ready: false }),
     onLog: (callback) => { onLog = callback; },
     onState: (callback) => { onState = callback; },
@@ -59,6 +61,7 @@ test('one Server + Admin process gets one tab and one running indicator across m
   try {
     const calls = [];
     window.uo.startService = async (id, env) => {
+      assert.equal(env.UO_LOG_PACKETS, undefined);
       calls.push(['start', id, env.UO_TCP_PORT]);
       onState({ id, running: true });
       return { ok: true };

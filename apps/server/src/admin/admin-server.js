@@ -26,6 +26,7 @@ import { fileURLToPath } from 'node:url';
 import { modelStudioBundle, studioBundle } from './script-studio/bundle.js';
 import { buildHandlers } from './routes.js';
 import { safeJoin } from './route-helpers.js';
+import { httpAuthority } from '../net/browser-origin.js';
 import { resolveAdminCharacters } from './admin-characters.js';
 import * as operational from '../systems/operational-diagnostics.js';
 
@@ -137,8 +138,9 @@ function etagForText(jsonText) {
   return '"' + crypto.createHash('sha256').update(jsonText).digest('base64url').slice(0, 22) + '"';
 }
 
-function applySecurityHeaders(req, res) {
-  const wsOrigin = req.headers.host ? `ws://${req.headers.host} wss://${req.headers.host}` : 'ws: wss:';
+function applySecurityHeaders(req, res, secure) {
+  const authority = httpAuthority(req.headers.host, secure);
+  const wsOrigin = authority ? ` ${secure ? 'wss' : 'ws'}://${authority.host}` : '';
   let pathname = '', embeddedModel = false;
   try {
     const url = new URL(req.url || '/', 'http://admin.local');
@@ -172,7 +174,7 @@ function applySecurityHeaders(req, res) {
     "font-src 'self' data:",
     "style-src 'self' 'unsafe-inline'",
     "script-src 'self' 'unsafe-inline'",
-    `connect-src 'self' ${wsOrigin}`,
+    `connect-src 'self'${wsOrigin}`,
     "worker-src 'self' blob:",
   ].join('; '));
 }
@@ -222,9 +224,9 @@ export function startAdminServer(opts) {
   const cookieAttributes = `Path=/; HttpOnly; SameSite=Lax${secureCookies ? '; Secure' : ''}`;
   const sameOrigin = (req, origin) => {
     try {
-      const expected = new URL(`${secureCookies || req.socket.encrypted ? 'https' : 'http'}://${req.headers.host}`);
+      const expected = httpAuthority(req.headers.host, secureCookies || req.socket.encrypted);
       const actual = new URL(origin);
-      return actual.origin === expected.origin;
+      return actual.origin === expected?.origin;
     } catch { return false; }
   };
   const accountsApi = opts.accounts;
@@ -422,7 +424,7 @@ export function startAdminServer(opts) {
       res.uoAcceptEncoding = String(req.headers['accept-encoding'] ?? '');
       res.setHeader('x-correlation-id', correlationId);
       res.setHeader('cache-control', 'no-store');
-      applySecurityHeaders(req, res);
+      applySecurityHeaders(req, res, secureCookies || req.socket.encrypted);
       // Health probe (no auth) — useful for monitoring.
       if (req.method === 'GET' && req.url === '/healthz') {
         res.writeHead(200, { 'content-type': 'text/plain' });
@@ -686,7 +688,7 @@ export function startAdminServer(opts) {
         const r = await verifyRequest(req, res, String(username), String(password));
         if (!r) return;
         if (!r.ok) {
-          json(res, 401, { error: 'unauthorized', reason: r.reason });
+          json(res, 401, { error: 'unauthorized', reason: 'invalid credentials' });
           return;
         }
         const tok = makeSession(r.account, r.source, r.accessLevel);
@@ -750,7 +752,7 @@ export function startAdminServer(opts) {
 
       // API
       if (req.url?.startsWith('/api/')) {
-        const u = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
+        const u = new URL(req.url, 'http://admin.local');
         const route = `${req.method} ${u.pathname}`;
         const handler = matchRoute(handlers, route);
         if (!handler) { json(res, 404, { error: 'route not found', route }); return; }
