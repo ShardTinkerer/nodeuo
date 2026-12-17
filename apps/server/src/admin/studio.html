@@ -261,7 +261,17 @@ function weightedEntries(value){const entries=listLike(value,'entries','items','
 async function runStudioTool(tool,host){const value=studio.selected?.value??{};host.innerHTML='<div class="admin-state">Running side-effect-free preview…</div>';try{
   if(tool==='art'){const artId=value.artId??value.itemId;if(!Number.isFinite(Number(artId)))throw new Error('Record has no numeric artId.');const response=await fetch(`/api/studio/art/${Number(artId)}`,{signal:AdminCore.viewSignal()});host.innerHTML=response.ok?`<p class="success">Art 0x${Number(artId).toString(16)} is present in the web atlas (${response.headers.get('content-length')??'?'} bytes).</p>`:`<p class="error">Missing art 0x${Number(artId).toString(16)}.</p>`}
   else if(tool==='animations'){const bodyId=value.bodyId??value.body;if(!Number.isFinite(Number(bodyId)))throw new Error('Record has no numeric bodyId.');const result=await request('GET',`/api/animations/body/${Number(bodyId)}`);host.innerHTML=`<pre>${AdminCore.escapeHtml(JSON.stringify(result,null,2))}</pre>`}
-  else if(tool==='animation-frame'){const bodyId=value.bodyId??value.body;if(!Number.isFinite(Number(bodyId)))throw new Error('Record has no numeric bodyId.');const action=$('editor').querySelector('[data-animation-action]')?.value??0;host.innerHTML=`<img src="/api/animations/frame/${Number(bodyId)}/${action}/0/0" alt="animation action preview" style="max-width:180px;image-rendering:pixelated">`}
+  else if(tool==='animation-frame'){
+    const bodyId=Number(value.bodyId??value.body);
+    const action=Number($('editor').querySelector('[data-animation-action]')?.value??0);
+    if(!Number.isSafeInteger(bodyId)||bodyId<0)throw new Error('Record has no numeric bodyId.');
+    if(!Number.isInteger(action)||action<0||action>255)throw new Error('Invalid animation action.');
+    const image=document.createElement('img');
+    image.alt='animation action preview';
+    image.style.cssText='max-width:180px;image-rendering:pixelated';
+    image.src=`/api/animations/frame/${bodyId}/${action}/0/0`;
+    host.replaceChildren(image);
+  }
   else if(tool==='spell'){const result=await request('POST','/api/studio/sandbox/spell',{spell:value});host.innerHTML=`<p class="${result.ok?'success':'error'}">${result.ok?'Safe lifecycle validation passed.':'Validation failed.'} No spell was executed and the world was not mutated.</p>${result.errors?.map(error=>`<p class="error">${AdminCore.escapeHtml(error.field)}: ${AdminCore.escapeHtml(error.message)}</p>`).join('')??''}${result.warnings?.map(warning=>`<p class="muted">⚠ ${AdminCore.escapeHtml(warning)}</p>`).join('')??''}<div class="node-graph">${result.lifecycle.map((stage,index)=>`${index?'<b>→</b>':''}<span>${AdminCore.escapeHtml(stage.stage)}<br>${AdminCore.escapeHtml(stage.detail??`${stage.durationMs??0} ms`)}</span>`).join('')}</div><pre>${AdminCore.escapeHtml(JSON.stringify(result.matchedRuntime,null,2))}</pre>`}
   else if(tool==='loot'){const entries=weightedEntries(value),total=entries.reduce((sum,e)=>sum+e.weight,0),counts=Object.fromEntries(entries.map(e=>[e.name,0]));let state=0x4e6f6465;for(let i=0;i<10000&&total;i++){state^=state<<13;state^=state>>>17;state^=state<<5;let roll=(state>>>0)/0x100000000*total;for(const e of entries){roll-=e.weight;if(roll<=0){counts[e.name]++;break}}}host.innerHTML=`<table><thead><tr><th>Drop</th><th>Observed</th></tr></thead><tbody>${entries.map(e=>`<tr><td>${AdminCore.escapeHtml(e.name)}</td><td>${((counts[e.name]??0)/100).toFixed(2)}%</td></tr>`).join('')}</tbody></table>`}
   else host.textContent='No tool for this domain.';

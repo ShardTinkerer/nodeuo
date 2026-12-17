@@ -11,6 +11,7 @@ import { bus } from '../../core/event-bus.js';
 import { activeIcons } from '../../managers/active-icons-manager.js';
 import { profile } from '../../managers/profile-manager.js';
 import { tooltips } from '../../managers/tooltip-manager.js';
+import { uoDisplayText } from '../../shared/uo-markup.js';
 
 const PAD = 7, HEADER = 29, ROW = 40, WIDTH = 224;
 const HARMFUL = new Set([0x3e9, 0x3ea, 0x3ee, 0x3ef, 0x3f0, 0x3f7, 0x3f8, 0x3f9,
@@ -19,7 +20,7 @@ const HARMFUL = new Set([0x3e9, 0x3ea, 0x3ee, 0x3ef, 0x3f0, 0x3f7, 0x3f8, 0x3f9,
 
 function translated(id, args = '') {
   const value = id && id !== 1042971 && assets.cliloc?.[id] ? assets.cl(id, args) : args;
-  return String(value).replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]*>/g, '').trim();
+  return uoDisplayText(value).trim();
 }
 
 export function effectText(buff) {

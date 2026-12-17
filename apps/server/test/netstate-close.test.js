@@ -305,6 +305,18 @@ describe('NetState._onClose', () => {
 });
 
 describe('NetState._feed framing', () => {
+  it('logs a failed binary handler with a fixed format and continues dispatching', () => {
+    const fault = new Error('test failure');
+    const handler = vi.fn().mockImplementationOnce(() => { throw fault; });
+    const state = new NetState(new FakeWs(), { ...makeCtx(), handlers: { 0x73: handler } });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      state._feed(Uint8Array.of(0x73, 1, 0x73, 2));
+      expect(log).toHaveBeenCalledWith('[net#%s] handler 0x%s threw:', state.id, '73', fault);
+      expect(handler).toHaveBeenCalledTimes(2);
+    } finally { log.mockRestore(); state.close('test'); }
+  });
+
   it('contains JSON handler exceptions and keeps the standard binary stream available', () => {
     const ws = new FakeWs();
     const ping = vi.fn();

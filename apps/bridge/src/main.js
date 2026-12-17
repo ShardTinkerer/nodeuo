@@ -175,53 +175,45 @@ const wss = new WebSocketServer({
 });
 
 httpServer.on('upgrade', (req, socket, head) => {
+  // Keep the socket guarded until ws takes ownership. Flush an HTTP error
+  // response before releasing it, including on Windows under connection churn.
+  function onError() { socket.destroy(); }
+  socket.once('error', onError);
+  function rejectUpgrade(status, extraHeaders = '') {
+    bridgeStats.rejected++;
+    socket.end(`HTTP/1.1 ${status}\r\nConnection: close\r\nContent-Length: 0\r\n${extraHeaders}\r\n`,
+      () => socket.destroy());
+  }
   // Accept upgrades only on our path.
   let url;
   try { url = new URL(req.url, 'http://localhost'); } catch { /* reject below */ }
   if (url?.pathname !== PATH) {
-    bridgeStats.rejected++;
-    socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
-    socket.destroy();
-    return;
+    return rejectUpgrade('404 Not Found');
   }
   if (!allowedOrigin(req.headers.origin)) {
-    bridgeStats.rejected++;
-    socket.write('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n');
-    socket.destroy();
-    return;
+    return rejectUpgrade('403 Forbidden');
   }
   // The generic bridge has no private protocol of its own. Reject any offer
   // before opening upstream TCP; the NodeUO browser client immediately retries
   // without a subprotocol and can then talk to ServUO/POL unchanged.
   if (req.headers['sec-websocket-protocol']) {
-    bridgeStats.rejected++;
-    socket.write('HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n');
-    socket.destroy();
-    return;
+    return rejectUpgrade('426 Upgrade Required');
   }
   // Count closing sockets as well. Check capacity before consuming a
   // one-use relay so the browser can still retry after a transient 503.
   if (wss.clients.size + pendingClaims.size >= MAX_CONNECTIONS) {
-    bridgeStats.rejected++;
-    socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nRetry-After: 1\r\n\r\n');
-    return;
+    return rejectUpgrade('503 Service Unavailable', 'Retry-After: 1\r\n');
   }
   const parsed = parseTarget(req, url);
-  function onError() { socket.destroy(); }
   function complete(allowed) {
-    socket.off('error', onError);
     if (socket.destroyed) return;
-    if (!allowed) {
-      bridgeStats.rejected++;
-      socket.end('HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n');
-      return;
-    }
+    if (!allowed) return rejectUpgrade('400 Bad Request');
+    socket.off('error', onError);
     wss.handleUpgrade(req, socket, head, (ws) => {
       bridge(ws, parsed, req.socket.remoteAddress || '?');
     });
   }
   if (!parsed.relayed) return complete(!parsed.error);
-  socket.once('error', onError);
   consumeRelay(parsed.relayId, complete);
 });
 

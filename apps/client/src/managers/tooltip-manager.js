@@ -18,6 +18,7 @@ import { dragDrop } from './drag-drop.js';
 import { world } from '../world/world.js';
 import { fallbackHueColor } from '../shared/hue-palette.js';
 import { staticEntry } from '../shared/tiledata.js';
+import { uoDisplayText } from '../shared/uo-markup.js';
 import { NodeUOChannel, NodeUOFeature } from '@uo/nodeuo-protocol';
 
 const DEFAULT_TOOLTIP_DELAY_MS = 400;
@@ -153,11 +154,7 @@ export function renderTooltipResistLine(text, settings = tooltipProfileSettings(
 }
 
 function tooltipPlainText(text) {
-  return String(text ?? '')
-    .replace(/<br\s*\/?>/gi, ' ')
-    .replace(/<[^>]*>/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return uoDisplayText(text, ' ').replace(/\s+/g, ' ').trim();
 }
 
 /** Extract comparable numeric OPL attributes without depending on cliloc ids. */

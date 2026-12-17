@@ -30,6 +30,10 @@ script('Architecture limits', 'architecture-budget');
 add('Production and workspace dependencies', node, [pkg, 'run', 'audit:security']);
 if (process.argv.includes('--github')) script('Dependabot alerts', 'dependency-alerts', '--github');
 add('Launcher isolation and lifecycle', node, [pkg, '--dir', 'apps/control-panel', 'test']);
+add('Classic packets, negotiated schema and asset tools', node, [
+  pkg, '-r', '--workspace-concurrency=1', '--filter', '@uo/protocol',
+  '--filter', '@uo/nodeuo-protocol', '--filter', '@uo/extractor', 'test',
+]);
 test('bridge', 2);
 test(
   'server',
@@ -37,6 +41,8 @@ test(
   'server-production.test.js',
   'world-boot-recovery.test.js',
   'admin-server.test.js',
+  'netstate-close.test.js',
+  'script-studio.test.js',
   'game-websocket-server.test.js',
   'wave2-architecture.test.js',
   'character-slot-config.test.js',
@@ -55,6 +61,7 @@ add('Build client', node, [pkg, '--dir', 'apps/client', 'run', 'build']);
 for (const label of [
   'dist',
   'hotkeys',
+  'gump-layout',
   'movement-animation',
   'light-overlay',
   'light-points',

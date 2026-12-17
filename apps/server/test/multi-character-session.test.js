@@ -233,7 +233,7 @@ describe('configured character account lifecycle', () => {
       state.stage = Stage.InWorld;
       state._feed(Uint8Array.of(0x73, 1));
       await Promise.resolve(); await Promise.resolve();
-      expect(log).toHaveBeenCalledWith(expect.stringContaining('handler 0x73'), failure);
+      expect(log).toHaveBeenCalledWith('[net#%s] handler 0x%s threw:', state.id, '73', failure);
     } finally { log.mockRestore(); }
   });
 });

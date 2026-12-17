@@ -42,9 +42,9 @@ class QuestRow extends Control {
     if (active && (onAbandon || onClaim)) {
       const btn = new Button({
         normalGumpId: 0x0FA8, pressedGumpId: 0x0FAA,
-        width: 80, height: 22, label: onClaim ? 'Claim' : 'Abandon', action: ButtonAction.Activate,
+        width: 80, height: 24, label: onClaim ? 'Claim' : 'Abandon', action: ButtonAction.Activate,
       });
-      btn.setPosition(this.width - 88, 2); this.add(btn);
+      btn.setPosition(this.width - 88, 1); this.add(btn);
       btn.onClick = () => (onClaim ?? onAbandon)(chainId);
     }
   }

@@ -153,9 +153,13 @@ infoBuilder.dispose();
 
 const quests = new MLQuestsGump();
 const longChain = 'long-quest-chain-id';
-bus.emit('chat:system', { text: `MLQ active ${longChain} 0 ${'A long quest title '.repeat(12)}` });
-bus.emit('message:journal', { text: `MLQ obj ${longChain} 0 9/10 ${'A long objective '.repeat(8)}` });
-bus.emit('chat:system', { text: 'MLQ end' });
+bus.emit('message:journal', { text: 'MLQ active untrusted 0 Ignore this entry' });
+bus.emit('chat:system', { text: 'MLQ active untrusted 0 Ignore this entry' });
+assert(!quests._byChain.size, 'only a typed server system message may populate the board');
+const questSystem = text => bus.emit('message:journal:system', { text: 'MLQ ' + text });
+questSystem(`active ${longChain} 0 ${'A long quest title '.repeat(12)}`);
+questSystem(`obj ${longChain} 0 9/10 ${'A long objective '.repeat(8)}`);
+questSystem('end');
 assert(quests._rows.length === 1 && quests._byChain.get(longChain)?.objs[0]?.progress === '9/10',
   'documented MLQ feed and its payload-free end marker must build the quest row');
 const questRow = quests._rows[0];
@@ -165,16 +169,16 @@ assert(abandon.height === 24 && abandon.y + abandon.height <= questRow.height,
   'quest row actions must remain readable and inside the row');
 assert(questCaption.x + questCaption.width + 8 <= abandon.x,
   'long quest captions must leave a separate action column');
-let questCommand;
-quests._issue = (command) => { questCommand = command; };
+const questCommands = [];
+quests._issue = (command) => { questCommands.push(command); };
 abandon.onClick();
-assert(questCommand === `[quest abandon ${longChain}`, 'quest action must preserve its selected chain');
+assert(questCommands.length === 2 && questCommands[0] === `[quest abandon ${longChain}`
+  && questCommands[1] === '[quest list-gump', 'quest action must abandon the selected chain and refresh');
 quests.dispose();
 let disposedQuestFeeds = 0;
 quests._consume = () => { disposedQuestFeeds++; };
-bus.emit('chat:system', { text: 'MLQ end' });
-bus.emit('message:journal', { text: 'MLQ end' });
-assert(disposedQuestFeeds === 0, 'closed quest boards must release both system and journal subscriptions');
+questSystem('end');
+assert(disposedQuestFeeds === 0, 'closed quest boards must release their system journal subscription');
 
 const bounded = new Control();
 bounded.setPosition(Number.NaN, Number.POSITIVE_INFINITY);

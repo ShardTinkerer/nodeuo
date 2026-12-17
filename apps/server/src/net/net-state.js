@@ -404,7 +404,7 @@ export class NetState {
       const startedAt = performance.now();
       if (this._entry) entryReceived(this, op, startedAt);
       const reportFailure = (error) => {
-        console.error(`[net#${this.id}] handler 0x${op.toString(16)} threw:`, error);
+        console.error('[net#%s] handler 0x%s threw:', this.id, op.toString(16), error);
         diagnostics.packet('rx', op, pkt.length, performance.now() - startedAt, true, this);
         diagnostics.handlerError();
       };

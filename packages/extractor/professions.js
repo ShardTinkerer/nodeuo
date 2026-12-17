@@ -72,7 +72,7 @@ export function extractProfessions(srcDir, outDir) {
   if (!existsSync(path)) return { count: 0, skipped: true };
   const txt = readFileSync(path, 'utf-8').replace(/^\uFEFF/, '');
 
-  const byId = {};
+  const byId = Object.create(null);
   let curr = null;
   let pending = null; // 'children' | 'skill' | 'stat'
 
@@ -82,6 +82,7 @@ export function extractProfessions(srcDir, outDir) {
     if (!line) continue;
 
     if (/^begin$/i.test(line)) {
+      pending = null;
       curr = { skills: [], stats: [], children: [], rawSkills: [], rawStats: [] };
       continue;
     }
@@ -98,12 +99,10 @@ export function extractProfessions(srcDir, outDir) {
     // Block scope (Children / Skill / Stat) — Prof.txt uses `{ … }`
     // either inline or multi-line.
     if (pending) {
-      if (line.includes('}')) {
-        pending = null;
-        line = line.replace(/}/, '').trim();
-        if (!line) continue;
-      }
-      _consumeListLine(curr, pending, line);
+      const end = line.indexOf('}');
+      const inner = end < 0 ? line : line.slice(0, end).trim();
+      if (inner) _consumeListLine(curr, pending, inner);
+      if (end >= 0) pending = null;
       continue;
     }
 

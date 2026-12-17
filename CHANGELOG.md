@@ -4,6 +4,27 @@ All notable NodeUO changes are documented here. Application releases use
 [Semantic Versioning](https://semver.org/). The independently negotiated
 `@uo/nodeuo-protocol` package keeps its own schema-package version.
 
+## [1.3.1] - 2026-12-17
+
+Upgrading from 1.2 or earlier? Check the [production settings and backup
+steps](https://github.com/nerdrip/nodeuo/blob/v1.3.1/docs/operations/production-security.md)
+before starting the shard or the optional bridge.
+
+### Security and compatibility
+
+- Render connection errors and admin editor messages as text. Decode classic
+  gump entities once and preserve cliloc line breaks in effects and tooltips.
+- Restrict admin navigation to registered views. Keep unexpected handler
+  details in server logs and return a request identifier for diagnosis.
+  Encode generated Script Studio literals and comments consistently.
+- Verify cached and downloaded Windows KTX installers against pinned SHA-256
+  digests. Run quality checks directly with Node. Extend release checks to
+  cover both protocol packages, the extractor, quest UI and Script Studio.
+- Preserve the classic 0x11 status layouts while reading only the fields
+  sent by the requested version. Existing 1.3.0 settings remain valid.
+- Flush rejected bridge upgrades before closing the socket and check
+  response codes during fragmented classic login tests.
+
 ## [1.3.0] - 2026-12-17
 
 ### Upgrade notes
@@ -211,6 +232,7 @@ First tagged end-to-end release.
 - The standard game-system performance audit processes over 300,000 actions per
   second on the release verification host.
 
+[1.3.1]: https://github.com/nerdrip/nodeuo/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/nerdrip/nodeuo/compare/v1.2.0...v1.3.0
 [1.2.0]: https://github.com/nerdrip/nodeuo/compare/v1.0.0...v1.2.0
 [1.1.0]: https://github.com/nerdrip/nodeuo/compare/v1.0.0...1e38608457b3945b48dc18f4fd8132a4c42cd894

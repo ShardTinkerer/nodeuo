@@ -328,6 +328,58 @@
   <footer id="editor-dialog-actions"></footer>
 </dialog>
 
+<template id="review-transaction">
+  <div class="modal-grid">
+    <div class="modal-card"><b data-land></b><small>land changes</small></div>
+    <div class="modal-card"><b data-adds></b><small>static additions</small></div>
+    <div class="modal-card"><b data-removes></b><small>static removals</small></div>
+  </div>
+  <p>Facet <span data-facet></span>. The server validates complete batches before mutation and retains rejected operations for retry.</p>
+</template>
+<template id="save-prefab">
+  <label>Name<input id="prefab-save-name" maxlength="64" style="width:100%"></label>
+  <label style="display:block;margin-top:10px"><input id="prefab-save-fixed" type="checkbox"> Include baked map statics</label>
+  <p class="draft-state">Runtime statics are portable. Baked statics may be included as editable copies.</p>
+</template>
+<template id="browse-prefabs">
+  <div class="modal-grid" id="prefab-cards"></div>
+  <div class="row" style="margin-top:12px">
+    <label>Rotation <select id="prefab-rotation"><option value="0">0°</option><option value="1">90°</option><option value="2">180°</option><option value="3">270°</option></select></label>
+    <label><input id="prefab-mirror" type="checkbox"> Mirror</label>
+  </div>
+</template>
+<template id="browse-multis">
+  <div class="row">
+    <label>Owner <select id="multi-owner"></select></label>
+    <label>Kind <select id="multi-kind"><option value="all">All</option><option value="house">Houses</option><option value="boat">Boats</option><option value="other">Custom / other</option></select></label>
+    <label style="flex:1">Search <input id="multi-search" maxlength="96" placeholder="name or hexadecimal id" style="width:100%"></label>
+  </div>
+  <div class="draft-state" id="multi-page-state">Loading canonical multi catalog…</div>
+  <div class="modal-grid" id="multi-cards"></div>
+  <div class="row" style="justify-content:flex-end;margin-top:10px"><button type="button" id="multi-prev">← Previous</button><button type="button" id="multi-next">Next →</button></div>
+</template>
+<template id="edit-selection">
+  <label>Relative Z offset<input id="selection-dz" type="number" min="-255" max="255" value="0" style="width:100%"></label>
+  <label style="display:block;margin-top:10px">Hue (blank keeps each current hue)<input id="selection-hue" type="number" min="0" max="65535" placeholder="preserve" style="width:100%"></label>
+  <p class="draft-state">The operation remains in the pending draft and is one undo gesture.</p>
+</template>
+<template id="place-multi">
+  <p>Place <b></b> <span></span></p>
+  <p class="draft-state">The canonical placement validator checks terrain, blockers, mobiles, multis and house rules before committing atomically.</p>
+</template>
+<template id="delete-spawner">
+  <p>Delete <b></b>? Active mobs survive their normal lifecycle.</p>
+</template>
+<template id="palette-tile">
+  <div class="pal">
+    <canvas width="44" height="44"></canvas>
+    <div style="flex:1;min-width:0">
+      <div class="name"></div>
+      <div class="id"></div>
+    </div>
+  </div>
+</template>
+
 <script type="module">
 import { inspectOnMap } from '/admin-assets/npc-lens.js';
 import { createMovement } from '/admin-assets/movement-core.js';
@@ -574,20 +626,45 @@ function safeStoredArray(key) {
   } catch { return []; }
 }
 
-function editorDialog({ title, html, confirmLabel = 'Continue', cancelLabel = 'Cancel', danger = false }) {
+function editorCard(name, details, active) {
+  const card = document.createElement('button');
+  card.type = 'button';
+  card.className = active ? 'modal-card active' : 'modal-card';
+  const heading = document.createElement('b');
+  heading.textContent = name;
+  const description = document.createElement('small');
+  description.textContent = details;
+  card.append(heading, description);
+  return card;
+}
+
+function editorDialog({ title, template, populate, message, confirmLabel = 'Continue', cancelLabel = 'Cancel', danger = false }) {
   const dialog = document.getElementById('editor-dialog');
   document.getElementById('editor-dialog-title').textContent = title;
-  document.getElementById('editor-dialog-body').innerHTML = html;
+  const body = document.getElementById('editor-dialog-body');
+  if (template) {
+    body.replaceChildren(document.getElementById(template).content.cloneNode(true));
+    populate?.(body);
+  } else {
+    const text = document.createElement('p');
+    text.textContent = message;
+    body.replaceChildren(text);
+  }
   const actions = document.getElementById('editor-dialog-actions');
-  actions.innerHTML = `<button type="button" data-dialog-cancel>${escapeHtml(cancelLabel)}</button><button type="button" class="${danger ? 'danger' : 'primary'}" data-dialog-confirm>${escapeHtml(confirmLabel)}</button>`;
+  actions.innerHTML = '<button type="button" data-dialog-cancel></button><button type="button" data-dialog-confirm></button>';
+  const cancel = actions.querySelector('[data-dialog-cancel]');
+  const confirm = actions.querySelector('[data-dialog-confirm]');
+  cancel.textContent = cancelLabel;
+  confirm.textContent = confirmLabel;
+  confirm.className = danger ? 'danger' : 'primary';
   return new Promise((resolve) => {
     let settled = false;
     const finish = (value) => {
       if (settled) return; settled = true;
       dialog.close(); resolve(value);
     };
-    actions.querySelector('[data-dialog-cancel]').onclick = () => finish(false);
-    actions.querySelector('[data-dialog-confirm]').onclick = () => finish(true);
+    cancel.onclick = () => finish(false);
+    confirm.onclick = () => finish(true);
     dialog.oncancel = (event) => { event.preventDefault(); finish(false); };
     dialog.showModal();
   });
@@ -858,7 +935,13 @@ const ed = window.ed = {
     const total = this.pendingLand.length + this.pendingAdds.length + this.pendingRemoves.size;
     if (!total) return editorToast('Nothing to save.');
     const accepted = await editorDialog({ title: 'Review world transaction',
-      html: `<div class="modal-grid"><div class="modal-card"><b>${this.pendingLand.length}</b><small>land changes</small></div><div class="modal-card"><b>${this.pendingAdds.length}</b><small>static additions</small></div><div class="modal-card"><b>${this.pendingRemoves.size}</b><small>static removals</small></div></div><p>Facet ${this.facet}. The server validates complete batches before mutation and retains rejected operations for retry.</p>`,
+      template: 'review-transaction',
+      populate: body => {
+        body.querySelector('[data-land]').textContent = this.pendingLand.length;
+        body.querySelector('[data-adds]').textContent = this.pendingAdds.length;
+        body.querySelector('[data-removes]').textContent = this.pendingRemoves.size;
+        body.querySelector('[data-facet]').textContent = this.facet;
+      },
       confirmLabel: `Save ${total} operations` });
     if (!accepted) return;
     let savedLand = 0, savedAdds = 0, savedRemoves = 0;
@@ -899,7 +982,7 @@ const ed = window.ed = {
   async discardAll() {
     const total = this.pendingLand.length + this.pendingAdds.length + this.pendingRemoves.size;
     if (!total) return;
-    const accepted = await editorDialog({ title: 'Discard draft?', html: `<p>Discard ${total} pending world operation(s)? This cannot be undone after the draft is cleared.</p>`, confirmLabel: 'Discard draft', danger: true });
+    const accepted = await editorDialog({ title: 'Discard draft?', message: `Discard ${total} pending world operation(s)? This cannot be undone after the draft is cleared.`, confirmLabel: 'Discard draft', danger: true });
     if (!accepted) return;
     this.pendingLand = [];
     this.pendingLandByCell.clear();
@@ -910,7 +993,7 @@ const ed = window.ed = {
     await this.reloadSlice(true);
   },
   async resetLandOverlay() {
-    if (!await editorDialog({ title: 'Wipe all land overlays?', html: '<p>This removes every persisted land override on every facet. Runtime statics and multis are not affected.</p>', confirmLabel: 'Wipe overlays', danger: true })) return;
+    if (!await editorDialog({ title: 'Wipe all land overlays?', message: 'This removes every persisted land override on every facet. Runtime statics and multis are not affected.', confirmLabel: 'Wipe overlays', danger: true })) return;
     const r = await api('POST', '/api/map/reset', {});
     editorToast('Cleared ' + r.cleared + ' overlay tiles.', 'ok');
     await this.reloadSlice(true);
@@ -957,7 +1040,9 @@ const ed = window.ed = {
     const r = this.rectBounds();
     if (!r) return editorToast('Select a rectangle first.', 'error');
     const accepted = await editorDialog({ title: 'Save selection as prefab',
-      html: `<label>Name<input id="prefab-save-name" value="prefab-${Date.now() % 100000}" maxlength="64" style="width:100%"></label><label style="display:block;margin-top:10px"><input id="prefab-save-fixed" type="checkbox"> Include baked map statics</label><p class="draft-state">Runtime statics are portable. Baked statics may be included as editable copies.</p>`, confirmLabel: 'Save prefab' });
+      template: 'save-prefab',
+      populate: body => { body.querySelector('#prefab-save-name').value = `prefab-${Date.now() % 100000}`; },
+      confirmLabel: 'Save prefab' });
     if (!accepted) return;
     const name = document.getElementById('prefab-save-name').value.trim();
     const res = await api('POST', '/api/statics/save-prefab', {
@@ -971,7 +1056,15 @@ const ed = window.ed = {
     const r = await api('GET', '/api/statics/prefabs');
     if (!r.prefabs?.length) return editorToast('No prefabs saved yet.');
     const decision = editorDialog({ title: 'Prefab library',
-      html: `<div class="modal-grid" id="prefab-cards">${r.prefabs.map((p, index) => `<button type="button" class="modal-card ${index === 0 ? 'active' : ''}" data-prefab-name="${escapeHtml(p.name)}"><b>${escapeHtml(p.name)}</b><small>${p.sizeX}×${p.sizeY} · ${p.tileCount} tiles · ${escapeHtml(p.savedAt ?? '')}</small></button>`).join('')}</div><div class="row" style="margin-top:12px"><label>Rotation <select id="prefab-rotation"><option value="0">0°</option><option value="1">90°</option><option value="2">180°</option><option value="3">270°</option></select></label><label><input id="prefab-mirror" type="checkbox"> Mirror</label></div>`, confirmLabel: 'Use placement cursor' });
+      template: 'browse-prefabs',
+      populate: body => {
+        const grid = body.querySelector('#prefab-cards');
+        for (const [index, prefab] of r.prefabs.entries()) {
+          const card = editorCard(prefab.name, `${prefab.sizeX}×${prefab.sizeY} · ${prefab.tileCount} tiles · ${prefab.savedAt ?? ''}`, index === 0);
+          card.dataset.prefabName = prefab.name;
+          grid.append(card);
+        }
+      }, confirmLabel: 'Use placement cursor' });
     const cards = [...document.querySelectorAll('[data-prefab-name]')];
     for (const card of cards) card.onclick = () => { for (const peer of cards) peer.classList.toggle('active', peer === card); };
     const accepted = await decision;
@@ -993,7 +1086,16 @@ const ed = window.ed = {
     let requestGeneration = 0;
     const pageSize = 80;
     const decision = editorDialog({ title: 'Canonical houses & multis',
-      html: `<div class="row"><label>Owner <select id="multi-owner">${initial.owners.map((owner) => `<option value="${owner.serial}">${escapeHtml(owner.name)} · map ${owner.map}</option>`).join('')}</select></label><label>Kind <select id="multi-kind"><option value="all">All</option><option value="house">Houses</option><option value="boat">Boats</option><option value="other">Custom / other</option></select></label><label style="flex:1">Search <input id="multi-search" maxlength="96" placeholder="name or hexadecimal id" style="width:100%"></label></div><div class="draft-state" id="multi-page-state">Loading canonical multi catalog…</div><div class="modal-grid" id="multi-cards"></div><div class="row" style="justify-content:flex-end;margin-top:10px"><button type="button" id="multi-prev">← Previous</button><button type="button" id="multi-next">Next →</button></div>`, confirmLabel: 'Preview placement' });
+      template: 'browse-multis',
+      populate: body => {
+        const owners = body.querySelector('#multi-owner');
+        for (const owner of initial.owners) {
+          const option = document.createElement('option');
+          option.value = owner.serial;
+          option.textContent = `${owner.name} · map ${owner.map}`;
+          owners.append(option);
+        }
+      }, confirmLabel: 'Preview placement' });
     const cardsRoot = document.getElementById('multi-cards');
     const state = document.getElementById('multi-page-state');
     const previous = document.getElementById('multi-prev');
@@ -1015,7 +1117,18 @@ const ed = window.ed = {
       }
       offset = Math.max(0, nextOffset);
       selected = result.multis?.[0] ?? null;
-      cardsRoot.innerHTML = (result.multis ?? []).map((entry, index) => `<button type="button" class="modal-card ${index === 0 ? 'active' : ''}" data-multi-index="${index}"><b>${escapeHtml(entry.name)}</b><small>0x${entry.id.toString(16)} · ${entry.kind} · ${entry.tileCount} components · ${entry.bounds[2]-entry.bounds[0]+1}×${entry.bounds[3]-entry.bounds[1]+1}</small></button>`).join('') || '<p>No multis match this filter.</p>';
+      cardsRoot.replaceChildren();
+      for (const [index, entry] of (result.multis ?? []).entries()) {
+        const details = `0x${entry.id.toString(16)} · ${entry.kind} · ${entry.tileCount} components · ${entry.bounds[2]-entry.bounds[0]+1}×${entry.bounds[3]-entry.bounds[1]+1}`;
+        const card = editorCard(entry.name, details, index === 0);
+        card.dataset.multiIndex = index;
+        cardsRoot.append(card);
+      }
+      if (!cardsRoot.childElementCount) {
+        const empty = document.createElement('p');
+        empty.textContent = 'No multis match this filter.';
+        cardsRoot.append(empty);
+      }
       const page = result.multis ?? [];
       for (const card of cardsRoot.querySelectorAll('[data-multi-index]')) card.onclick = () => {
         for (const peer of cardsRoot.querySelectorAll('[data-multi-index]')) peer.classList.toggle('active', peer === card);
@@ -1195,7 +1308,7 @@ const ed = window.ed = {
     const count = this.selectionItems().length;
     if (!count) return editorToast('The selection has no editable statics on the visible floor.', 'error');
     const accepted = await editorDialog({ title: `Edit ${count} selected static(s)`,
-      html: '<label>Relative Z offset<input id="selection-dz" type="number" min="-255" max="255" value="0" style="width:100%"></label><label style="display:block;margin-top:10px">Hue (blank keeps each current hue)<input id="selection-hue" type="number" min="0" max="65535" placeholder="preserve" style="width:100%"></label><p class="draft-state">The operation remains in the pending draft and is one undo gesture.</p>',
+      template: 'edit-selection',
       confirmLabel: 'Apply to selection' });
     if (!accepted) return;
     const dz = Math.max(-255, Math.min(255, Number(document.getElementById('selection-dz').value) | 0));
@@ -1297,7 +1410,11 @@ const ed = window.ed = {
     const multi = this.activeMulti;
     if (!multi) return this.browseMultis();
     const ok = await editorDialog({ title: `Place ${multi.name}`,
-      html: `<p>Place <b>${escapeHtml(multi.name)}</b> (0x${multi.id.toString(16)}) at ${point.x}, ${point.y}, ${point.z}?</p><p class="draft-state">The canonical placement validator checks terrain, blockers, mobiles, multis and house rules before committing atomically.</p>`,
+      template: 'place-multi',
+      populate: body => {
+        body.querySelector('b').textContent = multi.name;
+        body.querySelector('span').textContent = `(0x${multi.id.toString(16)}) at ${point.x}, ${point.y}, ${point.z}?`;
+      },
       confirmLabel: 'Validate & place' });
     if (!ok) return;
     const result = await api('POST', '/api/world-editor/multis/place', { multiId: multi.id,
@@ -1494,20 +1611,24 @@ const ed = window.ed = {
     document.getElementById('palette-meta').textContent = `${first}–${last} of ${this.paletteTotal}`;
     document.getElementById('palette-prev').disabled = this.paletteOffset <= 0;
     document.getElementById('palette-next').disabled = !r.hasMore;
-    if (!r.matches?.length) {
+    this._paletteObserver?.disconnect?.();
+    const tiles = document.createDocumentFragment();
+    const template = document.getElementById('palette-tile').content.firstElementChild;
+    for (const match of r.matches ?? []) {
+      if (!Number.isSafeInteger(match?.id) || match.id < 0) continue;
+      const tile = template.cloneNode(true);
+      tile.classList.toggle('active', match.id === ed.brushId);
+      tile.dataset.id = match.id;
+      tile.querySelector('.name').textContent = match.name ?? '';
+      tile.querySelector('.id').textContent = '0x' + match.id.toString(16).padStart(4, '0');
+      tiles.append(tile);
+    }
+    if (!tiles.childElementCount) {
       wrap.innerHTML = `<div style="grid-column:1/-1;opacity:.55;padding:18px;text-align:center">No matching tiles in this category.</div>`;
       return;
     }
-    wrap.innerHTML = r.matches.map((m) => `
-      <div class="pal ${m.id === ed.brushId ? 'active' : ''}" data-id="${m.id}">
-        <canvas width="44" height="44"></canvas>
-        <div style="flex:1;min-width:0">
-          <div class="name">${escapeHtml(m.name)}</div>
-          <div class="id">0x${m.id.toString(16).padStart(4,'0')}</div>
-        </div>
-      </div>`).join('');
+    wrap.replaceChildren(tiles);
     // Wire clicks + draw sprite previews.
-    this._paletteObserver?.disconnect?.();
     this._paletteObserver = typeof IntersectionObserver === 'function'
       ? new IntersectionObserver((entries, observer) => {
           for (const entry of entries) {
@@ -2964,7 +3085,9 @@ function escapeHtml(s) {
 
   $('sp-delete').addEventListener('click', async () => {
     if (!editingId) return;
-    if (!await editorDialog({ title: 'Delete spawner?', html: `<p>Delete <b>${escapeHtml(editingId)}</b>? Active mobs survive their normal lifecycle.</p>`, confirmLabel: 'Delete spawner', danger: true })) return;
+    if (!await editorDialog({ title: 'Delete spawner?', template: 'delete-spawner',
+      populate: body => { body.querySelector('b').textContent = editingId; },
+      confirmLabel: 'Delete spawner', danger: true })) return;
     try {
       await fetch(`/api/spawners/${encodeURIComponent(editingId)}`, { method: 'DELETE' });
       close();

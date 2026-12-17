@@ -6,7 +6,6 @@ import { resolve } from 'node:path';
 import process from 'node:process';
 import { SectorIndex } from '../../apps/server/src/world/sectors.js';
 import { wave2Evidence } from './wave2-evidence.mjs';
-import { pnpmProcess } from './subprocess.mjs';
 
 const ROOT = resolve(import.meta.dirname, '../..');
 const ARTIFACTS = resolve(ROOT, 'artifacts');
@@ -17,13 +16,11 @@ function probe(name, paths, patterns) {
   const body = source(...paths); const missing = patterns.filter((pattern) => !pattern.test(body)).map(String);
   return { name, ok: missing.length === 0, paths, checks: patterns.length, missing };
 }
-function run(label, command, args) {
+function run(label, workingDir, args) {
   const started = performance.now();
-  const invocation = command === 'pnpm'
-    ? pnpmProcess(args)
-    : { bin: command === 'node' ? process.execPath : command, args };
-  const result = spawnSync(invocation.bin, invocation.args, { cwd: ROOT, encoding: 'utf8', timeout: 180_000 });
-  const row = { label, ok: result.status === 0, ms: Math.round(performance.now() - started), command: [command, ...args].join(' '),
+  // Use the current Node runtime and workspace scripts on every platform.
+  const result = spawnSync(process.execPath, args, { cwd: resolve(ROOT, workingDir), encoding: 'utf8', timeout: 180_000 });
+  const row = { label, ok: result.status === 0, ms: Math.round(performance.now() - started), workingDir, command: ['node', ...args].join(' '),
     stdout: String(result.stdout || '').trim().split(/\r?\n/).slice(-8), stderr: String(result.stderr || '').trim().split(/\r?\n/).slice(-8) };
   if (!row.ok) process.stderr.write(`\n[wave2] ${label} failed\n${result.stdout}\n${result.stderr}\n`);
   return row;
@@ -138,17 +135,19 @@ const evidenceResults = Object.fromEntries(Object.entries(wave2Evidence).map(([d
     return { id: index + 1, ...entry, ok,
       evidence: `${entry.file} :: ${entry.anchor}${entry.gate ? ` [${entry.gate}]` : ''}` };
   })]));
+const serverTests = (label, ...tests) => run(label, 'apps/server',
+  ['node_modules/vitest/vitest.mjs', 'run', '--maxWorkers=1', ...tests]);
 const commands = [
-  run('client runtime', 'pnpm', ['--filter', '@uo/client', 'smoke:runtime-wave2']),
-  run('client action bar', 'pnpm', ['--filter', '@uo/client', 'smoke:action-bar']),
-  run('server governor', 'pnpm', ['--filter', '@uo/server', 'test', '--', 'runtime-governor-wave2.test.js', 'netstate-close.test.js', 'spawner.test.js', 'scripts.test.js', 'gump-security.test.js']),
-  run('admin browser', 'node', ['tools/audit/admin-browser-e2e.mjs']),
+  run('client runtime', 'apps/client', ['scripts/smoke-runtime-wave2.mjs']),
+  run('client action bar', 'apps/client', ['scripts/smoke-action-bar.mjs']),
+  serverTests('server governor', 'runtime-governor-wave2.test.js', 'netstate-close.test.js', 'spawner.test.js', 'scripts.test.js', 'gump-security.test.js'),
+  run('admin browser', '.', ['tools/audit/admin-browser-e2e.mjs']),
 ];
 if (full) commands.push(
-  run('client asset cache', 'pnpm', ['--filter', '@uo/client', 'smoke:asset-cache']),
-  run('client UI parity', 'pnpm', ['--filter', '@uo/client', 'smoke:ui-parity']),
-  run('client layout', 'pnpm', ['--filter', '@uo/client', 'smoke:gump-layout']),
-  run('server persistence', 'pnpm', ['--filter', '@uo/server', 'test', '--', 'persistence.test.js', 'operational-diagnostics.test.js']),
+  run('client asset cache', 'apps/client', ['scripts/smoke-asset-cache.mjs']),
+  run('client UI parity', 'apps/client', ['scripts/smoke-ui-parity.mjs']),
+  run('client layout', 'apps/client', ['scripts/smoke-gump-layout.mjs']),
+  serverTests('server persistence', 'persistence.test.js', 'operational-diagnostics.test.js'),
 );
 const benchmark = spatialBenchmarks();
 

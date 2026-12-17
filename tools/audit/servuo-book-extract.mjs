@@ -34,13 +34,11 @@ function kebab(input) {
     .replace(/^-|-$/g, '');
 }
 
+const escapes = { '\\': '\\', '"': '"', n: '\n', r: '\r', t: '\t' };
+
 function decodeCString(raw) {
-  return String(raw)
-    .replace(/\\\\/g, '\\')
-    .replace(/\\"/g, '"')
-    .replace(/\\n/g, '\n')
-    .replace(/\\r/g, '\r')
-    .replace(/\\t/g, '\t');
+  // Decode each escape once. A literal backslash followed by n stays text.
+  return String(raw).replace(/\\([\\"nrt])/g, (_, key) => escapes[key]);
 }
 
 function stringLiterals(text) {

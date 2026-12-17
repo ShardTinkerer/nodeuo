@@ -902,13 +902,20 @@
     const payload = await ctx.request('GET', `${endpoint}?path=${encodeURIComponent(path)}`);
     const root = document.createElement('div');
     root.className = 'modal-bg script-modal';
-    root.innerHTML = `<div class="modal" role="dialog" aria-modal="true" style="width:min(1100px,94vw)"><h3>Edit ${clientGump ? 'client gump' : serverSource ? 'server engine source' : 'script'} · ${esc(path)}</h3><div class="script-meta"><span>${payload.size ?? 0} bytes</span><span data-lines></span><span data-script-status>Loaded; live runtime is unchanged.</span></div><textarea data-script-source spellcheck="false" aria-label="JavaScript source">${esc(payload.content ?? '')}</textarea><div class="row" style="justify-content:flex-end;margin-top:10px"><button data-close>Close</button><button data-reload>Reload from disk</button><button class="primary" data-save ${ctx.canEdit ? '' : 'disabled'}>Validate & save${clientGump || serverSource ? '' : ' & hot-reload'}</button></div></div>`;
-    document.body.appendChild(root);
+    root.innerHTML = `<div class="modal" role="dialog" aria-modal="true" style="width:min(1100px,94vw)">
+      <h3></h3><div class="script-meta"><span data-size></span><span data-lines></span><span data-script-status>Loaded; live runtime is unchanged.</span></div>
+      <textarea data-script-source spellcheck="false" aria-label="JavaScript source"></textarea>
+      <div class="row" style="justify-content:flex-end;margin-top:10px"><button data-close>Close</button><button data-reload>Reload from disk</button><button class="primary" data-save>Validate &amp; save</button></div></div>`;
+    root.querySelector('h3').textContent = `Edit ${clientGump ? 'client gump' : serverSource ? 'server engine source' : 'script'} · ${path}`;
+    root.querySelector('[data-size]').textContent = `${payload.size ?? 0} bytes`;
     const source = root.querySelector('[data-script-source]');
+    source.value = payload.content ?? '';
     const status = root.querySelector('[data-script-status]');
     source.readOnly = !ctx.canEditCode;
     root.querySelector('[data-save]').disabled = !ctx.canEditCode;
+    if (!clientGump && !serverSource) root.querySelector('[data-save]').textContent += ' & hot-reload';
     if (!ctx.canEditCode) status.textContent = 'Read-only source; Admin access is required to publish code.';
+    document.body.appendChild(root);
     let mtime = payload.mtime;
     const lines = () => { root.querySelector('[data-lines]').textContent = `${source.value.split('\n').length} lines`; };
     lines(); source.addEventListener('input', lines);

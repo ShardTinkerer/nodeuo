@@ -77,6 +77,22 @@ describe('Script Studio executable templates', () => {
     expect(SCRIPT_STUDIO_TYPES.map((row) => row.id)).toEqual(specs.map((row) => row.type));
   });
 
+  it('preserves script literals through HTML previews and event registration', async () => {
+    const message = 'A < B & C > D, "gold" \\ silver\u2028next\u2029line';
+    const mobileKind = 'guard<west>';
+    const { generated, mod } = await generatedModule({
+      type: 'mobile', id: 'preview-guard', mobileKind, description: 'Gate <west> & east', message,
+    });
+    expect(generated.source).not.toMatch(/[<\u2028\u2029]/);
+    const event = vi.fn(), log = vi.fn(), sendSystemMessage = vi.fn();
+    mod.default({ lifecycle: { event }, log });
+    const [name, callback] = event.mock.calls[0];
+    callback({ mobile: { kind: mobileKind, client: { sendSystemMessage } } });
+    expect(sendSystemMessage).toHaveBeenCalledWith(message);
+    callback({ mobile: { kind: mobileKind } });
+    expect(log).toHaveBeenCalledWith(`[${name}] ${message}`);
+  });
+
   it('rejects unsafe paths and unsupported hooks before source generation', () => {
     expect(generateScript({ type: 'item', id: '../escape', hooks: ['onUse'] })).toMatchObject({ ok: false, source: '' });
     expect(generateScript({ type: 'item', id: 'valid', hooks: ['runShell'] })).toMatchObject({ ok: false, source: '' });

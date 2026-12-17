@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { parse } from 'acorn';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildHandlers } from '../src/admin/routes.js';
 import { safeJoin } from '../src/admin/route-helpers.js';
@@ -135,9 +136,9 @@ describe('admin route safety and editor behavior', () => {
 
   it('keeps the main admin workbench inline module syntactically valid', () => {
     const html = fs.readFileSync(new URL('../src/admin/admin-ui.html', import.meta.url), 'utf8');
-    const source = /<script>\s*([\s\S]*?)\s*<\/script>/.exec(html)?.[1];
+    const source = /<script\s*>([\s\S]*?)<\/script\s*>/i.exec(html)?.[1];
     expect(source).toBeTruthy();
-    expect(() => new Function(source)).not.toThrow();
+    expect(() => parse(source, { ecmaVersion: 'latest', sourceType: 'script' })).not.toThrow();
     const nav = /<nav id="tabs">([\s\S]*?)<\/nav>/.exec(html)?.[1] ?? '';
     expect(nav).not.toMatch(/data-tab="(?:items|scripts|data|data-editor|world-design|animations|world)"/);
     expect(nav).toContain('data-tab="studio"');

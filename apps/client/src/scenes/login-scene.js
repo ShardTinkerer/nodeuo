@@ -1470,13 +1470,14 @@ export class LoginScene extends Scene {
         <div class="uo-dialog-icon">!</div>
         <div class="uo-eyebrow">NOTICE</div>
         <h2>One moment</h2>
-        <div class="uo-dialog-message">${esc(message ?? '')}</div>
+        <div class="uo-dialog-message"></div>
         <footer class="uo-actions">
           ${hasCancel ? '<button id="p-cancel" class="uo-button uo-button--quiet">Cancel</button>' : ''}
           <button id="p-ok" class="uo-button primary">${hasCancel && hasOk ? 'Confirm' : 'Continue'}</button>
         </footer>
       </section>
     `);
+    this._panel.querySelector('.uo-dialog-message').textContent = message ?? '';
     if (hasCancel) {
       this._panel.querySelector('#p-cancel').addEventListener('click', () => {
         const cb = this._popupOnDismiss?.onCancel;
@@ -1721,13 +1722,14 @@ export class LoginScene extends Scene {
         ${compass}
         <div class="uo-eyebrow">CONNECTION RECOVERY</div>
         <h2>Reconnecting</h2>
-        <p id="uo-reconnect-copy">Attempt ${attempt} of ${maxTries}</p>
-        ${error ? `<small class="uo-reconnect-error">${esc(error)}</small>` : ''}
+        <p id="uo-reconnect-copy"></p>
+        ${error ? '<small class="uo-reconnect-error"></small>' : ''}
         <div class="uo-loading-track uo-reconnect-track"><span id="uo-reconnect-progress"></span></div>
         <button id="uo-reconnect-cancel" class="uo-button uo-button--quiet">Cancel reconnect</button>
       </section>
     `);
     this._injectStyles();
+    if (error) this._panel.querySelector('.uo-reconnect-error').textContent = error;
     this._panel.querySelector('#uo-reconnect-cancel')?.addEventListener('click', () => {
       this._cancelReconnect({ returnToMain: true });
     });

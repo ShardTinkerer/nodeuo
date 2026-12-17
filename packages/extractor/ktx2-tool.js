@@ -4,7 +4,8 @@
 //   - locating `toktx` in PATH, Settings, Program Files, or repo-local tools/
 //   - a Windows installer path used by the Control Panel "Install KTX2 Tool"
 
-import { existsSync, mkdirSync, readdirSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawnSync } from 'node:child_process';
@@ -13,8 +14,26 @@ const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '..', '..');
 const LOCAL_TOOL_ROOT = join(REPO_ROOT, 'tools', 'ktx-software');
 const CACHE_ROOT = join(REPO_ROOT, 'tools', '.cache', 'ktx-software');
-const RELEASE_API = 'https://api.github.com/repos/KhronosGroup/KTX-Software/releases/latest';
-const RELEASE_PAGE = 'https://github.com/KhronosGroup/KTX-Software/releases/latest';
+// Pin the release that ships toktx. Update both hashes from the official
+// KhronosGroup/KTX-Software release assets when upgrading the encoder.
+const RELEASE_ROOT = 'https://github.com/KhronosGroup/KTX-Software/releases';
+const RELEASE_PAGE = `${RELEASE_ROOT}/tag/v4.4.2`;
+const X64 = { name: 'KTX-Software-4.4.2-Windows-x64.exe', size: 6417024,
+  sha256: '1f323b0fec19794f5e6c0425a61d4b1da396872a10be862d105f4f4b2d2957fe' };
+const ARM64 = { name: 'KTX-Software-4.4.2-Windows-arm64.exe', size: 6176384,
+  sha256: '86d6edba47f3df597f3b9bceda6e4da8b4205b43c8386519e1c0d2ce804c4284' };
+
+export function windowsInstaller(arch) {
+  if (arch === 'x64') return X64;
+  if (arch === 'arm64') return ARM64;
+  throw new Error('Automatic KTX installation requires Windows x64 or arm64.');
+}
+
+export function verifyInstaller(asset, bytes) {
+  if (bytes.length !== asset.size || createHash('sha256').update(bytes).digest('hex') !== asset.sha256) {
+    throw new Error(`Invalid KTX installer. Remove the cached ${asset.name} and retry.`);
+  }
+}
 
 export function findToktx(preferred = '') {
   const raw = String(preferred || process.env.KTX2_TOKTX || '').trim();
@@ -89,22 +108,17 @@ async function installToktx() {
   mkdirSync(CACHE_ROOT, { recursive: true });
   mkdirSync(LOCAL_TOOL_ROOT, { recursive: true });
 
-  console.log('[ktx2-tool] fetching latest Khronos KTX-Software release metadata...');
-  const release = await fetchJson(RELEASE_API);
-  const arch = process.arch === 'arm64' ? 'arm64' : 'x64';
-  const asset = release.assets?.find((a) => new RegExp(`Windows-${arch}\\.exe$`, 'i').test(a.name));
-  if (!asset?.browser_download_url) {
-    console.error(`[ktx2-tool] no Windows-${arch} installer found in ${release.html_url || RELEASE_PAGE}`);
-    process.exit(2);
-  }
-
+  const asset = windowsInstaller(process.arch);
   const installerPath = join(CACHE_ROOT, asset.name);
   if (!existsSync(installerPath)) {
     console.log(`[ktx2-tool] downloading ${asset.name}...`);
-    await downloadFile(asset.browser_download_url, installerPath);
+    await downloadInstaller(asset, installerPath);
   } else {
     console.log(`[ktx2-tool] using cached installer: ${installerPath}`);
   }
+  const file = lstatSync(installerPath);
+  if (!file.isFile() || file.size !== asset.size) throw new Error('Unexpected KTX installer cache entry.');
+  verifyInstaller(asset, readFileSync(installerPath));
 
   console.log(`[ktx2-tool] running installer into ${LOCAL_TOOL_ROOT}`);
   console.log('[ktx2-tool] Windows may ask for confirmation/elevation.');
@@ -176,17 +190,19 @@ function findFileDeep(root, fileName, depth, checked) {
   return null;
 }
 
-async function fetchJson(url) {
-  const res = await fetch(url, { headers: { 'User-Agent': 'uo-node-control-panel' } });
+async function downloadInstaller(asset, path) {
+  const url = `${RELEASE_ROOT}/download/v4.4.2/${asset.name}`;
+  const res = await fetch(url, { headers: { 'User-Agent': 'uo-node-control-panel' }, signal: AbortSignal.timeout(90_000) });
   if (!res.ok) throw new Error(`GET ${url} failed: HTTP ${res.status}`);
-  return res.json();
-}
-
-async function downloadFile(url, path) {
-  const res = await fetch(url, { headers: { 'User-Agent': 'uo-node-control-panel' } });
-  if (!res.ok) throw new Error(`GET ${url} failed: HTTP ${res.status}`);
-  const bytes = Buffer.from(await res.arrayBuffer());
-  writeFileSync(path, bytes);
+  const bytes = Buffer.alloc(asset.size);
+  let written = 0;
+  for await (const chunk of res.body) {
+    if (chunk.length > bytes.length - written) throw new Error('Oversized KTX installer download.');
+    bytes.set(chunk, written);
+    written += chunk.length;
+  }
+  verifyInstaller(asset, bytes.subarray(0, written));
+  writeFileSync(path, bytes, { flag: 'wx' });
 }
 
 function parseArgs(argv) {

@@ -102,6 +102,20 @@ describe('admin HTTP session authorization', () => {
     expect((await fetch(`${base}/shared/%ZZ`, { headers: { cookie } })).status).toBe(400);
   });
 
+  it('correlates handler failures with private server logs without exposing exception details', async () => {
+    const fault = new Error('test-only runtime diagnostic');
+    const { base, cookie } = await authenticatedPanel('Admin', { load: async () => { throw fault; } });
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const response = await fetch(`${base}/api/scripts/reload`, {
+      method: 'POST', headers: { cookie, origin: base, 'content-type': 'application/json' }, body: '{}',
+    });
+    const correlationId = response.headers.get('x-correlation-id');
+    expect(response.status).toBe(500);
+    expect(correlationId).toBeTruthy();
+    expect(await response.json()).toEqual({ error: 'handler-threw', message: 'Internal server error', correlationId });
+    expect(log).toHaveBeenCalledWith(expect.any(String), 'POST /api/scripts/reload', correlationId, fault);
+  });
+
   it('reserves idempotency keys while an asynchronous mutation is running and includes query parameters', async () => {
     let started;
     const entered = new Promise((resolve) => { started = resolve; });

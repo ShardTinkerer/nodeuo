@@ -11,6 +11,27 @@ function readU16BE(buf, off) {
 }
 
 describe('mobileStatus version (bugfix #54)', () => {
+  it('does not access private attributes when encoding the public bar', () => {
+    const pkt = mobileStatus({
+      serial: 0x100, name: 'Stranger', hp: 0, hpMax: 50, version: 0,
+      get mana() { throw new Error('brief status requested mana'); },
+      get gold() { throw new Error('brief status requested gold'); },
+    });
+    expect(pkt.byteLength).toBe(43);
+    expect(readU16BE(pkt, 37)).toBe(0);
+  });
+
+  it.each([[1, 66], [2, 66], [3, 66], [4, 73], [5, 91]])('preserves version %i offsets and partial defaults', (version, length) => {
+    const pkt = mobileStatus({
+      serial: 0x100, name: 'Hero', hp: 42, hpMax: 76, version,
+      stam: 0, mana: 17, manaMax: 99,
+    });
+    expect(pkt.byteLength).toBe(length);
+    expect(readU16BE(pkt, 1)).toBe(length);
+    expect([...pkt.slice(50, 58)]).toEqual([0, 0, 0, 50, 0, 17, 0, 99]);
+    if (version >= 4) expect([...pkt.slice(66, 73)]).toEqual([0, 0, 1, 0, 225, 0, 5]);
+  });
+
   it('default version 0x05 emits the full extended layout (resists+luck+dmg+tithing)', () => {
     const pkt = mobileStatus({
       serial: 0x100, name: 'Hero', hp: 50, hpMax: 50,

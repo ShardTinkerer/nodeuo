@@ -10,6 +10,7 @@
 
 import { CanvasTextMetrics, Container, Text, TextStyle, Graphics } from 'pixi.js';
 import { Control } from '../control.js';
+import { decodeUoEntities } from '../../shared/uo-markup.js';
 import { GUMP_TEXT_RESOLUTION, gumpTextStroke, UI_FONT_FAMILY } from '../text-quality.js';
 
 const ALLOWED_TAGS = new Set(['basefont', 'b', 'i', 'u', 'br', 'a', 'p', 'div', 'span', 'center']);
@@ -47,7 +48,7 @@ function tokenize(s) {
     } else {
       const next = s.indexOf('<', i);
       const slice = s.slice(i, next < 0 ? len : next);
-      out.push({ type: 'text', value: decodeEntities(slice) });
+      out.push({ type: 'text', value: decodeUoEntities(slice) });
       i = next < 0 ? len : next;
     }
   }
@@ -64,16 +65,6 @@ function parseAttrs(s) {
     out[m[1].toLowerCase()] = m[3] ?? m[4] ?? m[5] ?? '';
   }
   return out;
-}
-
-function decodeEntities(s) {
-  return s
-    .replace(/&amp;/g, '&')
-    .replace(/&lt;/g,  '<')
-    .replace(/&gt;/g,  '>')
-    .replace(/&quot;/g,'"')
-    .replace(/&#39;/g, "'")
-    .replace(/&nbsp;/g, ' ');
 }
 
 /**

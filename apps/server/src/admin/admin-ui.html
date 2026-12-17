@@ -227,11 +227,13 @@ async function logout() {
 window.logout = logout;
 
 // ---------------------------- Tabs ----------------------------------------
-const tabs = {};
+const tabs = new Map();
 let activeView;
 let directorDirty;
-function registerTab(name, fn) { tabs[name] = fn; }
+function registerTab(name, fn) { tabs.set(name, fn); }
 function activate(name) {
+  const render = tabs.get(name);
+  if (!render) return;
   if(activeView==='director' && directorDirty?.() && !confirm('Leave Director and discard unsaved drafts?')) {
     history.replaceState(null,'','#director');
     return;
@@ -243,7 +245,7 @@ function activate(name) {
   }
   // External workbenches have their own history entry. Retain the current
   // shell location so that Back does not immediately redirect again.
-  if (['studio', 'scriptstudio', 'modelstudio', 'docs'].includes(name)) return tabs[name]();
+  if (['studio', 'scriptstudio', 'modelstudio', 'docs'].includes(name)) return render();
   activeView = name;
   if (name !== 'logs' && logTimer) { clearInterval(logTimer); logTimer = null; }
   if (name !== 'animations' && animTimer) { clearInterval(animTimer); animTimer = null; }
@@ -259,10 +261,10 @@ function activate(name) {
   }
   document.getElementById('main').innerHTML = '';
   const rendered = Promise.resolve().then(() => {
-    if (!viewSignal.aborted) return tabs[name]?.();
+    if (!viewSignal.aborted) return render();
   }).catch((error) => {
     if (viewSignal.aborted || error?.name === 'AbortError') return;
-    console.error(`[admin-ui] tab ${name} failed`, error);
+    console.error('[admin-ui] tab %s failed', name, error);
     AdminCore.renderState(document.getElementById('main'), 'error', {
       message: error?.message || `Could not load ${name}.`, retry: () => activate(name),
     });
@@ -2030,10 +2032,10 @@ function escJS(s) {
 const initialTab = (location.hash || '#dashboard').slice(1);
 AdminCore.boot();
 showIdentity(null);
-activate(Object.hasOwn(tabs, initialTab) ? initialTab : 'dashboard');
+activate(tabs.has(initialTab) ? initialTab : 'dashboard');
 window.addEventListener('hashchange', () => {
   const requested = location.hash.slice(1);
-  const name = Object.hasOwn(tabs, requested) ? requested : 'dashboard';
+  const name = tabs.has(requested) ? requested : 'dashboard';
   if (name !== activeView) activate(name);
 });
 // Header telemetry is useful on every tab, but polling a background browser

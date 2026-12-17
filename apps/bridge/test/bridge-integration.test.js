@@ -210,9 +210,9 @@ describe('browser to classic-UO TCP bridge', () => {
     await waitForLine(child, /\[bridge\] ws:\/\//);
 
     const url = `ws://127.0.0.1:${bridgePort}/bridge`;
-    await expect(openWebSocket(url, ['unsupported.protocol'])).rejects.toThrow();
-    await expect(openWebSocket(url, undefined, { origin: 'https://untrusted.example' })).rejects.toThrow();
-    await expect(openWebSocket(`${url}?target=127.0.0.1:1`)).rejects.toThrow();
+    await expect(openWebSocket(url, ['unsupported.protocol'])).rejects.toThrow(/426/);
+    await expect(openWebSocket(url, undefined, { origin: 'https://untrusted.example' })).rejects.toThrow(/403/);
+    await expect(openWebSocket(`${url}?target=127.0.0.1:1`)).rejects.toThrow(/400/);
     const ws = await openWebSocket(url, undefined, { origin: 'http://localhost:5173' });
     expect(ws.protocol).toBe('');
     const reply = new Promise((resolve, reject) => {

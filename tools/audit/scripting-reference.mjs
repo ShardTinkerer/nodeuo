@@ -377,6 +377,10 @@ export function buildScriptingReference() {
 // Explanations for conventions which cannot be inferred from a parameter
 // list alone. All signatures and line numbers still come from the AST.
 const docs = {
+  'api.protocol.mobileStatus': [
+    'Build the classic 0x11 packet. Supply serial, name, hp and hpMax. Use version 0 for other players. The default version 5 is for the owner and adds sex, str, dex, int, stam, stamMax, mana, manaMax, gold, ar, weight, weightMax, race, statCap, followers, followersMax, fireResist, coldResist, poisonResist, energyResist, luck, dmgMin, dmgMax and tithingPoints. Only set canRename when permitted.',
+    'api.protocol.mobileStatus({ serial: mobile.serial, name: mobile.name, hp: mobile.hp, hpMax: mobile.hpMax, version: 0 });',
+  ],
   'api.log': ['Write a script log entry. Additional arguments are converted to strings.', "api.log('Players online', api.game.onlineCount());"],
   'api.lifecycle': ['Each script has its own lifecycle. Resources registered here are released on reload and shutdown.'],
   'api.lifecycle.onDispose': ['Register a cleanup callback. Call the returned function to release it early. Cleanup runs once in reverse registration order.', 'api.lifecycle.onDispose(() => cache.clear());'],

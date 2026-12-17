@@ -887,8 +887,10 @@ export function startAdminServer(opts) {
           }
         } catch (e) {
           operational.recordAdminRequest(route, performance.now() - requestStartedAt, 500);
-          console.error(`[admin] ${route} threw:`, e);
-          if (!res.writableEnded) json(res, 500, { error: 'handler-threw', message: e?.message ?? String(e) });
+          console.error('[admin] %s threw (request %s):', route, req.adminCorrelationId, e);
+          if (!res.writableEnded) json(res, 500, {
+            error: 'handler-threw', message: 'Internal server error', correlationId: req.adminCorrelationId,
+          });
         } finally {
           if (idempotencyEntryKey && idempotency.get(idempotencyEntryKey)?.pending) {
             idempotency.delete(idempotencyEntryKey);
