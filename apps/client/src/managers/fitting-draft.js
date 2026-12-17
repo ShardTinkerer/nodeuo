@@ -1,5 +1,6 @@
 import { wearable, carriedBy } from './field-outfits.js';
 import { LAYER_HAIR, LAYER_BEARD } from '../shared/layers.js';
+import { uoDisplayText } from '../shared/uo-markup.js';
 
 export const isHairLayer = (layer) => layer === LAYER_HAIR || layer === LAYER_BEARD;
 
@@ -29,8 +30,7 @@ export function remainingWear(lines, resolve) {
     const value =
       line.cliloc === 1060639
         ? String(line.args).trim().replace(/\s+|,/g, '/')
-        : String(resolve(line))
-            .replace(/<[^>]*>/g, '')
+        : uoDisplayText(resolve(line), ' ')
             .trim()
             .match(/^(?:durability|condition)\s*[: ]?\s*(\d+\s*\/\s*\d+)/i)?.[1];
     if (!value) continue;

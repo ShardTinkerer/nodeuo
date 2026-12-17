@@ -4,11 +4,14 @@ import { expect, it } from 'vitest';
 
 it('ignores asset catalogue and detail responses from an earlier selection', async () => {
   const html = readFileSync(new URL('../src/admin/assets-workbench.html', import.meta.url), 'utf8');
-  const script = /<script>([\s\S]*?)<\/script>/i.exec(html)[1].replace(/init\(\);\s*$/, '');
   const window = new Window({ url: 'http://admin.local', settings: {
     enableJavaScriptEvaluation: true, suppressInsecureJavaScriptEnvironmentWarning: true,
   } });
-  window.document.write(html.replace(/<script[^>]*>[\s\S]*?<\/script>|<link[^>]*>/gi, ''));
+  const template = window.document.createElement('template');
+  template.innerHTML = html;
+  const script = template.content.querySelector('script:not([src])').textContent.replace(/init\(\);\s*$/, '');
+  for (const element of template.content.querySelectorAll('script, link')) element.remove();
+  window.document.body.replaceChildren(template.content);
   let finishCatalogue;
   let finishDetail;
   const requests = [];

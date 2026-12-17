@@ -98,6 +98,7 @@ describe('Wardrobe rehearsal', () => {
     expect(remainingWear([{ cliloc: 1060639, args: '0\t50' }])).toEqual({ dur: 0, max: 50 });
     expect(remainingWear([{}], () => '<BASEFONT>Durability 11 / 15')).toEqual({ dur: 11, max: 15 });
     expect(remainingWear([{}], () => 'Condition 120/80')).toBeUndefined();
+    expect(remainingWear([{}], () => '<b>Condition</b><br/>5&nbsp;/&nbsp;20')).toEqual({ dur: 5, max: 20 });
     expect(remainingWear([{}], () => 'Damage 5/20')).toBeUndefined();
   });
 });
