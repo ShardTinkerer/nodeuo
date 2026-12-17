@@ -13,21 +13,6 @@ import { Control } from '../control.js';
 import { net } from '../../net/net-client.js';
 import { bus } from '../../core/event-bus.js';
 
-function buildSpeechCmd(text) {
-  const enc = new TextEncoder();
-  const body = enc.encode(text + '\0');
-  const buf = new Uint8Array(12 + body.length);
-  let o = 0;
-  buf[o++] = 0xAD;
-  buf[o++] = 0x00; buf[o++] = (12 + body.length) & 0xff;
-  buf[o++] = 0;
-  buf[o++] = 0; buf[o++] = 0;
-  buf[o++] = 0; buf[o++] = 0;
-  buf[o++] = 0x45; buf[o++] = 0x4E; buf[o++] = 0x55; buf[o++] = 0;
-  buf.set(body, o);
-  return buf;
-}
-
 // Counter → next-tier threshold(s) — mirror what's in
 // `systems/achievements.js`. Each bar resets to 0 after the highest
 // threshold, marked "MAX".
@@ -107,7 +92,7 @@ export class AchievementProgressGump extends WindowGump {
     for (const r of this._rows) r.dispose?.();
     this._rows = [];
     this._scroll.clear?.();
-    try { net.send?.(buildSpeechCmd('[achievements progress')); }
+    try { net.sendCommand('[achievements progress'); }
     catch { /* ignore */ }
   }
 
@@ -125,5 +110,3 @@ export class AchievementProgressGump extends WindowGump {
     this._scroll.setContentHeight?.(this._rows.length * (ROW_H + 2));
   }
 }
-
-export const achievementProgressGump = new AchievementProgressGump();

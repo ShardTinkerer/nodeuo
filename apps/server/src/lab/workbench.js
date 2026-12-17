@@ -460,6 +460,16 @@ export function openWorkbench(ctx, state, options = {}) {
     pair(12, 'Visit Lantern Row', () => move('lamps'));
     pair(13, 'Lighting guide', () => guide('lamps'));
     put(178, 403, 410, 'For the full effect, turn off custom light levels.', 70);
+  } else if (tab === 'trials' && canEdit && options.hunt) {
+    heading('Hunt / Live AI in the arena');
+    for (const [i,[id,label]] of [
+      ['melee','Orc · pursuit'],['archer','Archer · spacing'],['mage','Mage · casting'],
+      ['pack','Wolves · pack'],['patrol','Mixed patrol'],['read','Read AI state'],['stop','End my hunt'],
+    ].entries()) pair(i,label,()=>run('gmland','hunt '+id));
+    pair(7,'Back to challenges',()=>open('trials'));
+    put(178,306,410,'Real combat. Heal first. Each choice replaces your hunt.',70);
+    put(178,336,410,'Break sight, change distance or hide. Check their target.');
+    put(178,366,410,'[gmland hunt read   /   [gmland hunt stop',53);
   } else if (tab === 'trials') {
     heading('Explore and rehearse');
     pair(15, 'Northern Lights', () => run('gmland', 'aurora'));
@@ -477,11 +487,12 @@ export function openWorkbench(ctx, state, options = {}) {
             move('arena');
           });
       }
-      row(6, options.clear ? 'Confirm clearing all test waves' : 'Clear summoned waves', () => {
+      pair(12, 'Hunt · live AI', () => open('trials',{hunt:true}), 171);
+      pair(13, options.clear ? 'Confirm clear waves' : 'Clear summoned waves', () => {
         if (!options.clear) return again('All test waves. Confirm?', { clear: true });
         act('clear');
         open('trials', { notice: 'Waves removed.' });
-      });
+      }, 172);
     }
   } else if (tab === 'systems') {
     heading('Travel and open an activity');

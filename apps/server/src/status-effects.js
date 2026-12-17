@@ -79,6 +79,9 @@ export function apply(mob, eff) {
     // sweeper pass instead of waiting for its declared interval.
     lastTickAt: eff.lastTickAt ?? Date.now(),
     tickIntervalMs: eff.tickIntervalMs ?? 0,
+    // Fixed-count effects include a pulse at their deadline. Other timers
+    // retain exclusive expiry, including effects with an onRemove callback.
+    fixedPulses: eff.fixedPulses === true,
     data: eff.data ?? {},
     // Audit #41 P1 #1 — accept both `tick` (canonical) and `onTick`
     // (used by Confidence regen / Gift of Renewal HoT / Spell Plague
@@ -163,14 +166,21 @@ function tickMob(mob, world, now) {
     // A previous pulse can kill the target, dispel an effect or replace
     // it with a new instance. Never tick or expire the stale instance.
     if (mob.effects?.[index] !== eff && !mob.effects?.includes(eff)) continue;
-    if (now >= eff.expiresAt) {
+    const expired = now >= eff.expiresAt;
+    if (expired && !(eff.fixedPulses && now - eff.expiresAt < eff.tickIntervalMs)) {
       remove(mob, eff.name, world);
       continue;
     }
     if (eff.tick && eff.tickIntervalMs > 0 && (now - eff.lastTickAt) >= eff.tickIntervalMs) {
-      eff.lastTickAt = now;
+      // Anchor to the intended cadence, never to the sweep's rounding error.
+      // A stalled shard deals at most one pulse per sweep, with no burst.
+      const due = Math.min(eff.expiresAt, now);
+      eff.lastTickAt = eff.fixedPulses
+        ? due - ((due - eff.lastTickAt) % eff.tickIntervalMs)
+        : now;
       try { eff.tick(mob, world, now); }
       catch (e) { console.error(`[effects] ${eff.name} tick threw:`, e); }
     }
+    if (expired && mob.effects?.includes(eff)) remove(mob, eff.name, world);
   }
 }

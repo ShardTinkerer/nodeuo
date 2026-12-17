@@ -1566,25 +1566,40 @@ export default function (api) {
         // rolled back so a buyer can neither lose gold nor receive a
         // partially fulfilled order.
         const created = [];
+        const maxSlots = pack.capacity ?? 125;
+        let freeSlots = maxSlots;
+        for (const existing of packItems(api, buyer)) if (existing) freeSlots--;
         try {
           for (const p of adjustedPicks) {
             if (p.amount <= 0) continue;
             const def = stockBySerial.get(p.serial >>> 0);
             if (!def) continue;
-            const item = api.game?.mobile?.giveItem?.(buyer, {
-              itemId: def.itemId, hue: def.hue, amount: p.amount,
-              name: def.description, tagId: def.tagId,
-              definitionId: def.definitionId, script: def.script,
-              kind: def.kind, category: def.category, weight: def.weight,
-              stackable: def.stackable, recipeUnlock: def.recipeUnlock,
-              spellcraftUnlock: def.spellcraftUnlock,
-              spellcraftXp: def.spellcraftXp,
-              accountBound: def.accountBound, blessed: def.blessed, newbied: def.newbied,
-              clothing: def.clothing, equipLayer: def.equipLayer,
-              paperdollGumpId: def.paperdollGumpId, paperdollFemaleGumpId: def.paperdollFemaleGumpId,
-            }, { notify: false, randomGrid: true });
-            if (!item) throw new Error('backpack unavailable');
-            created.push({ item, def, amount: p.amount });
+            // Each wearable, book or deed needs a real serial. A single
+            // item with amount > 1 cannot be equipped or used separately.
+            const separate = def.stackable === false || def.accountBound || def.equipLayer
+              || def.clothing || def.kind === 'book' || def.itemId === 0x14f0
+              || (!def.stackable && !def.script?.startsWith('potion-')
+                && api.items?.isStackableItemId?.(def.itemId) === false);
+            const slots = separate ? p.amount : Math.ceil(p.amount / 60_000);
+            if (slots > freeSlots) throw new Error('backpack full');
+            freeSlots -= slots;
+            for (let i = 0; i < slots; i++) {
+              const amount = separate ? 1 : Math.min(60_000, p.amount - i * 60_000);
+              const item = api.game?.mobile?.giveItem?.(buyer, {
+                itemId: def.itemId, hue: def.hue, amount,
+                name: def.description, tagId: def.tagId,
+                definitionId: def.definitionId, script: def.script,
+                kind: def.kind, category: def.category, weight: def.weight,
+                stackable: separate ? false : def.stackable, recipeUnlock: def.recipeUnlock,
+                spellcraftUnlock: def.spellcraftUnlock,
+                spellcraftXp: def.spellcraftXp,
+                accountBound: def.accountBound, blessed: def.blessed, newbied: def.newbied,
+                clothing: def.clothing, equipLayer: def.equipLayer,
+                paperdollGumpId: def.paperdollGumpId, paperdollFemaleGumpId: def.paperdollFemaleGumpId,
+              }, { notify: false, randomGrid: true });
+              if (!item) throw new Error('backpack unavailable');
+              created.push({ item, def, amount });
+            }
           }
         } catch {
           for (const made of created) destroyItemBySerial(api, made.item.serial);

@@ -1,4 +1,6 @@
 import fs from 'node:fs';
+import { createHash } from 'node:crypto';
+import { childrenOf } from '../world/items.js';
 import { createGameSystemAdapterRegistry } from './game-system-adapters.js';
 import {
   appendReplayEvent, createSpecializedState, publicSpecializedState,
@@ -343,8 +345,12 @@ function accountIdentity(mobile) {
 
 function dayKey(now) { return new Date(now).toISOString().slice(0, 10); }
 
+function regionKey(region) {
+  return cleanText(typeof region === 'string' ? region : region?.id ?? region?.name, 64).toLowerCase();
+}
+
 function mobileRegion(mobile) {
-  return cleanText(mobile?.region?.id ?? mobile?.region?.name ?? mobile?._region?.id ?? mobile?._region?.name, 64).toLowerCase();
+  return regionKey(mobile?.region) || regionKey(mobile?._region);
 }
 
 function availabilityError(definition, mobile, now, { skipProgress = false } = {}) {
@@ -372,7 +378,7 @@ function availabilityError(definition, mobile, now, { skipProgress = false } = {
       if ((Number(profile.completions[systemId]) | 0) < amount) return `Complete ${systemId} ${amount} time(s) first.`;
     }
     const last = Number(profile.lastCompletedAt[definition.id]) || 0;
-    if (definition.antiExploit.completionCooldownMinutes && now - last < definition.antiExploit.completionCooldownMinutes * 60_000) {
+    if (last > 0 && definition.antiExploit.completionCooldownMinutes && now - last < definition.antiExploit.completionCooldownMinutes * 60_000) {
       return 'This activity is still on its completion cooldown.';
     }
     const daily = profile.daily?.[definition.id];
@@ -382,10 +388,22 @@ function availabilityError(definition, mobile, now, { skipProgress = false } = {
   return '';
 }
 
-function eventTargetKey(payload) {
-  const target = payload?.target ?? payload?.victim ?? payload?.item ?? payload?.region ?? payload?.destination;
+function eventTarget(payload) {
+  return payload?.target ?? payload?.victim ?? payload?.item ?? payload?.result?.item ?? payload?.deed ?? payload?.bod
+    ?? payload?.region ?? payload?.destination;
+}
+
+function eventTargetKey(eventName, payload) {
+  if (eventName === 'region:enter') return regionKey(payload.region);
+  if (eventName === 'speech') {
+    // Only unique-report stages need deduplication. Never store chat in a save.
+    const report = cleanText(payload.text, 512).toLowerCase().replace(/\s+/g, ' ');
+    return report ? 'speech:' + createHash('sha256').update(report).digest('hex') : '';
+  }
+  const target = eventTarget(payload);
   if (target == null) return '';
-  return cleanText(target.serial ?? target.id ?? target.name ?? `${target.x ?? ''},${target.y ?? ''},${target.map ?? ''}`, 96).toLowerCase();
+  const coordinates = target.x != null && target.y != null ? [target.x, target.y, target.map].join(',') : '';
+  return cleanText(target.serial ?? target.id ?? target.name ?? coordinates, 96).toLowerCase();
 }
 
 function eventKind(value) {
@@ -394,9 +412,9 @@ function eventKind(value) {
 
 function stageAcceptsEvent(stage, actor, payload) {
   if (stage.maps.length && !stage.maps.includes(Number(actor?.map) | 0)) return false;
-  const region = cleanText(payload?.region?.id ?? payload?.region?.name ?? mobileRegion(actor), 64).toLowerCase();
+  const region = regionKey(payload?.region) || mobileRegion(actor);
   if (stage.regions.length && !stage.regions.includes(region)) return false;
-  if (stage.targetKinds.length && !stage.targetKinds.includes(eventKind(payload?.target ?? payload?.victim ?? payload?.item))) return false;
+  if (stage.targetKinds.length && !stage.targetKinds.includes(eventKind(eventTarget(payload)))) return false;
   if (stage.sourceKinds.length && !stage.sourceKinds.includes(eventKind(payload?.source ?? actor))) return false;
   return true;
 }
@@ -417,10 +435,12 @@ function skillValue(mobile, skill, registry = null) {
   return ((Number(mobile?.str) || 50) + (Number(mobile?.dex) || 50) + (Number(mobile?.int) || 50)) / 3;
 }
 
-function actorFromEvent(payload) {
+function actorFromEvent(payload, world) {
   const actor = payload?.player ?? payload?.killer ?? payload?.attacker ?? payload?.mobile
     ?? payload?.crafter ?? payload?.speaker ?? payload?.source ?? null;
-  return actor?.controlMaster ?? actor?.summonMaster ?? actor?.owner ?? actor;
+  if (!actor || actor.isPlayer) return actor;
+  const master = actor.controlMaster || actor.summonMaster || actor.summonedBy || actor.owner;
+  return master ? world.mobiles.get(master.serial ?? master) ?? actor : actor;
 }
 
 function publicParticipant(row) {
@@ -843,13 +863,26 @@ export class GameSystemRuntime {
 
   recordEvent(name, payload = {}) {
     const eventName = cleanText(name, 64);
-    const actor = actorFromEvent(payload);
+    const actor = actorFromEvent(payload, this.world);
     if (!actor?.serial) return 0;
     const scopedSystemId = cleanText(payload?.gameSystemId ?? payload?.activityId ?? payload?.systemId, 64).toLowerCase();
     const scopedInstanceId = cleanText(payload?.gameSystemInstanceId ?? payload?.activityInstanceId, 160);
     const candidateIds = this.eventIndex.get(eventName);
     const playerIds = this.participantIndex.get(actor.serial);
-    if (!candidateIds?.size || !playerIds?.size) return 0;
+    if (!playerIds?.size) return 0;
+    // A replay follows its own party even when no objective tracks this event.
+    if (this.replayInstances.size) {
+      for (const id of playerIds) {
+        if (!this.replayInstances.has(id)) continue;
+        const replay = this.instances.get(id);
+        if (replay?.status !== 'active' || !replay.modeState) continue;
+        appendReplayEvent(replay.modeState, { at: this.now(), event: eventName, actorSerial: actor.serial,
+          targetSerial: Number(eventTarget(payload)?.serial) >>> 0,
+          amount: boundedInt(payload.amount ?? payload.damage, 0, 100_000, 0) });
+        this._dirtyMeta();
+      }
+    }
+    if (!candidateIds?.size) return 0;
     let advanced = 0;
     for (const instanceId of playerIds) {
       if (!candidateIds.has(instanceId)) continue;
@@ -861,8 +894,8 @@ export class GameSystemRuntime {
       const stage = definition?.stages?.[instance.stageIndex];
       const participant = instance.participants.get(actor.serial);
       if (!stage || !participant || !stageAcceptsEvent(stage, actor, payload)) continue;
-      const targetKey = eventTargetKey(payload);
       if (stage.uniqueTargets > 0 || definition.antiExploit.requireUniqueEventTarget) {
+        const targetKey = eventTargetKey(eventName, payload);
         if (!targetKey) {
           this._metric(definition.id, 'invalidEvents');
           continue;
@@ -882,14 +915,6 @@ export class GameSystemRuntime {
       this._advance(instance, actor, amount, { action: eventName, source: 'world-event' });
       this._publishInstance(instance, 'progress');
       advanced++;
-    }
-    for (const instanceId of this.replayInstances) {
-      const instance = this.instances.get(instanceId);
-      if (instance?.status === 'active' && instance.modeState) {
-        appendReplayEvent(instance.modeState, { at: this.now(), event: eventName, actorSerial: Number(actor.serial) >>> 0,
-          targetSerial: Number(payload?.target?.serial ?? payload?.victim?.serial) >>> 0,
-          amount: boundedInt(payload.amount ?? payload.damage, 0, 100_000, 0) });
-      }
     }
     return advanced;
   }
@@ -1007,6 +1032,7 @@ export class GameSystemRuntime {
         ? validateGameSystemCatalog([raw.definitionSnapshot]) : null;
       const definitionSnapshot = snapshotValidation?.ok ? snapshotValidation.definitions[0] : null;
       const definition = definitionSnapshot ?? this.definition(raw.systemId);
+      if (!definition || definition.id !== raw.systemId) continue;
       const restoredStageIndex = boundedInt(raw.stageIndex, 0, definition.stages.length, 0);
       let restoredStatus = ['recruiting', 'active', 'paused', 'completed', 'failed', 'cancelled'].includes(raw.status)
         ? raw.status : 'failed';
@@ -1099,13 +1125,12 @@ export class GameSystemRuntime {
       { skipProgress: definition.antiExploit.accountWide });
     if (characterError) return characterError;
     if (!definition.antiExploit.accountWide) return '';
-    const limits = this._accountLimit(mobile);
-    if (!limits) return '';
+    const limits = this._accountLimit(mobile) ?? playerProfile(mobile);
     for (const [systemId, amount] of Object.entries(definition.availability.requiredCompletions)) {
       if ((Number(limits.completions[systemId]) | 0) < amount) return `Complete ${systemId} ${amount} time(s) first.`;
     }
     const last = Number(limits.lastCompletedAt[definition.id]) || 0;
-    if (definition.antiExploit.completionCooldownMinutes
+    if (last > 0 && definition.antiExploit.completionCooldownMinutes
         && now - last < definition.antiExploit.completionCooldownMinutes * 60_000) {
       return 'This activity is still on its account-wide completion cooldown.';
     }
@@ -1118,11 +1143,19 @@ export class GameSystemRuntime {
   }
 
   _createRewardItem(mobile, item, systemId) {
-    const pack = mobile?.backpack ?? mobile?.equipment?.get?.(21);
-    if (!pack?.serial) return null;
+    // Equipment caches need not exist immediately after a restore.
+    let pack;
+    for (const child of childrenOf(this.world, mobile.serial)) {
+      if (child.layer === 21) { pack = child; break; }
+    }
+    const cached = mobile.backpack ?? mobile.equipment?.get?.(21);
+    if (!pack && cached?.parent === mobile.serial && this.world.items.get(cached.serial) === cached) pack = cached;
+    if (!pack) return null;
+    const account = mobile.accountName ?? mobile.client?.accountName ?? mobile.account?.username ?? mobile.client?.account?.username;
     return this.world.createItem({ artId: item.artId, hue: item.hue, amount: item.amount,
       x: 0, y: 0, z: 0, map: mobile.map ?? 1, parent: pack.serial, name: item.name,
-      activityReward: systemId, accountBound: item.accountBound, movable: true });
+      activityReward: systemId, accountBound: item.accountBound, movable: true,
+      boundAccount: item.accountBound && account ? cleanText(account, 96).toLowerCase() : undefined });
   }
 
   claimPendingRewards(mobile, { notify = true } = {}) {
@@ -1245,11 +1278,6 @@ export class GameSystemRuntime {
       const grantedItems = [];
       for (const item of definition.reward.items) {
         if (Math.floor(this.random() * 1000) >= item.chancePermille) continue;
-        if (!(mobile.backpack ?? mobile.equipment?.get?.(21))?.serial) {
-          profile.pendingRewards.push({ ...item, systemId: definition.id, earnedAt: this.now() });
-          profile.pendingRewards.splice(0, Math.max(0, profile.pendingRewards.length - MAX_PENDING_REWARDS));
-          continue;
-        }
         try {
           const created = this._createRewardItem(mobile, item, definition.id);
           if (created) grantedItems.push(created.name ?? item.name);

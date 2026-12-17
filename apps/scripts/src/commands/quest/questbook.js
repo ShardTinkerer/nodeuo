@@ -123,13 +123,15 @@ export default function register(api) {
         for (const reward of itemRewards) {
           const type = reward.definitionId ?? reward.itemType ?? reward.typeId ?? reward.template
             ?? (reward.type !== 'item' ? reward.type : undefined);
-          const tpl = type && (api.templates?.get?.(type) ?? api.templates?.get?.(reward.itemType ?? type)
+          const direct = type && (api.templates?.get?.(type) ?? api.templates?.get?.(reward.itemType ?? type)
             ?? api.itemTypes?.resolve?.(type));
+          const fallback = reward.fallbackDefinitionId;
+          const tpl = direct ?? (fallback && (api.templates?.get?.(fallback) ?? api.itemTypes?.resolve?.(fallback)));
           giveQuestReward(api, ctx.sender, {
             definitionId: tpl?.definitionId ?? type,
             contentDef: tpl,
             itemId: reward.itemId ?? tpl?.artId ?? tpl?.itemId,
-            name: reward.name ?? tpl?.label ?? tpl?.name,
+            name: (direct && fallback ? null : reward.name) ?? tpl?.label ?? tpl?.name,
             hue: reward.hue ?? tpl?.hue ?? 0,
             amount: reward.amount ?? 1,
           }, delivered);

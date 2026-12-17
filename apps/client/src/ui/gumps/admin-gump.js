@@ -141,7 +141,7 @@ export class AdminGump extends WindowGump {
       if (!arg) return;
       line += ` ${arg}`;
     }
-    try { net.send?.(buildSpeechCmd(line)); } catch { /* ignore */ }
+    try { net.sendCommand(line); } catch { /* ignore */ }
   }
 }
 
@@ -171,20 +171,3 @@ const ACTIONS = {
     { label: 'Freeze', cmd: 'freeze',  prompt: 'Radius' },
   ],
 };
-
-function buildSpeechCmd(text) {
-  const enc = new TextEncoder();
-  const body = enc.encode(text + '\0');
-  const buf = new Uint8Array(12 + body.length);
-  let o = 0;
-  buf[o++] = 0xAD;
-  buf[o++] = 0x00; buf[o++] = (12 + body.length) & 0xff;
-  buf[o++] = 0;
-  buf[o++] = 0; buf[o++] = 0;
-  buf[o++] = 0; buf[o++] = 0;
-  buf[o++] = 0x45; buf[o++] = 0x4E; buf[o++] = 0x55; buf[o++] = 0;
-  buf.set(body, o);
-  return buf;
-}
-
-export const adminGump = new AdminGump();

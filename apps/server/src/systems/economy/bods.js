@@ -1,12 +1,8 @@
-import { setItemParent, destroyItem as destroyWorldItem } from '../../world/items.js';
+import { containerContentUpdate, removeEntity } from '@uo/protocol';
+import { containerChildren, containerChildrenRecursive, createItem, mutateInventory, setItemParent, destroyItem as destroyWorldItem } from '../../world/items.js';
 
-// PHASE BU — Bulk Order Deeds (BODs).
-//
-// ServUO reference: Scripts/Engines/BulkOrders/SmallBOD.cs +
-// LargeBODGump.cs. We implement Small BODs only for MVP — Large BODs
-// (combine N small ones for premium reward) come once Small ones are
-// played in.
-//
+// Bulk order deeds are physical items. Only the backpack counts toward
+// crafting and redemption. Equipped bank boxes never count as a backpack.
 // BOD shape (`item.bod`):
 //   {
 //     skill:       number,   // skill id (1..58)
@@ -33,37 +29,21 @@ import { setItemParent, destroyItem as destroyWorldItem } from '../../world/item
 const QUANTITIES = [10, 15, 20];
 const MATERIALS  = ['iron', 'dull copper', 'shadow iron', 'copper', 'bronze', 'gold', 'agapite', 'verite', 'valorite'];
 
-function destroyBodItem(world, serial, deps = {}) {
-  const fn = typeof deps.destroyItem === 'function' ? deps.destroyItem : destroyWorldItem;
-  try { fn(world, serial); }
-  catch { /* already gone */ }
+function backpack(world, player) {
+  for (const item of containerChildren(world,player.serial)) if (item.layer === 21) return item;
+  return null;
 }
 
-/**
- * Skill → list of plausible target art ids (subset of the smithing /
- * tailoring catalogues). Trimmed to the entries we actually have in
- * `apps/server/src/systems/crafting/blacksmithing.js` etc., so a deed
- * always references something a player can craft.
- */
-const SKILL_TARGETS = {
-  // Blacksmithy (8)
-  8: [
-    { itemId: 0x0F51, label: 'Dagger' },
-    { itemId: 0x0F61, label: 'Longsword' },
-    { itemId: 0x143B, label: 'Maul' },
-    { itemId: 0x140A, label: 'Helmet' },
-    { itemId: 0x1415, label: 'Plate Chest' },
-    { itemId: 0x1411, label: 'Plate Legs' },
-    { itemId: 0x13EE, label: 'Ring Arms' },
-  ],
-  // Tailoring (35)
-  35: [
-    { itemId: 0x153D, label: 'Skirt' },
-    { itemId: 0x1517, label: 'Shirt' },
-    { itemId: 0x1F03, label: 'Robe' },
-    { itemId: 0x152C, label: 'Cloak' },
-  ],
-};
+function* deeds(world, player) {
+  const pack = backpack(world,player);
+  const items = pack ? containerChildrenRecursive(world,pack.serial) : containerChildren(world,player.serial);
+  for (const item of items) if (item.bod && !item.layer) yield item;
+}
+
+function materialName(name) {
+  const key = name ?? 'iron';
+  return key === 'dull-copper' ? 'dull copper' : key === 'shadow' ? 'shadow iron' : key;
+}
 
 /**
  * Pick a random integer in [0, n).
@@ -76,29 +56,34 @@ function ri(n) { return Math.floor(Math.random() * n); }
  * skip the offer).
  *
  * @param {number} skillId
+ * @param {object|null} [large] Match the first open slot of an active large order.
  * @returns {BulkOrder | null}
  */
-export function makeRandomBOD(skillId) {
-  const catalog = SKILL_TARGETS[skillId];
-  if (!catalog || catalog.length === 0) return null;
-  const target = catalog[ri(catalog.length)];
+export function makeRandomBOD(skillId, large = null) {
+  const catalog = _SKILL_TARGETS[skillId];
+  if (!catalog?.length) return null;
+  const target = large?.skill === skillId && large.large
+    ? large.slots.find(s => !s.done) : null;
+  const chosen = target ?? catalog[ri(catalog.length)];
   const quantity = QUANTITIES[ri(QUANTITIES.length)];
-  // 25% chance the deed asks for an exceptional run.
-  const exceptional = Math.random() < 0.25;
-  // 60% iron, 40% chance of a colour material from the chain.
-  const material = Math.random() < 0.6 ? 'iron' : MATERIALS[1 + ri(MATERIALS.length - 1)];
+  const exceptional = target ? large.exceptional : skillId !== 24 && Math.random() < 0.25;
+  const material = target ? large.material : randomMaterial(skillId);
   const reward = makeRewardLabel(quantity, exceptional, material);
   return {
     skill: skillId,
-    itemId: target.itemId,
+    itemId: chosen.itemId,
     quantity,
     progress: 0,
     exceptional,
     material,
     reward,
-    label: `${quantity} ${exceptional ? 'exceptional ' : ''}${target.label}` +
+    label: `${quantity} ${exceptional ? 'exceptional ' : ''}${chosen.label}` +
            (material !== 'iron' ? ` (${material})` : ''),
   };
+}
+
+function randomMaterial(skill) {
+  return skill === 8 && Math.random() >= 0.6 ? MATERIALS[1 + ri(MATERIALS.length-1)] : 'iron';
 }
 
 function makeRewardLabel(quantity, exceptional, material) {
@@ -127,26 +112,20 @@ function makeRewardLabel(quantity, exceptional, material) {
  * @param {boolean} exceptional
  * @returns {number}  number of BODs that advanced (0+)
  */
-export function recordCraftForBods(world, crafter, recipe, exceptional) {
+export function recordCraftForBods(world, crafter, recipe, exceptional, material) {
   if (!world?.items || !crafter) return 0;
-  const recipeMaterial = recipe.material ?? 'iron';
+  const recipeMaterial = materialName(material ?? recipe.material);
   let advanced = 0;
-  // Walk pack via reverse parent index — typical pack has ~30 items;
-  // saves the 110k full walk on each successful craft.
-  const idx = world._childrenByParent?.get?.(crafter.serial);
-  const iter = idx
-    ? Array.from(idx, (s) => world.items.get(s)).filter(Boolean)
-    : [...world.items.values()].filter((it) => it.parent === crafter.serial);
-  for (const it of iter) {
-    if (!it.parent || it.parent !== crafter.serial) continue;
+  for (const it of deeds(world, crafter)) {
     const bod = it.bod;
-    if (!bod) continue;
+    if (bod.large) continue;
     if (bod.skill !== recipe.skillId) continue;
     if (bod.itemId !== recipe.outputItemId) continue;
     if (bod.exceptional && !exceptional) continue;
     if ((bod.material ?? 'iron') !== recipeMaterial) continue;
     if (bod.progress >= bod.quantity) continue;
     bod.progress += 1;
+    world.markEntityProperties?.(it, 'item');
     advanced += 1;
     if (bod.progress >= bod.quantity) {
       crafter.client?.sendSystemMessage?.(
@@ -217,10 +196,10 @@ const LARGE_BOD_RECIPES = {
     skill: 35,
     label: 'Tailored Wardrobe',
     slots: [
-      { itemId: 0x153D, label: 'Skirt' },
+      { itemId: 0x1516, label: 'Skirt' },
       { itemId: 0x1517, label: 'Shirt' },
       { itemId: 0x1F03, label: 'Robe' },
-      { itemId: 0x152C, label: 'Cloak' },
+      { itemId: 0x1515, label: 'Cloak' },
     ],
     reward: 'Sewing kit (runic) + cloth bolts',
   },
@@ -265,8 +244,6 @@ const LARGE_BOD_RECIPES = {
     label: 'Ringmail Set',
     slots: [
       { itemId: 0x13EC, label: 'Ring Tunic' },
-      { itemId: 0x13F1, label: 'Ring Leggings' },
-      { itemId: 0x13F0, label: 'Ring Gloves' },
       { itemId: 0x13EE, label: 'Ring Arms' },
     ],
     reward: 'Runic hammer (agapite+)',
@@ -279,7 +256,6 @@ const LARGE_BOD_RECIPES = {
       { itemId: 0x13B2, label: 'Bow' },
       { itemId: 0x0F50, label: 'Crossbow' },
       { itemId: 0x13FD, label: 'Heavy Crossbow' },
-      { itemId: 0x26C2, label: 'Composite Bow' },
     ],
     reward: 'Runic fletcher (oak+)',
   },
@@ -288,10 +264,10 @@ const LARGE_BOD_RECIPES = {
     skill: 24,
     label: 'Scroll Set',
     slots: [
-      { itemId: 0x1F2D, label: 'Magic Arrow Scroll' },
-      { itemId: 0x1F2E, label: 'Heal Scroll' },
-      { itemId: 0x1F30, label: 'Lightning Scroll' },
-      { itemId: 0x1F31, label: 'Energy Bolt Scroll' },
+      { itemId: 0x1F31, label: 'Magic Arrow Scroll' },
+      { itemId: 0x1F30, label: 'Heal Scroll' },
+      { itemId: 0x1F4A, label: 'Lightning Scroll' },
+      { itemId: 0x1F56, label: 'Energy Bolt Scroll' },
     ],
     reward: 'Power scroll (10%) + 1000gp',
   },
@@ -307,7 +283,7 @@ const LARGE_BOD_RECIPES = {
 const BOD_REWARD_CATALOG = {
   // Blacksmithy (skill 8)
   8: {
-    common:  [{ itemId: 0x1BEF, name: 'iron ingots', amount: 50 }],
+    common:  [{ itemId: 0x1BF2, name: 'iron ingots', amount: 50 }],
     uncommon:[{ itemId: 0x14F0, name: 'crafted runic blueprint' }],
     rare:    [{ itemId: 0x13E3, name: 'gold runic hammer', material: 'gold' }],
     legendary:[{ itemId: 0x13E3, name: 'valorite runic hammer', material: 'valorite' }],
@@ -366,9 +342,8 @@ export const _BOD_REWARD_CATALOG = BOD_REWARD_CATALOG;
 export function makeLargeBOD(recipeKey) {
   const recipe = LARGE_BOD_RECIPES[recipeKey];
   if (!recipe) return null;
-  // Match small-BOD style: 25% exceptional, 40% coloured material.
-  const exceptional = Math.random() < 0.25;
-  const material = Math.random() < 0.6 ? 'iron' : MATERIALS[1 + ri(MATERIALS.length - 1)];
+  const exceptional = recipe.skill !== 24 && Math.random() < 0.25;
+  const material = randomMaterial(recipe.skill);
   return {
     large: true,
     skill: recipe.skill,
@@ -395,7 +370,7 @@ export function makeLargeBOD(recipeKey) {
 export function bindSmallToLarge(largeBod, smallItem) {
   const small = smallItem?.bod;
   if (!largeBod?.large) return { ok: false, reason: 'not-large' };
-  if (!small) return { ok: false, reason: 'small-has-no-bod' };
+  if (!small || small.large || small.boundTo || !small.quantity) return { ok:false, reason:'unavailable-small' };
   if (small.skill !== largeBod.skill) return { ok: false, reason: 'skill-mismatch' };
   if (small.progress < small.quantity) return { ok: false, reason: 'small-incomplete' };
   if ((small.material ?? 'iron') !== largeBod.material) return { ok: false, reason: 'material-mismatch' };
@@ -424,20 +399,15 @@ export function isLargeBodComplete(largeBod) {
  * an opportunity to match across all the large BODs in the pack.
  */
 function tryAdvanceLargeBod(world, crafter, smallItem) {
-  // Reverse parent index — walks ~30 pack entries instead of all 110k.
-  // Called from recordCraftForBods on every successful craft.
-  const idx = world._childrenByParent?.get?.(crafter.serial);
-  const iter = idx
-    ? Array.from(idx, (s) => world.items.get(s)).filter(Boolean)
-    : [...world.items.values()].filter((it) => it.parent === crafter.serial);
-  for (const candidate of iter) {
+  for (const candidate of deeds(world, crafter)) {
     const lb = candidate.bod;
     if (!lb?.large) continue;
     const r = bindSmallToLarge(lb, smallItem);
     if (r.ok) {
-      crafter.client?.sendSystemMessage?.(
-        `Bound to large bulk order: ${lb.label}.`,
-      );
+      smallItem.bod.boundTo = candidate.serial;
+      world.markEntityProperties?.(candidate, 'item');
+      world.markEntityProperties?.(smallItem, 'item');
+      crafter.client?.sendSystemMessage?.(`Bound to large bulk order: ${lb.label}.`);
       if (isLargeBodComplete(lb)) {
         crafter.client?.sendSystemMessage?.(
           `Large bulk order complete: ${lb.label}. Reward: ${lb.reward}.`,
@@ -467,7 +437,10 @@ export function formatBod(bod) {
   ].join('\n');
 }
 
-export const _SKILL_TARGETS = SKILL_TARGETS;
+export const _SKILL_TARGETS = {};
+for (const recipe of Object.values(LARGE_BOD_RECIPES)) {
+  (_SKILL_TARGETS[recipe.skill] ??= []).push(...recipe.slots);
+}
 export const _QUANTITIES = QUANTITIES;
 
 // ---------- BulkOrderBook -------------------------------------------------
@@ -516,17 +489,14 @@ export function removeBodFromBook(world, book, deedSerial, dropTo) {
 export function countBookEntries(world, book) {
   if (!world?.items) return 0;
   let n = 0;
-  for (const it of world.items.values()) {
-    if (it.parent === book.serial && it.bod) n++;
-  }
+  for (const it of containerChildren(world,book.serial)) if (it.bod) n++;
   return n;
 }
 
 export function listBookEntries(world, book) {
   if (!world?.items) return [];
   const out = [];
-  for (const it of world.items.values()) {
-    if (it.parent !== book.serial) continue;
+  for (const it of containerChildren(world,book.serial)) {
     if (!it.bod) continue;
     out.push(it);
   }
@@ -543,64 +513,127 @@ export function listBookEntries(world, book) {
 
 export const BOD_BOOK_CAPACITY = BOOK_CAPACITY;
 
-// ---------- Vendor turn-in ----------------------------------------------
-//
-// `tryTurnInBod(world, vendor, player, deedItem)` — called from the
-// vendor speech handler when a player says "deliver" or "turn in" near
-// a vendor. ServUO `Mobiles/NPCs/BodVendor.cs::OnDoubleClick`.
-//
-// Rules:
-//   - vendor.bodAcceptsSkill must include deed's skill (else "I don't
-//     deal in this kind of work")
-//   - deed must be complete (progress >= quantity, or large all-bound)
-//   - reward selection: `bod.reward` is a label; we credit gold +
-//     optionally drop a tagged reward item into the player's pack
-//
-// We fire `events.emit('bod:turnedIn', { player, deed, vendor })` so
-// scripts can hook achievement / tracking.
+// All claim paths settle a live deed exactly once, including its bound
+// children. A held drag is temporarily parented to the player by 0x07.
+const vendorSkills = { smith:8, blacksmith:8, tailor:35, bowyer:9, fletcher:9, scribe:24 };
+/** Return the craft skill supported by a town vendor. */
+export function bodVendorSkill(vendor) {
+  for (const key of [vendor?.vendorKind, vendor?.kind]) {
+    if (Object.hasOwn(vendorSkills,key)) return vendorSkills[key];
+  }
+  return null;
+}
 
-export function tryTurnInBod(world, vendor, player, deedItem, deps = {}) {
-  if (!deedItem?.bod) return { ok: false, reason: 'not-a-bod' };
-  const bod = deedItem.bod;
-  // Skill gate.
-  const acceptsSkill = vendor?.bodAcceptsSkill;
-  if (acceptsSkill && Array.isArray(acceptsSkill) && !acceptsSkill.includes(bod.skill)) {
-    return { ok: false, reason: 'wrong-skill' };
+function complete(bod) {
+  return bod?.large
+    ? bod.slots?.length > 0 && isLargeBodComplete(bod)
+    : bod?.quantity > 0 && bod.progress >= bod.quantity;
+}
+
+/** A completed deed bound to a larger order cannot be redeemed separately. */
+export function canClaimBod(item) {
+  return complete(item?.bod) && !item.bod.boundTo;
+}
+
+const settling = new WeakSet();
+function settleBod(world, player, deed, vendor, rewards, deps) {
+  if (!player || !deed || world.items.get(deed.serial) !== deed || settling.has(deed)) return null;
+  if (!canClaimBod(deed) || !rewards.length) return null;
+  const pack = backpack(world, player);
+  if (!pack) return null;
+  const carried = new Set(deeds(world, player));
+  const held = deps.held === deed && player.client?.heldItem === deed && deed.parent === player.serial;
+  if (!carried.has(deed) && !held) return null;
+  const bod = deed.bod;
+  const consumed = new Set([deed]);
+  for (const slot of bod.large ? bod.slots : []) {
+    const child = world.items.get(slot.smallBodSerial);
+    const small = child?.bod;
+    if (
+      !carried.has(child) ||
+      consumed.has(child) ||
+      !complete(small) ||
+      small.large ||
+      small.itemId !== slot.itemId ||
+      small.skill !== bod.skill ||
+      (small.boundTo && small.boundTo !== deed.serial) ||
+      small.material !== bod.material ||
+      !!small.exceptional !== !!bod.exceptional
+    )
+      return null;
+    consumed.add(child);
   }
-  // Completion gate.
-  if (bod.large) {
-    if (!isLargeBodComplete(bod)) return { ok: false, reason: 'large-incomplete' };
-  } else {
-    if ((bod.progress ?? 0) < (bod.quantity ?? 0)) return { ok: false, reason: 'incomplete' };
-  }
-  // Compute gold reward — quantity × material multiplier × exceptional bonus.
-  const matMul = bod.material === 'iron' ? 1
-               : (MATERIALS.indexOf(bod.material ?? 'iron') + 1) || 1;
-  const exMul = bod.exceptional ? 2 : 1;
-  const baseUnits = bod.large
-    ? bod.slots.reduce((n, s) => n + (s.done ? 1 : 0), 0) * 5
-    : (bod.quantity ?? 10);
-  const goldReward = baseUnits * 25 * matMul * exMul;
-  // Credit gold + remove the deed.
-  if (typeof deps.giveGold === 'function') {
-    deps.giveGold(world, player, goldReward);
-  } else if (typeof player.gold === 'number') {
-    player.gold = (player.gold | 0) + goldReward;
-  }
-  destroyBodItem(world, deedItem.serial, deps);
-  // Cascading: drop bound small deeds when finishing a large.
-  if (bod.large && Array.isArray(bod.slots)) {
-    for (const slot of bod.slots) {
-      if (slot.smallBodSerial) {
-        destroyBodItem(world, slot.smallBodSerial, deps);
-      }
+  // Old saves only pointed from the parent to the child.
+  if (!bod.large)
+    for (const other of carried) {
+      if (other.bod.large && other.bod.slots.some((s) => s.smallBodSerial === deed.serial)) return null;
     }
+  const slots = [...containerChildren(world, pack.serial)].length;
+  const released = [...consumed].filter((it) => it.parent === pack.serial).length;
+  if (slots - released + rewards.length > (pack.capacity ?? 125)) return null;
+  for (const it of consumed) if (settling.has(it)) return null;
+  for (const it of consumed) settling.add(it);
+  try {
+    const made = [];
+    const ok = mutateInventory(world, () => {
+      try {
+        for (const row of rewards) {
+          const item = (deps.createItem ?? createItem)(world, {
+            ...row,
+            amount: row.amount ?? 1,
+            parent: pack.serial,
+            gridX: 35 + made.length * 22,
+            gridY: 45,
+            map: player.map,
+          });
+          if (!item) throw new Error('reward unavailable');
+          made.push(item);
+        }
+      } catch {
+        for (const item of made) destroyWorldItem(world, item.serial);
+        return false;
+      }
+      for (const it of consumed) destroyWorldItem(world, it.serial);
+      return true;
+    });
+    if (!ok) return null;
+    const gold = made.reduce((n, i) => n + (i.itemId === 0xeed ? i.amount : 0), 0);
+    (world.events ?? deps.events)?.emit?.('bod:turnedIn', { player, bod, deed, vendor, gold });
+    for (const item of consumed) player.client?.send?.(removeEntity(item.serial));
+    for (const item of made) player.client?.send?.(containerContentUpdate(item, pack.serial));
+    player.client?.sendSystemMessage?.(
+      `Bulk order accepted. ${made.map((i) => `${i.amount}× ${i.name}`).join(', ')}.`,
+    );
+    return { ok: true, gold, item: made[0] };
+  } finally {
+    for (const it of consumed) settling.delete(it);
   }
-  player.client?.sendSystemMessage?.(
-    `Bulk order accepted. ${goldReward} gold paid. ${bod.reward}`,
-  );
-  deps.events?.emit?.('bod:turnedIn', { player, vendor, bod, gold: goldReward });
-  return { ok: true, gold: goldReward };
+}
+
+/** Exchange one completed order for its vendor payout. */
+export function tryTurnInBod(world, vendor, player, deedItem, deps = {}) {
+  const bod = deedItem?.bod;
+  if (!bod) return { ok: false, reason: 'not-a-bod' };
+  const trader = vendor?.kind === 'bod-rewarder';
+  if (
+    !vendor ||
+    world.mobiles.get(vendor.serial) !== vendor ||
+    vendor === player ||
+    vendor.isPlayer ||
+    vendor.map !== player.map ||
+    Math.max(Math.abs(vendor.x - player.x), Math.abs(vendor.y - player.y)) > (deps.held ? 2 : 4)
+  )
+    return { ok: false, reason: 'too-far' };
+  const accepts = Array.isArray(vendor.bodAcceptsSkill)
+    ? vendor.bodAcceptsSkill.includes(bod.skill)
+    : trader || bodVendorSkill(vendor) === bod.skill;
+  if (!accepts) return { ok: false, reason: 'wrong-skill' };
+  if (!canClaimBod(deedItem)) return { ok: false, reason: 'incomplete-or-bound' };
+  const multiplier = Math.max(1, MATERIALS.indexOf(bod.material) + 1) * (bod.exceptional ? 2 : 1);
+  const gold = deps.offer?.gold ?? (bod.large ? bod.slots.length * 5 : bod.quantity) * 25 * multiplier;
+  const rewards = [{ itemId: 0xeed, amount: gold, name: 'gold', stackable: true }];
+  if (deps.offer?.special) rewards.push(deps.offer.special);
+  return settleBod(world, player, deedItem, vendor, rewards, deps) ?? { ok: false, reason: 'check-backpack' };
 }
 
 // ---- Reward selection -----------------------------------------------------
@@ -626,9 +659,9 @@ export function bodRewardTier(bod) {
   pts += matIdx * 8;
   if (bod.large) pts *= 1.5;
   if (pts >= 120) return 4;
-  if (pts >= 80)  return 3;
-  if (pts >= 50)  return 2;
-  if (pts >= 30)  return 1;
+  if (pts >= 80) return 3;
+  if (pts >= 50) return 2;
+  if (pts >= 30) return 1;
   return 0;
 }
 
@@ -639,30 +672,30 @@ export function bodRewardTier(bod) {
  */
 const REWARD_POOLS = [
   // Tier 0 — small gold pile (always 100..200 gp).
-  [{ itemId: 0x0EED, hue: 0, amountRange: [100, 200], name: 'gold' }],
+  [{ itemId: 0x0eed, hue: 0, amountRange: [100, 200], name: 'gold' }],
   // Tier 1 — ingots / cloth bundle.
   [
-    { itemId: 0x1BEF, hue: 0, amountRange: [10, 20], name: 'iron ingot' },
+    { itemId: 0x1bef, hue: 0, amountRange: [10, 20], name: 'iron ingot' },
     { itemId: 0x1766, hue: 0, amountRange: [5, 10], name: 'bolt of cloth' },
-    { itemId: 0x0EED, hue: 0, amountRange: [400, 800], name: 'gold' },
+    { itemId: 0x0eed, hue: 0, amountRange: [400, 800], name: 'gold' },
   ],
   // Tier 2 — runic tool (basic dull-copper / spined leather).
   [
-    { itemId: 0x13E3, hue: 0x973, name: 'dull copper runic hammer', amount: 1, charges: 30 },
-    { itemId: 0x13E4, hue: 0x21E, name: 'spined leather runic sewing kit', amount: 1, charges: 30 },
-    { itemId: 0x0EED, hue: 0, amountRange: [1500, 3000], name: 'gold' },
+    { itemId: 0x13e3, hue: 0x973, name: 'dull copper runic hammer', amount: 1, charges: 30 },
+    { itemId: 0x13e4, hue: 0x21e, name: 'spined leather runic sewing kit', amount: 1, charges: 30 },
+    { itemId: 0x0eed, hue: 0, amountRange: [1500, 3000], name: 'gold' },
   ],
   // Tier 3 — recipe scroll / coloured runic tool.
   [
-    { itemId: 0x13E3, hue: 0x966, name: 'shadow iron runic hammer', amount: 1, charges: 25 },
-    { itemId: 0x14F0, hue: 0x47E, name: 'recipe scroll', amount: 1 },
-    { itemId: 0x0EED, hue: 0, amountRange: [5000, 8000], name: 'gold' },
+    { itemId: 0x13e3, hue: 0x966, name: 'shadow iron runic hammer', amount: 1, charges: 25 },
+    { itemId: 0x14f0, hue: 0x47e, name: 'recipe scroll', amount: 1 },
+    { itemId: 0x0eed, hue: 0, amountRange: [5000, 8000], name: 'gold' },
   ],
   // Tier 4 — top-tier (valorite-class).
   [
-    { itemId: 0x13E3, hue: 0x8AB, name: 'valorite runic hammer', amount: 1, charges: 20 },
-    { itemId: 0x14F0, hue: 0x97B, name: 'rare crafting recipe', amount: 1 },
-    { itemId: 0x0EED, hue: 0, amountRange: [15000, 25000], name: 'gold' },
+    { itemId: 0x13e3, hue: 0x8ab, name: 'valorite runic hammer', amount: 1, charges: 20 },
+    { itemId: 0x14f0, hue: 0x97b, name: 'rare crafting recipe', amount: 1 },
+    { itemId: 0x0eed, hue: 0, amountRange: [15000, 25000], name: 'gold' },
   ],
 ];
 
@@ -681,20 +714,9 @@ export function claimBodReward(world, player, deedItem, deps = {}) {
   const amount = pick.amountRange
     ? pick.amountRange[0] + Math.floor(Math.random() * (pick.amountRange[1] - pick.amountRange[0] + 1))
     : (pick.amount ?? 1);
-  const createItem = deps.createItem;
-  let reward = null;
-  if (createItem) {
-    reward = createItem(world, {
-      itemId: pick.itemId, hue: pick.hue ?? 0, amount,
-      parent: player.serial, name: pick.name,
-    });
-    if (reward && pick.charges) reward.charges = pick.charges;
-  }
-  destroyBodItem(world, deedItem.serial, deps);
-  player.client?.sendSystemMessage?.(
-    reward
-      ? `BOD reward claimed: ${amount}× ${pick.name}.`
-      : `BOD reward claimed (tier ${tier}).`,
-  );
-  return reward;
+  const gift = deps.choice == null ? { ...pick, amount } : rollBodReward(bod)[deps.choice];
+  if (!gift) return null;
+  const reward = settleBod(world, player, deedItem, null, [gift], deps)?.item;
+  if (reward && gift.charges) reward.charges = gift.charges;
+  return reward ?? null;
 }

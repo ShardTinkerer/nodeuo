@@ -156,6 +156,16 @@ export class Participant {
       if (
         message.feature === 'combat.timeline' &&
         hit?.event === 'damage' &&
+        hit.target === this.identity.serial &&
+        hit.hp === 0
+      ) {
+        this.error = new Error(
+          `Participant ${hit.target} died to ${hit.source} for ${hit.amount} ${hit.damageType} damage (max HP ${hit.hpMax})`,
+        );
+      }
+      if (
+        message.feature === 'combat.timeline' &&
+        hit?.event === 'damage' &&
         hit.target === this.spellTarget &&
         hit.source === this.identity.serial &&
         hit.amount > 0

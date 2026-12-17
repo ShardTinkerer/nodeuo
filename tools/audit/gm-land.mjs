@@ -105,6 +105,54 @@ async function checkClassicRelay({ username, password }, create = true, name = '
     socket.destroy();
   }
 }
+// No feature negotiation. Start a live encounter through the stock gump
+// and match the cast and despawn to the creature we actually received.
+async function checkClassicHunt(client, game) {
+  const gumps = [], casters = new Set(), removed = new Set();
+  let mage;
+  for (const id of [0xb0, 0xdd]) client.on(id, (p) => gumps.push(p.slice()));
+  client.on(0x78, (p) => {
+    const packet = Buffer.from(p);
+    if (packet.readUInt16BE(7) === 140) mage = packet.readUInt32BE(3);
+  });
+  client.on(0x6e, (p) => {
+    const packet = Buffer.from(p);
+    if (packet.readUInt16BE(5) === 12) casters.add(packet.readUInt32BE(1));
+  });
+  client.on(0x1d, (p) => removed.add(Buffer.from(p).readUInt32BE(1)));
+  async function until(fn, label) {
+    for (let i=0; i<160; i++) {
+      const result = await fn();
+      if (result) return result;
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+    throw Error('Missing ' + label + ' in classic Hunt');
+  }
+  async function open(packet) {
+    gumps.length = 0;
+    game.write(packet);
+    return until(async () => {
+      while (gumps.length) {
+        const p = gumps.shift();
+        const doc = await (p[0] === 0xb0 ? decodeOpenGump : decodeCompressedGump)(p);
+        if (doc.gumpSerial === 0x474d4c42) return doc;
+      }
+    }, 'gump');
+  }
+  const main = await open(buildUnicodeSpeech('[gmland'));
+  const trials = await open(workbenchReply(main, 'Challenges'));
+  const menu = await open(workbenchReply(trials, 'Hunt · live AI'));
+  game.write(workbenchReply(menu, 'Mage · casting'));
+  try {
+    await until(() => mage, 'orcish mage');
+    await until(() => casters.has(mage), 'cast animation');
+  } finally {
+    game.write(buildUnicodeSpeech('[gmland hunt stop'));
+  }
+  await until(() => removed.has(mage), 'despawn');
+  console.log('Classic Hunt over TCP: stock menu, spawn, cast and despawn OK');
+}
+
 // A TCP character plays through the watch without accepting any NodeUO features.
 async function checkClassicWatch(client, game) {
   const lamps = new Map(),
@@ -360,7 +408,7 @@ async function checkWorkbench({ c, receive, messages, next, player }) {
   await click('Clear summoned waves');
   await poll();
   assert.equal(lab.info.entities, baseline + 3, 'Clearing requires confirmation');
-  await click('Confirm clearing all test waves');
+  await click('Confirm clear waves');
   has('Waves removed.');
   await poll();
   assert.equal(lab.info.entities, baseline);
@@ -552,6 +600,7 @@ try {
   assert.match(staffPass.username, /^staff_[a-f0-9]{20}$/);
   const staffSerial = await checkClassicRelay(
     staffPass, true, 'Edwin', async (client, game) => {
+      if (process.argv.includes('--hunt')) await checkClassicHunt(client, game);
       if (process.argv.includes('--watch')) await checkClassicWatch(client, game);
       if (process.argv.includes('--aurora')) await checkClassicAurora(client, game);
     },
@@ -651,7 +700,7 @@ try {
     current.close();
     const { renderLab } = await import('../../apps/client/scripts/smoke-live-green-acres.mjs');
     const { compareRender, imageOptions } = await import('./gm-land-images.mjs');
-    await compareRender(() => renderLab(lab), imageOptions(process.argv.slice(2).filter(arg => !['--walk', '--watch', '--aurora'].includes(arg))));
+    await compareRender(() => renderLab(lab), imageOptions(process.argv.slice(2).filter(arg => !['--walk', '--watch', '--aurora', '--hunt'].includes(arg))));
   }
   const marker = JSON.parse(
     await readFile(path.join(lab.root, lab.index.world, 'save/green-acres.json'), 'utf8'),

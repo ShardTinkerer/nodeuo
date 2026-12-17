@@ -61,15 +61,18 @@ function _dealDamage(mob, amount, source = null) {
 }
 
 /**
- * Apply poison of the given level to a mobile. Replaces any weaker poison
- * already attached; refuses to downgrade an active stronger poison.
+ * Apply poison of the given level to a mobile. A boss rider or a spell
+ * may shorten a dose, but never multiply its configured number of pulses.
+ * Refuses to downgrade an active stronger poison.
  *
  * @param {*} mob
  * @param {PoisonLevel} level
+ * @param {*} [source]
+ * @param {number} [durationMs]
  * @returns {boolean} true if the effect was attached / refreshed
  */
-export function applyPoison(mob, level, source = null) {
-  if (!mob) return false;
+export function applyPoison(mob, level, source = null, durationMs = Infinity) {
+  if (!mob || mob.ghost || mob.dead || mob.hp <= 0 || !(durationMs > 0)) return false;
   // Audit #38 P1 #1 — Stone Form grants poison immunity. ServUO
   // `StoneFormSpell.CheckImmunity` short-circuits Poison.ApplyPoison.
   if (mob._stoneForm) return false;
@@ -95,79 +98,76 @@ export function applyPoison(mob, level, source = null) {
     if (cur && (cur.data?.level ?? 0) >= lvl) return false;
   }
 
-  const totalMs = def.intervalMs * def.count;
-  apply(mob, {
-    name: 'poison',
-    durationMs: totalMs,
-    tickIntervalMs: def.intervalMs,
-    data: { level: lvl, source: source?.serial ?? null, ticksRemaining: def.count },
-    tick(target, world) {
-      if (!target || target.hp <= 0) {
-        remove(target, 'poison', world);
-        return;
-      }
-      const e = target.effects?.find((x) => x.name === 'poison');
-      const dmg = (def.minDmg + Math.floor(Math.random() * (def.maxDmg - def.minDmg + 1)))
-                  * def.scalar / 100;
-      const rounded = Math.max(1, Math.round(dmg));
-      _dealDamage(target, rounded, source);
-      if (e && e.data) e.data.ticksRemaining = (e.data.ticksRemaining ?? 0) - 1;
-    },
-    onRemove(target) {
-      // ServUO clears the poisoned flag on m_Mobile when no Poison is
-      // active — same here so the 0x77 status flag goes false.
-      if (target) target.poisoned = false;
-    },
-  });
-  // Compatibility flags consumed by older code (visibility, lore command).
-  mob.poisoned = true;
-  mob.poisonLevel = lvl;
-  // Persistence stamp — the `effects[]` tick handler is a closure and
-  // doesn't survive JSON serialisation. We persist the raw fields and
-  // re-attach the timer on restoreWorld via `reapplyPoisonAfterRestore`.
-  mob._poisonExpiresAt   = Date.now() + totalMs;
-  mob._poisonSourceSerial = source?.serial ?? 0;
+  const now = Date.now();
+  const duration = Math.min(durationMs, def.intervalMs * def.count);
+  attachPoison(mob, lvl, source?.serial ?? 0, now + duration, now);
   return true;
 }
 
-/** Called by `world/persistence.js` after restoreWorld to re-attach the
- *  poison tick handler for every mobile that was poisoned at save time.
- *  Without this a player poisoned with Deadly logs out and back in
- *  completely cured. ServUO `Mobile.Deserialize` does the equivalent. */
+/** Upper bound for a single dose before combat modifiers. */
+export function poisonDamageCeiling(level, durationMs) {
+  const def = TABLE[level];
+  if (!def) return 0;
+  const pulses = Math.min(def.count, Math.ceil(durationMs / def.intervalMs));
+  return pulses * Math.max(1, Math.round(def.maxDmg * def.scalar / 100));
+}
+
+function clearPoison(mob) {
+  mob.poisoned = false;
+  mob.poisonLevel = 0;
+  mob._poisonExpiresAt = 0;
+  mob._poisonSourceSerial = 0;
+}
+
+// The expiry timestamp fixes both the number of pulses left and their
+// phase. Reconnecting cannot restart an interval or replay missed damage.
+function attachPoison(mob, level, sourceSerial, expiresAt, now) {
+  const def = TABLE[level];
+  const remaining = Math.min(def.count, Math.ceil((expiresAt - now) / def.intervalMs));
+  const data = { level, source: sourceSerial || null, ticksRemaining: remaining };
+  apply(mob, {
+    name: 'poison',
+    expiresAt,
+    lastTickAt: expiresAt - remaining * def.intervalMs,
+    tickIntervalMs: def.intervalMs,
+    fixedPulses: true,
+    data,
+    tick(target, world, at) {
+      if (target.ghost || target.hp <= 0) {
+        remove(target, 'poison', world);
+        return;
+      }
+      const dmg = (def.minDmg + Math.floor(Math.random() * (def.maxDmg - def.minDmg + 1)))
+        * def.scalar / 100;
+      data.ticksRemaining = Math.max(0, Math.min(data.ticksRemaining - 1,
+        Math.ceil((expiresAt - (at ?? Date.now())) / def.intervalMs)));
+      const source = sourceSerial ? world?.mobiles?.get(sourceSerial) ?? null : null;
+      _dealDamage(target, Math.max(1, Math.round(dmg)), source);
+    },
+    onRemove: clearPoison,
+  });
+  mob.poisoned = true;
+  mob.poisonLevel = level;
+  mob._poisonExpiresAt = expiresAt;
+  mob._poisonSourceSerial = sourceSerial;
+}
+
+/** Rebind saved poison after the world is populated and before login. */
 export function reapplyPoisonAfterRestore(world, now = Date.now()) {
   let restored = 0;
-  for (const mob of world.mobiles?.values?.() ?? []) {
+  for (const mob of world.mobiles.values()) {
+    if (!mob.poisoned && !mob._poisonExpiresAt) continue;
     const exp = mob._poisonExpiresAt;
-    const lvl = (mob.poisonLevel | 0);
-    if (!exp || exp <= now || !mob.poisoned || lvl <= 0) {
-      mob.poisoned = false;
-      mob.poisonLevel = 0;
-      mob._poisonExpiresAt = 0;
+    const level = mob.poisonLevel;
+    if (!mob.poisoned || mob.ghost || mob.hp <= 0 || !Number.isFinite(exp) || exp <= now
+        || !Number.isInteger(level) || !TABLE[level]) {
+      clearPoison(mob);
+      mob.flags &= ~0x04;
       continue;
     }
-    // Re-run applyPoison so the timer + tick handler are restored. The
-    // existing `effects[]` entry (none after restore — closures stripped)
-    // is rebuilt; we manually shrink the duration to the remaining
-    // window so a 9-second-into-Deadly poison doesn't refill to 16 s.
-    const def = TABLE[lvl];
-    if (!def) continue;
-    const remainMs = exp - now;
-    const remainingTicks = Math.max(1, Math.ceil(remainMs / def.intervalMs));
-    apply(mob, {
-      name: 'poison',
-      durationMs: remainMs,
-      tickIntervalMs: def.intervalMs,
-      data: { level: lvl, source: mob._poisonSourceSerial ?? null, ticksRemaining: remainingTicks },
-      tick(target) {
-        if (!target || target.hp <= 0) { remove(target, 'poison', world); return; }
-        const e = target.effects?.find((x) => x.name === 'poison');
-        const dmg = (def.minDmg + Math.floor(Math.random() * (def.maxDmg - def.minDmg + 1)))
-                    * def.scalar / 100;
-        _dealDamage(target, Math.max(1, Math.round(dmg)), null);
-        if (e && e.data) e.data.ticksRemaining = (e.data.ticksRemaining ?? 0) - 1;
-      },
-      onRemove(target) { if (target) target.poisoned = false; },
-    });
+    attachPoison(mob, level, mob._poisonSourceSerial ?? 0, exp, now);
+    // The status-icon observer is installed later during server boot.
+    mob.flags = (mob.flags ?? 0) | 0x04;
     restored++;
   }
   return restored;
@@ -210,25 +210,19 @@ export function curingChance(mob, curingSkill = 0) {
  * success.
  */
 export function attemptCure(mob, curingSkill = 100, world = null) {
-  if (!has(mob, 'poison')) return true;          // nothing to cure
-  const p = curingChance(mob, curingSkill);
-  if (Math.random() < p) {
-    remove(mob, 'poison', world);
-    mob.poisoned = false;
-    mob.poisonLevel = 0;
-    return true;
-  }
-  return false;
+  if (has(mob, 'poison') && Math.random() >= curingChance(mob, curingSkill)) return false;
+  forceCure(mob, world);
+  return true;
 }
 
 /** Force-clear poison without a roll — used by Cleanse By Fire / GM. */
 export function forceCure(mob, world = null) {
-  if (remove(mob, 'poison', world)) {
-    mob.poisoned = false;
-    mob.poisonLevel = 0;
-    return true;
-  }
-  return false;
+  // Legacy imports may carry poison flags without an active effect.
+  if (!mob) return false;
+  const removed = remove(mob, 'poison', world);
+  if (!removed && !mob.poisoned && !mob._poisonExpiresAt) return false;
+  clearPoison(mob);
+  return true;
 }
 
 /** Current poison level (0..4) or -1 if not poisoned. */

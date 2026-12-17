@@ -126,7 +126,7 @@ const QUESTS = [
     description: 'Donate iron ingots to the Magincia mint.',
     giverKind: 'MintMaster',
     objectives: [{ type: 'collect', itemType: 'iron-ingot', count: 1000 }],
-    rewards: [{ type: 'item', itemType: 'mint-donation-cloak' }],
+    rewards: [{ type: 'item', itemType: 'mint-donation-cloak', fallbackDefinitionId: 'cloak', name: 'Cloak of Generosity' }],
     unique: false,
   },
 
@@ -169,7 +169,7 @@ const QUESTS = [
     description: 'Collect 3 Solen Eggs for the Naturalist.',
     giverKind: 'SolenNaturalist',
     objectives: [{ type: 'collect', itemType: 'solen-egg', count: 3 }],
-    rewards: [{ type: 'item', itemType: 'solen-research-notes' }, { type: 'gold', amount: 250 }],
+    rewards: [{ type: 'item', itemType: 'solen-research-notes', fallbackDefinitionId: 'Note', name: 'Solen Research Notes' }, { type: 'gold', amount: 250 }],
     unique: false,
   },
 
@@ -179,7 +179,7 @@ const QUESTS = [
     title: 'The Mad Scientist',
     description: 'Acquire 5 alchemy reagents for the alchemist.',
     giverKind: 'MadAlchemist',
-    objectives: [{ type: 'collect', itemType: 'mandrake-root', count: 5 }],
+    objectives: [{ type: 'collect', itemType: 'mandrake-root', definitionId: 'reagent-mandrake', count: 5 }],
     rewards: [{ type: 'item', itemType: 'heartwood-trinket' }],
     unique: false,
   },
@@ -365,7 +365,12 @@ export default function register(api) {
   }
   const registered = [];
   for (const q of QUESTS) {
-    try { reg(q); registered.push(q.id); }
+    // These are physical hand-ins. The journal and turn-in command must
+    // check the exact item definition, even when another goal tracks kills.
+    const objectives = q.objectives.map(o => o.type === 'collect'
+      ? { ...o, inventory: true, definitionId: o.definitionId ?? o.itemType }
+      : o);
+    try { reg({ ...q, objectives }); registered.push(q.id); }
     catch (e) {
       // Quest already registered (hot-reload race) — ignore.
       if (!String(e?.message ?? '').includes('Duplicate')) {

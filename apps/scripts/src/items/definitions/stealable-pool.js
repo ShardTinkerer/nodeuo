@@ -60,7 +60,8 @@ export const STEALABLE_POOL = Object.freeze({
  *  Caller (spawner.js / boss-spawner) calls this with the freshly
  *  minted mob + its kind. No-op if no pool exists for the kind. */
 export function stampStealable(mob) {
-  if (!mob?.kind) return;
+  // Rebinding AI after a restart must preserve an exhausted stash too.
+  if (!mob?.kind || Array.isArray(mob._stealablePool)) return;
   const pool = STEALABLE_POOL[mob.paragon ? `${mob.kind}-paragon` : mob.kind]
     ?? STEALABLE_POOL[mob.kind];
   if (!pool) return;

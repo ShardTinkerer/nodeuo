@@ -2,8 +2,14 @@
 // We drive the command directly (mocking the script api) rather than
 // routing through the server's speech parser, so this stays hermetic.
 
-import { describe, it, expect, beforeEach } from 'vitest';
+import { describe, it, expect, beforeEach, vi } from 'vitest';
 import registerLoot from '../../scripts/src/commands/economy/loot.js';
+import { World } from '../src/world/world.js';
+import * as corpseRules from '../src/corpse.js';
+import { createItem } from '../src/world/items.js';
+import { createWorldQueryApi } from '../src/world/query-api.js';
+import { createWorldOpsApi } from '../src/world/ops-api.js';
+import { createScriptGameApi } from '../src/script-game-api.js';
 
 const CORPSE_ITEM_ID = 0x2006;
 const GOLD_ITEM_ID   = 0x0EED;
@@ -173,5 +179,143 @@ describe('[loot command', () => {
     placeCorpse(world, 0x4000_0070, 101, 100);
     run('all');
     expect(state._sysmsgs.join(' ')).toMatch(/nothing/);
+  });
+
+  it.each([{ ghost: true }, { dead: true }, { hp: 0 }])('refuses a dead looter %j', flags => {
+    Object.assign(mob, flags);
+    placeCorpse(world, 101, 100, 100);
+    placeGold(world, 102, 101, 99);
+    run('all');
+    expect(mob.gold).toBe(0);
+    expect(world.items.has(102)).toBe(true);
+  });
+
+  it.each([{ parent: 999 }, { map: 0 }, { z: 17 }, { z: -17 }, { nodeUOWorldLayer: 'other' }, { locked: true }])(
+    'does not loot an inaccessible corpse %j', flags => {
+      placeCorpse(world, 101, 100, 100);
+      Object.assign(world.items.get(101), flags);
+      placeGold(world, 102, 101, 99);
+      run();
+      expect(mob.gold).toBe(0);
+      expect(world.items.has(102)).toBe(true);
+    },
+  );
+
+  it('respects the shared private loot phase for both modes and fails closed if unavailable', () => {
+    placeCorpse(world, 101, 100, 100);
+    const corpse = world.items.get(101);
+    Object.assign(corpse, { lootLockUntil: Date.now() + 10000, lootOwnerSerial: 60 });
+    placeGold(world, 102, 101, 57);
+    run();
+    expect(mob.gold).toBe(0);
+    api.corpse = { canLootCorpse: vi.fn(() => false) };
+    run('all');
+    expect(api.corpse.canLootCorpse).toHaveBeenCalledWith(world, corpse, mob);
+    expect(mob.gold).toBe(0);
+    api.corpse.canLootCorpse.mockReturnValue(true);
+    run();
+    expect(mob.gold).toBe(57);
+  });
+
+  it('preserves immovable funds and other accounts’ rewards even inside nested bags', () => {
+    mob.accountName = 'Alice';
+    placeCorpse(world, 101, 100, 100);
+    placeGold(world, 102, 101, 57);
+    world.items.get(102).movable = false;
+    for (const [serial, parent, owner] of [[103, 101], [104, 103], [105, 104, 'Bob'], [106, 101, 'ALICE']]) {
+      world.items.set(serial, { serial, parent, itemId: 0xe75, gumpId: 0x3c, accountBound: !!owner, boundAccount: owner });
+    }
+    run('all');
+    expect(mob.gold).toBe(0);
+    expect(world.items.get(103).parent).toBe(101);
+    expect(world.items.get(105).parent).toBe(104);
+    expect(world.items.get(106).parent).toBe(0x4000_0F00);
+  });
+
+  it('credits only confirmed removals and transfers, including on retry', () => {
+    placeCorpse(world, 101, 100, 100);
+    placeGold(world, 102, 101, 57);
+    world.items.set(103, { serial: 103, parent: 101, itemId: 0xf13 });
+    mob.client = { send: vi.fn() };
+    api.game.item = { destroy: vi.fn(() => true), move: vi.fn(() => null) };
+    run('all');
+    api.game.item.destroy.mockImplementation(() => { throw new Error('not removed'); });
+    run('all');
+    expect(mob.gold).toBe(0);
+    expect(mob.client.send).not.toHaveBeenCalled();
+    expect(world.items.get(103).parent).toBe(101);
+    delete api.game.item;
+    run('all');
+    run('all');
+    expect(mob.gold).toBe(57);
+    expect(world.items.get(103).parent).toBe(0x4000_0F00);
+  });
+
+  it('respects the live capacity check, still crediting gold directly to the purse', () => {
+    placeCorpse(world, 101, 100, 100);
+    placeGold(world, 102, 101, 57);
+    const heavy = { serial: 103, parent: 101, itemId: 0xf13 };
+    world.items.set(103, heavy);
+    api.corpse = { canCarryLoot: vi.fn(() => false) };
+    run('all');
+    expect(api.corpse.canCarryLoot).toHaveBeenCalledExactlyOnceWith(world, mob, heavy);
+    expect(heavy.parent).toBe(101);
+    expect(mob.gold).toBe(57);
+  });
+
+  it('requires explicit party consent for early player recovery and checks the full bag weight', () => {
+    api.corpse = corpseRules;
+    placeCorpse(world, 101, 100, 100);
+    Object.assign(world.items.get(101), {
+      lootLockUntil: Date.now() + 10000, lootOwnerSerial: 60, recoveryLock: true,
+    });
+    const party = { members: [60, mob.serial], canLoot: new Map() };
+    mob._party = party;
+    world.mobiles.set(60, { serial: 60, _party: party });
+    placeGold(world, 102, 101, 57);
+    world.items.set(103, { serial: 103, parent: 101, itemId: 0xe75, gumpId: 0x3c });
+    world.items.set(104, { serial: 104, parent: 103, itemId: 0x1bf2, weight: 10, amount: 1000 });
+    run('all');
+    expect(mob.gold).toBe(0);
+    party.canLoot.set(60, true);
+    run('all');
+    expect(mob.gold).toBe(57);
+    expect(world.items.get(103).parent).toBe(101);
+  });
+
+  it('uses the live indexes even on empty retries and notifies only in-range viewers of this corpse', () => {
+    const shard = new World();
+    const live = makeApi(shard);
+    live.corpse = corpseRules;
+    live.query = createWorldQueryApi(shard);
+    live.ops = createWorldOpsApi(shard);
+    live.game = createScriptGameApi(live);
+    registerLoot(live);
+    const actor = shard.createMobile({ name: 'Alice', map: 1, x: 100, y: 100, z: 0 });
+    const source = createItem(shard, { itemId: CORPSE_ITEM_ID, map: 1, x: 100, y: 100, z: 16 });
+    const pack = createItem(shard, { itemId: 0xe75, layer: 21, parent: actor.serial });
+    const bag = createItem(shard, { itemId: 0xe75, gumpId: 0x3c, parent: source.serial });
+    createItem(shard, { itemId: 0xf13, parent: bag.serial });
+    createItem(shard, { itemId: GOLD_ITEM_ID, amount: 25, parent: source.serial });
+    const viewer = (x, updateRange, open, map = 1) => {
+      const m = shard.createMobile({ name: 'Bob', x, y: 100, map, z: 0 });
+      m.client = { send: vi.fn(), updateRange, openContainers: new Set(open ? [source.serial] : []) };
+      return m.client;
+    };
+    const far = viewer(120, 18, true);
+    const wide = viewer(120, 24, true);
+    const closed = viewer(101, 18, false);
+    const elsewhere = viewer(101, 24, true, 0);
+    const actorState = actor.client = { ...makeState(actor), send: vi.fn() };
+    const itemScan = vi.spyOn(shard.items, 'values');
+    const mobileScan = vi.spyOn(shard.mobiles, 'values');
+    for (let i = 0; i < 2; i++) live._cmds.get('loot').run({ state: actorState, sender: actor }, ['all']);
+    expect(actor.gold).toBe(25);
+    expect(bag.parent).toBe(pack.serial);
+    expect(shard._childrenByParent.has(source.serial)).toBe(false);
+    expect(wide.send).toHaveBeenCalledTimes(2);
+    for (const client of [closed, far, elsewhere]) expect(client.send).not.toHaveBeenCalled();
+    expect(itemScan).not.toHaveBeenCalled();
+    expect(mobileScan).not.toHaveBeenCalled();
   });
 });

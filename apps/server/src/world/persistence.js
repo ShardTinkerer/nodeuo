@@ -131,7 +131,7 @@ const MOBILE_EXT_KEYS = [
   // the restored mob keeps its original spawn rect after restart.
   'homeX', 'homeY', 'homeZ', 'homeRange', 'spawnerId',
   // XmlSpawner attachments/properties stamped on spawned mobiles.
-  '_xmlAttach', '_xmlData', '_xmlSpawnerEntry',
+  '_xmlAttach', '_xmlData', '_xmlSpawnerEntry', 'xmlAiOverride', 'graphFallback',
   'controlMaster', 'controlled', 'team', 'invulnerable',
   // Pet survival + obedience state — bug-hunt #6 P1 #5. Without these
   // on the whitelist a starving pet round-trips back to a satiated 18/100
@@ -260,7 +260,8 @@ const MOBILE_EXT_KEYS = [
   // PHASE CY: paragon flag + saved originals so the buff round-trips
   // and admin commands can un-paragon cleanly.
   'paragon', '_origName', '_origHue', '_origHpMax', '_origStr',
-  '_stealableLoot', '_stealablePool',
+  '_origDex', '_origInt', '_origFame', '_origKarma', '_origSkills', '_paragonDmgBonus',
+  '_stealableLoot', '_stealablePool', '_stealNextAt',
   // PHASE DF: pet training xp + level + saved baseline for level-up
   // resolution. BUGFIX #74: without these on the whitelist, every pet
   // would silently reset to level 0 on save→load and the player's
@@ -317,7 +318,7 @@ const MOBILE_EXT_KEYS = [
   '_hasShield',
   // Audit #32 P1 #2 — Thieves Guild membership. Without persisting,
   // `[joinguild thieves` would re-prompt on every relog.
-  'npcGuild',
+  'npcGuild', '_guildMembership', 'lootTable',
   // Audit #32 P3 #16 — transformation / chivalry / necro buff timers.
   // Without these on the whitelist a relog cures all transformations
   // mid-buff. Cluster covers the highest-traffic items; ethics + bard
@@ -502,7 +503,7 @@ const ITEM_EXT_KEYS = [
   'script', 'equipLayer', 'clothing', 'slot', 'weight', 'stackable',
   '_sigilTown', '_worldContentSeed', '_gauntletKey', '_isDarkAltar',
   '_skyGardenTree', '_skyGardenSpecies', '_skyGardenOwner', '_skyGardenLastHarvestAt', '_skyGardenBonsai',
-  'blessed', 'newbied', 'accountBound', 'boundAccount', 'schemaDiscoveries', 'schemaSpells',
+  'blessed', 'newbied', 'accountBound', 'boundAccount', 'activityReward', 'schemaDiscoveries', 'schemaSpells',
   'schemaOwnerAccount', 'schemaSpellId', 'schemaSpellName', 'schemaCharge',
   'schemaActive', 'schemaTargetSerial', 'schemaNextRunAt',
   '_xmlAttach', '_xmlData', '_xmlSpawnerEntry',
@@ -667,6 +668,7 @@ const ITEM_EXT_KEYS = [
   // anything that shouldn't disappear unattended).
   'decayAt', '_noDecay', 'eventBarrier',
   'sourceKind', 'sourceDefinitionId', 'sourceBody', 'sourceWasPlayer', 'carveYields', 'carvedAt',
+  'lootLockUntil', 'lootOwnerSerial', 'recoveryLock',
   // Spellbook marker — set by `handleUseReq` the first time a spellbook
   // graphic gets opened. The hand-mutex (`handleWearItem`) reads it to
   // allow staff (2H weapon) + spellbook (1H slot) to coexist, which is

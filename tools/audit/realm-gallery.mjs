@@ -4,9 +4,18 @@ import { resolve } from 'node:path';
 const tide = process.argv.includes('--tide');
 const watch = process.argv.includes('--watch');
 const aurora = process.argv.includes('--aurora');
-const event = watch || aurora;
+const hunt = process.argv.includes('--hunt');
+const event = watch || aurora || hunt;
 const out = resolve(
-  aurora ? 'artifacts/aurora' : watch ? 'artifacts/watch' : tide ? 'artifacts/tide' : 'artifacts/realm',
+  hunt
+    ? 'artifacts/hunt'
+    : aurora
+      ? 'artifacts/aurora'
+      : watch
+        ? 'artifacts/watch'
+        : tide
+          ? 'artifacts/tide'
+          : 'artifacts/realm',
 );
 await mkdir(out, { recursive: true });
 const seasons = ['spring', 'summer', 'autumn', 'winter'];
@@ -181,6 +190,50 @@ if (aurora) {
     ['shard', 'A keepsake', '2D', cape, 'The server confirms delivery of the shard to the performer.'],
   );
 }
+if (hunt) {
+  const ring = 'GM Land · Arena / 5718, 1157';
+  scenes.splice(
+    0,
+    scenes.length,
+    [
+      'patrol-3d',
+      'The mixed patrol',
+      '3D',
+      ring,
+      'The orc closes in while the archer and mage keep their distance. Drag the slider to see the empty arena.',
+    ],
+    [
+      'patrol-2d',
+      'First contact',
+      '2D',
+      ring,
+      'Amber marks a visible enemy turning its attention to you. The opening is brief.',
+    ],
+    [
+      'pack-3d',
+      'A pack on the scent',
+      '3D',
+      ring,
+      'Three wolves enter the arena. Compare their silhouettes against the training dummies.',
+    ],
+    ['pack-2d', 'Pack call', '2D', ring, 'Watch the gaps between the wolves as they approach.'],
+    ['flanks-3d', 'Surrounded', '3D', ring, 'A shoulder view of the three wolves taking separate places within reach.'],
+    [
+      'read-2d',
+      'Reading intent',
+      '2D',
+      ring,
+      'Use [gmland hunt read to inspect script, tick count, current target and resources in the journal.',
+    ],
+    [
+      'menu',
+      'Choose an encounter',
+      '2D',
+      'GM Land · Challenges',
+      'Use [gmland hunt to start. These opponents can kill your character. End your own encounter with [gmland hunt stop.',
+    ],
+  );
+}
 const packs = [
   ['classic', 'Classic'],
   ['originals', 'NodeUO Originals'],
@@ -195,17 +248,21 @@ for (const [i, [file, title, mode, location, detail]] of scenes.entries()) {
   const figures = [];
   for (const [folder, pack] of packs) {
     const src = (event ? '' : 'after/') + folder + '/' + file + '.png',
-      before = aurora
-        ? folder + '/' + file.replace('song-', 'quiet-') + '.png'
-        : watch
-          ? folder + '/' + file.replace('lit-', 'dark-') + '.png'
-          : 'before/' + folder + '/' + file + '.png';
+      before = hunt
+        ? folder + '/arena-3d.png'
+        : aurora
+          ? folder + '/' + file.replace('song-', 'quiet-') + '.png'
+          : watch
+            ? folder + '/' + file.replace('lit-', 'dark-') + '.png'
+            : 'before/' + folder + '/' + file + '.png';
     await access(resolve(out, src));
-    const compare = aurora
-      ? file.startsWith('song-')
-      : watch
-        ? file.startsWith('lit-')
-        : (tide || i < original) && (await present(before));
+    const compare = hunt
+      ? file === 'patrol-3d' || file === 'pack-3d'
+      : aurora
+        ? file.startsWith('song-')
+        : watch
+          ? file.startsWith('lit-')
+          : (tide || i < original) && (await present(before));
     if (event && compare) await access(resolve(out, before));
     figures.push(`<figure><figcaption><span>${pack}</span><a href="${src}" target="_blank" rel="noopener">Full size ↗</a></figcaption>
     <div class="frame"><img src="${src}" alt="${pack}, ${title}" width="1440" height="940" loading="${i === 0 ? 'eager' : 'lazy'}">
@@ -221,13 +278,15 @@ for (const [i, [file, title, mode, location, detail]] of scenes.entries()) {
    <div class="pair">${figures.join('')}</div></section>`);
 }
 const admin = [];
-for (const [file, title] of [
-  ...(aurora ? [['northern-lights', 'Melody editor']] : []),
-  ...(watch ? [['lantern-watch', 'Watch editor']] : []),
-  ...(tide ? [['haunted-tide', 'Route editor']] : []),
-  ['event-score', 'World events'],
-  ['seasons', 'Seasons & wildlife'],
-]) {
+for (const [file, title] of hunt
+  ? []
+  : [
+      ...(aurora ? [['northern-lights', 'Melody editor']] : []),
+      ...(watch ? [['lantern-watch', 'Watch editor']] : []),
+      ...(tide ? [['haunted-tide', 'Route editor']] : []),
+      ['event-score', 'World events'],
+      ['seasons', 'Seasons & wildlife'],
+    ]) {
   const href = '../director/' + file + '.png';
   if (await present(href)) admin.push(`<a href="${href}" target="_blank" rel="noopener">${title} ↗</a>`);
 }
@@ -243,7 +302,7 @@ await writeFile(
   resolve(out, 'index.html'),
   `<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>NodeUO • ${aurora ? 'The Northern Lights' : watch ? 'The Lantern Watch' : tide ? 'The Haunted Tide' : 'A year in Trammel'}</title>
+<title>NodeUO • ${hunt ? 'The Hunt' : aurora ? 'The Northern Lights' : watch ? 'The Lantern Watch' : tide ? 'The Haunted Tide' : 'A year in Trammel'}</title>
 <style>
 *{box-sizing:border-box}body{max-width:2100px;margin:auto;background:radial-gradient(ellipse at 75% -5%,#1b3938,transparent 58vh),#0b1214;color:#f5e7cc;font:16px/1.45 system-ui,sans-serif;padding:42px 3.2vw}
 header{margin-bottom:20px}h1,h2{font:normal clamp(38px,5vw,81px)/1.1 Georgia,serif;margin:7px 0 16px}
@@ -263,10 +322,10 @@ input{position:absolute;inset:0;width:100%;height:100%;cursor:ew-resize;opacity:
 .frame:focus-within{outline:2px solid #76ccbd}i{position:absolute;left:var(--split);top:0;bottom:0;border-left:2px solid #ffe4a9;transform:translateX(-2px)}
 @media(max-width:850px){.pair{grid-template-columns:1fr}nav{gap:7px;position:static}body{padding-top:25px}}
 </style>
-<header><div class="meta">NodeUO &nbsp; / &nbsp; Field journal</div><h1>${aurora ? 'The Northern Lights' : watch ? 'The Lantern Watch' : tide ? 'The Haunted Tide' : 'A year in Trammel'}</h1>
-<p>${aurora ? 'Three crystal voices on a snowy cape. These captures follow the same melody on both art sets. Drag the sliders to reveal the quiet sky before the music.' : watch ? 'Britain at night, captured on a rehearsal shard with both art sets. Drag the sliders to follow the ship from its offshore position to the pier. The light moves independently in each recording.' : 'Two art sets, one journey. Drag across a comparable image to reveal the earlier build on the left. Weather, animation timing and passers-by vary between runs.'}</p></header>
+<header><div class="meta">NodeUO &nbsp; / &nbsp; Field journal</div><h1>${hunt ? 'The Hunt' : aurora ? 'The Northern Lights' : watch ? 'The Lantern Watch' : tide ? 'The Haunted Tide' : 'A year in Trammel'}</h1>
+<p>${hunt ? 'Live opponents on two rehearsal shards. The same scripts run in both views. The test character has extra health. Timing, movement and lighting vary between encounters.' : aurora ? 'Three crystal voices on a snowy cape. These captures follow the same melody on both art sets. Drag the sliders to reveal the quiet sky before the music.' : watch ? 'Britain at night, captured on a rehearsal shard with both art sets. Drag the sliders to follow the ship from its offshore position to the pier. The light moves independently in each recording.' : 'Two art sets, one journey. Drag across a comparable image to reveal the earlier build on the left. Weather, animation timing and passers-by vary between runs.'}</p></header>
 <nav><button data-filter="All" aria-pressed="true">All</button><button data-filter="2D">2D</button><button data-filter="3D">3D</button>
-<a href="#${aurora ? 'song' : watch ? 'lit' : 'spring'}-3d" data-seasons>${aurora ? 'Compare the sky' : watch ? 'Compare signals' : 'Four seasons'} ↓</a>${admin.join(' ')}</nav>
+<a href="#${hunt ? 'pack' : aurora ? 'song' : watch ? 'lit' : 'spring'}-3d" data-seasons>${hunt ? 'Track the wolves' : aurora ? 'Compare the sky' : watch ? 'Compare signals' : 'Four seasons'} ↓</a>${admin.join(' ')}</nav>
 <main>${html.join('')}</main>
 <script>
 for(const f of document.querySelectorAll('figure')){
@@ -278,7 +337,7 @@ for(const btn of document.querySelectorAll('[data-filter]'))btn.onclick=()=>{
  const mode=btn.dataset.filter;
  for(const b of document.querySelectorAll('[data-filter]'))b.setAttribute('aria-pressed',String(btn===b));
  for(const section of document.querySelectorAll('section'))section.hidden=mode!=='All'&&section.dataset.mode!==mode;
- document.querySelector('[data-seasons]').href='#${aurora ? 'song' : watch ? 'lit' : 'spring'}-'+(mode==='2D'?'2d':'3d');scrollTo(0,0);
+ document.querySelector('[data-seasons]').href='#${hunt ? 'pack' : aurora ? 'song' : watch ? 'lit' : 'spring'}-'+(mode==='2D'?'2d':'3d');scrollTo(0,0);
 };
 </script></html>`,
 );

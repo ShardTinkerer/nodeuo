@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { BODY_FALLBACK } from '../../apps/client/src/assets/mobile-atlas.js';
+import { BODY_FALLBACK, genericMobileBody, resolvedMobileBody } from '../../apps/client/src/assets/mobile-atlas.js';
 
 const readJson = (path) => JSON.parse(readFileSync(new URL(path, import.meta.url), 'utf8'));
 const defaultAssetDir = fileURLToPath(new URL('../../apps/client/public/assets/', import.meta.url));
@@ -56,13 +56,12 @@ function frameCount(body) {
 const fallbacks = new Map(Object.entries(BODY_FALLBACK).map(([body, target]) => [Number(body), target]));
 
 function resolvedBody(body) {
-  const alias = mobiles.aliases?.[body];
-  const direct = alias?.body ?? alias?.trueBody ?? body;
+  const direct = resolvedMobileBody(mobiles, body);
   if (frameCount(mobiles.bodies?.[direct]) > 0) return { body: direct, via: direct === body ? 'direct' : 'alias' };
   if (frameCount(mobiles.bodies?.[body]) > 0) return { body, via: 'direct' };
   const fallback = fallbacks.get(body);
   if (fallback != null && frameCount(mobiles.bodies?.[fallback]) > 0) return { body: fallback, via: 'fallback' };
-  const generic = body < 200 ? 9 : body < 400 ? 226 : null;
+  const generic = genericMobileBody(body);
   if (generic != null && frameCount(mobiles.bodies?.[generic]) > 0) return { body: generic, via: 'generic' };
   return null;
 }
@@ -76,7 +75,9 @@ for (const monster of monsters) {
 }
 assert.deepEqual(unresolvedMonsters, [], `monster bodies without render path: ${JSON.stringify(unresolvedMonsters.slice(0, 20))}`);
 assert.deepEqual(genericMonsters, [], `monster bodies using generic art: ${JSON.stringify(genericMonsters.slice(0, 20))}`);
-assert.equal(resolvedBody(52)?.body, 51, 'lava snake must resolve to serpent, never daemon');
+// Modern archives ship the native lava snake. Older exports need a serpent substitute.
+assert.ok([52, 51].includes(resolvedBody(52)?.body), 'lava snake must use native or serpent art');
+assert.equal(BODY_FALLBACK[52], 51, 'missing lava snake must fall back to serpent art');
 assert.notEqual(resolvedBody(238)?.body, 226, 'rat fallback must not be horse-sized');
 
 const missingItems = items.filter(({ itemId }) => Number.isInteger(itemId)

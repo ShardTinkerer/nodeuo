@@ -275,6 +275,19 @@ export function unarmedDamageRange(str) {
   return { lo, hi };
 }
 
+// Natural attacks already include base STR. Magery mutates STR in place
+// and records the offset until removal. Other effects only change
+// effectiveStat. Compare both against the unmodified wrestling threshold.
+function naturalStrengthDelta(attacker, nowMs) {
+  let base = attacker.str | 0;
+  const effects = attacker.effects;
+  if (effects) {
+    for (const effect of effects) base -= effect?.data?.statDeltas?.str ?? 0;
+  }
+  const current = effectiveStat(attacker, 'str', nowMs);
+  return Math.floor(current / 40) - Math.floor(Math.max(0, base) / 40);
+}
+
 /**
  * Multiplier applied to the rolled base damage. Combines Tactics, Anatomy
  * and raw Strength bonuses. At 100/100 Tactics+Anatomy this is roughly
@@ -331,8 +344,9 @@ export function applyArmor(damage, armor) {
  * @param {object} attacker
  * @param {object} defender
  * @param {() => number} [rng]  injected for deterministic tests; defaults to Math.random.
+ * @param {{dmgMin?: number, dmgMax?: number}} [creature] live NPC template for a natural attack.
  */
-export function rollDamage(attacker, defender, rng = Math.random) {
+export function rollDamage(attacker, defender, rng = Math.random, creature = attacker) {
   // Use effective Str so Weaken / Strength buffs alter the swing range
   // (Bug-hunt #6 P2 #2).
   const weaponLo = Number(attacker?._weapon?.minDamage);
@@ -346,13 +360,28 @@ export function rollDamage(attacker, defender, rng = Math.random) {
     attacker._horrificDamageBonus = 0;
     attacker._horrificHpRegen = 0;
   }
-  const { lo, hi } = !hasWeaponRange && horrificActive
+  // A creature's authored damage already accounts for its strength. Running
+  // a 2140 STR dragon through both wrestling and player training multipliers
+  // turns its 8-10 damage into 400+. Keep effects and mitigation below.
+  const natural = !attacker?.isPlayer && !attacker?.client && !hasWeaponRange && !horrificActive
+    && Number.isSafeInteger(creature?.dmgMin) && Number.isSafeInteger(creature?.dmgMax)
+    && creature.dmgMin >= 0 && creature.dmgMax > 0 && creature.dmgMax >= creature.dmgMin;
+  const { lo, hi } = natural
+    ? { lo: creature.dmgMin, hi: creature.dmgMax }
+    : !hasWeaponRange && horrificActive
     ? { lo: 5, hi: 15 }
     : hasWeaponRange
     ? { lo: weaponLo | 0, hi: weaponHi | 0 }
     : unarmedDamageRange(effectiveStat(attacker, 'str'));
   const base = lo + Math.floor(rng() * (hi - lo + 1));
-  let scaled = Math.max(1, Math.floor(base * damageMultiplier(attacker)));
+  let scaled = Math.max(1, natural
+    ? base + naturalStrengthDelta(attacker, nowMs)
+    : Math.floor(base * damageMultiplier(attacker)));
+  // The paragon bonus is additive before armor. Old saves contain the
+  // paragon flag alone, so they use the same +5 as newly promoted NPCs.
+  if (attacker?.paragon && !attacker.isPlayer && !attacker.client) {
+    scaled += attacker._paragonDmgBonus ?? 5;
+  }
 
   // Bushido / Ninjitsu single-shot buff readers. Each cast stamps a
   // `<name>Until` field; mirror the ServUO multipliers and consume the

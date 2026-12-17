@@ -16,7 +16,7 @@
 //   ≥ 120 pts     → gold pile + runic tool (smithy: dull-copper hammer)
 
 import { packItems } from '../../_inventory.js';
-import { destroyItemBySerial } from '../../_items.js';
+import { bodsSystem } from '../../_bods.js';
 import { allMobiles, nearbyClients } from '../../_spatial.js';
 import { createMobile } from '../../_mobiles.js';
 
@@ -25,8 +25,6 @@ const REWARDER_HUE  = 0x044C;     // pale blue uniform
 const RECIPE_SCROLL_ITEM = 0x14F0; // scroll graphic
 const RUNIC_HAMMER_ITEM  = 0x13E3; // smith hammer (with hue)
 const RUNIC_SEWING_KIT   = 0x0F9D; // sewing kit
-const GOLD_PILE_ITEM     = 0x0EED;
-
 function bodPoints(bod) {
   if (!bod) return 0;
   if (bod.large) {
@@ -108,52 +106,11 @@ export default function register(api) {
         return;
       }
       // Find the first completed BoD in the sender's pack.
-      let deed = null;
-      for (const it of packItems(api, sender)) {
-        const bod = it.bod;
-        if (!bod) continue;
-        if (bod.large) {
-          if (bod.slots.every((s) => s.done)) { deed = it; break; }
-        } else if ((bod.progress | 0) >= (bod.quantity | 0)) {
-          deed = it; break;
-        }
-      }
-      if (!deed) {
-        ctx.state.sendSystemMessage('You have no completed bulk orders in your pack.');
-        return;
-      }
-      const reward = rewardFor(deed.bod);
-      if (!api.game.inventory?.findBackpack?.(sender)) {
-        ctx.state.sendSystemMessage('You have no backpack for the reward.');
-        return;
-      }
-      // Grant gold.
-      if (reward.gold > 0) {
-        api.game?.mobile?.giveItem?.(sender, {
-          itemId: GOLD_PILE_ITEM,
-          amount: reward.gold,
-          name: 'gold', movable: true,
-        }, { randomGrid: true });
-      }
-      // Grant special reward if any.
-      if (reward.special) {
-        api.game?.mobile?.giveItem?.(sender, {
-          itemId: reward.special.itemId,
-          hue: reward.special.hue ?? 0,
-          name: reward.special.name,
-          movable: true,
-        }, { randomGrid: true });
-      }
-      // Consume the deed (and its bound small BoDs for large deeds).
-      if (deed.bod.large) {
-        for (const slot of deed.bod.slots) {
-          if (slot.smallBodSerial) destroyItemBySerial(api, slot.smallBodSerial);
-        }
-      }
-      destroyItemBySerial(api, deed.serial);
-      ctx.state.sendSystemMessage(
-        `Turned in: ${deed.bod.label}. ${reward.gold} gp${reward.special ? ` + ${reward.special.name}` : ''}.`,
-      );
+      const bods = bodsSystem(api);
+      const deed = [...packItems(api,sender)].find(item=>bods.canClaimBod(item));
+      if (!deed) return ctx.state.sendSystemMessage('You have no completed bulk orders in your pack.');
+      const result = bods.tryTurnInBod(api.world,trader,sender,deed,{offer:rewardFor(deed.bod)});
+      if (!result.ok) ctx.state.sendSystemMessage(`Bulk order refused: ${result.reason}.`);
     },
   });
 

@@ -76,6 +76,7 @@ export function idlePoseCache() {
         x * x + z * z < (stats.easeActors ? 36 : 81) ||
         (!stats.easeActors && x * sa - z * ca > -4) ||
         m.focused ||
+        m.attentive ||
         m.talking ||
         m.flinch ||
         m.warMode ||

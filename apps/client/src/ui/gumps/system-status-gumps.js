@@ -11,21 +11,6 @@ import { Control } from '../control.js';
 import { net } from '../../net/net-client.js';
 import { bus } from '../../core/event-bus.js';
 
-function buildSpeechCmd(text) {
-  const enc = new TextEncoder();
-  const body = enc.encode(text + '\0');
-  const buf = new Uint8Array(12 + body.length);
-  let o = 0;
-  buf[o++] = 0xAD;
-  buf[o++] = 0x00; buf[o++] = (12 + body.length) & 0xff;
-  buf[o++] = 0;
-  buf[o++] = 0; buf[o++] = 0;
-  buf[o++] = 0; buf[o++] = 0;
-  buf[o++] = 0x45; buf[o++] = 0x4E; buf[o++] = 0x55; buf[o++] = 0;
-  buf.set(body, o);
-  return buf;
-}
-
 /** Generic helper: gump with a scrollable read-out + a row of buttons
  *  that dispatch `[<cmd> <arg>` chat lines. Subclasses override the
  *  `_buttons()` factory and the chat prefix. */
@@ -59,7 +44,7 @@ class CommandPanel extends WindowGump {
     this._scroll.setContentHeight?.(0);
   }
   _issue(line) {
-    try { net.send?.(buildSpeechCmd(line)); } catch { /* ignore */ }
+    try { net.sendCommand(line); } catch { /* ignore */ }
   }
   _buildButtons() { /* override */ }
 }
@@ -184,7 +169,3 @@ export class FactionSigilsGump extends CommandPanel {
     this._issue('[sigils');
   }
 }
-
-export const veteranRewardsGump = new VeteranRewardsGump();
-export const huntmasterGump = new HuntmasterGump();
-export const factionSigilsGump = new FactionSigilsGump();

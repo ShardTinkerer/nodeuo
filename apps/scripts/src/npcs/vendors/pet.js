@@ -1,4 +1,4 @@
-import { allMobiles } from '../../_spatial.js';
+import { approach, distance, eligible, face, inReach, visible } from '../ai/_pursuit.js';
 import { mobileBySerial } from '../../_entities.js';
 import { releasePet } from '../../_mobiles.js';
 // Pet AI behavior — drives a creature whose `controlMaster` points at a
@@ -14,35 +14,39 @@ import { releasePet } from '../../_mobiles.js';
 // to and attacks when in 'attack', and watches for aggressors when
 // in 'guard'.
 //
-// We do NOT replicate ServUO's loyalty/hunger system in this round —
-// pets are persistently bound until the player releases them with
-// `[pet release`. Stable system (rented for 30 days) is PHASE J cont.
-
 const FOLLOW_RANGE = 6;
-const REPLAN_DRIFT = 3;
+const DEFENCE_RANGE = 12;
+const DEFENCE_MS = 8_000;
 
-function distanceTo(a, b) {
-  return Math.max(Math.abs(a.x - b.x), Math.abs(a.y - b.y));
+function validTarget(api, mob, master, target) {
+  return target && target !== master && target !== mob && target.controlMaster !== master.serial &&
+    target.summonedBy !== master.serial && !target.mounted &&
+    distance(mob, target) <= 18 && eligible(api, mob, target) && visible(api, mob, target);
 }
 
-function dirTowards(dx, dy) {
-  if (dx === 0) return dy < 0 ? 0 : 4;
-  if (dy === 0) return dx < 0 ? 6 : 2;
-  if (dx > 0)   return dy < 0 ? 1 : 3;
-  return            dy < 0 ? 7 : 5;
-}
-
-function tryStep(api, mob, dir) {
-  // api.ai.stepMobile is the canonical mobile-mover that runs the
-  // ServUO MovementImpl checks. Try the chosen direction first, then
-  // the two adjacent diagonals so a pet can route around obstacles
-  // without an A* call. Mirrors the helper in aggressive.js.
-  if (!api.ai?.stepMobile) return false;
-  const tryDirs = [dir & 7, (dir + 1) & 7, (dir + 7) & 7];
-  for (const d of tryDirs) {
-    if (api.ai.stepMobile(mob, d)) return true;
+function strike(api, ctx, pet, state, target) {
+  if (!inReach(pet, target)) {
+    approach(api, ctx, pet, state, target, 350);
+    return;
   }
-  return false;
+  if (ctx.now < state.nextAttackAt) return;
+  const cfg = api.monsters?.get?.(pet.kind);
+  state.nextAttackAt = ctx.now + (pet.attackInterval ?? cfg?.attackInterval ?? 1800);
+  face(ctx, pet, target);
+  api.combat.animate?.(ctx.world, pet, 0x04);
+  if (api.combat.rollHit
+    ? !api.combat.rollHit(ctx.world, pet, target)
+    : api.combat.hitChance && Math.random() >= api.combat.hitChance(pet, target)) return;
+  let amount = api.combat.rollDamage(pet, target, undefined, cfg) + (pet._petBonusDamage | 0);
+  if (pet._petFireBreath && Math.random() < 0.12) amount += Math.max(5, Math.floor((pet.str | 0) / 20));
+  // Go through the same protection, attribution, XP and death path as other attacks.
+  const applied = api.combat.damage(ctx.world, target, amount, pet);
+  if (target.hp <= 0 || target.ghost) {
+    state.targetSerial = 0;
+    state.route = null;
+  } else if (applied > 0 && pet._petPoisonAttack && Math.random() < 0.18) {
+    api.poison?.applyPoison?.(target, 1, pet);
+  }
 }
 
 export default function (api) {
@@ -61,7 +65,7 @@ export default function (api) {
         targetSerial: 0,
         nextStepAt: 0,
         nextAttackAt: 0,
-        path: null, pathTargetX: 0, pathTargetY: 0, pathPlannedAt: 0,
+        route: null,
       };
     },
     tick(ctx, mob, state) {
@@ -99,7 +103,7 @@ export default function (api) {
             // last attacked mobile (combatant) if no explicit one.
             mob.petCommand = state.command = 'attack';
             const combatant = (entry.speaker.combatant ?? entry.speaker.client?.combatant) | 0;
-            if (combatant) state.targetSerial = combatant >>> 0;
+            state.targetSerial = combatant >>> 0;
           } else if (verb === 'release') {
             // Speech-driven release — same effect as `[pet release`.
             // BH #13 B9 — also drop from _pets reverse index so hunger
@@ -137,171 +141,32 @@ export default function (api) {
         return;
       }
 
-      const now = ctx.now;
-      const dx = master.x - mob.x;
-      const dy = master.y - mob.y;
-      const distMaster = distanceTo(mob, master);
-
-      // ── ATTACK / GUARD branches ─────────────────────────────────────
-      // Both share a target; guard auto-picks any aggressor of master.
-      let target = state.targetSerial
-        ? mobileBySerial({ world: ctx.world }, state.targetSerial >>> 0)
-        : null;
-      if (target && ((target.hp ?? 0) <= 0 || target.ghost || target.map !== mob.map)) {
-        target = null;
+      // A stay order also suppresses attacks injected by a damage wake-up.
+      if (state.command === 'stay' || master.map !== mob.map ||
+        (master.nodeUOWorldLayer ?? 'base') !== (mob.nodeUOWorldLayer ?? 'base')) {
         state.targetSerial = 0;
-      }
-
-      // Audit #34 P3 #8 — pets in non-guard modes (follow/come/stay)
-      // ignored damage to their master. ServUO `BaseCreature.OnDamage`
-      // propagates: any aggressor of the master who hit within the
-      // last 8 s and is within 12 tiles becomes the pet's auto target.
-      // The combat tick stamps `_lastDamageBy`/`_lastDamageAt` on
-      // every defender. Skip when already in guard (which has its
-      // own AoE aggressor scan).
-      if (!target && state.command !== 'guard'
-          && state.command !== 'stay' /* stay = literally don't move */) {
-        const lastBy = master._lastDamageBy | 0;
-        const lastAt = Number(master._lastDamageAt) || 0;
-        if (lastBy && now - lastAt < 8000) {
-          const aggressor = mobileBySerial({ world: ctx.world }, lastBy >>> 0);
-          if (aggressor && !aggressor.ghost && (aggressor.hp ?? 0) > 0
-              && aggressor.map === mob.map
-              && distanceTo(mob, aggressor) <= 12) {
-            target = aggressor;
-            state.targetSerial = aggressor.serial >>> 0;
-          }
-        }
-      }
-
-      if (state.command === 'guard' && !target) {
-        // BH #13 B8 — was full world.mobiles walk per pet per tick
-        // (50 pets × 5-50k mobs/sec). Sector-aware fan-out.
-        const sectors = ctx.world.sectors;
-        const iter = sectors?.mobileSerialsNear
-          ? (function* () {
-              for (const s of sectors.mobileSerialsNear(master.map, master.x, master.y, 8)) {
-                const m = mobileBySerial({ world: ctx.world }, s);
-                if (m) yield m;
-              }
-            })()
-          : allMobiles({ world: ctx.world });
-        for (const other of iter) {
-          if (other === mob || other === master) continue;
-          if (other.ghost || (other.hp ?? 0) <= 0) continue;
-          const noto = other.notoriety ?? 1;
-          if (noto === 1 || noto === 2) continue; // friendly
-          if (distanceTo(other, master) > 8) continue;
-          target = other;
-          state.targetSerial = other.serial >>> 0;
-          break;
-        }
-      }
-
-      if ((state.command === 'attack' || state.command === 'guard') && target) {
-        const tdx = target.x - mob.x;
-        const tdy = target.y - mob.y;
-        const tdist = Math.max(Math.abs(tdx), Math.abs(tdy));
-
-        if (tdist > 1) {
-          if (now < state.nextStepAt) return;
-          state.nextStepAt = now + 350;
-          const nDir = dirTowards(tdx, tdy);
-          if (tryStep(api, mob, nDir)) {
-            ctx.broadcastMove(mob);
-            state.path = null;
-            return;
-          }
-          // Path-find around obstacles, same trick as aggressive.
-          const drift = Math.max(
-            Math.abs(target.x - state.pathTargetX),
-            Math.abs(target.y - state.pathTargetY),
-          );
-          if (!state.path || state.path.length === 0 || drift > REPLAN_DRIFT
-              || (now - state.pathPlannedAt) > 4000) {
-            state.path = api.ai.findPath
-              ? (api.ai.findPath(mob, target.x, target.y, { maxNodes: 200 }) ?? [])
-              : [];
-            state.pathTargetX = target.x; state.pathTargetY = target.y;
-            state.pathPlannedAt = now;
-          }
-          if (state.path?.length) {
-            const planned = state.path.shift();
-            if (tryStep(api, mob, planned)) ctx.broadcastMove(mob);
-            else state.path = null;
-          }
-          return;
-        }
-
-        // Within melee range — swing.
-        if (now < state.nextAttackAt) return;
-        const cfg = api.monsters?.get?.(mob.kind) ?? {};
-        state.nextAttackAt = now + (mob.attackInterval ?? cfg.attackInterval ?? 1800);
-        const dir = dirTowards(tdx, tdy);
-        if ((mob.direction & 7) !== dir) {
-          mob.direction = dir;
-          ctx.broadcastMove(mob);
-        }
-        api.combat?.animate?.(ctx.world, mob, 0x04);
-        if (api.combat?.rollHit
-          ? !api.combat.rollHit(ctx.world, mob, target)
-          : api.combat?.hitChance && Math.random() >= api.combat.hitChance(mob, target)) return;
-        if (api.combat?.rollDamage) {
-          let dmg = api.combat.rollDamage(mob, target) + (mob._petBonusDamage | 0);
-          if (mob._petFireBreath && Math.random() < 0.12) dmg += Math.max(5, Math.floor((mob.str | 0) / 20));
-          if (mob._petPoisonAttack && Math.random() < 0.18) {
-            try { api.poison?.apply?.(ctx.world, target, 1, mob); } catch { /* optional */ }
-          }
-          target.hp = Math.max(0, (target.hp ?? 0) - dmg);
-          if (target.client) {
-            target.client.send(api.protocol.damagePacket?.({ serial: target.serial, amount: dmg }));
-            target.client.send(api.protocol.healthUpdate?.({
-              serial: target.serial, current: target.hp, max: target.hpMax ?? 50,
-            }));
-          }
-          if (target.hp <= 0) {
-            api.corpse?.killMobile?.(ctx.world, target);
-            state.targetSerial = 0;
-          }
-        }
+        state.route = null;
         return;
       }
 
-      // ── STAY ────────────────────────────────────────────────────────
-      if (state.command === 'stay') {
-        // Idle. Don't move. Pet still receives orders via [pet command.
+      // Guard only responds to actual aggression. The old notoriety scan
+      // selected unrelated passers-by and missed innocent-looking attackers.
+      const following = state.command === 'follow';
+      let target = !following && state.targetSerial
+        ? mobileBySerial(ctx.world, state.targetSerial)
+        : null;
+      if (!validTarget(api, mob, master, target)) target = null;
+      if (!target && master._lastDamageBy && ctx.now - master._lastDamageAt < DEFENCE_MS) {
+        const foe = mobileBySerial(ctx.world, master._lastDamageBy);
+        if (foe && distance(mob, foe) <= DEFENCE_RANGE && validTarget(api, mob, master, foe)) target = foe;
+      }
+      if (state.targetSerial !== (target?.serial ?? 0)) state.route = null;
+      state.targetSerial = target?.serial ?? 0;
+      if (target) {
+        strike(api, ctx, mob, state, target);
         return;
       }
-
-      // ── FOLLOW ─────────────────────────────────────────────────────
-      if (distMaster > FOLLOW_RANGE) {
-        if (now < state.nextStepAt) return;
-        state.nextStepAt = now + 400;
-        const nDir = dirTowards(dx, dy);
-        if (tryStep(api, mob, nDir)) {
-          ctx.broadcastMove(mob);
-          state.path = null;
-          return;
-        }
-        // A* fallback for obstacles (river, fence corner).
-        const drift = Math.max(
-          Math.abs(master.x - state.pathTargetX),
-          Math.abs(master.y - state.pathTargetY),
-        );
-        if (!state.path || state.path.length === 0 || drift > REPLAN_DRIFT
-            || (now - state.pathPlannedAt) > 4000) {
-          state.path = api.ai.findPath
-            ? (api.ai.findPath(mob, master.x, master.y, { maxNodes: 200 }) ?? [])
-            : [];
-          state.pathTargetX = master.x; state.pathTargetY = master.y;
-          state.pathPlannedAt = now;
-        }
-        if (state.path?.length) {
-          const planned = state.path.shift();
-          if (tryStep(api, mob, planned)) ctx.broadcastMove(mob);
-          else state.path = null;
-        }
-      }
+      if (distance(mob, master) > FOLLOW_RANGE) approach(api, ctx, mob, state, master);
     },
   });
 

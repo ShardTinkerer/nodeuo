@@ -1123,7 +1123,7 @@ export class GameScene extends Scene {
     this._sub('ui:large-bod:open', ({ payload }) => {
       this._toggleGump('large-bod', async () => {
         // LargeBodGump expects { net, bod: { label, slots[], ... }, serial }.
-        const [serialHex, label, slotsCsv] = (payload ?? '||').split('||');
+        const [serialHex, label, slotsCsv, skill, material, exceptional, reward] = (payload ?? '||').split('||');
         const slots = (slotsCsv ?? '').split(';').filter(Boolean).map((row) => {
           const [material, done, slotLabel] = row.split('|');
           return { itemId: 0, label: slotLabel ?? material ?? '', done: done === '1' };
@@ -1131,7 +1131,8 @@ export class GameScene extends Scene {
         return new (await lazyLargeBodGump())({
           net: this._net,
           serial: parseInt(serialHex, 16) >>> 0,
-          bod: { label: label ?? 'Large Bulk Order', slots, material: '', skill: 0, exceptional: false },
+          bod: { label: label ?? 'Large Bulk Order', slots, material: material ?? '',
+            skill: Number(skill) || 0, exceptional: exceptional === '1', reward },
         });
       });
     });

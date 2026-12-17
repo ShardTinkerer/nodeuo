@@ -129,8 +129,8 @@ function maybeEvolve(pet, newLevel) {
   if (!evolutions) return;
   const match = evolutions.find((e) => e.atLevel === newLevel);
   if (!match) return;
-  pet.kind = match.next;
-  pet.body = match.body;
+  pet.kind = pet.definitionId = match.next;
+  pet.body = pet.bodyId = match.body;
   pet.name = match.name;
   if (match.hue != null) pet.hue = match.hue;
   if (match.fame != null) pet.fame = match.fame;
@@ -142,22 +142,6 @@ function maybeEvolve(pet, newLevel) {
         `★ ${pet.name} has evolved to a new form! ★`,
       );
     }
-    // Re-broadcast so nearby clients see the new body.
-    try {
-      const incoming = pet._world._handlers?.mobileIncoming?.({
-        serial: pet.serial, body: pet.body, x: pet.x, y: pet.y, z: pet.z,
-        direction: pet.direction ?? 0, hue: pet.hue ?? 0,
-        flags: pet.flags ?? 0, notoriety: pet.notoriety ?? 1, equipment: [],
-      });
-      if (incoming) {
-        for (const m of pet._world.mobiles?.values?.() ?? []) {
-          if (!m.client || m.map !== pet.map) continue;
-          if (Math.abs(m.x - pet.x) > 18 || Math.abs(m.y - pet.y) > 18) continue;
-          m.client.sendRemove?.(pet.serial);
-          m.client.send(incoming);
-        }
-      }
-    } catch { /* protocol optional */ }
   }
 }
 
@@ -171,13 +155,21 @@ function levelUp(pet, oldLevel, newLevel) {
     pet._origPetHpMax * (1 + HP_BONUS_PER_LEVEL * newLevel),
   );
   const newStr = (pet._origPetStr | 0) + STR_BONUS_PER_LEVEL * newLevel;
-  pet.hpMax = newHpMax;
-  pet.hp = newHpMax;                   // free heal on level-up
+  pet.hpMax = newHpMax + (pet.petTrainingAbilities?.includes('extra-hp') ? 200 : 0);
+  pet.hp = pet.hpMax;                   // free heal on level-up
   pet.str = newStr;
   pet.petLevel = newLevel;
   // Check evolution AFTER stats bump so the new form inherits the
   // boosted hpMax baseline.
-  maybeEvolve(pet, newLevel);
+  const before = pet.kind;
+  for (let level = oldLevel + 1; level <= newLevel; level++) maybeEvolve(pet, level);
+  // Publish only the final form, using the same viewer and map visibility as movement.
+  const ai = pet._world?._ai;
+  if (before !== pet.kind && (ai?.deps?.mobileMovingPacketFor || ai?.deps?.mobileMovingPacket)) {
+    ai._broadcastMove?.(pet);
+  }
+  pet._world?.markEntityProperties?.(pet, 'mobile');
+  pet._world?.markMobileVitals?.(pet);
   // Notify the master if they're online.
   notifyMaster(pet, tiers, newLevel);
 }

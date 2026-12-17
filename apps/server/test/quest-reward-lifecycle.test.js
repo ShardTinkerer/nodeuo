@@ -1,8 +1,14 @@
 import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { snapshotWorld, restoreWorld } from '../src/world/persistence.js';
 import { World } from '../src/world/world.js';
 import { resolveItemType } from '../src/world/item-types.js';
-import { rollMagicProperties } from '../src/world/loot.js';
+import { registerTemplate, unregisterTemplate } from '../src/world/templates.js';
+import { LootRegistry, rollMagicProperties } from '../src/world/loot.js';
+import registerAuthored from '../../scripts/src/quests/_bulk-quests.js';
+import registerDialogues from '../../scripts/src/quests/_dialogues.js';
+import registerContent from '../../scripts/src/quests/_quest-content.js';
+import * as questConversation from '../src/systems/quests/quest-conversation.js';
 import registerBulk from '../../scripts/src/quests/bulk-extracted.js';
 import { createItem, setItemParent } from '../src/world/items.js';
 import { createScriptGameApi } from '../src/script-game-api.js';
@@ -42,6 +48,137 @@ function setup(rich = false) {
 }
 
 afterEach(() => mlQuests.clearAll());
+
+function authored() {
+  const fixtures = setup(true);
+  const { api, world, state, dispatch } = fixtures;
+  const items = new Map(templates);
+  const loot = new Map();
+  world._createWorldDone = false;
+  Object.assign(api, {
+    itemTypes: { resolve: resolveItemType }, questConversation, log: vi.fn(),
+    templates: { get: key => items.get(key), registerTemplate: t => items.set(t.name, t) },
+    loot: { register: t => loot.set(t.name, t) },
+  });
+  registerAuthored(api);
+  registerContent(api);
+  registerDialogues(api);
+  function accept(id, input) {
+    dispatch('questnpc ' + id);
+    const npc = [...world.mobiles.values()].find(m => m.kind === api.questNamed[id].kind);
+    expect(questConversation.beginConversation({ playerState: state, npc, kind: npc.kind })).toBeTruthy();
+    questConversation.advanceConversation({ playerState: state, npc, input });
+  }
+  return { ...fixtures, accept, items, loot };
+}
+
+describe('authored ML collection quests', () => {
+  // Dialogue tests inject exact objective IDs. They do not prove that the
+  // stock world contains these quest items or a corresponding spawn.
+  it.each(['inspire','invigorate','resilience','perseverance','tribulation','despair'])(
+    'only credits the bard return dialogue for the selected score (%s)', keyword => {
+      const { world, sender, state, pack } = authored();
+      const npc = world.createMobile({ name: 'Bard' });
+      const visit = () => {
+        questConversation.beginConversation({ playerState:state, npc, kind:'BardMaster' });
+        return questConversation.advanceConversation({ playerState:state, npc, input:keyword });
+      };
+      visit();
+      const quest = sender.mlQuests.find(q => q.id === 'bard-mastery-' + keyword);
+      mlQuests.registerQuest({ id:'other-song', objectives:[{type:'talk',keyword}], rewards:[] });
+      mlQuests.offer(sender,'other-song');
+      visit();
+      expect(quest.completed).toBeFalsy();
+      createItem(world,{ itemId:0x14ef, definitionId:'ancient-score-' + keyword, parent:pack.serial });
+      expect(visit().text).toContain('played it well');
+      expect(quest.completed).toBe(true);
+      expect(sender.mlQuests.find(q => q.id === 'other-song').completed).toBeFalsy();
+    });
+
+  it('only takes the crystal report after the five bomber kills and a current inventory check', () => {
+    const { world, sender, state, pack } = authored();
+    const npc = world.createMobile({ name:'Uzeraan' });
+    const visit = input => {
+      questConversation.beginConversation({ playerState:state, npc, kind:'Uzeraan' });
+      return questConversation.advanceConversation({ playerState:state, npc, input });
+    };
+    visit('accept');
+    createItem(world,{itemId:0xf19, definitionId:'glowing-crystal', parent:pack.serial});
+    expect(visit('thank you').text).toContain('still need');
+    for(let i=0;i<5;i++) mlQuests.trackKill(sender,'orc-bomber');
+    expect(visit('thank you').text).toContain('Haven owes');
+    expect(sender.mlQuests.find(q => q.id === 'uzeraan-turmoil').completed).toBe(true);
+  });
+  it('settles exact ingots via the Mint Master and rechecks the backpack after opening the journal', () => {
+    const { accept, dispatch, sender, world, pack, messages } = authored();
+    accept('mint-master', 'donate');
+    const bag = createItem(world, { itemId: 0x0E79, parent: pack.serial, gumpId: 0x40 });
+    const data = { parent: bag.serial, itemId: 7146, amount: 1002 };
+    const decoy = createItem(world, { ...data, definitionId: 'copper-ingot', name: 'iron ingot' });
+    const ingots = createItem(world, { ...data, definitionId: 'iron-ingot' });
+    dispatch('quest list-gump');
+    expect(messages).toContain('MLQ obj magincia-mint-collector 0 1000/1000 iron-ingot');
+    setItemParent(world, ingots, null);
+    dispatch('mlquest turn magincia-mint-collector');
+    expect(sender.mlQuests[0].completed).toBe(false);
+    setItemParent(world, ingots, bag.serial);
+    dispatch('mlquest turn magincia-mint-collector');
+    dispatch('mlquest turn magincia-mint-collector');
+    expect(ingots.amount).toBe(2);
+    expect(decoy.amount).toBe(1002);
+    const cloaks = [...world.items.values()].filter(i => i.definitionId === 'cloak');
+    expect(cloaks).toHaveLength(1);
+    expect(cloaks[0]).toMatchObject({ name: 'Cloak of Generosity', itemId: 5397, parent: pack.serial });
+  });
+
+  it('connects the naturalist to the actual Solen loot template and pays the reward once', () => {
+    const { accept, dispatch, world, pack, items, loot, gold } = authored();
+    accept('solen-naturalist', 'accept');
+    const definitions = JSON.parse(readFileSync(
+      new URL('../../scripts/src/data/config/monsters.json', import.meta.url), 'utf8',
+    ));
+    const registry = new LootRegistry();
+    const eggs = [];
+    registerTemplate(items.get('solen-egg'));
+    try {
+      for (const kind of ['red-solen-warrior', 'black-solen-warrior']) {
+        const { loot: table } = definitions.find(d => d.definitionId === kind);
+        const warrior = world.createMobile({ name: kind });
+        warrior.lootTable = table;
+        const reloaded = new World();
+        restoreWorld(reloaded, JSON.parse(JSON.stringify(snapshotWorld(world))));
+        const restoredTable = reloaded.mobiles.get(warrior.serial).lootTable;
+        expect(restoredTable).toBe(table);
+        registry.register(loot.get(restoredTable));
+        for (let i = 0; i < (kind === 'red-solen-warrior' ? 2 : 1); i++) {
+          const rolls = registry.roll(world, pack, table, () => 0);
+          const egg = rolls.find(i => i.definitionId === 'solen-egg');
+          expect(egg).toBeTruthy();
+          eggs.push(egg);
+        }
+      }
+    } finally { unregisterTemplate('solen-egg'); }
+    dispatch('mlquest turn study-of-the-solen-hive');
+    dispatch('mlquest turn study-of-the-solen-hive');
+    expect(eggs.every(e => !world.items.has(e.serial))).toBe(true);
+    expect(gold()).toBe(250);
+    expect([...world.items.values()].some(i => i.name === 'Solen Research Notes')).toBe(true);
+  });
+
+  it('does not replace a missing kill objective with collection progress', () => {
+    const { sender, dispatch, world, pack, gold } = authored();
+    mlQuests.offer(sender, 'dark-tides');
+    // Simulate a shard supplying the custom item definition.
+    const cure = createItem(world, { itemId: 0xF0C, definitionId: 'plague-cure', amount: 3, parent: pack.serial });
+    dispatch('mlquest turn dark-tides');
+    expect(sender.mlQuests[0].completed).toBe(false);
+    expect(world.items.has(cure.serial)).toBe(true);
+    mlQuests.trackKill(sender, 'lich-lord');
+    dispatch('mlquest turn dark-tides');
+    expect(world.items.has(cure.serial)).toBe(false);
+    expect(gold()).toBe(250);
+  });
+});
 
 describe('classic gameplay quest lifecycle', () => {
   it('counts current nested backpack items, settles only the required logs and delivers a functional reward', () => {

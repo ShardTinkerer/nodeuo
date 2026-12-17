@@ -33,9 +33,11 @@ import * as itemScriptRegistry from './world/item-scripts.js';
 import { pickNameForMob, pickMonsterName } from './world/npc-names.js';
 import { tickAllMobileScripts, rebuildTickingMobileIndex } from './world/mobile-scripts.js';
 import * as templates from './world/templates.js';
-import { setRuntimeSolidAt, setRuntimeSurfaceAt, staticHeightFor, tileDataTable, preloadTileData } from './world/movement.js';
-import { setStaticHeightResolver, invalidateLosCache } from './world/los.js';
+import { bindWorldGeometry } from './world/live-geometry.js';
+import { staticHeightFor, tileDataTable, preloadTileData } from './world/movement.js';
+import { invalidateLosCache } from './world/los.js';
 import { AIScheduler, wanderBehavior } from './world/ai.js';
+import { idleBehavior } from './world/ai-binding.js';
 import { loadScripts } from './scripts.js';
 import {
   saveWorldSync, saveWorldAsync, loadWorldSync, requestSave, awaitInFlightSaves, persistenceDiagnostics,
@@ -121,6 +123,7 @@ import * as spellSystem from './systems/spells/index.js';
 import { SpellComposerService } from './systems/spells/composer.js';
 import * as craftSystem from './systems/crafting/index.js';
 import { runtimeGovernor } from './systems/runtime-governor.js';
+import * as monsterStealing from './systems/monster-stealing.js';
 import * as paragonSystem from './systems/paragons.js';
 import * as virtueSystem from './systems/rewards/virtues.js';
 import * as refinementSystem from './systems/refinement.js';
@@ -146,6 +149,7 @@ import * as peerlessBossesSystem from './systems/bosses/peerless-bosses.js';
 import { createPeerlessAddSpawner } from './systems/bosses/peerless-spawn-runtime.js';
 import * as skillMasteriesSystem from './systems/skill-masteries.js';
 import * as specializationsSystem from './systems/specializations.js';
+import { notifyEnemyFocus } from './net/handlers/nodeuo-wave3.js';
 import { AIBehaviorGraphRegistry } from './world/ai-graphs.js';
 // Mastery abilities (30+ active spells/moves) — side-effect import wires
 // each into the special-moves registry under the `mastery:<Name>` key.
@@ -245,37 +249,7 @@ const ops = createWorldOpsApi(world);
 world._scriptQuery = query;
 world._scriptOps = ops;
 
-// PHASE AY: wire the movement layer's runtime-solid resolver. Closed
-// doors (and any future explicitly-solid item) block movement at their
-// tile. The simple O(N) scan over world.items is fine for the small
-// item counts we ship; if it becomes hot, replace with a tile-indexed
-// Map<`${map}|${x}|${y}`, Item[]>. Generator yields lazily so a callee
-// can early-out on the first blocker.
-setRuntimeSolidAt(function* runtimeSolidAt(facet, x, y) {
-  // Use the sector index for the same-tile scan instead of walking
-  // every item. Pre-sector profile: hot path was 30% of CPU time when
-  // 50+ players walked simultaneously through a 5k-item zone (every
-  // step → full item Map iteration). With sectors it's O(bucket size)
-  // — typically 0–5 items.
-  for (const serial of world.sectors.itemSerialsAt(facet, x, y)) {
-    const it = world.items.get(serial);
-    if (!it) continue;
-    if (it.x !== x || it.y !== y) continue;     // sector tile imprecision
-    if (it.door || it.solid) yield it;
-  }
-  yield* world.multiSpatial.blockersAt(facet, x, y);
-});
-setRuntimeSurfaceAt(function* runtimeSurfaceAt(facet, x, y) {
-  for (const serial of world.sectors.itemSerialsAt(facet, x, y)) {
-    const it = world.items.get(serial);
-    if (!it || it.x !== x || it.y !== y || !it.surface) continue;
-    yield it;
-  }
-  yield* world.multiSpatial.surfacesAt(facet, x, y);
-});
-// LOS reads the same tiledata table movement.js loaded — share the
-// height resolver so we don't re-parse the JSON.
-setStaticHeightResolver(staticHeightFor);
+bindWorldGeometry(world);
 const authKeys = new AuthKeyRegistry();
 const handlers = buildHandlers();
 // Expose the resync helper on the handlers bag so scripts (notably the
@@ -344,6 +318,7 @@ extendTargeting(targeting, { world });
 // per-viewer notoriety colours so a tamer's pet shows green to the
 // tamer and orange to a faction enemy at the same instant.
 const ai = new AIScheduler(world, {
+  onFocus: notifyEnemyFocus,
   // A persisted shard can contain 10k+ NPCs. Do not simulate them before a
   // player is present; in particular, don't let their 500 ms ticks starve
   // startup while gameplay scripts are still being imported.
@@ -417,6 +392,7 @@ const ai = new AIScheduler(world, {
   }),
 });
 ai.registerBehavior(wanderBehavior);
+ai.registerBehavior(idleBehavior);
 // Hang the AI scheduler on world so combat.damage can wake an attacked
 // mob's AI (set its target to the attacker, reset attack timers). Without
 // this hook a player casting from > aggroRange (typical spells: 8-10
@@ -658,7 +634,7 @@ const cityLoyalty = new cityLoyaltySystem.CityLoyaltyRegistry(world);
 const engineSystems = {
   spells: spellSystem, crafting: craftSystem,
   notoriety, poison, regen,
-  paragons: paragonSystem, virtues: virtueSystem, refinement: refinementSystem,
+  monsterStealing, paragons: paragonSystem, virtues: virtueSystem, refinement: refinementSystem,
   peerless: peerlessSystem, instancedPeerless: instancedPeerlessSystem,
   petTraining: petTrainingSystem, mountAbilities: mountAbilitiesSystem,
   insurance: insuranceSystem, slayers: slayerSystem,
@@ -963,6 +939,10 @@ if (scriptWatchEnabled) {
 // binding. Previously the timer started before world restore; on a 10k-NPC
 // save it began consuming the event loop halfway through script loading and
 // delayed the listening socket by minutes.
+const graphBindings = aiGraphs.restoreBindings(monsters);
+if (graphBindings.restored || graphBindings.missing) {
+  console.log(`[uo-node] NPC graph bindings restored=${graphBindings.restored} missing=${graphBindings.missing}`);
+}
 ai.start();
 
 // After every script reload, push the refreshed command catalogue to
@@ -1051,19 +1031,8 @@ const { sweepExpired: sweepAggression } = await import('./aggression.js');
 const aggressionTimer = every('aggression-sweep', 5_000, () => sweepAggression(world));
 aggressionTimer.unref();
 
-// Quest "visit" objective bridge — when a tracked player crosses into
-// a new region, fire `kind: 'visit'` on every active quest so the
-// `quest-chains.json` definitions that include
-// `{ kind: 'visit', region: <name> }` actually advance.
-regionOnEnter.onAnyEnter((mob, ctx) => {
-  if (!mob || !ctx.next) return;
-  try {
-    if (mob.activeQuests) questSystem.notifyEvent(mob, { kind: 'visit', target: ctx.next });
-    engineSystems.questChains?.recordVisit?.(mob, ctx.next);
-    gameSystems.notifyRegion(mob, ctx.next);
-  }
-  catch { /* advisory */ }
-});
+// The quest chain service can be replaced during a live script reload.
+regionOnEnter.registerVisitProgress(engineSystems);
 
 // Aquarium daily-tick sweep — runs every 30 min (real time); the
 // helper itself gates on the 24-hour-since-last-tick stamp so the

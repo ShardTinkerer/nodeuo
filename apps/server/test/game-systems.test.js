@@ -517,3 +517,99 @@ describe('data-driven game systems', () => {
     runtime.dispose();
   });
 });
+
+describe('activity event sources and saved state', () => {
+  const stages = (event, filters = {}) => [
+    { name: 'Report', event, goal: 2, allowManual: false, ...filters },
+    { name: 'Verify', event: 'activity:action', goal: 1 },
+    { name: 'Publish', event: 'activity:action', goal: 1 },
+  ];
+
+  it('accepts a region name from movement and matches the same identity from scripts', () => {
+    const { runtime, mobile } = fixture({
+      availability: { regions: ['Yew'] },
+      stages: stages('region:enter', { regions: ['Yew', 'Minoc'], uniqueTargets: 2 }),
+    });
+    mobile._region = 'Yew';
+    const joined = runtime.join(mobile, 'test-adventure').instance;
+    expect(runtime.notifyRegion(mobile, 'Yew')).toBe(1);
+    expect(runtime.notifyRegion(mobile, { name: 'YEW' })).toBe(0);
+    expect(runtime.notifyRegion(mobile, 'Trinsic')).toBe(0);
+    expect(runtime.notifyRegion(mobile, 'Minoc')).toBe(1);
+    expect(runtime.instances.get(joined.id).stageIndex).toBe(1);
+    runtime.dispose();
+  });
+
+  it('credits controlled kills to a participating owner and deduplicates victims', () => {
+    const { runtime, mobile, world } = fixture({ stages: stages('mobile:killed', { uniqueTargets: 2 }) });
+    const joined = runtime.join(mobile, 'test-adventure').instance;
+    const killer = world.createMobile({ name: 'Wolf' });
+    killer.controlMaster = mobile.serial;
+    for (const serial of [422, 422, 425]) world.events.emit('mobile:killed', { killer, victim: { serial } });
+    expect(runtime.instances.get(joined.id).stageIndex).toBe(1);
+    runtime.dispose();
+  });
+
+  it('deduplicates publication text across saves without storing chat', () => {
+    const { runtime, world, mobile, sourceFile } = fixture({ stages: stages('speech', { uniqueTargets: 2 }) });
+    const joined = runtime.join(mobile, 'test-adventure').instance;
+    world.events.emit('speech', { speaker: mobile, text: 'North gate' });
+    const save = JSON.stringify(runtime.serialize());
+    expect(save.toLowerCase()).not.toContain('north gate');
+    runtime.dispose();
+    world._persistedGameSystems = JSON.parse(save);
+    const reloaded = new GameSystemRuntime({ sourceFile, world });
+    expect(reloaded.recordEvent('speech', { speaker: mobile, text: ' NORTH   GATE' })).toBe(0);
+    expect(reloaded.recordEvent('speech', { speaker: mobile, text: 'South gate' })).toBe(1);
+    expect(reloaded.instances.get(joined.id).stageIndex).toBe(1);
+    reloaded.dispose();
+  });
+
+  it('records only the participating party without requiring another active objective', () => {
+    const { runtime, mobile, world } = fixture({ id: 'chronicle-replays', party: { min: 1, max: 1 } });
+    const bob = world.createMobile({ name: 'Bob' });
+    bob.isPlayer = true;
+    const first = runtime.join(mobile, 'chronicle-replays').instance;
+    const second = runtime.join(bob, 'chronicle-replays').instance;
+    world.events.emit('combat:damage', { attacker: mobile, victim: bob, amount: 20 });
+    expect(runtime.instances.get(first.id).modeState.timeline).toMatchObject([
+      { event: 'combat:damage', actorSerial: mobile.serial, targetSerial: bob.serial, amount: 20 },
+    ]);
+    expect(runtime.instances.get(second.id).modeState.timeline).toEqual([]);
+    runtime.dispose();
+  });
+
+  it('checks prerequisites on a brand new account and accepts legacy character progress', () => {
+    const { runtime, mobile } = fixture({ availability: { requiredCompletions: { tutorial: 1 } } });
+    expect(runtime.join(mobile, 'test-adventure')).toMatchObject({ ok: false, error: expect.stringContaining('tutorial') });
+    mobile.gameSystems.completions.tutorial = 1;
+    expect(runtime.join(mobile, 'test-adventure').ok).toBe(true);
+    runtime.dispose();
+  });
+
+  it('skips an orphaned broken definition and still restores the next activity', () => {
+    const { runtime, world, mobile, sourceFile } = fixture();
+    const joined = runtime.join(mobile, 'test-adventure').instance;
+    const save = JSON.parse(JSON.stringify(runtime.serialize()));
+    save.instances.unshift({ id: 'obsolete', systemId: 'old-name', definitionSnapshot: {} });
+    runtime.dispose();
+    world._persistedGameSystems = save;
+    const restored = new GameSystemRuntime({ sourceFile, world });
+    expect([...restored.instances.keys()]).toEqual([joined.id]);
+    restored.dispose();
+  });
+
+  it('never sends a pending delivery to a stale backpack belonging to someone else', () => {
+    const { runtime, mobile, world } = fixture({
+      reward: { gold: 100, items: [{ id: 'test-sigil', name: 'Test Sigil', artId: 0x14f0, chancePermille: 1000 }] },
+    });
+    mobile.backpack = world.createItem({ artId: 0xe75, layer: 21, parent: world.createMobile({ name: 'Bob' }).serial });
+    const id = runtime.join(mobile, 'test-adventure').instance.id;
+    for (let i = 0; i < 3; i++) runtime.act(mobile, id, 'engage');
+    expect(runtime.claimPendingRewards(mobile)).toMatchObject({ claimed: 0, remaining: 1 });
+    const pack = world.createItem({ artId: 0xe75, layer: 21, parent: mobile.serial });
+    expect(runtime.claimPendingRewards(mobile)).toMatchObject({ claimed: 1, remaining: 0 });
+    expect([...world.items.values()].filter(item => item.name === 'Test Sigil')).toMatchObject([{ parent: pack.serial }]);
+    runtime.dispose();
+  });
+});

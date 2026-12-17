@@ -12,6 +12,7 @@ import {
   stableJsonFingerprint,
 } from '@uo/nodeuo-protocol';
 import { bus } from '../core/event-bus.js';
+import { acceptCombatCues } from '../world/combat-cues.js';
 import { world } from '../world/world.js';
 import { acceptRegionalAudio, acceptRegionalScene } from '../world/regional-scene.js';
 import { acceptLivingScene } from '../world/living-scene.js';
@@ -974,8 +975,7 @@ export function handleNodeUOJsonMessage(net, message) {
     world.nodeUOWave3 ??= {};
     world.nodeUOWave3[message.feature] = payload;
     if (message.feature === 'combat.telegraphs') {
-      const now = Date.now() + (net.nodeUOClock?.offsetMs ?? 0);
-      world.combatTelegraphs = (payload.telegraphs ?? []).filter((row) => Number(row.expiresAt) > now);
+      acceptCombatCues(world,payload,net.nodeUOClock?.offsetMs);
     }
     if (message.feature === 'ui.accessibility' && payload.preferences && typeof document !== 'undefined') {
       const root = document.documentElement;

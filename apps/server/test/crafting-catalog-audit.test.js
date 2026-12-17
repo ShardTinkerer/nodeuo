@@ -1,5 +1,10 @@
 import fs from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { World } from '../src/world/world.js';
+import * as items from '../src/world/items.js';
+import { createScriptGameApi } from '../src/script-game-api.js';
+import { buildItemStore } from '../../scripts/src/commands/crafting/craft.js';
+import { craft, registerRecipe } from '../src/systems/crafting/index.js';
 
 import alchemy from '../../scripts/src/crafting/alchemy.js';
 import blacksmithing from '../../scripts/src/crafting/blacksmithing.js';
@@ -28,6 +33,43 @@ function allRecipes() {
 }
 
 describe('complete crafting catalog audit', () => {
+  it('settles every recipe against actual backpack items, tool charges and mana', () => {
+    const world = new World();
+    const game = createScriptGameApi({ world });
+    const itemStore = buildItemStore({ world, game, items });
+    const crafter = world.createMobile({ name: 'Artisan', body: 0x190, map: 1, x: 10, y: 10, z: 0 });
+    const pack = items.createItem(world, { itemId: 0x0e75, parent: crafter.serial, layer: 21 });
+    const random = vi.spyOn(Math, 'random').mockReturnValue(0);
+    try {
+      for (const recipe of allRecipes()) {
+        registerRecipe(recipe);
+        crafter.skills = { [recipe.skillId]: 120 };
+        crafter.mana = 500;
+        const key = recipe.requiresRecipe === true ? `recipe:${recipe.id}` : recipe.requiresRecipe;
+        crafter.account = { recipes: key ? [key] : [] };
+        const tool = { tool: { charges: 2 } };
+        for (const input of recipe.inputs) {
+          items.createItem(world, {
+            parent: pack.serial, itemId: input.itemId, hue: input.hue ?? 0, amount: input.count,
+          });
+        }
+        const result = craft({
+          recipeId: recipe.id, world, crafter, itemStore, tool, requireTool: true, emitSfx: false,
+        });
+        expect(result.ok, `${recipe.id} ${recipe.name} ${result.reason ?? ''}`).toBe(true);
+        expect(result.item, recipe.name).toMatchObject({
+          parent: pack.serial, itemId: recipe.outputItemId, amount: recipe.outputCount ?? 1,
+        });
+        expect(tool.tool.charges, recipe.name).toBe(1);
+        expect(crafter.mana, recipe.name).toBe(500 - (recipe.manaCost ?? 0));
+        expect([...game.inventory.packItems(crafter)].map(i => i.serial), recipe.name).toEqual([result.item.serial]);
+        items.destroyItem(world, result.item.serial);
+      }
+    } finally {
+      random.mockRestore();
+    }
+  });
+
   it('keeps every recipe structurally executable and globally addressable', () => {
     const rows = allRecipes();
     expect(rows).toHaveLength(413);

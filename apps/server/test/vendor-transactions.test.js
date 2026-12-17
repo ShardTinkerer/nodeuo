@@ -42,6 +42,26 @@ function shop(restored = true, vendorKind = 'provisioner') {
 }
 
 describe('NPC trade after spawn and reload', () => {
+  it.each([['scribe', 'Arcane Schema Codex'], ['tailor', 'long pants']])(
+    'delivers two independently usable items for %s / %s and rejects a repeat when full',
+    (kind, name) => {
+      const { state, buyer, world, vendor, stock, put, api } = shop(true, kind);
+      const row = stock(name);
+      row.currentStock = 4;
+      const pack = api.game.inventory.findBackpack(buyer);
+      pack.capacity = 3;
+      const gold = put({ itemId: 0x0EED, amount: 2000 });
+      const order = [{ serial: row.serial, amount: 2 }];
+      vendor.onBuy(state, order);
+      vendor.onBuy(state, order);
+      const purchases = [...world.items.values()].filter(i => i.name === name);
+      expect(purchases).toHaveLength(2);
+      for (const item of purchases) expect(item).toMatchObject({ amount: 1, parent: pack.serial });
+      expect(row.currentStock).toBe(2);
+      expect(gold.amount).toBe(2000 - 2 * row.price);
+    },
+  );
+
   it('settles the quoted harbour price even across a change of watch, without modifying stock prices', () => {
     const { state, world, vendor, put } = shop(true, 'mage');
     const npc = world.mobiles.get(vendor.vendorSerial);

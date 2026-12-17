@@ -8,6 +8,7 @@
 // trigger AoE damage, status effects, summon adds, or self-buffs.
 
 import { effectiveSkill } from '../../combat-formulas.js';
+import { applyPoison } from '../../poison.js';
 
 const _handlers = new Map();          // encounter tag → tick fn
 
@@ -193,7 +194,7 @@ registerBossEncounter('stygian-dragon', (world, boss, ctx) => {
       if (ctx?.applyDamage) ctx.applyDamage(t, base, breath.type, boss);
       else damage(ctx, t, base, boss);
       // Type-specific rider effect.
-      if (breath.type === 'pois')      { t._poisonUntil = now + 8_000; t._poisonLevel = 3; }
+      if (breath.type === 'pois')      { applyPoison(t, 3, boss, 8_000); }
       else if (breath.type === 'cold') { t._stoneSlowedUntil = now + 4_000; }
       else if (breath.type === 'fire') { t._burnUntil = now + 3_000; }
     }
@@ -285,8 +286,7 @@ registerBossEncounter('paroxysmus', (world, boss, ctx) => {
   boss._poisonAt = now + 7_000;
   broadcastSpeech(ctx, boss, '*Paroxysmus exhales a corrupting mist*');
   for (const t of nearbyPlayers(world, boss, 6)) {
-    t._poisonUntil = now + 12_000;
-    t._poisonLevel = 4;
+    applyPoison(t, 4, boss, 12_000);
     damage(ctx, t, 18 + Math.floor(Math.random() * 8), boss);
   }
 });

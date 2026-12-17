@@ -10,7 +10,7 @@ import { applyOutfit } from '../../items/behaviors/clothing-presets.js';
 import { _OUTFIT_TABLE_FOR_TEST as OUTFIT_TABLE } from '../vendors/_spawn.js';
 import { allMobiles, nearbyClients, sendToClientsNear } from '../../_spatial.js';
 import { equipped } from '../../_inventory.js';
-import { mobileBySerial } from '../../_entities.js';
+import { approach, face, focus, inReach, isHumanoid, meleeDamage, retreat } from './_pursuit.js';
 import { createMobile } from '../../_mobiles.js';
 import { stampStealable } from '../../items/definitions/stealable-pool.js';
 import { restoreStockAppearance } from './_stock-appearances.js';
@@ -36,8 +36,9 @@ const MONSTER_NAME_POOLS = {
 const HUMANOID_BODIES = new Set([400, 401, 605, 606, 666, 667]);
 
 function configuredAiBehavior(cfg = {}) {
-  if (typeof cfg.ai === 'string' && cfg.ai.trim()) {
-    const requested = cfg.ai.trim();
+  const requested = (typeof cfg.ai === 'string' && cfg.ai.trim()) ||
+    (typeof cfg.behavior === 'string' && cfg.behavior.trim());
+  if (requested) {
     // Names preserved from ServUO's AIType enum which do not have separate
     // Node behaviors. Map them to the equivalent runtime implementation.
     if (requested === 'melee') return 'aggressive';
@@ -62,6 +63,7 @@ export function desiredAiForMob(mob, cfg) {
   if (mob.controlled && (mob.controlMaster >>> 0)) return 'pet';
   const configured = configuredAiBehavior(cfg);
   const saved = typeof mob.aiBehavior === 'string' ? mob.aiBehavior.trim() : '';
+  if (mob.xmlAiOverride && saved === mob.xmlAiOverride) return saved;
   // Older startup code replaced an unavailable-yet specialised behavior
   // with `aggressive` and persisted that fallback. Recover from config.
   if (!saved || (saved === 'aggressive' && configured !== 'aggressive')) return configured;
@@ -70,7 +72,7 @@ export function desiredAiForMob(mob, cfg) {
 
 function freshAiState(mob, kind, previous = null) {
   return {
-    targetSerial: 0, nextAttackAt: 0, nextStepAt: 0, nextCastAt: 0,
+    targetSerial: 0, nextAttackAt: 0, nextStepAt: 0, nextCastAt: 0, nextSwingAt: 0, fleeUntil: 0,
     home: { x: mob.homeX ?? mob.x, y: mob.homeY ?? mob.y },
     kind,
     ...(previous ?? {}),
@@ -88,7 +90,11 @@ function reconcileAiBindings(api) {
     if (restoreStockAppearance(mob, cfg)) {
       api.world?.markEntityProperties?.(mob, 'mobile');
     }
-    const desired = desiredAiForMob(mob, cfg);
+    let desired = desiredAiForMob(mob, cfg);
+    if (desired.startsWith('graph:') && !api.ai?.behaviors?.has?.(desired)) {
+      desired = mob.xmlAiOverride || configuredAiBehavior(cfg);
+      if (api.ai?.behaviors?.has?.(desired)) mob.aiBehavior = desired;
+    }
     if (!api.ai?.behaviors?.has?.(desired)) continue;
     const binding = api.ai.bindings?.get?.(mob.serial);
     if (binding?.behavior === desired) continue;
@@ -141,124 +147,6 @@ function pickHumanoidPreset(kind, cfg) {
   return 'peasant';
 }
 
-function dirTowards(dx, dy) {
-  const angle = Math.atan2(dy, dx);
-  return (Math.round(angle / (Math.PI / 4)) + 10) & 7;
-}
-
-/**
- * Walk toward `dir` using api.ai.stepMobile (which honors land/static
- * walkability). If blocked, try the two adjacent diagonals so mobs can
- * navigate around walls instead of grinding in place.
- *
- * `stepMobile` returns true on a pure FACING change (when the mob's
- * direction differs from `d`) — the previous tryStep took that as a
- * successful step and short-circuited, leaving the mob to twitch
- * between facings without ever translating, leaving aggressive NPCs idle.
- * Now we snapshot the position
- * before calling stepMobile and only treat a coord change as a
- * real walk; a turn returns true but is RETRIED in the same tick
- * to actually take the step (one extra stepMobile call with the
- * mob now facing the target direction).
- *
- * @returns {boolean} true if the mob actually moved or finished turning.
- */
-function tryStep(api, mob, dir) {
-  if (!api.ai?.stepMobile) return false;
-  const tryDirs = [dir & 7, (dir + 1) & 7, (dir + 7) & 7];
-  for (const d of tryDirs) {
-    const x0 = mob.x | 0, y0 = mob.y | 0;
-    // Call as a method so `this` resolves to the AIScheduler instance
-    // — `stepMobile` reads `this.world` to fire onWalkOn/onWalkOff
-    // hooks. The previous local-variable extraction stripped the
-    // binding and the AI tick crashed every 500ms with "Cannot read
-    // properties of undefined (reading 'world')".
-    const turnedOrMoved = api.ai.stepMobile(mob, d);
-    if (!turnedOrMoved) continue;
-    // Moved this tile? Done.
-    if (mob.x !== x0 || mob.y !== y0) return true;
-    // Pure turn — facing now matches `d`. Retry once at the same
-    // direction to attempt the walk on the same tick. If still
-    // blocked (impassable tile), fall through to the next diagonal.
-    const x1 = mob.x | 0, y1 = mob.y | 0;
-    if (api.ai.stepMobile(mob, d) && (mob.x !== x1 || mob.y !== y1)) return true;
-  }
-  // No diagonal walked. If we managed even a turn we still return
-  // true so the caller broadcasts the facing flip; otherwise the mob
-  // is truly boxed in and the caller will path-plan / wait.
-  return (mob.direction & 7) === (dir & 7);
-}
-
-function findNearestPlayer(api, world, mob, range) {
-  let best = null;
-  let bestDist = range + 1;
-  // Friend gate: a summoned aggressive mob (Blade Spirits, Energy
-  // Vortex) carries `team` set to its caster's serial AND `summonedBy`.
-  // Without these checks the vortex picked its own caster as the
-  // nearest hostile and turned around to attack them. Mirror ServUO
-  // BaseCreature.IsEnemy: same team / summonedBy / controlMaster ⇒
-  // friendly, skip.
-  const myTeam       = mob.team | 0;
-  const summonedBy   = mob.summonedBy >>> 0;
-  const controlMaster = mob.controlMaster >>> 0;
-  if (api.ai?.nearestOnline) {
-    return api.ai.nearestOnline(mob, range, (other) => {
-      if (myTeam && (other.team | 0) === myTeam) return false;
-      if (summonedBy && (other.serial >>> 0) === summonedBy) return false;
-      if (controlMaster && (other.serial >>> 0) === controlMaster) return false;
-      return true;
-    });
-  }
-  // Sector-indexed scan — only walk mobiles within `range` tiles of
-  // the mob. 200 NPCs × 500 world.mobiles × 2 ticks/sec = 200 k iter/s
-  // on the old linear path; the indexed scan is O(N_in_radius) instead.
-  // Falls back to linear when the sectors index isn't populated (test
-  // fixtures that bypass createMobile).
-  const gameScan = api?.game?.mobilesNear?.(mob, { range, self: mob });
-  if (gameScan) {
-    for (const other of gameScan) {
-      if (!other || other === mob) continue;
-      if (!other.client || other.map !== mob.map) continue;
-      if (other.ghost || (other.hp ?? 0) <= 0) continue;
-      if (myTeam && (other.team | 0) === myTeam) continue;
-      if (summonedBy && (other.serial >>> 0) === summonedBy) continue;
-      if (controlMaster && (other.serial >>> 0) === controlMaster) continue;
-      const d = Math.max(Math.abs(other.x - mob.x), Math.abs(other.y - mob.y));
-      if (d < bestDist) { best = other; bestDist = d; }
-    }
-    return best ? { target: best, dist: bestDist } : null;
-  }
-  const sectorScan = world.sectors?.mobileSerialsNear
-    ?.bind(world.sectors, mob.map, mob.x, mob.y, range);
-  if (sectorScan) {
-    for (const serial of sectorScan()) {
-      const other = mobileBySerial({ world }, serial);
-      if (!other || other === mob) continue;
-      if (!other.client || other.map !== mob.map) continue;
-      if (other.ghost || (other.hp ?? 0) <= 0) continue;
-      if (myTeam && (other.team | 0) === myTeam) continue;
-      if (summonedBy && (other.serial >>> 0) === summonedBy) continue;
-      if (controlMaster && (other.serial >>> 0) === controlMaster) continue;
-      const d = Math.max(Math.abs(other.x - mob.x), Math.abs(other.y - mob.y));
-      if (d < bestDist) { best = other; bestDist = d; }
-    }
-    return best ? { target: best, dist: bestDist } : null;
-  }
-  for (const other of allMobiles({ world })) {
-    if (!other.client || other.map !== mob.map) continue;
-    if (other.ghost) continue;
-    if ((other.hp ?? 0) <= 0) continue;
-    if (myTeam && (other.team | 0) === myTeam) continue;
-    if (summonedBy && (other.serial >>> 0) === summonedBy) continue;
-    if (controlMaster && (other.serial >>> 0) === controlMaster) continue;
-    const dx = Math.abs(other.x - mob.x);
-    const dy = Math.abs(other.y - mob.y);
-    const d = Math.max(dx, dy);
-    if (d < bestDist) { best = other; bestDist = d; }
-  }
-  return best ? { target: best, dist: bestDist } : null;
-}
-
 /** @param {import('@uo/server/src/scripts.js').ScriptAPI} api */
 export default function register(api) {
   if (!api.ai || !api.combat || !api.protocol) {
@@ -280,74 +168,34 @@ export default function register(api) {
     name: 'aggressive',
     initState() {
       return {
-        targetSerial: 0, nextAttackAt: 0, nextStepAt: 0, nextCastAt: 0,
-        home: null, kind: null,
+        targetSerial: 0,
+        nextAttackAt: 0,
+        nextStepAt: 0,
+        nextCastAt: 0,
+        home: null,
+        kind: null,
         fleeUntil: 0,
-        // Cached A* route + how stale it is. We re-plan when the path
-        // is empty, the target moved >2 tiles since planning, or a
-        // step came back blocked. Replanning every tick would be safe
-        // but burn CPU — once per few seconds is plenty.
-        path: null, pathTargetX: 0, pathTargetY: 0, pathPlannedAt: 0,
+        route: null,
       };
     },
     tick(ctx, mob, state) {
-      if (state.home === null) state.home = { x: mob.x, y: mob.y };
-      const cfg = cfgFor(state.kind);
+      const cfg = cfgFor(state.kind ?? mob.kind);
       const now = ctx.now;
+      const target = focus(api, ctx, mob, state, cfg, 6, true);
+      if (!target) return;
 
-      // Flee when below 20% HP; commit to fleeing for at least 3s so the
-      // monster doesn't immediately turn back around. A higher `bravery`
-      // (set in monsters.json for dragons/lich) shrinks the threshold.
-      // Audit #30 P2 #7 — ServUO `BaseCreature.CheckFlee` returns false
-      // outright when `HitsMax >= 500`. Dragons, peerless bosses, and
-      // champion end-bosses never flee; previously a 4000-HP balron
-      // would sprint away at 800 HP, exploitable by chip-pull players.
-      const hpFrac = (mob.hp ?? 0) / Math.max(1, mob.hpMax ?? 1);
-      const bravery = cfg.bravery ?? 0;
-      const fleeThreshold = Math.max(0, 0.20 - bravery * 0.05);
-      if (hpFrac <= fleeThreshold && (mob.hpMax | 0) < 500) {
-        state.fleeUntil = Math.max(state.fleeUntil, now + 3000);
-        // Bug-hunt #6 P3 #8 — keep AI awake during a flee window so a
-        // hibernating mob doesn't freeze mid-retreat. Mirrors the
-        // `_fleeingUntil` check in `world/ai.js` step gate.
-        mob._fleeingUntil = state.fleeUntil;
+      // Flee in short bursts. Extending the same window on every tick made
+      // wounded creatures run forever, even after the attacker had left.
+      const threshold = Math.max(0, 0.2 - (cfg.bravery ?? 0) * 0.05);
+      if (
+        mob.hpMax < 500 &&
+        mob.hp <= mob.hpMax * threshold &&
+        (!state.fleeUntil || now >= state.fleeUntil + 10000)
+      ) {
+        state.fleeUntil = mob._fleeingUntil = now + 3000;
       }
-
-      let target = state.targetSerial ? mobileBySerial({ world: ctx.world }, state.targetSerial) : null;
-      if (target && ((target.hp ?? 0) <= 0 || target.ghost || target.map !== mob.map)) target = null;
-      if (!target && state.fleeUntil <= now) {
-        target = api.ai.groupTarget?.(mob, now) ?? null;
-        const found = target ? null : findNearestPlayer(api, ctx.world, mob, cfg.aggroRange ?? 6);
-        target ??= found?.target ?? null;
-        state.targetSerial = target?.serial ?? 0;
-        if (target) api.ai.publishGroupTarget?.(mob, target);
-      }
-
-      // Flee mode: run away from the last threat (if any) or from the
-      // mobile's home (if no threat is remembered, just scatter).
-      if (state.fleeUntil > now) {
-        if (now >= state.nextStepAt) {
-          state.nextStepAt = now + 350;
-          const threat = target ?? findNearestPlayer(api, ctx.world, mob, 12)?.target;
-          const fdx = threat ? mob.x - threat.x : (Math.random() < 0.5 ? -1 : 1);
-          const fdy = threat ? mob.y - threat.y : (Math.random() < 0.5 ? -1 : 1);
-          const dir = dirTowards(fdx, fdy);
-          if (tryStep(api, mob, dir)) ctx.broadcastMove(mob);
-        }
-        return;
-      }
-
-      if (!target) {
-        // Lazy-init home if missing — happens when the AI was attached
-        // without a state arg (initState() leaves home: null) and the
-        // first targetless tick would otherwise crash on state.home.x.
-        if (!state.home) state.home = { x: mob.x, y: mob.y };
-        if (now >= state.nextStepAt &&
-            (Math.abs(mob.x - state.home.x) > 1 || Math.abs(mob.y - state.home.y) > 1)) {
-          state.nextStepAt = now + 600;
-          const dir = dirTowards(state.home.x - mob.x, state.home.y - mob.y);
-          if (tryStep(api, mob, dir)) ctx.broadcastMove(mob);
-        }
+      if (now < (state.fleeUntil ?? 0)) {
+        retreat(api, ctx, mob, state, target);
         return;
       }
 
@@ -360,9 +208,10 @@ export default function register(api) {
       // into melee for free damage and gives the player time to respond to
       // visible cast animations. Mana is regenerated by regen.js.
       if (cfg.spells && cfg.spells.length > 0 && dist >= 2 && dist <= (cfg.spellRange ?? 10)) {
-        if (now >= state.nextCastAt) {
+        if (now >= (state.nextCastAt ?? 0)) {
           const spell = pickSpell(cfg.spells, mob);
           if (spell) {
+            face(ctx, mob, target);
             castAtTarget(api, mob, target, spell);
             state.nextCastAt = now + (cfg.castInterval ?? 2500);
             return;
@@ -370,85 +219,28 @@ export default function register(api) {
         }
       }
 
-      if (dist > 1) {
-        if (now < state.nextStepAt) return;
-        state.nextStepAt = now + 400;
-        // Naive line-of-sight chase first (fast). If that step is
-        // blocked, fall back to A* through `api.ai.findPath` so the
-        // monster can route around walls instead of grinding into
-        // them. Cached path is consumed one direction per tick and
-        // invalidated when the target drifts far from where we
-        // planned.
-        const naiveDir = dirTowards(dx, dy);
-        if (tryStep(api, mob, naiveDir)) {
-          ctx.broadcastMove(mob);
-          state.path = null; // line of sight again — drop the cache
-          state.pathIndex = 0;
-          return;
-        }
-        const targetDrift = Math.max(
-          Math.abs(target.x - state.pathTargetX),
-          Math.abs(target.y - state.pathTargetY),
-        );
-        // Cross-facet recall invalidation. If the target switched maps
-        // since planning, the cached A* route walks the mob to phantom
-        // coordinates on the wrong facet. The drift check alone misses
-        // this — recalling Brit→Skara puts the target near the same x/y
-        // numerically. `pathTargetMap` defaults to mob.map at plan
-        // time so paths planned before stamping it (legacy saves) just
-        // replan normally.
-        const targetMapDrift = state.pathTargetMap != null
-          && target.map !== state.pathTargetMap;
-        if (!state.path || (state.pathIndex ?? 0) >= state.path.length || targetDrift > 2 || targetMapDrift ||
-            (now - state.pathPlannedAt) > 5000) {
-          if (api.ai.findPath) {
-            state.path = api.ai.findPath(mob, target.x, target.y, { maxNodes: 250 }) ?? [];
-          } else {
-            state.path = [];
-          }
-          state.pathIndex = 0;
-          state.pathTargetX = target.x;
-          state.pathTargetY = target.y;
-          state.pathTargetMap = target.map;
-          state.pathPlannedAt = now;
-        }
-        if (state.path && (state.pathIndex ?? 0) < state.path.length) {
-          // Indexing avoids Array.shift() copying the remaining A* route on
-          // every step, which mattered when many monsters chased at once.
-          const plannedDir = state.path[state.pathIndex ?? 0];
-          state.pathIndex = (state.pathIndex ?? 0) + 1;
-          if (tryStep(api, mob, plannedDir)) ctx.broadcastMove(mob);
-          else { state.path = null; state.pathIndex = 0; } // map changed under us — replan next tick
-        }
+      if (!inReach(mob, target)) {
+        approach(api, ctx, mob, state, target);
         return;
       }
-
-      if (now < state.nextAttackAt) return;
+      if (now < (state.nextAttackAt ?? 0)) return;
       state.nextAttackAt = now + (cfg.attackInterval ?? 2000);
-      const dir = dirTowards(dx, dy);
-      if ((mob.direction & 7) !== dir) {
-        mob.direction = dir;
-        ctx.broadcastMove(mob);
-      }
-      api.combat.animate(ctx.world, mob, 0x04);
+      face(ctx, mob, target);
+      api.combat.animate(ctx.world, mob, isHumanoid(mob) ? 0x09 : 0x04);
       // Use the shared swing formulas so monsters and players play by the
       // same rules. A monster's `weaponSkill` is a hint that effectiveSkill
       // falls back to when the mobile has no skills dict.
-      if (api.combat.rollHit
-        ? !api.combat.rollHit(ctx.world, mob, target)
-        : api.combat.hitChance && Math.random() >= api.combat.hitChance(mob, target)) return;
-      const dmg = api.combat.rollDamage
-        ? api.combat.rollDamage(mob, target)
-        : Math.max(1, Math.floor((cfg.str ?? 30) / 10));
-      api.combat.damage(ctx.world, target, dmg, mob);
-      api.combat.animate(ctx.world, target, 0x14, { frameCount: 5 });
-      if ((target.hp ?? 0) <= 0) {
-        state.targetSerial = 0;
-        if (api.corpse?.killMobile) {
-          try { api.corpse.killMobile(ctx.world, target); }
-          catch (e) { console.error('[ai/aggressive] killMobile threw:', e); }
-        }
-      }
+      if (
+        api.combat.rollHit
+          ? !api.combat.rollHit(ctx.world, mob, target)
+          : api.combat.hitChance && Math.random() >= api.combat.hitChance(mob, target)
+      )
+        return;
+      const dmg = meleeDamage(api, mob, target, cfg);
+      // The server's damage hook owns death and corpse creation.
+      const dealt = api.combat.damage(ctx.world, target, dmg, mob);
+      if (target.ghost || target.hp <= 0) state.targetSerial = 0;
+      else if (dealt !== 0) api.combat.animate(ctx.world, target, 0x14, { frameCount: 5 });
     },
   });
 
@@ -676,10 +468,7 @@ function spawnAggressive(api, world, kind, pos) {
   const desiredAi = configuredAiBehavior(cfg);
   const aiBehavior = api.ai?.behaviors?.has?.(desiredAi) ? desiredAi : 'aggressive';
   mob.aiBehavior = desiredAi;
-  // State keys are the union of every AI's expected fields so attach()
-  // can short-circuit each behavior's initState() while still feeding
-  // mage/caster paths the `nextCastAt` they need (a missing field
-  // makes `now >= state.nextCastAt` evaluate NaN → false → no casts).
+  // Keep the shared timers explicit for lightweight script hosts.
   api.ai.attach(mob, aiBehavior, freshAiState(mob, kind));
   // PHASE CY: per-spawn paragon roll. ServUO's BaseCreature flags ~5%
   // of natural spawns as paragon; they get ×4 HP, ×2 damage, an
@@ -764,21 +553,24 @@ function pickSpell(spells, mob) {
  */
 function castAtTarget(api, mob, target, spell) {
   mob.mana = Math.max(0, (mob.mana ?? 0) - (spell.mana ?? 0));
-  // Face the target before the animation.
-  const tdx = target.x - mob.x;
-  const tdy = target.y - mob.y;
-  const face = (Math.round(Math.atan2(tdy, tdx) / (Math.PI / 4)) + 10) & 7;
-  mob.direction = face;
-  api.combat.animate(api.world, mob, 0x10 /* Cast */);
+  api.combat.animate(api.world, mob, spell.castAnim ?? (isHumanoid(mob) ? 0x10 : 12));
   const fx = api.protocol.huedEffect({
-    kind: api.protocol.EffectKind?.Moving ?? 1,
-    from: mob.serial, to: target.serial,
-    itemId: spell.graphicId ?? 0x36E4,
-    fromX: mob.x, fromY: mob.y, fromZ: mob.z,
-    toX: target.x, toY: target.y, toZ: target.z,
-    speed: spell.fxSpeed ?? 7, duration: 0,
-    fixedDirection: 1, explodes: spell.explodes ?? 0,
-    hue: spell.hue ?? 0, renderMode: 0,
+    kind: api.protocol.EffectKind?.Moving ?? 0,
+    from: mob.serial,
+    to: target.serial,
+    itemId: spell.graphicId ?? 0x36e4,
+    fromX: mob.x,
+    fromY: mob.y,
+    fromZ: mob.z,
+    toX: target.x,
+    toY: target.y,
+    toZ: target.z,
+    speed: spell.fxSpeed ?? 7,
+    duration: 0,
+    fixedDirection: 1,
+    explodes: spell.explodes ?? 0,
+    hue: spell.hue ?? 0,
+    renderMode: 0,
   });
   sendToClientsNear(api, mob, fx);
   if (spell.soundId != null) {
@@ -787,6 +579,8 @@ function castAtTarget(api, mob, target, spell) {
   }
   const [lo, hi] = spell.damage ?? [6, 12];
   const dmg = lo + Math.floor(Math.random() * Math.max(1, hi - lo + 1));
-  api.combat.damage(api.world, target, dmg, mob);
-  api.combat.animate(api.world, target, 0x14, { frameCount: 5 });
+  const dealt = api.combat.damage(api.world, target, dmg, mob);
+  if (dealt !== 0 && !target.ghost && target.hp > 0) {
+    api.combat.animate(api.world, target, 0x14, { frameCount: 5 });
+  }
 }

@@ -17,21 +17,6 @@ import { Control } from '../control.js';
 import { net } from '../../net/net-client.js';
 import { bus } from '../../core/event-bus.js';
 
-function buildSpeechCmd(text) {
-  const enc = new TextEncoder();
-  const body = enc.encode(text + '\0');
-  const buf = new Uint8Array(12 + body.length);
-  let o = 0;
-  buf[o++] = 0xAD;
-  buf[o++] = 0x00; buf[o++] = (12 + body.length) & 0xff;
-  buf[o++] = 0;
-  buf[o++] = 0; buf[o++] = 0;
-  buf[o++] = 0; buf[o++] = 0;
-  buf[o++] = 0x45; buf[o++] = 0x4E; buf[o++] = 0x55; buf[o++] = 0;
-  buf.set(body, o);
-  return buf;
-}
-
 // =====================================================================
 //  RENTAL — choose shop name, pay deposit, place vendor
 // =====================================================================
@@ -90,7 +75,7 @@ export class VendorRentalGump extends WindowGump {
     close.onClick = () => this.close();
   }
   get type() { return 'vendor-rental'; }
-  _issue(line) { try { net.send?.(buildSpeechCmd(line)); } catch { /* ignore */ } }
+  _issue(line) { try { net.sendCommand(line); } catch { /* ignore */ } }
 }
 
 // =====================================================================
@@ -167,7 +152,7 @@ export class VendorInventoryGump extends WindowGump {
   get type() { return 'vendor-inventory'; }
   dispose() { this._unsub?.(); super.dispose?.(); }
 
-  _issue(line) { try { net.send?.(buildSpeechCmd(line)); } catch { /* ignore */ } }
+  _issue(line) { try { net.sendCommand(line); } catch { /* ignore */ } }
 
   _consume(text) {
     if (!text) return;
@@ -213,6 +198,3 @@ export class VendorInventoryGump extends WindowGump {
     this._scroll.setContentHeight?.(this._rows.length * (ROW_H + 2));
   }
 }
-
-export const vendorRentalGump = new VendorRentalGump();
-export const vendorInventoryGump = new VendorInventoryGump();

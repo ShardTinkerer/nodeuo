@@ -11,13 +11,14 @@ export function gatherProgress(api, player, entry, def) {
   for (const [index, obj] of def.objectives.entries()) {
     // Other imported objective kinds (e.g. delivery) have their own rules.
     if (obj.kind !== 'gather' || (def.extracted && !obj.definitionId)) continue;
-    const template = api.templates?.get?.(obj.target) ?? api.itemTypes?.resolve?.(obj.target);
+    const template = obj.inventory ? null : api.templates?.get?.(obj.target) ?? api.itemTypes?.resolve?.(obj.target);
     const needed = obj.count ?? 1;
     let left = needed;
     for (const item of items) {
       if (item.accountBound || item.boundAccount || item.gumpId || item._trophyWeight) continue;
       const key = item.definitionId ?? item.tagId;
       const exactType = obj.definitionId && item.definitionId === obj.definitionId;
+      if (obj.inventory && !exactType) continue;
       if (item.blessed && !(item.questItem && exactType)) continue;
       const matches = exactType || key === obj.target || (template?.definitionId && template.definitionId === key)
         || (obj.target === 'iron-ore' && key === 'ore-iron')
@@ -36,21 +37,23 @@ export function gatherProgress(api, player, entry, def) {
   return takes;
 }
 
-// Only pure imported ObtainObjective quests use this path. Other ML
-// objectives have their own progress sources, including quest NPCs.
+// Imported ObtainObjective records and authored physical hand-ins use the
+// same backpack walk. Scripted events and kill counters retain their state.
 export function gatherMLProgress(api, player, entry, def = entry) {
   const objs = def?.objectives;
-  if (!def?.extracted || entry.turnedIn || !objs?.length
-    || !objs.every(o => o.type === 'collect' && o.definitionId)) return new Map();
+  if (entry.turnedIn || !objs?.length) return new Map();
+  const imported = def.extracted && objs.every(o => o.type === 'collect' && o.definitionId);
+  const goals = imported ? objs : objs.filter(o => o.type === 'collect' && o.inventory && o.definitionId);
+  if (!goals.length) return new Map();
   const temp = { progress: [] };
   const takes = gatherProgress(api, player, temp, {
     extracted: true,
-    objectives: objs.map(o => ({ kind: 'gather', target: o.itemType, definitionId: o.definitionId, count: o.count })),
+    objectives: goals.map(o => ({
+      kind: 'gather', target: o.itemType, definitionId: o.definitionId, count: o.count, inventory: o.inventory,
+    })),
   });
-  objs.forEach((o, i) => { entry.progress['collect:' + o.itemType] = temp.progress[i]; });
-  entry.completed = objs.every((o, i) => temp.progress[i] >= (o.count ?? 1));
-  if (entry.completed) entry.completedAt ??= Date.now();
-  else delete entry.completedAt;
+  const ml = api.mlQuests ?? api.systems?.mlQuests;
+  ml.refreshCollection(entry, def, goals.map((o, i) => [o.itemType, temp.progress[i]]));
   return takes;
 }
 

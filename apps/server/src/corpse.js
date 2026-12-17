@@ -10,6 +10,8 @@ import { createItem, destroyItem, containerChildren } from './world/items.js';
 import * as itemsMod from './world/items.js';
 import { dispatchItemEvent } from './world/item-scripts.js';
 import { removeEntity, graphicalEffect, EffectKind, deathStatus, deathAction, mobileUpdate, mobileIncoming, healthUpdate, manaUpdate, staminaUpdate, mobileMoving, playerAnimation, playSound, worldItemSA } from '@uo/protocol';
+import { canLootCorpse } from './world/loot-rights.js';
+import { canCarry, pileWeight, totalContainerWeight } from './world/weight.js';
 import { recordKill } from './notoriety.js';
 import { recordFactionKill } from './systems/pvp/factions.js';
 import { awardVirtue, valorForKill } from './systems/rewards/virtues.js';
@@ -27,6 +29,12 @@ import { clientUpdateRange, inRange, MAX_UPDATE_RANGE, nearbyClients } from './w
 let _monstersGetter = null;
 /** Wired by main.js to expose the monsters registry to corpse hooks. */
 export function setMonstersGetter(fn) { _monstersGetter = fn; }
+
+export { canLootCorpse };
+
+export function canCarryLoot(world, mob, child) {
+  return canCarry(world, mob, pileWeight(child) + totalContainerWeight(world, child.serial));
+}
 
 const CORPSE_ITEM_ID = 0x2006;
 const GHOST_BODY_MALE = 0x0192;
@@ -116,6 +124,9 @@ export function killMobile(world, mob, killer = null) {
   // Once a player is a ghost (or an NPC has already left the world), a
   // repeated callback must not create another corpse or award kill hooks.
   if (!mob || mob.ghost || !world?.mobiles?.has?.(mob.serial)) return null;
+  // Logout drops the connection, but timed damage can still land on the
+  // persistent character. It must never enter NPC loot and deletion paths.
+  const isPlayerCorpse = !!mob.isPlayer || !!mob.client;
   // Temporary summons return directly to the ether. Creating a corpse here
   // was doubly wrong: it exposed an empty loot container and kept the
   // summoner's follower slots occupied until the later expiry sweep.
@@ -175,7 +186,7 @@ export function killMobile(world, mob, killer = null) {
   // stayed empty regardless of kills. Submit on every player-driven
   // kill of a non-player creature. `world._huntmasterSubmit` is set by
   // main.js (late-bound to avoid the cyclic import here).
-  if (killer?.client && mob && !mob.client) {
+  if (killer?.client && !isPlayerCorpse) {
     try { world?._huntmasterSubmit?.(world, killer, mob); }
     catch (e) { console.error('[corpse] huntmaster submitTrophy threw:', e); }
   }
@@ -222,6 +233,7 @@ export function killMobile(world, mob, killer = null) {
       for (const effect of mob.effects.slice().reverse()) removeEffect(mob, effect.name, world);
     }
     mob._despairUntil = mob._etherealBurstUntil = mob._invigorateUntil = 0;
+    mob._manaDrainAmount = mob._manaDrainUntil = 0;
     mob._regenAcc = null;
     mob._stepStaminaUnits = mob._staminaRecoveryAt = 0;
     // BH #13 B7 — clear any in-flight cast so the runEffect setTimeout
@@ -238,7 +250,7 @@ export function killMobile(world, mob, killer = null) {
   // Achievements bookkeeping — bump kill counter + check named-mob
   // triggers. Lazy-import so corpse.js stays unit-testable without
   // pulling the whole achievements catalog into the test harness.
-  if (killer?.client?.account && !mob.client) {
+  if (killer?.client?.account && !isPlayerCorpse) {
     try {
       _achievementsModule ??= maybeLoadAchievements();
       if (_achievementsModule) {
@@ -272,7 +284,7 @@ export function killMobile(world, mob, killer = null) {
   // Reads `valor` from the monster config (or a HP-scaled fallback);
   // self-kills, suicides, and PK count are excluded by the
   // `recordKill` path below.
-  if (killer && killer.client && !mob.client) {
+  if (killer && killer.client && !isPlayerCorpse) {
     try {
       // Try the monster registry first; fall back to the mob itself so
       // tests that don't wire `_monstersGetter` still see HP-based valor
@@ -286,7 +298,7 @@ export function killMobile(world, mob, killer = null) {
   // lands the killing blow is the pet itself (combat code attributes
   // damage to the attacker mob, not its master). Train the pet, and
   // wire `pet._world` so the level-up notify can reach the master.
-  if (killer && killer.controlMaster && !mob.client) {
+  if (killer && killer.controlMaster && !isPlayerCorpse) {
     try {
       killer._world = world;
       const cfg = _monstersGetter?.(mob.kind) ?? { hp: mob.hpMax ?? mob.hp, petXp: mob.petXp };
@@ -322,7 +334,7 @@ export function killMobile(world, mob, killer = null) {
   corpse.sourceKind = mob.kind ?? mob.creatureKind ?? null;
   corpse.sourceDefinitionId = mob.definitionId ?? mob.kind ?? null;
   corpse.sourceBody = mob.body ?? 0;
-  corpse.sourceWasPlayer = !!mob.client || !!mob.isPlayer;
+  corpse.sourceWasPlayer = isPlayerCorpse;
   corpse.carveYields = Array.isArray(mob.carveYields) ? mob.carveYields.map((row) => ({ ...row })) : null;
   try { dispatchXmlAttachment(mob, 'onDeath', { world, killer, corpse }); }
   catch (e) { console.error('[corpse] xml onDeath dispatch threw:', e?.message ?? e); }
@@ -331,7 +343,12 @@ export function killMobile(world, mob, killer = null) {
   // expires and anyone in range may loot. Mirrors ServUO
   // Corpse.cs `OnDoubleClick` private-loot phase.
   const top = getTopDamager(mob);
-  if (top) {
+  const contributor = top && world.mobiles.get(top.attackerSerial);
+  if (isPlayerCorpse && (!contributor || contributor === mob || !(contributor.isPlayer || contributor.client))) {
+    corpse.lootOwnerSerial = mob.serial;
+    corpse.recoveryLock = true;
+    corpse.lootLockUntil = corpse.spawnedAt + 10_000;
+  } else if (top) {
     corpse.lootOwnerSerial = top.attackerSerial;
     corpse.lootLockUntil = corpse.spawnedAt + 10_000;
   }
@@ -344,7 +361,7 @@ export function killMobile(world, mob, killer = null) {
   // wearing. The collect call runs BEFORE the corpse re-parent loop so
   // we know which items qualify; chargeInsurance defaults expired ones
   // (not enough gold) so they fall through to the normal corpse drop.
-  if (mob.client) {
+  if (isPlayerCorpse) {
     try {
       const insured = collectInsuredItems(world, mob);
       if (insured.length > 0) {
@@ -402,7 +419,6 @@ export function killMobile(world, mob, killer = null) {
     25,   // Mount
     29,   // Bank
   ]);
-  const isPlayerCorpse = !!mob.client;
   for (const it of own) {
     if (it.newbied || it.blessed || it.spellbook || it.accountBound || it.insured
         || (blessAccount && it._personalBlessed === blessAccount)) {
@@ -439,8 +455,9 @@ export function killMobile(world, mob, killer = null) {
     }
   }
 
-  // Roll the mobile's loot table (if any) into the corpse.
-  dropLoot(world, corpse, mob);
+  // A player's real gold items moved with the backpack contents. The
+  // scalar wallet must never produce a second pile on every death.
+  if (!isPlayerCorpse) dropLoot(world, corpse, mob);
 
   // Bug fix — corpse was created server-side but never broadcast to
   // nearby clients, so the player saw nothing on the ground (and could
@@ -471,7 +488,7 @@ export function killMobile(world, mob, killer = null) {
     });
     broadcastInRange(world, corpse, (client) => {
       client.send(corpsePkt);
-      client.send(deathPkt);
+      if (!isPlayerCorpse || mob.client) client.send(deathPkt);
     });
   } catch (e) {
     console.error('[corpse] worldItemSA/deathAction broadcast threw:', e);
@@ -494,6 +511,7 @@ export function killMobile(world, mob, killer = null) {
           ? ((mob.body === 0x0191) ? 0x0150 : 0x0017)  // human f / m
           : 0x015B);                                      // generic creature
   broadcastInRange(world, mob, (client) => {
+    if (isPlayerCorpse && !mob.client) return;
     client.send(graphicalEffect({
       kind: EffectKind.Stationary,
       from: mob.serial, to: mob.serial,
@@ -514,7 +532,7 @@ export function killMobile(world, mob, killer = null) {
     } catch { /* advisory */ }
   });
 
-  if (mob.client) {
+  if (isPlayerCorpse) {
     // Player death: turn into a ghost and keep them in the world so they can
     // walk around and eventually be resurrected. Tag the mobile so spell/combat
     // tick code can treat them differently.
@@ -530,6 +548,13 @@ export function killMobile(world, mob, killer = null) {
     mob.flags = (mob.flags ?? 0) & ~0x40; // clear warmode
     world.markEntityProperties?.(mob, 'mobile');
     world.markMobileVitals?.(mob);
+    // Login will send the ghost body. Broadcasting a ghost now would put
+    // this disconnected character back in nearby clients' visible lists.
+    if (!mob.client) {
+      emitMobileKilled(world, mob, killer, corpse);
+      runKillHooks(world, mob, killer);
+      return corpse;
+    }
     mob.client.combatant = 0;
     mob.client.send(deathStatus(0x00));
     // Bug fix — the dying client also needs a fresh mobileIncoming so
@@ -604,8 +629,7 @@ export function carveCorpse(world, corpseOrSerial, carver) {
     return { ok: false, reason: 'out-of-range' };
   }
   if (corpse.carvedAt) return { ok: false, reason: 'already-carved' };
-  if (corpse.lootLockUntil > Date.now() && corpse.lootOwnerSerial
-      && (corpse.lootOwnerSerial >>> 0) !== (carver.serial >>> 0)) {
+  if (!canLootCorpse(world, corpse, carver)) {
     return { ok: false, reason: 'loot-rights' };
   }
   corpse.carvedAt = Date.now();

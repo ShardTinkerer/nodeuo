@@ -47,6 +47,8 @@ void main(){
  gl_Position=project(p);
 }`;
 
+export const skinSources = [vertex, solidFragment.replace('#version 300 es', '#version 300 es\n#define RIG_PASS')];
+
 function atlasCache(gl, stats) {
   const textures = new Map();
   return function acquire(source) {
@@ -156,10 +158,7 @@ export function createSkinPass(gl, { program, stats, own }) {
       stats.rigActors = 0;
       if (!mesh.rigs?.length || failed) return;
       try {
-        pass ??= program(
-          vertex,
-          solidFragment.replace('#version 300 es', '#version 300 es\n#define RIG_PASS'),
-        );
+        pass ??= program(...skinSources);
         const next = [];
         let cursor = 0;
         for (const rig of mesh.rigs) {

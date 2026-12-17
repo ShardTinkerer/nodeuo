@@ -159,6 +159,38 @@ describe('armorRating', () => {
 });
 
 describe('rollDamage', () => {
+  it('uses the inclusive NPC damage budget before armor and combat effects', () => {
+    const dragon = mob({ str: 2140, dmgMin: 8, dmgMax: 10 });
+    expect(rollDamage(dragon, mob(), () => 0)).toBe(8);
+    expect(rollDamage(dragon, mob(), () => 0.999)).toBe(10);
+    expect(rollDamage(dragon, mob({ armor: 50 }), () => 0)).toBe(4);
+    dragon.lightningStrikeUntil = Date.now() + 10000;
+    expect(rollDamage(dragon, mob(), () => 0)).toBe(12);
+    expect(rollDamage(dragon, mob(), () => 0)).toBe(8);
+  });
+
+  it('keeps player, weapon and malformed-template swings on their existing curves', () => {
+    const cfg = { dmgMin: 80, dmgMax: 100 };
+    const swing = (a, data) => rollDamage(a, mob(), () => 0.5, data);
+    for (const actor of [
+      mob({ isPlayer: true }),
+      mob({ client: {} }),
+      mob({ _weapon: { minDamage: 6, maxDamage: 8 } }),
+    ]) {
+      expect(swing(actor, cfg)).toBe(swing(actor));
+    }
+    expect(swing(mob(), { dmgMin: 40, dmgMax: 10 })).toBe(swing(mob()));
+    expect(swing(mob(), { dmgMin: 0, dmgMax: 0 })).toBe(swing(mob()));
+  });
+
+  it('still applies temporary Strength and Weaken changes to authored melee damage', () => {
+    const creature = mob({ str: 200, dmgMin: 10, dmgMax: 10 });
+    const until = Date.now() + 10000;
+    expect(rollDamage({ ...creature, strDebuffUntil: until }, mob())).toBe(9);
+    expect(rollDamage({ ...creature, strBuffUntil: until, strBuff: 40 }, mob())).toBe(11);
+    expect(rollDamage({ ...creature, strDebuffUntil: 1 }, mob())).toBe(10);
+  });
+
   it('uses the injected RNG so tests are deterministic', () => {
     const a = mob({ str: 100, skills: { [SKILL_TACTICS]: 100, [SKILL_ANATOMY]: 100 } });
     const d = mob({ armor: 0 });

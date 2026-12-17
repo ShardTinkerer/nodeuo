@@ -38,7 +38,7 @@ export default function register(api) {
         const payload = [
           (item.serial >>> 0).toString(16),
           (bod.label ?? 'Large Bulk Order').replace(/[|;]/g, '_'),
-          slots,
+          slots, bod.skill, bod.material, Number(bod.exceptional), bod.reward,
         ].join('||');
         user.client.sendSystemMessage(`@@OPEN_LARGEBOD_GUMP@@${payload}`);
         return true;
@@ -83,6 +83,7 @@ export default function register(api) {
 
   api.commands.register({
     name: 'largebod',
+    access: 'Admin',
     help: '[largebod <recipe> — spawn a large bulk-order deed. Recipes: '
         + Object.keys(bods._LARGE_BOD_RECIPES ?? {}).join(', '),
     run(ctx) {
@@ -106,8 +107,10 @@ export default function register(api) {
       // Large BODs render in gold hue; exceptional small BODs blue.
       hue: bod.large ? 0x44E : (bod.exceptional ? 0x66D : 0x046),
     });
+    if (!item) return ctx.state.sendSystemMessage('Could not create the deed.');
     item.script = 'bulk-order-deed';
     item.bod = bod;
+    api.world.markEntityProperties?.(item, 'item');
     const wi = api.protocol?.worldItemSA?.({
       serial: item.serial, itemId: item.itemId, hue: item.hue,
       amount: item.amount ?? 1, x: item.x, y: item.y, z: item.z,
@@ -119,7 +122,8 @@ export default function register(api) {
   }
 
   return () => {
-    api.commands.unregister('bod');
+    api.commands.unregister('addbod');
     api.commands.unregister('largebod');
+    api.itemScripts?.unregister?.('bulk-order-deed');
   };
 }

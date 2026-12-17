@@ -4,6 +4,12 @@ import { describe, expect, it } from 'vitest';
 
 import { desiredAiForMob } from '../../scripts/src/npcs/ai/aggressive.js';
 import { resolveItemType } from '../src/world/item-types.js';
+import { AIScheduler, wanderBehavior } from '../src/world/ai.js';
+import { World } from '../src/world/world.js';
+import { MonsterRegistry } from '../src/world/monsters.js';
+import { idleBehavior } from '../src/world/ai-binding.js';
+import registerCompatibility from '../../scripts/src/npcs/00-servuo-mobile-catalog.js';
+import registerVendor from '../../scripts/src/npcs/vendors/vendor.js';
 
 const readConfig = (name) => JSON.parse(fs.readFileSync(
   new URL(`../../scripts/src/data/config/${name}`, import.meta.url),
@@ -20,19 +26,56 @@ describe('gameplay data catalog audit', () => {
     expect(new Set(skills.map((row) => row.name)).size).toBe(58);
   });
 
-  it('maps every monster template onto an executable AI behavior', () => {
+  it('resolves every monster through the registered AI scripts and the actual spawn factory', async () => {
     const monsters = readConfig('monsters.json');
-    const executable = new Set([
-      'aggressive', 'animal', 'archer', 'berserk', 'mage', 'mystic',
-      'necro', 'paladin', 'wander',
-    ]);
+    const world = new World();
+    const ai = new AIScheduler(world, {});
+    ai.registerBehavior(wanderBehavior);
+    ai.registerBehavior(idleBehavior);
+    const registry = new MonsterRegistry();
+    for (const t of monsters) registry.register(t);
+    const api = { ctx: {}, spawner: {}, vendors: {}, world, ai, monsters: registry, commands: { register() {} },
+      combat: {}, protocol: {}, log() {} };
+    registerCompatibility(api);
+    registerVendor(api);
+    for (const filename of ['aggressive', 'animal-ai', 'archer-ai', 'berserk-ai', 'mage-ai',
+      'mystic-ai', 'necro-ai', 'necromage-ai', 'orc-scout-ai', 'paladin-ai', 'predator-ai',
+      'samurai-ai', 'spellweaving-ai', 'ninja-ai']) {
+      const { default: register } = await import(`../../scripts/src/npcs/ai/${filename}.js`);
+      register(api);
+    }
     const unresolved = [];
-    for (const template of monsters) {
-      const desired = desiredAiForMob({ definitionId: template.definitionId, kind: template.definitionId }, template);
-      if (!executable.has(desired)) unresolved.push(`${template.definitionId}:${desired}`);
+    const actual = {};
+    for (const kind of registry.kinds()) {
+      const desired = desiredAiForMob({ kind }, registry.get(kind));
+      const mob = api.ctx.spawnFactory(world, kind, { map: 1, x: 120, y: 120, z: 0 });
+      const binding = ai.bindings.get(mob.serial);
+      actual[kind] = binding?.behavior;
+      if (!ai.behaviors.has(desired) || binding?.behavior !== desired) unresolved.push(`${kind}:${desired}`);
     }
     expect(monsters).toHaveLength(833);
+    expect(ai.bindings.size).toBe(registry.kinds().length);
     expect(unresolved).toEqual([]);
+    expect(actual).toMatchObject({
+      'orcish-mage': 'mage', 'orc-scout': 'orc-scout', lich: 'necromage', 'juka-lord': 'archer',
+      'dire-wolf': 'predator', wolf: 'predator', dog: 'animal', orc: 'aggressive', ronin: 'samurai',
+      steward: 'idle', 'casino-cashier': 'vendor', 'elite-ninja': 'ninja',
+    });
+  });
+
+  it('keeps stationary training dummies inert around nearby players', () => {
+    const world = new World();
+    const ai = new AIScheduler(world, {});
+    ai.registerBehavior(idleBehavior);
+    const dummy = world.createMobile({ kind: 'dummy-fence', x: 8, y: 8 });
+    const visitor = world.createMobile({ x: 9, y: 8 });
+    visitor.client = {};
+    ai.attach(dummy, 'idle');
+    ai._tickAll();
+    expect(dummy.x).toBe(8);
+    expect(dummy.y).toBe(8);
+    expect(dummy.combatant ?? 0).toBe(0);
+    expect(ai.behaviorDiagnostics.get('idle').errors).toBe(0);
   });
 
   it('keeps the extracted merchant economy structurally executable', () => {

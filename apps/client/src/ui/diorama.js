@@ -1,6 +1,8 @@
 import { createDirector } from './diorama-replay.js';
 import { adaptiveDetail } from '../renderer/diorama-load.js';
 import { frameGovernor } from './diorama-benchmark.js';
+import { activeCombatCues } from '../world/combat-cues.js';
+import { attend } from '../renderer/diorama-combat-cues.js';
 import { regionalScene } from '../world/regional-scene.js';
 import { ghostWaters, movingKeels } from '../renderer/diorama-harbour.js';
 import { watchLight } from '../renderer/diorama-signal.js';
@@ -23,7 +25,7 @@ import { idlePoseCache } from '../renderer/diorama-residency.js';
 import { prepareReliefs } from '../renderer/diorama-relief.js';
 import { createSceneStream, needsOrigin } from '../renderer/diorama-stream.js';
 import { createEyeWalk, playerYaw } from '../renderer/diorama-walk.js';
-import { mountMesh } from '../renderer/diorama-gl.js';
+import { mountWorldMesh } from '../renderer/diorama-gl.js';
 import { nearDoor } from '../renderer/diorama-buildings.js';
 import { createGeometry } from '../renderer/diorama-geometry.js';
 import { drawHorseView } from '../renderer/diorama-figures.js';
@@ -58,7 +60,7 @@ const compass = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
 const clamp = (n, min, max) => Math.max(min, Math.min(max, n));
 const radians = Math.PI / 180;
 const facets = ['Felucca', 'Trammel', 'Ilshenar', 'Malas', 'Tokuno', 'Ter Mur'];
-export function openDiorama(scene, eyes = false) {
+export async function openDiorama(scene, eyes = false) {
   if (!world.player) return;
   if (current?.scene === scene && current.switchView(eyes)) return;
   current?.close();
@@ -126,7 +128,8 @@ export function openDiorama(scene, eyes = false) {
   const director = actorDirector(world, bus);
   const windows = windowStream(scene._arcaneStage, assets);
   let travellers = [];
-  let dragonFire = false;
+  let dragonFire = false,
+    remoteCast = false;
   const stride = createGait();
   const mount = createGeometry(5000);
   const hands = createGeometry(2600);
@@ -532,7 +535,7 @@ export function openDiorama(scene, eyes = false) {
       row.querySelector('b').textContent = max ? v + ' / ' + max : '—';
     });
   }
-  function actorUpdate(now) {
+  function actorUpdate(now, cues) {
     const fullCrowd = !limited && ['high', 'ultra', 'cinematic'].includes(options.quality);
     const people = samplePeople(
       scene,
@@ -544,6 +547,7 @@ export function openDiorama(scene, eyes = false) {
       fullCrowd ? 100 : 79,
       Number(root.dataset.aim) || 0,
     );
+    if (!still && cues?.length) attend(people[0], people, cues);
     director.update(people, model, now, still, {
       limited: limited || options.quality === 'low',
       focus: Number(root.dataset.aim) || 0,
@@ -565,6 +569,7 @@ export function openDiorama(scene, eyes = false) {
     );
     travellers = people.slice(1);
     dragonFire = !still && travellers.some((m) => m.enrage);
+    remoteCast = travellers.some((m) => m.action === 'cast');
     playerFigure = people[0];
     lanterns = carriedLights(people);
     const gear = playerFigure?.gear;
@@ -786,9 +791,11 @@ export function openDiorama(scene, eyes = false) {
         pitch: shoulderView?.pitch ?? pitch,
         zoom: lensZoom,
       };
+      const cueTime = world.combatTelegraphs?.length && !eye.dead ? Date.now() : 0;
+      const cues = cueTime ? activeCombatCues(world, cueTime) : undefined;
       if (now >= actorsDue || poseRevision !== effects.revision) {
         poseRevision = effects.revision;
-        actorUpdate(now);
+        actorUpdate(now, cues);
       }
       if (now >= previewDue && !journey.active) {
         const cursor = housing.active && pointer && document.pointerLockElement !== canvas ? pointer : null;
@@ -816,6 +823,9 @@ export function openDiorama(scene, eyes = false) {
         $('[data-door]').hidden = !door;
         if (door) $('[data-door]').textContent = 'E · ' + (door.doorOpen ? 'Close' : 'Open') + ' door';
       }
+      const combat = !eye.dead && (remoteCast || cues?.some((cue) =>
+        cue.sourceSerial === playerFigure?.serial || cue.targetSerial === playerFigure?.serial));
+      const animated = effects.active || dragonFire || combat;
       const timed =
         (first &&
           (metric.animated ||
@@ -830,7 +840,7 @@ export function openDiorama(scene, eyes = false) {
             lanterns.length) &&
           !still &&
           now >= animationDue) ||
-        (effects.active || dragonFire
+        (animated
           ? now >= effectsDue
           : !!root.dataset.motion || root.dataset.fx === 'true');
       field.update(rendered, model, now, clean || !!journey.active);
@@ -857,8 +867,10 @@ export function openDiorama(scene, eyes = false) {
             : climate.rain || climate.snow || aurora?.[2] > 0 || (signal && night > 0.24)
               ? 33
               : 84);
-        const fx =
-          effects.active || dragonFire ? effects.frame(model, now, still, travellers, playerFigure) : null;
+        const tells = combat
+          ? { cues, at: cueTime, compact: limited || gpu.stats.easeActors || options.quality === 'low' }
+          : undefined;
+        const fx = animated ? effects.frame(model, now, still, travellers, playerFigure, tells) : null;
         const gestureMotion = fx?.motion ?? (!still && director.gesture(now));
         if (first && eye.mounted && !bodyVisible) {
           const moving = eye.moving && !still;
@@ -1167,7 +1179,9 @@ export function openDiorama(scene, eyes = false) {
   if (carry) walk.inherit(carry);
   daylight();
   try {
-    gpu = mountMesh(
+    wait.textContent = 'Preparing light and motion…';
+    gpu = await mountWorldMesh(
+      ui.signal,
       canvas,
       (count) => {
         root.dataset.materials = String(count);
@@ -1182,6 +1196,8 @@ export function openDiorama(scene, eyes = false) {
         },
       },
     );
+    if (closed) return gpu?.release();
+    wait.textContent = 'Surveying the area…';
     gpu.setQuality(options.quality);
     stream = createSceneStream({
       scene,

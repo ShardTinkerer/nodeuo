@@ -26,6 +26,10 @@
  * @property {string} [behavior]           AI behavior to attach (default 'aggressive')
  */
 
+const casterBehaviors = new Set([
+  'mage', 'necro', 'necromage', 'mystic', 'spellweaving', 'spellbinder', 'samurai', 'paladin',
+]);
+
 export class MonsterRegistry {
   constructor() {
     /** @type {Map<string, MonsterTemplate>} */
@@ -57,6 +61,19 @@ export class MonsterRegistry {
       script: tmpl.script ?? tmpl.behavior ?? tmpl.ai ?? 'aggressive',
     };
     normalized.tameable = !!(tmpl.tameable ?? tmpl.tamable);
+    // ServUO AI_Use stewards wait for interaction, never hunt visitors.
+    if (tmpl.ai === 'use' && tmpl.servuoClass === 'Steward') {
+      normalized.ai = normalized.behavior = 'idle';
+      if (!tmpl.script) normalized.script = 'idle';
+    }
+    // Imported casters often define only intelligence. Let them start with
+    // their own pool, preserving authored partial or deliberately empty mana.
+    if (casterBehaviors.has(tmpl.ai ?? tmpl.behavior)) {
+      const max = Number(tmpl.manaMax ?? tmpl.mana ?? tmpl.int ?? 50);
+      normalized.manaMax = Number.isFinite(max) ? Math.min(65535, Math.max(0, Math.trunc(max))) : 50;
+      const current = Number(tmpl.mana ?? normalized.manaMax);
+      normalized.mana = Number.isFinite(current) ? Math.min(normalized.manaMax, Math.max(0, current)) : 0;
+    }
     normalized.tamable = normalized.tameable; // compatibility for old scripts
     const rawMin = tmpl.tameMinSkill ?? tmpl.tameSkill ?? tmpl.minTameSkill;
     if (rawMin != null) {

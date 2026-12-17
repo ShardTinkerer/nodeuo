@@ -4,7 +4,7 @@
 // Three views, switched by `mode` constructor arg:
 //   • 'roster'  — list members + leave/chat buttons
 //   • 'charter' — show guild abbreviation, type (Standard/Order/Chaos), website
-//   • 'war'     — list active wars + declare/cancel buttons
+//   • 'war'     — optional, only for services that supply war data
 //
 // All actions route through chat commands (`[guild leave`, `[guild say`,
 // `[guildwar declare <name>` etc.) so the server-side surface stays
@@ -37,6 +37,7 @@ export class GuildGump extends WindowGump {
     this._mode = mode;
     this._guild = opts.guild ?? { name: '(unaffiliated)', members: [] };
     this._wars = opts.wars ?? [];
+    this._supportsWars = Array.isArray(opts.wars);
 
     this._renderTabs();
     if (mode === MODE_ROSTER) this._renderRoster();
@@ -48,7 +49,7 @@ export class GuildGump extends WindowGump {
     const tabs = [
       ['Roster',   MODE_ROSTER],
       ['Charter',  MODE_CHARTER],
-      ['Wars',     MODE_WAR],
+      ...(this._supportsWars ? [['Wars', MODE_WAR]] : []),
     ];
     let x = 12;
     for (const [label, m] of tabs) {
@@ -97,7 +98,9 @@ export class GuildGump extends WindowGump {
     this.addContent(new Label(`Abbreviation: ${g.abbr ?? '???'}`, { fontSize: 11, hue: 0xffffff }), 16, 82);
     this.addContent(new Label(`Type: ${g.type ?? 'Standard'}`, { fontSize: 11, hue: 0xffffff }), 16, 100);
     this.addContent(new Label(`Members: ${g.members?.length ?? 0}`, { fontSize: 11, hue: 0xc0c0c0 }), 16, 118);
-    this._addBottomActions(['Set Charter', 'Close']);
+    this.addContent(new Label('Leader: [guild invite <character>', { fontSize: 13, hue: 0xffe0a0 }), 16, 158);
+    this.addContent(new Label('Accept within 5 minutes: [guild join <guild>', { fontSize: 13, hue: 0xffffff }), 16, 180);
+    this._addBottomActions(['Charter', 'Close']);
   }
 
   _renderWars() {
@@ -126,7 +129,7 @@ export class GuildGump extends WindowGump {
         width: 110, height: 22,
         label: lab, action: ButtonAction.Activate,
       });
-      b.setLayoutId('action-' + lab.toLowerCase().replaceAll(' ', '-'));
+      b.setLayoutId(lab === 'Charter' ? 'action-set-charter' : 'action-' + lab.toLowerCase().replaceAll(' ', '-'));
       b.setPosition(x, y);
       b.onClick = () => this._handleAction(lab);
       this.add(b);
@@ -138,7 +141,7 @@ export class GuildGump extends WindowGump {
     switch (action) {
       case 'Chat':         this._sendCmd('guild say '); return;
       case 'Leave Guild':  this._sendCmd('guild leave'); this.close(); return;
-      case 'Set Charter':  this._sendCmd('guild-charter'); return;
+      case 'Charter':      this._sendCmd('guild-charter'); return;
       case 'Declare War':  this._sendCmd('guildwar declare '); return;
       case 'Cancel War':   this._sendCmd('guildwar cancel '); return;
       case 'Close':        this.close(); return;
@@ -152,7 +155,7 @@ export class GuildGump extends WindowGump {
     if (!ui || mode === this._mode) return;
     const next = new GuildGump({
       net: this._net, mode,
-      guild: this._guild, wars: this._wars,
+      guild: this._guild, wars: this._supportsWars ? this._wars : undefined,
     });
     next._toggleKey = this._toggleKey;
     next._reopenFactory = this._reopenFactory;

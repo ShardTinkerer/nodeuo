@@ -12,7 +12,8 @@ import { actorContact, contactPainter } from './diorama-ground.js';
 import { flightCamera } from './diorama-passage.js';
 import { gpuEnvelope, deviceBudget, weatherBudget } from './diorama-residency.js';
 import { createAtmosphere } from './diorama-atmosphere.js';
-import { createSkinPass } from './diorama-skin-pass.js';
+import { linkProgram, checkLink, preparePrograms } from './diorama-programs.js';
+import { createSkinPass, skinSources } from './diorama-skin-pass.js';
 import { sampleCoats } from '../world/garment-weather.js';
 import { carriedShadows, MAX_CARRIED, STATIC_SLICES } from './diorama-light-field.js';
 
@@ -53,7 +54,7 @@ export function qualityProfile(quality, limit) {
     : { ...(limit < 1400 ? profiles.low : limit <= 1440 ? profiles.medium : profiles.high), pixels: limit };
 }
 
-export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSource) {
+function context(canvas) {
   const gl = canvas.getContext('webgl2', {
     alpha: true,
     antialias: true,
@@ -61,6 +62,32 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
     powerPreference: 'high-performance',
   });
   if (!gl) throw Error('WebGL 2 unavailable. Close the preview to continue playing.');
+  return gl;
+}
+
+export async function mountWorldMesh(signal, canvas, onMaterials, atlas, pack, vistaSource) {
+  const gl = context(canvas);
+  const programs = await preparePrograms(gl, [
+    [shader.solidVertex, shader.solidFragment],
+    skinSources,
+    [shader.airVertex, shader.airFragment],
+    [shader.depthVertex, shader.depthFragment],
+    [shader.skyVertex, shader.skyFragment],
+    [shader.haloVertex, shader.haloFragment],
+    [shader.signalVertex, shader.signalFragment],
+    [shader.particleVertex, shader.particleFragment],
+    [shader.weatherVertex, shader.weatherFragment],
+  ], signal);
+  if (!programs || signal.aborted) {
+    for (const job of programs ?? []) gl.deleteProgram(job.handle);
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+    return null;
+  }
+  return mountMesh(canvas, onMaterials, atlas, pack, vistaSource, programs);
+}
+
+export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSource, prepared = []) {
+  const gl = context(canvas);
   const resources = [];
   const multiDraw = gl.getExtension('WEBGL_multi_draw');
   const stats = {
@@ -70,6 +97,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
     frames: 0,
     aurora: 0,
     meteor: -1,
+    combatCues: 0,
+    castCues: 0,
     draws: 0,
     triangles: 0,
     shadowPasses: 0,
@@ -91,21 +120,11 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
     resources.push(() => release.call(gl, object));
     return object;
   };
+  for (const job of prepared) own(job.handle, gl.deleteProgram);
   const program = (vertex, fragment) => {
-    const handle = own(gl.createProgram(), gl.deleteProgram);
-    for (const [type, src] of [
-      [gl.VERTEX_SHADER, vertex],
-      [gl.FRAGMENT_SHADER, fragment],
-    ]) {
-      const code = gl.createShader(type);
-      gl.shaderSource(code, src);
-      gl.compileShader(code);
-      if (!gl.getShaderParameter(code, gl.COMPILE_STATUS)) throw Error(gl.getShaderInfoLog(code));
-      gl.attachShader(handle, code);
-      gl.deleteShader(code);
-    }
-    gl.linkProgram(handle);
-    if (!gl.getProgramParameter(handle, gl.LINK_STATUS)) throw Error(gl.getProgramInfoLog(handle));
+    const cached = prepared.find((job) => job.vertex === vertex && job.fragment === fragment);
+    const handle = cached?.handle ?? own(linkProgram(gl, vertex, fragment), gl.deleteProgram);
+    checkLink(gl, handle);
     const names = [
       'basis',
       'lens',
@@ -746,6 +765,8 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
       herbs.draw(view, usePass, low);
       atmosphere.draw(usePass);
       const points = view.fx?.data;
+      stats.combatCues = view.fx?.combatCues ?? 0;
+      stats.castCues = view.fx?.castCues ?? 0;
       const instances =
         first && !view.still
           ? Math.floor(stats.weatherScale * (underground ? 190 : rain * 2200 + snow * 1200))
@@ -819,6 +840,7 @@ export function mountMesh(canvas, onMaterials = () => {}, atlas, pack, vistaSour
         stats.visibleCells = stats.totalCells = 0;
         stats.aurora = 0;
         stats.meteor = -1;
+        stats.combatCues = stats.castCues = 0;
         dirty = true;
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);

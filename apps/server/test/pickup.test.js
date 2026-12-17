@@ -10,6 +10,10 @@ import {
   frameIncoming,
 } from '@uo/protocol';
 
+import { PartyRegistry } from '../src/party.js';
+import { killMobile, canLootCorpse, canCarryLoot, carveCorpse } from '../src/corpse.js';
+import { recordDamage } from '../src/world/damage-tracking.js';
+import { snapshotWorld, restoreWorld } from '../src/world/persistence.js';
 import { buildHandlers } from '../src/net/handlers.js';
 import { Stage } from '../src/net/net-state.js';
 import { World } from '../src/world/world.js';
@@ -71,6 +75,71 @@ describe('pickup/drop handlers', () => {
     const mob = world.createMobile({ x: 100, y: 100, z: 0, map: 1 });
     state = fakeState(world, mob);
     torch = createItem(world, { itemId: 0x0a0f, x: 101, y: 100, z: 0, map: 1 });
+  });
+
+  it('checks private recovery for a nested bag against the current party and its consent', () => {
+    const member = world.createMobile({ x:100, y:100, z:0, map:1 });
+    member.isPlayer = true;
+    state.mobile.client = state;
+    const parties = new PartyRegistry(world);
+    parties.invite(member.serial, state.mobile.serial);
+    parties.accept(state.mobile.serial, member.serial);
+    const corpse = killMobile(world, member);
+    const bag = createItem(world, {itemId:0xe75, parent:corpse.serial, gumpId:0x3c});
+    const gem = createItem(world, {itemId:0xf16, parent:bag.serial});
+    state.openContainers.add(bag.serial);
+    const pickup = () => buildHandlers()[0x07](state, pickupPacket(gem.serial));
+    pickup();
+    expect(state.heldItem).toBeNull();
+    parties.setCanLoot(state.mobile.serial, true);
+    expect(canLootCorpse(world, corpse, state.mobile)).toBe(false);
+    parties.setCanLoot(member.serial, true);
+    expect(canLootCorpse(world, corpse, state.mobile)).toBe(true);
+    state.mobile.map = 0;
+    pickup();
+    expect(state.heldItem).toBeNull();
+    state.mobile.map = 1;
+    state.mobile.nodeUOWorldLayer = 'elsewhere';
+    pickup();
+    expect(state.heldItem).toBeNull();
+    state.mobile.nodeUOWorldLayer = 'base';
+    state.mobile.ghost = true;
+    pickup();
+    expect(state.heldItem).toBeNull();
+    state.mobile.ghost = false;
+    state.openContainers.add(corpse.serial);
+    gem.accountBound = true;
+    gem.boundAccount = 'someone-else';
+    buildHandlers()[0x07](state, pickupPacket(bag.serial));
+    expect(state.heldItem).toBeNull();
+    gem.boundAccount = state.accountName;
+    pickup();
+    expect(state.heldItem).toBe(gem);
+    parties.leave(state.mobile.serial);
+    expect(canLootCorpse(world, corpse, state.mobile)).toBe(false);
+    expect(canLootCorpse(world, corpse, state.mobile, corpse.lootLockUntil)).toBe(true);
+  });
+
+  it('keeps PvP priority and its absolute expiry over a restart', () => {
+    const target = world.createMobile({x:100, y:100, z:0, map:1});
+    target.isPlayer = state.mobile.isPlayer = true;
+    recordDamage(target, state.mobile, 10);
+    const corpse = killMobile(world, target, state.mobile);
+    const restored = new World();
+    restoreWorld(restored,JSON.parse(JSON.stringify(snapshotWorld(world))));
+    const loaded = restored.items.get(corpse.serial);
+    expect(loaded.lootLockUntil).toBe(corpse.lootLockUntil);
+    expect(canLootCorpse(restored, loaded, state.mobile)).toBe(true);
+    expect(canLootCorpse(restored, loaded, target)).toBe(false);
+    expect(carveCorpse(restored, loaded, target)).toMatchObject({ok:false,reason:'loot-rights'});
+    expect(canLootCorpse(restored, loaded, target, corpse.lootLockUntil)).toBe(true);
+  });
+
+  it('uses the entire bag weight for quick looting', () => {
+    const bag = createItem(world, { itemId:0xe75, gumpId:0x3c });
+    expect(canCarryLoot(world,state.mobile,bag)).toBe(true);
+    createItem(world, { itemId:0x1bf2, weight:2, amount:1000, parent:bag.serial });
+    expect(canCarryLoot(world,state.mobile,bag)).toBe(false);
   });
 
   it('picks up an adjacent ground item', () => {

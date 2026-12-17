@@ -22,10 +22,16 @@ const distRoot = resolve('apps/client/dist');
 assert.ok(existsSync(join(distRoot, 'index.html')), 'client dist missing; run build first');
 const multiCatalog = JSON.parse(readFileSync(resolve('apps/client/public/assets/multi.json'), 'utf8')).multis;
 
-function expectedRenderedTiles(multiId) {
+function expectedFootprint(multiId) {
   const components = multiCatalog?.[multiId];
   assert.ok(Array.isArray(components), `missing multi definition 0x${multiId.toString(16)}`);
-  return components.filter((component) => component.visible !== false).length;
+  // NodeUO's east-facing small boat includes a real hull origin, tiller
+  // and hatch even though the catalog marks those slots as dynamic. Only
+  // the two gangplanks should be excluded from this boat's static render.
+  const fittings = multiId === 0x01 ? [0x3e5a, 0x3e55, 0x3e65] : [];
+  return components
+    .filter((tile, index) => tile.visible !== false || tile.id === fittings[index])
+    .map(tile => [tile.x, tile.y]);
 }
 
 const accountDir = mkdtempSync(join(tmpdir(), 'nodeuo-multis-restart-e2e-'));
@@ -313,14 +319,12 @@ async function assertRenderedMultis(client, expected) {
       const boatVisual = rendererItems?.get?.(boatSerial);
       return house?.multiId === houseMultiId
         && boat?.multiId === boatMultiId
-        // Each component mounts asynchronously as its art texture becomes
-        // available. Waiting for merely one child made the restart audit race
-        // against that queue and compare two arbitrary partial renders.
+        // Wait for the complete multi before inspecting its footprint.
         && (houseVisual?.children?.length ?? 0) === houseRenderedTiles
         && (boatVisual?.children?.length ?? 0) === boatRenderedTiles;
     }, args, { timeout: 30_000 });
   } catch (error) {
-    const diagnostics = await client.page.evaluate(({ houseSerial, boatSerial }) => {
+    const diagnostics = await client.page.evaluate(({ houseSerial, boatSerial, houseRenderedTiles, boatRenderedTiles }) => {
       const runtime = globalThis.__uo;
       const inspect = (serial) => {
         const item = runtime?.world?.items?.get?.(serial);
@@ -339,8 +343,8 @@ async function assertRenderedMultis(client, expected) {
         } : null,
         rendererItems: runtime?.gc?.scene?._tiles?.items?.size ?? null,
         worldItems: runtime?.world?.items?.size ?? null,
-        house: inspect(houseSerial),
-        boat: inspect(boatSerial),
+        house: { ...inspect(houseSerial), expectedTiles: houseRenderedTiles },
+        boat: { ...inspect(boatSerial), expectedTiles: boatRenderedTiles },
       };
     }, args).catch((evaluateError) => ({ evaluateError: String(evaluateError) }));
     throw new Error(`${client.user.username}: multis did not reach a rendered state: ${JSON.stringify(diagnostics)}`, {
@@ -353,7 +357,11 @@ async function assertRenderedMultis(client, expected) {
     const house = runtime.world.items.get(houseSerial);
     const boat = runtime.world.items.get(boatSerial);
     const rendererItems = runtime.gc.scene._tiles.items;
+    const footprint = item => rendererItems.get(item.serial).children.map(sprite =>
+      [sprite._worldX - item.x, sprite._worldY - item.y]);
     return {
+      houseFootprint: footprint(house),
+      boatFootprint: footprint(boat),
       playerSerial: runtime.world.player?.serial >>> 0,
       house: {
         serial: house.serial >>> 0,
@@ -371,6 +379,13 @@ async function assertRenderedMultis(client, expected) {
       },
     };
   }, args);
+  for (const kind of ['house', 'boat']) {
+    assert.deepEqual(
+      rendered[`${kind}Footprint`].sort(),
+      expectedFootprint(rendered[kind].multiId).sort(),
+      `${client.user.username}: ${kind} tile positions differ from the authored multi`,
+    );
+  }
   assert.equal(
     rendered.house.renderedTiles,
     expected.houseRenderedTiles,
@@ -427,10 +442,10 @@ try {
   const ids = {
     houseSerial: house.anchor.serial >>> 0,
     houseMultiId: house.anchor.multiId,
-    houseRenderedTiles: expectedRenderedTiles(house.anchor.multiId),
+    houseRenderedTiles: expectedFootprint(house.anchor.multiId).length,
     boatSerial: boat.serial >>> 0,
     boatMultiId: boat.multiId,
-    boatRenderedTiles: expectedRenderedTiles(boat.multiId),
+    boatRenderedTiles: expectedFootprint(boat.multiId).length,
   };
 
   webRuntime = await startWebServer();

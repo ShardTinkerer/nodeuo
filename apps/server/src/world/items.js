@@ -201,7 +201,7 @@ export function createItem(world, data) {
     '_spinningWheelSpinningUntil', 'light', 'labelNumber', 'weight', 'stackable',
     'bandageHealingBonus',
     'firstAidBelt', 'firstAidMaxBandages', 'firstAidHealingBonus', 'firstAidWeightReduction',
-    'blessed', 'newbied', 'accountBound', 'boundAccount', 'schemaDiscoveries', 'schemaSpells',
+    'blessed', 'newbied', 'accountBound', 'boundAccount', 'activityReward', 'schemaDiscoveries', 'schemaSpells',
     'schemaOwnerAccount', 'schemaSpellId', 'schemaSpellName', 'schemaCharge',
     'schemaActive', 'schemaTargetSerial', 'schemaNextRunAt',
     '_logs', '_nextResourceCount', 'waterSourceQuantity',
@@ -779,7 +779,8 @@ const STACKABLE_ITEM_IDS = new Set([
   0x0E21,                              // bandages
   0x0F18,                              // emerald
   0x0F19, 0x0F1A, 0x0F1B,              // ruby / sapphire / diamond
-  0x14F0,                              // gold ingot (legacy)
+  // 0x14F0 is a deed, also used for checks with individual face values.
+  // Legacy saves may lack an explicit stackable flag.
 ]);
 
 const COIN_BASE_START = 0x0EEA;

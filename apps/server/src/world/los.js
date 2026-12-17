@@ -13,8 +13,8 @@
 //   4. Endpoints (source + target tile) are exempt — the caster's
 //      tile and the victim's tile never self-occlude.
 //
-// We treat doors as passable (FLAG_DOOR), foliage as passable (FLAG_FOLIAGE),
-// and bridges/surfaces as passable. Only IMPASSABLE non-door statics block.
+// Ignore the baked door artwork. Its runtime counterpart blocks while
+// closed. Foliage and walkable surfaces do not block by default.
 //
 // Eye height is +14 z-units above the standing tile — matches ServUO
 // `Map.EyeHeight`. Tall (mounted) creatures see slightly higher; we use a
@@ -24,11 +24,22 @@ import { landProvider } from './land-provider.js';
 
 const FLAG_IMPASSABLE = 1 <<  6;
 const FLAG_DOOR       = 1 << 29;
-const FLAG_FOLIAGE    = 1 << 14;
+const FLAG_FOLIAGE    = 1 << 17;
+const FLAG_NOSHOOT    = 1 << 13;
 
 const EYE_HEIGHT = 14;
 
 let _staticHeightFn = null;
+let staticInfo = null;
+let dynamicSolids = null;
+
+// The map records carry art IDs only. Use the same metadata and indexed
+// solid objects as movement. A door's current open state lives on its item.
+export function setSightGeometry(info, solids) {
+  staticInfo = info;
+  dynamicSolids = solids;
+  invalidateLosCache();
+}
 /** Install an injector that returns a static's height for a given tileId.
  *  Wired by main.js using the same tiledata source movement.js uses. We
  *  avoid duplicating the JSON load here to keep the module dependency-free. */
@@ -140,13 +151,21 @@ export function invalidateLosCache() { _losCache.clear(); }
 /** True when any IMPASSABLE non-door static at (x,y) overlaps z. */
 function tileBlocks(facet, x, y, z) {
   const statics = landProvider.staticsAt(facet, x, y);
-  if (!statics || statics.length === 0) return false;
+  if (dynamicSolids) {
+    for (const it of dynamicSolids(facet, x, y)) {
+      if (it.door ? it.door.isOpen : !it.solid) continue;
+      const base = it.z | 0;
+      if (z >= base && z < base + (it.height ?? (it.door ? 20 : 5))) return true;
+    }
+  }
+  if (!statics?.length) return false;
   for (const s of statics) {
-    const flags = s.flags ?? 0;
-    if (!(flags & FLAG_IMPASSABLE)) continue;
+    const entry = staticInfo?.(s.tileId);
+    const flags = s.flags ?? entry?.flags ?? 0;
+    if (!(flags & (FLAG_IMPASSABLE | FLAG_NOSHOOT))) continue;
     if (flags & FLAG_DOOR) continue;
     if (flags & FLAG_FOLIAGE) continue;
-    const top = (s.z | 0) + heightOf(s.tileId);
+    const top = (s.z | 0) + (s.height ?? entry?.height ?? heightOf(s.tileId));
     // Strict overlap: ray AT s.z is "on top of" the static and passes;
     // ray strictly inside the span is blocked.
     if (z > s.z && z < top) return true;

@@ -12,21 +12,6 @@ import { net } from '../../net/net-client.js';
 import { bus } from '../../core/event-bus.js';
 import { NodeUOChannel, NodeUOFeature } from '@uo/nodeuo-protocol';
 
-function buildSpeechCmd(text) {
-  const enc = new TextEncoder();
-  const body = enc.encode(text + '\0');
-  const buf = new Uint8Array(12 + body.length);
-  let o = 0;
-  buf[o++] = 0xAD;
-  buf[o++] = 0x00; buf[o++] = (12 + body.length) & 0xff;
-  buf[o++] = 0;
-  buf[o++] = 0; buf[o++] = 0;
-  buf[o++] = 0; buf[o++] = 0;
-  buf[o++] = 0x45; buf[o++] = 0x4E; buf[o++] = 0x55; buf[o++] = 0;
-  buf.set(body, o);
-  return buf;
-}
-
 class CommandPanel extends WindowGump {
   constructor({ title, width = 460, height = 380 }) {
     super({ title, width, height, x: 130, y: 130 });
@@ -51,7 +36,7 @@ class CommandPanel extends WindowGump {
     while (this._lines.length) this._lines.pop()?.dispose?.();
     this._scroll.setContentHeight?.(0);
   }
-  _issue(line) { try { net.send?.(buildSpeechCmd(line)); } catch { /* ignore */ } }
+  _issue(line) { try { net.sendCommand(line); } catch { /* ignore */ } }
 }
 
 // =====================================================================
@@ -171,7 +156,3 @@ export class AchievementsGump extends CommandPanel {
   }
   get type() { return 'achievements'; }
 }
-
-export const questLogGump      = new QuestLogGump();
-export const masteryLearnGump  = new MasteryLearningGump();
-export const achievementsGump  = new AchievementsGump();

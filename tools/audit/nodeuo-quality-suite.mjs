@@ -11,7 +11,46 @@ const cmd = (label, args, options = {}) => ({ label, ...pnpmProcess(args), ...op
 const node = (label, script, args = []) => ({ label, bin: process.execPath, args: [script, ...args] });
 const serverTests = (label, files) => cmd(label, ['--filter', '@uo/server', 'test', '--', ...files]);
 
+// Test the full packages in sequence. Running the network-heavy suites at
+// the same time as browser builds makes loopback timeouts hard to interpret.
+const packageTests = (name, workers) => cmd(name, [
+  '--filter', '@uo/' + name,
+  ...(workers ? ['exec', 'vitest', 'run', '--maxWorkers=' + workers, '--testTimeout=25000', '--hookTimeout=25000'] : ['test']),
+]);
+
 const categories = [
+  ...(selected?.has('systems') ? [{
+    id: 'systems', title: 'Workspace suites, script wiring and gameplay lifecycles',
+    continueOnFailure: true,
+    commands: [
+      packageTests('server', 3),
+      packageTests('client', 3),
+      packageTests('control-panel'),
+      packageTests('bridge', 1),
+      packageTests('protocol', 2),
+      packageTests('nodeuo-protocol', 2),
+      packageTests('extractor'),
+      node('strict registration and save on shutdown', 'tools/audit/server-startup-smoke.mjs'),
+      node('script catalogue', 'tools/audit/script-studio-catalog.mjs'),
+      node('script reference', 'tools/audit/scripting-reference.mjs', ['--check']),
+      node('quest prerequisites', 'tools/audit/quest-chain-integrity.mjs'),
+      ...(full ? [
+        node('XML factories', 'tools/audit/xml-live-catalog.mjs', ['--require-full', '--probe-kinds']),
+        node('content and spawners', 'tools/audit/createworld-integrity.mjs'),
+        node('map and statics', 'tools/audit/map-facet-integrity.mjs'),
+        node('art and animation references', 'tools/audit/asset-integrity.mjs'),
+        cmd('client production build', ['--filter', '@uo/client', 'build']),
+        node('real client movement and travel', 'tools/audit/client-server-browser-e2e.mjs', ['--travel']),
+        node('character restart', 'tools/audit/characters-restart-e2e.mjs'),
+        node('house and boat restart', 'tools/audit/multis-restart-e2e.mjs'),
+        node('admin panel', 'tools/audit/admin-browser-e2e.mjs'),
+        node('script editor', 'tools/audit/script-studio-browser.mjs'),
+        node('director', 'tools/audit/admin-director-browser.mjs'),
+        node('performance lab', 'tools/audit/performance-lab-browser.mjs'),
+        node('isolated gameplay and recovery', 'tools/audit/gm-land.mjs', ['--hunt', '--watch', '--aurora']),
+      ] : []),
+    ],
+  }] : []),
   // Explicit category to avoid starting extra Chromium sessions in existing
   // audit jobs. --full adds the two temporary-shard connection modes.
   ...(selected?.has('voyage') ? [{
@@ -188,7 +227,7 @@ for (const category of categories) {
     if (!result.ok) {
       categoryResult.ok = false;
       failed = true;
-      break;
+      if (!category.continueOnFailure) break;
     }
   }
   report.categories.push(categoryResult);
@@ -196,6 +235,8 @@ for (const category of categories) {
 report.finishedAt = new Date().toISOString();
 report.ok = !failed;
 mkdirSync(resolve('artifacts'), { recursive: true });
-writeFileSync(resolve('artifacts/nodeuo-quality-audit.json'), JSON.stringify(report, null, 2));
-console.log(`\n[audit:quality] ${report.ok ? 'OK' : 'FAILED'} categories=${report.categories.length} report=artifacts/nodeuo-quality-audit.json`);
+const reportPath = selected?.size === 1 && selected.has('systems')
+  ? 'artifacts/nodeuo-systems-audit.json' : 'artifacts/nodeuo-quality-audit.json';
+writeFileSync(resolve(reportPath), JSON.stringify(report, null, 2));
+console.log(`\n[audit:quality] ${report.ok ? 'OK' : 'FAILED'} categories=${report.categories.length} report=${reportPath}`);
 process.exitCode = report.ok ? 0 : 1;

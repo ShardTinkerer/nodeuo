@@ -527,7 +527,11 @@ try {
     return batch && [batch[0][0], batch[1].length];
   });
   assert.deepEqual(decoded, [{ id: 0xb20, x: 2, y: 3, z: -3, hue: 14 }, 320]);
-  if (process.argv.includes('--living')) {
+  if (process.argv.includes('--hunt')) {
+    const { huntScenes }=await import('./hunt-scenes.mjs');
+    await huntScenes({page,visit,face,lab,originals,out,openCamera,close});
+    assert.deepEqual(errors,[]);
+  } else if (process.argv.includes('--living')) {
     const { living } = await import('./diorama-living.mjs');
     await living({page,face,originals,setClimate,out,openCamera,close});
     assert.deepEqual(errors,[]);

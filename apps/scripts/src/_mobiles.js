@@ -42,6 +42,7 @@ export function releasePet(api, mob, master) {
   if (!mob?.controlMaster || mob.controlMaster !== master?.serial) return false;
   const world = worldOf(api);
   world.releaseFollowerSlots?.(mob);
+  api.systems?.petTraining?.resetPetTraining?.(mob);
   world._pets?.delete(mob.serial);
   mob.controlMaster = 0;
   mob.controlled = false;

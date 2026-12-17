@@ -10,7 +10,7 @@
 
 import { bodsSystem } from '../../_bods.js';
 import { itemBySerial } from '../../_entities.js';
-import { createItem, destroyItemBySerial } from '../../_items.js';
+import { isInPack } from '../../_inventory.js';
 
 /** @param {import('@uo/server/src/scripts.js').ScriptAPI} api */
 export default function register(api) {
@@ -34,14 +34,11 @@ export default function register(api) {
           ctx.state.sendSystemMessage('That is not a Bulk Order Deed.');
           return;
         }
-        if (it.parent !== ctx.sender.serial) {
+        if (!isInPack(api,it,ctx.sender)) {
           ctx.state.sendSystemMessage('You must carry the deed.');
           return;
         }
-        const reward = bods.claimBodReward?.(api.world, ctx.sender, it, {
-          createItem: (world, data) => createItem(api, world, data),
-          destroyItem: (_world, serial) => destroyItemBySerial(api, serial),
-        });
+        const reward = bods.claimBodReward(api.world,ctx.sender,it);
         if (!reward) ctx.state.sendSystemMessage('That BOD is not yet complete.');
       }, { kind: 0 });
     },

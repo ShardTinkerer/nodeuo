@@ -10,6 +10,7 @@
 // `ctx.broadcastMove(mob)` / `ctx.broadcastSpeech(mob, text)`.
 
 import { nearbyClients, visitMovementViewers } from './visibility.js';
+import { initialState, canTarget, canSee, bardOverride, reportFocus } from './ai-perception.js';
 import { resolveStep } from './movement.js';
 import { PathfindingGovernor } from './pathfind.js';
 import { playerBand, playerCells } from './ai-proximity.js';
@@ -94,7 +95,7 @@ export class AIScheduler {
       pulses: 0, budgetYields: 0, maxPulseMs: 0, lastPulseMs: 0,
       checked: 0, ticked: 0, hibernating: 0, circuitSkips: 0,
       wakeups: 0, orderCompactions: 0, sleepSkips: 0,
-      perceptionHits: 0, perceptionMisses: 0,
+      perceptionHits: 0, perceptionMisses: 0, acquisitions: 0, noticeErrors: 0, peacefulSkips: 0,
     };
     // Production shards can hold 10k+ persisted NPC bindings. There is no
     // useful simulation work while nobody is online, and walking every
@@ -144,7 +145,7 @@ export class AIScheduler {
     const serial = mob.serial >>> 0;
     const binding = {
       behavior: behaviorName,
-      state: state ?? (b.initState ? b.initState() : {}),
+      state: initialState(b, state),
       nextEligibleAt: 0,
       lod: 'active',
     };
@@ -198,17 +199,21 @@ export class AIScheduler {
     binding.lod = 'active';
     mob._aiActiveUntil = Math.max(mob._aiActiveUntil ?? 0, Date.now() + Math.max(500, lingerMs | 0));
     const sourceSerial = typeof source === 'number' ? source >>> 0 : source?.serial >>> 0;
-    if (sourceSerial && sourceSerial !== serial && binding.state && typeof binding.state === 'object') {
+    if (sourceSerial && canTarget(mob,this.world.mobiles.get(sourceSerial)) && binding.state && typeof binding.state === 'object') {
       const current = this.world.mobiles.get(binding.state.targetSerial >>> 0);
-      if (!current || (current.hp ?? 1) <= 0) binding.state.targetSerial = sourceSerial;
+      if (!canTarget(mob,current)) binding.state.targetSerial = sourceSerial;
       this.publishGroupTarget(mob, source, lingerMs);
     }
     this.schedulerDiagnostics.wakeups++;
     return true;
   }
 
+  canTarget(mob, other) { return canTarget(mob, other); }
+
+  canSee(mob, other) { return canSee(mob, other); }
+
   _groupKey(mob) {
-    const group = mob?.aiGroup ?? mob?.packId ?? mob?.team ?? mob?.kind;
+    const group = mob?.aiGroup || mob?.packId || mob?.team || mob?.kind;
     return group == null ? '' : `${mob.map | 0}:${(mob.x | 0) >> 5}:${(mob.y | 0) >> 5}:${group}`;
   }
 
@@ -233,6 +238,10 @@ export class AIScheduler {
     if (row.expiresAt < now || !target || target.ghost || (target.hp ?? 0) <= 0 || target.map !== mob.map) {
       this._groupBlackboards.delete(keyValue); return null;
     }
+    // An ally reports a sighting, not permission to track an invisible or
+    // distant player, or one in a different instance of this map.
+    if (!canTarget(mob, target, now) || Math.max(Math.abs(mob.x-target.x), Math.abs(mob.y-target.y)) > 18
+      || !canSee(mob,target)) return null;
     return target;
   }
 
@@ -272,10 +281,12 @@ export class AIScheduler {
     let best = null;
     let bestDistance = radius + 1;
     for (const candidate of candidates) {
-      if (candidate === mob || !candidate.client || candidate.map !== mob.map
-        || candidate.ghost || !(candidate.hp > 0) || (predicate && !predicate(candidate))) continue;
       const distance = Math.max(Math.abs(candidate.x - mob.x), Math.abs(candidate.y - mob.y));
-      if (distance <= radius && distance < bestDistance) { best = candidate; bestDistance = distance; }
+      if (distance >= bestDistance || !candidate.client || !canTarget(mob, candidate)
+        || (predicate && !predicate(candidate))) continue;
+      best = candidate;
+      bestDistance = distance;
+      if (!distance) break;
     }
     return best ? { target: best, dist: bestDistance } : null;
   }
@@ -518,10 +529,15 @@ export class AIScheduler {
       // Bard-skill overrides — peacemaking suppresses aggression for
       // the calm window; provocation swaps the combatant onto another
       // mob. Stamped by `bard-skills.js` but had no consumer pre-#6.
-      if ((mob._peacefulUntil ?? 0) > now) {
-        mob.combatant = 0;
-      } else if ((mob._provokedUntil ?? 0) > now && mob._provokedTarget) {
-        mob.combatant = mob._provokedTarget >>> 0;
+      if ((mob._peacefulUntil > now || mob._provokedTarget || binding.provoked) &&
+          bardOverride(this.world, mob, binding, now)) {
+        const diag = this.diagnostics.get(serial) ?? { tickCount: 0, skippedCount: 0 };
+        diag.status = 'peaceful';
+        diag.skippedCount++;
+        binding.focus = 0;
+        this.diagnostics.set(serial, diag);
+        this.schedulerDiagnostics.peacefulSkips++;
+        continue;
       }
       let cadenceMs = this.tickIntervalMs;
       if (hibernateEnabled) {
@@ -585,6 +601,7 @@ export class AIScheduler {
       let elapsed;
       try {
         b.tick(ctx, mob, binding.state);
+        if (binding.state?.targetSerial || binding.focus) reportFocus(this, mob, binding, now);
         elapsed = performance.now() - started;
         const diag = this.diagnostics.get(serial) ?? { tickCount: 0, skippedCount: 0 };
         diag.status = binding.lod === 'background' ? 'background' : 'active';

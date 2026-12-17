@@ -8,6 +8,7 @@ import { NodeUOFeature, NodeUOSpellComposerMessage } from '@uo/nodeuo-protocol';
 import { sendNodeUOEvent } from '../../net/handlers/nodeuo-modern.js';
 import { getSpell, registerSpell, unregisterSpell } from './registry.js';
 import { containerChildrenRecursive, destroyItem } from '../../world/items.js';
+import { applyPoison, forceCure, poisonDamageCeiling } from '../../poison.js';
 
 import { getItemScript } from '../../world/item-scripts.js';
 
@@ -527,8 +528,12 @@ function spellMetrics(draft) {
       resources += node.config.amount * multiplier;
     }
     if (node.type === 'poison') {
-      damage += node.config.amount * 12 * multiplier;
-      maxDamage = Math.max(maxDamage, node.config.amount * 12);
+      // The editor numbers doses 1..5. Keep the existing minimum price
+      // and account for the full damage potential of longer doses.
+      const { amount, durationMs } = node.config;
+      const risk = Math.max(amount * 12, poisonDamageCeiling(amount - 1, durationMs));
+      damage += risk * multiplier;
+      maxDamage = Math.max(maxDamage, risk);
       maxDurationMs = Math.max(maxDurationMs, node.config.durationMs);
     }
     if (node.type === 'shield') {
@@ -608,7 +613,7 @@ export function validateSpellForPublication(raw) {
   if (draft.castTimeMs + draft.cooldownMs < requiredRecovery) errors.push(`Cast time plus cooldown is too short (minimum ${requiredRecovery} ms).`);
   if (delays > 24 * 60 * 60_000) errors.push('The graph contains more than 24 hours of delay.');
   if (draft.target === 'location' && draft.area.shape === 'single'
-      && draft.graph.nodes.some((node) => ['damage', 'heal', 'modifier'].includes(node.type))) {
+      && draft.graph.nodes.some((node) => ['damage', 'heal', 'modifier', 'poison', 'cleanse'].includes(node.type))) {
     errors.push('Location-targeted mechanical spells require an area shape.');
   }
   if (draft.area.shape === 'single'
@@ -783,20 +788,10 @@ function runGraphNode(draft, node, ctx) {
     }
   } else if (node.type === 'poison') {
     for (const target of targets) {
-      target.poisoned = true;
-      target.poisonLevel = Math.max(target.poisonLevel ?? 0, node.config.amount);
-      const serial = target.serial >>> 0;
-      const timer = setTimeout(() => {
-        const current = ctx.world?.mobiles?.get?.(serial);
-        if (current) { current.poisoned = false; current.poisonLevel = 0; }
-      }, node.config.durationMs);
-      timer.unref?.();
+      applyPoison(target, node.config.amount - 1, ctx.caster, node.config.durationMs);
     }
   } else if (node.type === 'cleanse') {
-    for (const target of targets) {
-      target.poisoned = false;
-      target.poisonLevel = 0;
-    }
+    for (const target of targets) forceCure(target, ctx.world);
   } else if (node.type === 'transform') {
     // World mutation deliberately targets one explicitly selected item. Area
     // transmutation would let a house automation rewrite a neighbour's

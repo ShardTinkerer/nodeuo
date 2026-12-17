@@ -33,6 +33,7 @@
   },
   {
     "definitionId": "abysmal-horror",
+    "ai": "mage",
     "name": "an abyssmal horror",
     "bodyId": 312,
     "hp": 50,
@@ -60,6 +61,7 @@
   },
   {
     "definitionId": "abyssal-abomination",
+    "ai": "necromage",
     "name": "an Abyssal Abomination",
     "bodyId": 312,
     "hp": 750,
@@ -118,6 +120,7 @@
   },
   {
     "definitionId": "acid-elemental",
+    "ai": "mage",
     "name": "an acid elemental",
     "bodyId": 158,
     "hp": 213,
@@ -329,6 +332,7 @@
   },
   {
     "definitionId": "air-elemental",
+    "ai": "mage",
     "name": "an air elemental",
     "bodyId": 13,
     "hp": 110,
@@ -496,6 +500,7 @@
   },
   {
     "definitionId": "ancient-wyrm",
+    "ai": "mage",
     "name": "an ancient wyrm",
     "bodyId": 46,
     "hp": 711,
@@ -837,6 +842,7 @@
   },
   {
     "definitionId": "arcane-daemon",
+    "ai": "mage",
     "name": "an arcane daemon",
     "bodyId": 784,
     "hp": 115,
@@ -866,6 +872,7 @@
   },
   {
     "definitionId": "arch-daemon",
+    "ai": "mage",
     "name": "an Arch Deamon",
     "bodyId": 40,
     "hp": 711,
@@ -1064,6 +1071,7 @@
   },
   {
     "definitionId": "bake-kitsune",
+    "ai": "mage",
     "name": "a bake kitsune",
     "bodyId": 246,
     "hp": 350,
@@ -1140,6 +1148,7 @@
   },
   {
     "definitionId": "balron",
+    "ai": "mage",
     "name": "a balron",
     "bodyId": 40,
     "hp": 600,
@@ -1806,6 +1815,7 @@
   },
   {
     "definitionId": "betrayer",
+    "ai": "mage",
     "name": "a betrayer",
     "bodyId": 767,
     "hp": 300,
@@ -1969,6 +1979,7 @@
   },
   {
     "definitionId": "black-solen-warrior",
+    "loot": "black-solen-warrior-loot",
     "name": "a black solen warrior",
     "bodyId": 806,
     "hp": 107,
@@ -2045,6 +2056,7 @@
   },
   {
     "definitionId": "blood-elemental",
+    "ai": "mage",
     "name": "a blood elemental",
     "bodyId": 159,
     "hp": 369,
@@ -2351,6 +2363,7 @@
   },
   {
     "definitionId": "bogle",
+    "ai": "mage",
     "name": "a bogle",
     "bodyId": 153,
     "hp": 60,
@@ -2399,6 +2412,7 @@
   },
   {
     "definitionId": "bone-demon",
+    "ai": "mage",
     "name": "a bone demon",
     "bodyId": 308,
     "hp": 50,
@@ -2449,6 +2463,7 @@
   },
   {
     "definitionId": "bone-magi",
+    "ai": "necromage",
     "name": "a bone mage",
     "bodyId": 148,
     "hp": 60,
@@ -2825,6 +2840,7 @@
   },
   {
     "definitionId": "cat",
+    "ai": "animal",
     "name": "a cat",
     "bodyId": 201,
     "hp": 12,
@@ -2952,6 +2968,7 @@
   },
   {
     "definitionId": "chaos-dragoon-elite",
+    "ai": "mage",
     "name": "a chaos dragoon elite",
     "bodyId": 400,
     "hp": 350,
@@ -3052,6 +3069,7 @@
   },
   {
     "definitionId": "chicken",
+    "ai": "animal",
     "name": "a chicken",
     "bodyId": 208,
     "hp": 6,
@@ -3226,6 +3244,7 @@
   },
   {
     "definitionId": "clan-ca",
+    "ai": "archer",
     "name": "Clan Chitter Assistant",
     "bodyId": 142,
     "hp": 145,
@@ -3293,6 +3312,7 @@
   },
   {
     "definitionId": "clan-ct",
+    "ai": "archer",
     "name": "Clan Scratch Tinkerer",
     "bodyId": 142,
     "hp": 2068,
@@ -3509,6 +3529,7 @@
   },
   {
     "definitionId": "clan-ss",
+    "ai": "archer",
     "name": "Clan Scratch Scrounger",
     "bodyId": 142,
     "hp": 50,
@@ -4172,6 +4193,7 @@
   },
   {
     "definitionId": "cow",
+    "ai": "animal",
     "name": "a cow",
     "bodyId": 216,
     "hp": 25,
@@ -4196,6 +4218,7 @@
   },
   {
     "definitionId": "crane",
+    "ai": "animal",
     "name": "a crane",
     "bodyId": 254,
     "hp": 35,
@@ -4354,6 +4377,7 @@
   },
   {
     "definitionId": "crystal-daemon",
+    "ai": "mage",
     "name": "a crystal daemon",
     "bodyId": 784,
     "hp": 220,
@@ -4383,6 +4407,7 @@
   },
   {
     "definitionId": "crystal-elemental",
+    "ai": "mage",
     "name": "a crystal elemental",
     "bodyId": 300,
     "hp": 50,
@@ -4438,6 +4463,7 @@
   },
   {
     "definitionId": "crystal-lattice-seeker",
+    "ai": "mage",
     "name": "Crystal Lattice Seeker",
     "bodyId": 123,
     "hp": 550,
@@ -4853,6 +4879,7 @@
   },
   {
     "definitionId": "daemon",
+    "ai": "mage",
     "name": "a daemon",
     "bodyId": 9,
     "hp": 320,
@@ -4990,6 +5017,7 @@
   },
   {
     "definitionId": "dark-guardian",
+    "ai": "necromage",
     "name": "a dark guardian",
     "bodyId": 78,
     "hp": 180,
@@ -5057,6 +5085,7 @@
   },
   {
     "definitionId": "dark-wisp",
+    "ai": "necromage",
     "name": "a wisp",
     "bodyId": 165,
     "hp": 135,
@@ -5185,6 +5214,7 @@
   },
   {
     "definitionId": "darknight-creeper",
+    "ai": "mage",
     "name": "a darknight creeper",
     "bodyId": 313,
     "hp": 400,
@@ -5575,6 +5605,7 @@
   },
   {
     "definitionId": "deep-sea-serpent",
+    "ai": "mage",
     "name": "a deep sea serpent",
     "bodyId": 150,
     "hp": 255,
@@ -5689,6 +5720,7 @@
   },
   {
     "definitionId": "demon-knight",
+    "ai": "necromage",
     "name": "unholy bones",
     "bodyId": 318,
     "hp": 50,
@@ -5933,6 +5965,7 @@
   },
   {
     "definitionId": "devourer",
+    "ai": "necromage",
     "name": "a devourer of souls",
     "bodyId": 303,
     "hp": 50,
@@ -6073,6 +6106,7 @@
   },
   {
     "definitionId": "dire-wolf",
+    "ai": "predator",
     "name": "a dire wolf",
     "bodyId": 23,
     "hp": 72,
@@ -6166,6 +6200,7 @@
   },
   {
     "definitionId": "dog",
+    "ai": "animal",
     "name": "a dog",
     "bodyId": 217,
     "hp": 22,
@@ -6191,6 +6226,7 @@
   },
   {
     "definitionId": "dolphin",
+    "ai": "animal",
     "name": "a dolphin",
     "bodyId": 151,
     "hp": 27,
@@ -6246,6 +6282,7 @@
   },
   {
     "definitionId": "dragon",
+    "ai": "mage",
     "name": "a dragon",
     "bodyId": 59,
     "hp": 400,
@@ -6515,6 +6552,7 @@
   },
   {
     "definitionId": "dread-spider",
+    "ai": "mage",
     "name": "a dread spider",
     "bodyId": 11,
     "hp": 132,
@@ -6941,6 +6979,7 @@
   },
   {
     "definitionId": "effete-putrid-gargoyle",
+    "ai": "mage",
     "name": "an Effete putrid gargoyle",
     "bodyId": 4,
     "hp": 111,
@@ -6995,6 +7034,7 @@
   },
   {
     "definitionId": "efreet",
+    "ai": "mage",
     "name": "an efreet",
     "bodyId": 131,
     "hp": 213,
@@ -7043,6 +7083,7 @@
   },
   {
     "definitionId": "elder-gazer",
+    "ai": "mage",
     "name": "an elder gazer",
     "bodyId": 22,
     "hp": 195,
@@ -7849,6 +7890,7 @@
   },
   {
     "definitionId": "evil-mage",
+    "ai": "mage",
     "name": "an evil mage",
     "bodyId": 400,
     "hue": 1175,
@@ -8068,6 +8110,7 @@
   },
   {
     "definitionId": "fairy-dragon",
+    "ai": "mystic",
     "name": "Fairy Dragon",
     "bodyId": 718,
     "hp": 403,
@@ -8185,6 +8228,7 @@
   },
   {
     "definitionId": "ferret",
+    "ai": "animal",
     "name": "a ferret",
     "bodyId": 279,
     "hp": 50,
@@ -8256,6 +8300,7 @@
   },
   {
     "definitionId": "fetid-essence",
+    "ai": "spellweaving",
     "name": "a fetid essence",
     "bodyId": 273,
     "hp": 650,
@@ -8425,6 +8470,7 @@
   },
   {
     "definitionId": "fire-daemon",
+    "ai": "mage",
     "name": "a fire daemon",
     "bodyId": 9,
     "hp": 1174,
@@ -8484,6 +8530,7 @@
   },
   {
     "definitionId": "fire-elemental",
+    "ai": "mage",
     "name": "a fire elemental",
     "bodyId": 15,
     "hp": 120,
@@ -8774,6 +8821,7 @@
   },
   {
     "definitionId": "frost-dragon",
+    "ai": "mage",
     "name": "a frost dragon",
     "bodyId": 12,
     "hue": 1319,
@@ -9068,6 +9116,7 @@
   },
   {
     "definitionId": "gargoyle",
+    "ai": "mage",
     "name": "a gargoyle",
     "bodyId": 4,
     "hp": 90,
@@ -9082,6 +9131,7 @@
   },
   {
     "definitionId": "gargoyle-destroyer",
+    "ai": "mage",
     "name": "Gargoyle Destroyer",
     "bodyId": 755,
     "hp": 485,
@@ -9111,6 +9161,7 @@
   },
   {
     "definitionId": "gargoyle-enforcer",
+    "ai": "mage",
     "name": "Gargoyle Enforcer",
     "bodyId": 754,
     "hp": 485,
@@ -9190,6 +9241,7 @@
   },
   {
     "definitionId": "gargoyle-shade",
+    "ai": "mage",
     "name": "a gargoyle shade",
     "bodyId": 4,
     "hp": 64,
@@ -9218,6 +9270,7 @@
   },
   {
     "definitionId": "gazer",
+    "ai": "mage",
     "name": "a gazer",
     "bodyId": 22,
     "hp": 100,
@@ -9589,6 +9642,7 @@
   },
   {
     "definitionId": "goat",
+    "ai": "animal",
     "name": "a goat",
     "bodyId": 209,
     "hp": 50,
@@ -9838,6 +9892,7 @@
   },
   {
     "definitionId": "gray-goblin-mage",
+    "ai": "mage",
     "name": "a gray goblin mage",
     "bodyId": 723,
     "hp": 151,
@@ -9900,6 +9955,7 @@
   },
   {
     "definitionId": "great-hart",
+    "ai": "animal",
     "name": "a great hart",
     "bodyId": 234,
     "hp": 50,
@@ -9914,6 +9970,7 @@
   },
   {
     "definitionId": "greater-dragon",
+    "ai": "mage",
     "name": "a greater dragon",
     "bodyId": 12,
     "hp": 2000,
@@ -9972,6 +10029,7 @@
   },
   {
     "definitionId": "greater-poison-elemental",
+    "ai": "mage",
     "name": "Greater Poison Elemental",
     "bodyId": 162,
     "hp": 702,
@@ -10086,6 +10144,7 @@
   },
   {
     "definitionId": "green-goblin-scout",
+    "ai": "orc-scout",
     "name": "a green goblin scout",
     "bodyId": 723,
     "hp": 198,
@@ -10113,6 +10172,7 @@
   },
   {
     "definitionId": "gremlin",
+    "ai": "archer",
     "name": "a gremlin",
     "bodyId": 724,
     "hp": 50,
@@ -11106,6 +11166,7 @@
   },
   {
     "definitionId": "hind",
+    "ai": "animal",
     "name": "a hind",
     "bodyId": 237,
     "hp": 29,
@@ -11689,6 +11750,7 @@
   },
   {
     "definitionId": "ice-elemental",
+    "ai": "mage",
     "name": "an ice elemental",
     "bodyId": 161,
     "hp": 111,
@@ -11718,6 +11780,7 @@
   },
   {
     "definitionId": "ice-fiend",
+    "ai": "mage",
     "name": "an ice fiend",
     "bodyId": 43,
     "hp": 243,
@@ -11949,6 +12012,7 @@
   },
   {
     "definitionId": "imp",
+    "ai": "mage",
     "name": "an imp",
     "bodyId": 74,
     "hp": 70,
@@ -12285,6 +12349,7 @@
   },
   {
     "definitionId": "jack-rabbit",
+    "ai": "animal",
     "name": "a jack rabbit",
     "bodyId": 205,
     "hp": 50,
@@ -12335,6 +12400,7 @@
   },
   {
     "definitionId": "juka-lord",
+    "ai": "archer",
     "name": "a juka lord",
     "bodyId": 766,
     "hp": 300,
@@ -12361,6 +12427,7 @@
   },
   {
     "definitionId": "juka-mage",
+    "ai": "mage",
     "name": "a juka mage",
     "bodyId": 765,
     "hp": 180,
@@ -12691,6 +12758,7 @@
   },
   {
     "definitionId": "kaze-kemono",
+    "ai": "mage",
     "name": "a kaze kemono",
     "bodyId": 196,
     "hp": 330,
@@ -12878,6 +12946,7 @@
   },
   {
     "definitionId": "khaldun-summoner",
+    "ai": "mage",
     "name": "Zealot of Khaldun",
     "bodyId": 400,
     "hp": 480,
@@ -13509,6 +13578,7 @@
   },
   {
     "definitionId": "lady-of-the-snow",
+    "ai": "necromage",
     "name": "a lady of the snow",
     "bodyId": 252,
     "hp": 625,
@@ -13640,6 +13710,7 @@
   },
   {
     "definitionId": "lava-elemental",
+    "ai": "mage",
     "name": "a lava elemental",
     "bodyId": 720,
     "hp": 290,
@@ -13963,6 +14034,7 @@
   },
   {
     "definitionId": "leviathan",
+    "ai": "mage",
     "name": "a leviathan",
     "bodyId": 77,
     "hp": 50,
@@ -13991,6 +14063,7 @@
   },
   {
     "definitionId": "lich",
+    "ai": "necromage",
     "name": "a lich",
     "bodyId": 24,
     "hue": 0,
@@ -14048,6 +14121,7 @@
   },
   {
     "definitionId": "lich-lord",
+    "ai": "necromage",
     "name": "a lich lord",
     "bodyId": 79,
     "hp": 303,
@@ -14155,6 +14229,7 @@
   },
   {
     "definitionId": "lifestealer",
+    "ai": "necromage",
     "name": "a lifestealer",
     "bodyId": 303,
     "hp": 4650,
@@ -14419,6 +14494,7 @@
   },
   {
     "definitionId": "llama",
+    "ai": "animal",
     "name": "a llama",
     "bodyId": 220,
     "hp": 45,
@@ -14649,6 +14725,7 @@
   },
   {
     "definitionId": "maddening-horror",
+    "ai": "necromage",
     "name": "a maddening horror",
     "bodyId": 721,
     "hp": 50,
@@ -14987,6 +15064,7 @@
   },
   {
     "definitionId": "mantra-effervescence",
+    "ai": "spellweaving",
     "name": "a mantra effervescence",
     "bodyId": 273,
     "hp": 250,
@@ -15743,6 +15821,7 @@
   },
   {
     "definitionId": "mimic",
+    "ai": "mage",
     "name": "a mimic",
     "bodyId": 729,
     "hp": 50,
@@ -16215,6 +16294,7 @@
   },
   {
     "definitionId": "mountain-goat",
+    "ai": "animal",
     "name": "a mountain goat",
     "bodyId": 88,
     "hp": 33,
@@ -16910,6 +16990,7 @@
   },
   {
     "definitionId": "oni",
+    "ai": "mage",
     "name": "an oni",
     "bodyId": 241,
     "hp": 530,
@@ -17157,6 +17238,7 @@
   },
   {
     "definitionId": "ophidian-matriarch",
+    "ai": "mage",
     "name": "an ophidian matriarch",
     "bodyId": 87,
     "hp": 303,
@@ -17489,6 +17571,7 @@
   },
   {
     "definitionId": "orc-scout",
+    "ai": "orc-scout",
     "name": "an orc scout",
     "bodyId": 181,
     "hp": 72,
@@ -17545,6 +17628,7 @@
   },
   {
     "definitionId": "orcish-mage",
+    "ai": "mage",
     "name": "an orcish mage",
     "bodyId": 140,
     "hp": 90,
@@ -17753,6 +17837,7 @@
   },
   {
     "definitionId": "pack-horse",
+    "ai": "animal",
     "name": "a pack horse",
     "bodyId": 291,
     "hp": 80,
@@ -17783,6 +17868,7 @@
   },
   {
     "definitionId": "pack-llama",
+    "ai": "animal",
     "name": "a pack llama",
     "bodyId": 292,
     "hp": 50,
@@ -18054,6 +18140,7 @@
   },
   {
     "definitionId": "pig",
+    "ai": "animal",
     "name": "a pig",
     "bodyId": 203,
     "hp": 18,
@@ -18166,6 +18253,7 @@
   },
   {
     "definitionId": "pit-fiend",
+    "ai": "mage",
     "name": "a Pit fiend",
     "bodyId": 43,
     "hp": 243,
@@ -18580,6 +18668,7 @@
   },
   {
     "definitionId": "poison-elemental",
+    "ai": "mage",
     "name": "a poison elemental",
     "bodyId": 162,
     "hp": 309,
@@ -18917,6 +19006,7 @@
   },
   {
     "definitionId": "putrid-undead-gargoyle",
+    "ai": "mystic",
     "name": "a putrid undead gargoyle",
     "bodyId": 722,
     "hp": 665,
@@ -19070,6 +19160,7 @@
   },
   {
     "definitionId": "rabbit",
+    "ai": "animal",
     "name": "a rabbit",
     "bodyId": 205,
     "hp": 8,
@@ -19322,6 +19413,7 @@
   },
   {
     "definitionId": "reaper",
+    "ai": "mage",
     "name": "a reaper",
     "bodyId": 47,
     "hp": 200,
@@ -19462,6 +19554,7 @@
   },
   {
     "definitionId": "red-solen-warrior",
+    "loot": "red-solen-warrior-loot",
     "name": "a red solen warrior",
     "bodyId": 782,
     "hp": 107,
@@ -19857,6 +19950,7 @@
   },
   {
     "definitionId": "revenant-lion",
+    "ai": "mage",
     "name": "a Revenant Lion",
     "bodyId": 251,
     "hp": 280,
@@ -19966,6 +20060,7 @@
   },
   {
     "definitionId": "ronin",
+    "ai": "samurai",
     "name": "a ronin",
     "bodyId": 401,
     "hp": 400,
@@ -20095,6 +20190,7 @@
   },
   {
     "definitionId": "rune-beetle",
+    "ai": "mage",
     "name": "a rune beetle",
     "bodyId": 244,
     "hp": 360,
@@ -20773,6 +20869,7 @@
   },
   {
     "definitionId": "sea-serpent",
+    "ai": "mage",
     "name": "a sea serpent",
     "bodyId": 150,
     "hp": 127,
@@ -21013,6 +21110,7 @@
   },
   {
     "definitionId": "shade",
+    "ai": "mage",
     "name": "a shade",
     "bodyId": 26,
     "hp": 60,
@@ -21039,6 +21137,7 @@
   },
   {
     "definitionId": "shadow-dweller",
+    "ai": "mage",
     "name": "a shadow dweller",
     "bodyId": 740,
     "hp": 120,
@@ -21232,6 +21331,7 @@
   },
   {
     "definitionId": "shadow-wyrm",
+    "ai": "necromage",
     "name": "a shadow wyrm",
     "bodyId": 106,
     "hp": 599,
@@ -21452,6 +21552,7 @@
   },
   {
     "definitionId": "sheep",
+    "ai": "animal",
     "name": "a sheep",
     "bodyId": 207,
     "hp": 12,
@@ -21846,6 +21947,7 @@
   },
   {
     "definitionId": "skeletal-dragon",
+    "ai": "necromage",
     "name": "a skeletal dragon",
     "bodyId": 104,
     "hp": 599,
@@ -21910,6 +22012,7 @@
   },
   {
     "definitionId": "skeletal-drake",
+    "ai": "necromage",
     "name": "a skeletal drake",
     "bodyId": 104,
     "hp": 400,
@@ -22082,6 +22185,7 @@
   },
   {
     "definitionId": "skeletal-lich",
+    "ai": "necromage",
     "name": "a skeletal lich",
     "bodyId": 309,
     "hp": 50,
@@ -22110,6 +22214,7 @@
   },
   {
     "definitionId": "skeletal-mage",
+    "ai": "mage",
     "name": "a skeletal mage",
     "bodyId": 148,
     "hp": 60,
@@ -22290,6 +22395,7 @@
   },
   {
     "definitionId": "skree",
+    "ai": "mystic",
     "name": "a skree",
     "bodyId": 733,
     "hp": 300,
@@ -22611,6 +22717,7 @@
   },
   {
     "definitionId": "spectre",
+    "ai": "mage",
     "name": "a spectre",
     "bodyId": 26,
     "hp": 60,
@@ -22758,6 +22865,7 @@
   },
   {
     "definitionId": "squirrel",
+    "ai": "animal",
     "name": "a squirrel",
     "bodyId": 278,
     "hp": 50,
@@ -22977,6 +23085,7 @@
   },
   {
     "definitionId": "stone-monster",
+    "ai": "mage",
     "name": "Stone Monster",
     "bodyId": 86,
     "hp": 155,
@@ -23133,6 +23242,7 @@
   },
   {
     "definitionId": "stygian-drake",
+    "ai": "mage",
     "name": "Stygian Drake",
     "bodyId": 1422,
     "hp": 510,
@@ -23165,6 +23275,7 @@
   },
   {
     "definitionId": "succubus",
+    "ai": "mage",
     "name": "a succubus",
     "bodyId": 149,
     "hp": 353,
@@ -23675,6 +23786,7 @@
   },
   {
     "definitionId": "terathan-avenger",
+    "ai": "mage",
     "name": "a terathan avenger",
     "bodyId": 152,
     "hp": 372,
@@ -23732,6 +23844,7 @@
   },
   {
     "definitionId": "terathan-matriarch",
+    "ai": "mage",
     "name": "a terathan matriarch",
     "bodyId": 72,
     "hp": 243,
@@ -23918,6 +24031,7 @@
   },
   {
     "definitionId": "titan",
+    "ai": "mage",
     "name": "a titan",
     "bodyId": 76,
     "hp": 240,
@@ -24064,6 +24178,7 @@
   },
   {
     "definitionId": "toxic-elemental",
+    "ai": "mage",
     "name": "an acid elemental",
     "bodyId": 158,
     "hp": 213,
@@ -24508,6 +24623,7 @@
   },
   {
     "definitionId": "turkey",
+    "ai": "animal",
     "name": "a turkey",
     "bodyId": 95,
     "hp": 50,
@@ -24610,6 +24726,7 @@
   },
   {
     "definitionId": "unfrozen-mummy",
+    "ai": "mage",
     "name": "an unfrozen mummy",
     "bodyId": 155,
     "hp": 50,
@@ -25257,6 +25374,7 @@
   },
   {
     "definitionId": "virulent",
+    "ai": "mage",
     "name": "Virulent",
     "bodyId": 11,
     "hp": 740,
@@ -25343,6 +25461,7 @@
   },
   {
     "definitionId": "void-manesfistation",
+    "ai": "mystic",
     "name": "a void manifestation",
     "bodyId": 740,
     "hp": 50,
@@ -25506,6 +25625,7 @@
   },
   {
     "definitionId": "wanderer-of-the-void",
+    "ai": "mage",
     "name": "a wanderer of the void",
     "bodyId": 316,
     "hp": 400,
@@ -25600,6 +25720,7 @@
   },
   {
     "definitionId": "water-elemental",
+    "ai": "mage",
     "name": "a water elemental",
     "bodyId": 16,
     "hp": 130,
@@ -25801,6 +25922,7 @@
   },
   {
     "definitionId": "wight",
+    "ai": "necromage",
     "name": "a Wight",
     "bodyId": 252,
     "hp": 250,
@@ -25888,6 +26010,7 @@
   },
   {
     "definitionId": "wolf",
+    "ai": "predator",
     "name": "a timber wolf",
     "bodyId": 225,
     "hp": 50,
@@ -25986,6 +26109,7 @@
   },
   {
     "definitionId": "wraith",
+    "ai": "mage",
     "name": "a wraith",
     "bodyId": 26,
     "hp": 60,
@@ -26438,6 +26562,7 @@
   },
   {
     "definitionId": "yomotsu-priest",
+    "ai": "mage",
     "name": "a yomotsu priest",
     "bodyId": 253,
     "hp": 530,

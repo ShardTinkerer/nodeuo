@@ -16,6 +16,7 @@ import { center, zones, zoneFor, prepareTown, supply } from './green-acres.js';
 import { greet, nearestStation, stationForUse } from './field-guide.js';
 import { boardHarbor, leaveHarbor } from './harbor.js';
 import { isTownPaving } from './moonwell-town.js';
+import { createHunt } from './hunt.js';
 import { createRehearsal } from './rehearsal.js';
 import { createVault } from './vault.js';
 import { installLantern } from './unlit-lantern.js';
@@ -184,6 +185,10 @@ export function createLabRuntime(ctx) {
   const prepared = new WeakSet();
   const players = () => [...ctx.connections].filter((s) => s.mobile && !s._closed && s.mobile.client === s);
   const controlled = new Set();
+  const hunt = createHunt(ctx,controlled,players,(mob,p)=>{
+    teleport(ctx,mob,p);
+    leaveHarbor(ctx,mob);
+  });
   for (const m of world.mobiles.values()) if (m.labWave && !m.isPlayer) controlled.add(m.serial);
   let running = false;
   function prepareLogin(mob) {
@@ -498,6 +503,12 @@ export function createLabRuntime(ctx) {
     run({ state, sender }, args) {
       try {
         const tab = args[0]?.toLowerCase();
+        if (tab === 'hunt') {
+          if (!args[1]) return openWorkbench(ctx,state,{tab:'trials',hunt:true});
+          const op=args[1].toLowerCase();
+          if(op!=='read'&&op!=='stop'){stopIsland(state);stopLegends(state);}
+          return hunt(state,op);
+        }
         if (tab === 'bestiary') {
           stopLegends(state);
           return enterIsland(ctx, state, args.slice(1), (seat) => {

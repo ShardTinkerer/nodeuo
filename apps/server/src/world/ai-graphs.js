@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { nearbyClients, inWorldLayer } from './visibility.js';
+import { bindNpc } from './ai-binding.js';
 
 export const AI_GRAPH_NODE_TYPES = Object.freeze([
   'start', 'target-exists', 'target-in-range', 'acquire-player',
@@ -50,12 +51,18 @@ export function validateAIGraph(raw) {
   };
 }
 
-function nearestPlayer(world, mob, range) {
+function validTarget(scheduler, mob, other) {
+  return other?.client && !other.client._closed && !other.dead && !other.ghost && !other.hidden
+    && other.hp > 0 && other.map === mob.map && inWorldLayer(mob, other)
+    && (scheduler.canTarget?.(mob, other) ?? true);
+}
+
+function nearestPlayer(scheduler, world, mob, range) {
   let best = null, bestDistance = Infinity;
   const visit = (other) => {
-    if (!other?.client || other.dead || other.ghost || other.hidden || other.map !== mob.map) return;
     const distance = Math.max(Math.abs(other.x - mob.x), Math.abs(other.y - mob.y));
-    if (distance <= range && distance < bestDistance) { best = other; bestDistance = distance; }
+    if (distance <= range && distance < bestDistance && validTarget(scheduler, mob, other)
+      && (scheduler.canSee?.(mob, other) ?? true)) { best = other; bestDistance = distance; }
   };
   for (const other of nearbyClients(world, mob, mob, range)) visit(other);
   return best;
@@ -104,6 +111,9 @@ export class AIBehaviorGraphRegistry {
     const graph = this.graphs.get(id(graphId));
     if (!graph) return false;
     this.graphs.delete(graph.id);
+    for (const mob of this.scheduler.world.mobiles.values()) {
+      if (mob.aiBehavior === 'graph:' + graph.id) this._restoreDefault(mob);
+    }
     this.scheduler.unregisterBehavior(`graph:${graph.id}`);
     fs.mkdirSync(path.dirname(this.file), { recursive: true });
     fs.writeFileSync(this.file, JSON.stringify({ version: 1, graphs: this.list() }, null, 2));
@@ -112,11 +122,53 @@ export class AIBehaviorGraphRegistry {
 
   attach(mob, graphId) {
     const graph = this.get(graphId);
-    if (!mob || !graph || mob.isPlayer || mob.client) return false;
+    if (!mob || !graph || mob.isPlayer || mob.client || (mob.controlled && mob.controlMaster)) return false;
     this.executions.delete(mob);
+    const previous = this.scheduler.bindings.get(mob.serial)?.behavior ?? mob.aiBehavior;
+    if (previous && !previous.startsWith('graph:')) mob.graphFallback = previous;
     mob.aiBehavior = `graph:${graph.id}`;
     this.scheduler.attach(mob, mob.aiBehavior, { graphNode: graph.start, targetSerial: 0, values: {} });
+    mob.combatant = 0;
+    this.scheduler.world.markEntityProperties?.(mob, 'mobile');
     return true;
+  }
+
+  // Graph definitions load before the world. The monster script only
+  // rebinds catalogued kinds, leaving custom NPCs out of that pass.
+  restoreBindings(monsters) {
+    this.monsters = monsters;
+    let restored = 0, missing = 0;
+    for (const mob of this.scheduler.world.mobiles.values()) {
+      if (typeof mob.aiBehavior !== 'string' || !mob.aiBehavior.startsWith('graph:')) continue;
+      if (mob.client || mob.isPlayer || (mob.controlled && mob.controlMaster)) continue;
+      const graph = this.get(mob.aiBehavior.slice(6));
+      if (!graph) {
+        this._restoreDefault(mob);
+        missing++;
+      } else {
+        if (this.scheduler.bindings.get(mob.serial)?.behavior !== mob.aiBehavior) this.attach(mob, graph.id);
+        restored++;
+      }
+    }
+    return { restored, missing };
+  }
+
+  _restoreDefault(mob) {
+    this.executions.delete(mob);
+    const cfg = this.monsters?.get(mob.kind ?? mob.definitionId);
+    const previous = mob.graphFallback;
+    delete mob.graphFallback;
+    if (mob.xmlAiOverride === mob.aiBehavior) delete mob.xmlAiOverride;
+    if (mob.client || mob.isPlayer || (mob.controlled && mob.controlMaster)) return;
+    const configured = cfg?.ai ?? cfg?.behavior;
+    const fallback = configured === 'passive' ? 'animal' : configured;
+    if (!bindNpc(this.scheduler, mob, previous)
+      && !bindNpc(this.scheduler, mob, fallback)
+      && !bindNpc(this.scheduler, mob, cfg && !configured ? 'aggressive' : 'wander')) {
+      delete mob.aiBehavior;
+      mob.combatant = 0;
+      this.scheduler.world.markEntityProperties?.(mob, 'mobile');
+    }
   }
 
   _install(graph) {
@@ -135,9 +187,8 @@ export class AIBehaviorGraphRegistry {
           const current = byId.get(state.graphNode) ?? byId.get(graph.start);
           if (!current) return;
           const candidate = ctx.world.mobiles.get(state.targetSerial >>> 0);
-          const target = candidate && !candidate.dead && !candidate.ghost && !candidate.hidden &&
-            candidate.map === mob.map && inWorldLayer(mob,candidate) ? candidate : null;
-          if (candidate && !target) state.targetSerial = mob.combatant = 0;
+          const target = validTarget(scheduler, mob, candidate) ? candidate : null;
+          if (state.targetSerial && !target) state.targetSerial = mob.combatant = 0;
           const step = trace ? {id:current.id,type:current.type,edge:'running'} : null;
           if (step) trace.steps.push(step);
           const advance = (edge = 'next') => {
@@ -154,7 +205,7 @@ export class AIBehaviorGraphRegistry {
               advance(near ? 'yes' : 'no'); break;
             }
             case 'acquire-player': {
-              const found = nearestPlayer(ctx.world, mob, Math.max(1, Math.min(30, current.params.range | 0 || 12)));
+              const found = nearestPlayer(scheduler, ctx.world, mob, Math.max(1, Math.min(30, current.params.range | 0 || 12)));
               state.targetSerial = found?.serial >>> 0 || 0; mob.combatant = state.targetSerial;
               advance(found ? 'next' : 'fail'); break;
             }

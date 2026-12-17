@@ -14,21 +14,6 @@ import { Control } from '../control.js';
 import { net } from '../../net/net-client.js';
 import { bus } from '../../core/event-bus.js';
 
-function buildSpeechCmd(text) {
-  const enc = new TextEncoder();
-  const body = enc.encode(text + '\0');
-  const buf = new Uint8Array(12 + body.length);
-  let o = 0;
-  buf[o++] = 0xAD;
-  buf[o++] = 0x00; buf[o++] = (12 + body.length) & 0xff;
-  buf[o++] = 0;
-  buf[o++] = 0; buf[o++] = 0;
-  buf[o++] = 0; buf[o++] = 0;
-  buf[o++] = 0x45; buf[o++] = 0x4E; buf[o++] = 0x55; buf[o++] = 0;
-  buf.set(body, o);
-  return buf;
-}
-
 const ROW_H = 26;
 
 class RewardRow extends Control {
@@ -114,7 +99,11 @@ export class BodRewardsGump extends WindowGump {
     this._scroll.setContentHeight?.(this._rows.length * (ROW_H + 2));
   }
 
-  _issue(line) { try { net.send?.(buildSpeechCmd(line)); } catch { /* ignore */ } }
+  _issue(line) {
+    for (const row of this._rows) row.dispose();
+    this._rows.length = 0;
+    this._scroll.setContentHeight?.(0);
+    net.sendCommand(line);
+    if (line.startsWith('[bod claim ')) net.sendCommand('[bod rewards');
+  }
 }
-
-export const bodRewardsGump = new BodRewardsGump();

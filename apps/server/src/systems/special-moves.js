@@ -10,6 +10,7 @@
 
 import { setItemParent } from '../world/items.js';
 import { effectiveSkill } from '../combat-formulas.js';
+import { applyPoison } from '../poison.js';
 import { manaUpdate } from '@uo/protocol';
 
 /**
@@ -480,15 +481,12 @@ registerSpecialMove({
     if (world?._combat?.damage) world._combat.damage(world, target, dmg, mob);
     // Apply poison via the central applyPoison helper (handles cure
     // resistance + DoT stacking). Level matches the weapon's poison.
-    const lvl = Math.max(1, Math.min(4, weapon.poisonLevel ?? 1));
-    if (world?._poison?.applyPoison) {
-      world._poison.applyPoison(world, target, lvl, mob);
-    } else {
-      target.poisoned = true;
-      target.poisonLevel = Math.max(target.poisonLevel ?? 0, lvl);
-    }
+    const lvl = weapon.poisonLevel ?? weapon.poison?.level ?? 1;
     weapon.poisonCharges = Math.max(0, (weapon.poisonCharges | 0) - 1);
-    target.client?.sendSystemMessage?.('You feel a virulent poison course through your veins!');
+    if (weapon.poison && typeof weapon.poison === 'object') weapon.poison.charges = weapon.poisonCharges;
+    if (applyPoison(target, lvl, mob)) {
+      target.client?.sendSystemMessage?.('You feel a virulent poison course through your veins!');
+    }
   },
 });
 

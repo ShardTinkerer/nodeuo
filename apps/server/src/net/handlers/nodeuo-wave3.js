@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { containerContentUpdate } from '@uo/protocol';
 import { NodeUODelivery, NodeUOJsonKind, stableJsonFingerprint } from '@uo/nodeuo-protocol';
+import { inWorldLayer, inRange, clientUpdateRange } from '../../world/visibility.js';
 import { EntityDirty } from '../../world/interest-management.js';
 import { childrenOf } from '../../world/items.js';
 import { simulationReplay } from '../../systems/simulation-replay.js';
@@ -14,7 +15,7 @@ import {
 } from './nodeuo-modern.js';
 
 const partyPlans = new Map();
-const combatTelegraphs = [];
+const combatTelegraphs = new WeakMap();
 const voicePresence = new Map();
 const containerRevisions = new WeakMap();
 const signingKeys = new Map();
@@ -205,6 +206,27 @@ function partyTactics(state, payload) {
   return response;
 }
 
+function visibleTo(actor, entity) {
+  return !!actor && !!entity && (entity === actor || (
+    !entity.hidden && entity.visible !== false && !(entity.flags & 0x80) &&
+    inWorldLayer(actor,entity) && inRange(actor,entity,clientUpdateRange(actor.client)) &&
+    (!actor.client?._visibleMobiles || actor.client._visibleMobiles.has(entity.serial))
+  ));
+}
+
+// A change of focus is private to the threatened player. It is not a promise
+// of a hit, and does not enter the public history or any classic packet.
+export function notifyEnemyFocus(source, target, startsAt) {
+  const peer = target?.client;
+  if (!peer?.supportsNodeUO?.('combat.telegraphs') || !visibleTo(target,source)) return false;
+  const row = {cursor:++nextTelegraphCursor, id:'focus.' + source.serial, shape:'focus',
+    sourceSerial:source.serial, targetSerial:target.serial, map:source.map,
+    x:source.x, y:source.y, z:source.z, radius:1, startsAt, expiresAt:startsAt+1700,
+    label:'Enemy focus', danger:'normal'};
+  return sendNodeUOFeature(peer,{ feature:'combat.telegraphs',delivery:NodeUODelivery.Latest,
+    replace:row.id,ttlMs:1700,payload:{cursor:row.cursor,telegraphs:[row]} });
+}
+
 export function publishCombatTelegraph(ctx, {
   source, target = null, shape = 'target', radius = 1, startsAt = Date.now(), durationMs = 500,
   label = 'Incoming attack', danger = 'normal',
@@ -219,11 +241,14 @@ export function publishCombatTelegraph(ctx, {
     expiresAt: (Number(startsAt) || Date.now()) + Math.max(50, Math.min(30_000, Number(durationMs) | 0)),
     label: cleanText(label, 128), danger: cleanText(danger, 24),
   });
-  combatTelegraphs.push(row);
-  if (combatTelegraphs.length > 2048) combatTelegraphs.splice(0, combatTelegraphs.length - 2048);
+  let history = combatTelegraphs.get(ctx.world);
+  if (!history) combatTelegraphs.set(ctx.world,history=[]);
+  history.push(row);
+  if (history.length > 2048) history.splice(0, history.length - 2048);
   for (const serial of ctx.world.sectors?.onlineMobileSerialsNear?.(row.map, row.x, row.y, 24) ?? []) {
     const peer = ctx.world.mobiles.get(serial)?.client;
-    if (peer?.supportsNodeUO?.('combat.telegraphs')) sendNodeUOFeature(peer, {
+    if (peer?.supportsNodeUO?.('combat.telegraphs') && visibleTo(peer.mobile,source) &&
+        (!target || visibleTo(peer.mobile,target))) sendNodeUOFeature(peer, {
       feature: 'combat.telegraphs', kind: NodeUOJsonKind.Event,
       delivery: NodeUODelivery.Latest, ttlMs: Math.max(50, row.expiresAt - Date.now()),
       replace: row.id, payload: { cursor: row.cursor, telegraphs: [row] },
@@ -236,7 +261,9 @@ function listCombatTelegraphs(state, payload) {
   const cursor = Math.max(0, Number(payload.cursor) || 0);
   const now = Date.now(); const actor = state.mobile;
   return { ok: true, cursor: nextTelegraphCursor,
-    telegraphs: combatTelegraphs.filter((row) => row.cursor > cursor && row.expiresAt > now
+    telegraphs: (combatTelegraphs.get(state.ctx.world) ?? []).filter((row) => row.cursor > cursor && row.expiresAt > now
+      && visibleTo(actor,state.ctx.world.mobiles.get(row.sourceSerial))
+      && (!row.targetSerial || visibleTo(actor,state.ctx.world.mobiles.get(row.targetSerial)))
       && actor?.map === row.map && Math.max(Math.abs(actor.x - row.x), Math.abs(actor.y - row.y)) <= 32)
       .slice(-256) };
 }

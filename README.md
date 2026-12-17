@@ -473,6 +473,10 @@ For [The Northern Lights](docs/game-systems/northern-lights.md), enter
 `[gmland aurora`, then `[aurora`. Play three phrases on the crystals, collect
 a shard and press **F8** to look north over the water at midnight.
 
+Open [Creature Hunt](docs/creature-hunt.md) with `[gmland hunt` as a GM.
+Watch a wolf pack or a mixed patrol pick targets in 2D and 3D, then inspect
+each creature's decisions with `[gmland hunt read`.
+
 See [AI pulse measurements](docs/ai-pressure.md) for a crowded shard and
 [login waves](tools/audit/mixed-entry.md) for **Performance lab → World entry**,
 queue settings and a repeatable local test.
@@ -491,6 +495,7 @@ Browser audits need local game data and the browser specified by the audit.
 
 | Scope | Command |
 | --- | --- |
+| [Gameplay, persistence and script wiring](docs/audits/systems-2026-12-17.md) | `pnpm audit:systems` runs seven package suites and script checks. `pnpm audit:systems:full` also probes local world data, Chromium and isolated shards. |
 | [Login and world saves](docs/architecture/login-and-save.md) | `node tools/audit/auth-save-budget.mjs` |
 | [Siege and position recovery](docs/architecture/server-pressure.md) | `node tools/audit/mixed-shard.mjs --siege --groups 3 --save` |
 | [Movement visibility in a crowd](docs/movement-visibility.md) | `node tools/audit/movement-visibility.mjs` |

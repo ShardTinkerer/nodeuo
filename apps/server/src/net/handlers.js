@@ -66,7 +66,9 @@ import {
   useItem as useTemplateItem, spawn as spawnTemplate, getTemplate,
 } from '../world/templates.js';
 import * as itemsMod from '../world/items.js';
+import { tryTurnInBod } from '../systems/economy/bods.js';
 import { trackTradeContainer } from '../world/character-inventory.js';
+import { enclosingTrade, tradeProblem, validateTradeCommit } from './trade-session.js';
 import { markAttrDirty } from '../world/attributes.js';
 // Direct ref to setItemParent — used by all drag/drop/trade reparent
 // paths so the reverse `_childrenByParent` index follows the move.
@@ -88,6 +90,7 @@ import {
 import { tryGain, tryGainWithDecay, tryGainStat } from '../skill-gain.js';
 import { canDamage as canDamageYoung } from '../systems/young-player.js';
 import { recordDamage } from '../world/damage-tracking.js';
+import { canLootCorpse, canLiftCorpseItem } from '../world/loot-rights.js';
 import { flagCriminal } from '../notoriety.js';
 import { canArenaAttack } from '../systems/pvp/pvp-arena.js';
 import { dispatch as dispatchXmlAttachment } from '../systems/world/xml-attachments.js';
@@ -1207,6 +1210,7 @@ export function refreshSurroundings(state, { priority = 0 } = {}) {
   if (state?.stage !== Stage.InWorld) return;
   const mob = state.mobile;
   if (!mob) return;
+  checkTradeRange(state);
 
   sendAuthoritativeSelf(state);
   const visibleEquipment = equipmentWindow(state.ctx.world);
@@ -2738,6 +2742,7 @@ function handleMovementReq(state, pkt) {
   // that backlog made clients hit their 3s movement watchdog even though
   // the step was already committed server-side.
   state.send(movementAck(sequence, mob.notoriety));
+  checkTradeRange(state);
   movementResolution(state, sequence, true, 'step');
   // Stream items + mobs newly entering visibility range, and 0x1D
   // removeEntity for those leaving. Without this, items spawned past
@@ -3093,6 +3098,9 @@ function processPlayerSpeech(state, { type = 0, hue = 0x03B2, font = 3, lang = '
   //
   // Drop OLDEST when overflowing (PHASE AT #10): AI consumes via
   // shift(), so keeping the latest 16 utterances mirrors the FIFO.
+  // A single utterance may reach several bank tellers. Share one receipt
+  // so only one listener can debit the account for a given request.
+  const bankReceipt = /^(?:withdraw|check)\s+\d+\s*$/i.test(text) ? {} : null;
   const queueForNpc = (other) => {
     if (!other || other === mob || other.client) return;
     if ((other.serial >>> 0) === handledVendorSerial) return;
@@ -3110,7 +3118,7 @@ function processPlayerSpeech(state, { type = 0, hue = 0x03B2, font = 3, lang = '
       if (!hit) return;
     }
     other._heardSpeech ??= [];
-    other._heardSpeech.push({ speaker: mob, text: heardText, hue });
+    other._heardSpeech.push({ speaker: mob, text: heardText, hue, receipt: bankReceipt });
     while (other._heardSpeech.length > 16) other._heardSpeech.shift();
   };
   // Sector-aware fan-out — walks only mobile buckets in the 18-tile
@@ -3294,7 +3302,6 @@ function handlePickUp(state, pkt) {
       state.sendSystemMessage?.('That item is bound to another account.');
       return;
     }
-    if (actorAccount && !ownerAccount) item.boundAccount = actorAccount;
   }
   // Pickup paths:
   //   - Ground (parent == null): map+range check.
@@ -3334,32 +3341,15 @@ function handlePickUp(state, pkt) {
       return;
     }
   }
-  // ANTI-DUPE: trade window items belong to ONE side only — the other
-  // participant must not lift from the partner's offering. Without this
-  // gate either side could pick up the partner's items the moment they
-  // arrived (handleTradeDrop registers both sides' virtual containers
-  // in both `openContainers` so the side-by-side view works). ServUO
-  // enforces this in SecureTradeInfo.Lift — we mirror via session lookup.
-  // Walk the parent chain ≤ 8 hops looking for a trade-container
-  // ancestor. ServUO `SecureTrade.OnDragLift` mirrors loot-lock walk
-  // semantics: any item NESTED in a bag-in-the-trade-window is
-  // governed by the same ownership gate. Without this the partner
-  // could lift items out of a chest-in-your-trade-window — pure
-  // dupe/steal exploit.
-  {
-    let cur = item;
-    for (let hop = 0; hop < 8 && cur; hop++) {
-      const tradeOwner = tradeByContainer.get(cur.parent);
-      if (tradeOwner) {
-        const ownerSide = cur.parent === tradeOwner.containerA ? tradeOwner.a : tradeOwner.b;
-        if (state !== ownerSide) {
-          state.send(bounce(0x00));
-          state.sendSystemMessage?.('You may not lift items from the partner\'s side of the trade.');
-          return;
-        }
-        break;
-      }
-      cur = state.ctx?.world?.items?.get?.(cur.parent >>> 0) ?? null;
+  // Both virtual windows are visible, but only the owner may withdraw
+  // a top-level offer. Nested changes would bypass acceptance resets.
+  const offer = enclosingTrade(state.ctx.world, item, tradeByContainer);
+  if (offer) {
+    const owner = item.parent === offer.containerA ? offer.a : item.parent === offer.containerB ? offer.b : null;
+    if (owner !== state) {
+      state.send(bounce(0x00));
+      state.sendSystemMessage?.('Only the owner can withdraw an offer. Remove bags before editing them.');
+      return;
     }
   }
   // House lockdown ACL — owner / co-owner can move, anyone else gets
@@ -3426,53 +3416,31 @@ function handlePickUp(state, pkt) {
   }
 
   const wasInContainer = item.parent != null && !isWornBySelf;
-  // Audit #35 P1 #2 — refuse lift FROM a locked container (walk the
-  // parent chain ≤8 hops like the corpse loot-lock check). ServUO
-  // `LockableContainer.OnDragLift`. Was missing — stale grid-loot
-  // grabs and pre-opened chest gumps let thieves empty locked chests.
+  // Check all containing bags once, including stale, already-open windows.
   if (wasInContainer) {
-    let curLock = state.ctx.world.items.get(item.parent);
-    for (let hop = 0; hop < 8 && curLock; hop++) {
-      if (curLock.locked) {
+    let parent = state.ctx.world.items.get(item.parent);
+    for (let hop = 0; parent; hop++) {
+      if (parent.locked || hop >= 64) {
         state.send(bounce(0x05));
         state.sendSystemMessage?.('That container is locked.');
         return;
       }
-      if (curLock.parent == null) break;
-      curLock = state.ctx.world.items.get(curLock.parent);
-    }
-  }
-  // Corpse loot-lock: the top damager owns the corpse for the first 10s
-  // (`corpse.lootLockUntil`). Outside that window, anyone may loot.
-  // We test the IMMEDIATE parent only — items inside nested containers
-  // dropped on a corpse inherit the corpse's lock through traversal,
-  // which is what ServUO does too.
-  if (wasInContainer) {
-    // Bug-hunt #8 #4: walk the parent chain (≤8 hops) so a corpse's
-    // loot-lock also gates items inside nested containers (a quest pouch
-    // dropped on a fresh corpse). The old code only checked the immediate
-    // parent — an outsider could lift anything nested before the 10s
-    // window closed.
-    const now = Date.now();
-    let cur = state.ctx.world.items.get(item.parent);
-    let lockOwner = 0;
-    for (let hop = 0; hop < 8 && cur; hop++) {
-      if (cur.lootLockUntil && now < cur.lootLockUntil) {
-        lockOwner = cur.lootOwnerSerial >>> 0;
-        break;
-      }
-      if (cur.parent == null) break;
-      cur = state.ctx.world.items.get(cur.parent);
-    }
-    if (lockOwner && lockOwner !== state.mobile.serial) {
-      const ownerMob = state.ctx.world.mobiles.get(lockOwner);
-      const sameParty = ownerMob?._party && ownerMob._party === state.mobile._party;
-      if (!sameParty) {
+      if ((parent.lootLockUntil || parent.itemId === 0x2006) && !canLootCorpse(state.ctx.world, parent, state.mobile)) {
         state.send(bounce(0x00));
         state.sendSystemMessage?.('That belongs to someone else.');
         return;
       }
+      if (parent.itemId === 0x2006 && !canLiftCorpseItem(state, parent, item)) {
+        state.send(bounce(0x01));
+        return;
+      }
+      parent = parent.parent == null ? null : state.ctx.world.items.get(parent.parent);
     }
+  }
+  // Bind only after every range, ownership and container check has succeeded.
+  if (item.accountBound && !item.boundAccount) {
+    const account = state.accountName ?? state.account?.username ?? state.mobile.accountName;
+    if (account) item.boundAccount = String(account).trim().toLowerCase();
   }
   const splitSourceParent = item.parent ?? null;
   const splitSourceWasGround = item.parent == null;
@@ -3515,7 +3483,7 @@ function handlePickUp(state, pkt) {
     {
       let p = state.ctx.world.items.get(item.parent);
       for (let hop = 0; hop < 8 && p; hop++) {
-        if (p.kind === 'corpse') {
+        if (p.kind === 'corpse' || p.itemId === 0x2006) {
           if (!Array.isArray(p.lootedBy)) p.lootedBy = [];
           p.lootedBy.push(state.mobile?.name ?? `0x${state.mobile?.serial?.toString(16)}`);
           if (p.lootedBy.length > 5) p.lootedBy = p.lootedBy.slice(-5);
@@ -3707,10 +3675,7 @@ function handleDrop(state, pkt) {
   //                       one between these two) and stage the item on the
   //                       sender's side. ServUO does the same via
   //                       PlayerMobile.OnDragDrop → SecureTrade.
-  //   - vendor / NPC    → no generic acceptor yet; refuse with a system
-  //                       message so the item doesn't vanish into the NPC.
-  //                       Content scripts can later override via a mobile
-  //                       drag-drop hook.
+  //   - vendor / NPC    → bulk orders or a registered drag-drop hook.
   const targetMob = state.ctx.world.mobiles.get(container);
   if (targetMob) {
     if (protectedItem && targetMob !== state.mobile) {
@@ -3720,6 +3685,12 @@ function handleDrop(state, pkt) {
     const mdx = Math.abs(targetMob.x - state.mobile.x);
     const mdy = Math.abs(targetMob.y - state.mobile.y);
     const outOfRange = Math.max(mdx, mdy) > 2 || targetMob.map !== state.mobile.map;
+    if (item.bod && !targetMob.client && !targetMob.isPlayer) {
+      const result = tryTurnInBod(state.ctx.world, targetMob, state.mobile, item, { held: state.heldItem });
+      if (!result.ok) return returnHeldToPack(state, item, `Bulk order refused: ${result.reason}.`);
+      state.heldItem = null;
+      return state.send(dropAck(true));
+    }
     if (outOfRange || targetMob === state.mobile) {
       state.send(dropAck(false));
       state.send(bounce(0x01));
@@ -3776,6 +3747,13 @@ function handleDrop(state, pkt) {
     return;
   }
   const target = state.ctx.world.items.get(container);
+  if (enclosingTrade(state.ctx.world, target, tradeByContainer)) {
+    return returnHeldToPack(state, item, 'Withdraw the offer before changing its contents.');
+  }
+  if (target?.itemId === 0x14f0 && item.itemId === target.itemId) {
+    returnHeldToPack(state, item, 'Deeds and bank checks cannot be stacked.');
+    return;
+  }
   if (protectedItem) {
     const owner = rootMobileForItem(state.ctx.world, target);
     if (!owner || (owner.serial >>> 0) !== (state.mobile.serial >>> 0)) {
@@ -3915,22 +3893,17 @@ function handleDrop(state, pkt) {
         count++;
         weight += (it.weight ?? 0) * Math.max(1, it.amount ?? 1);
       }
-      const incomingW = (() => {
-        let w = (item.weight ?? 0) * Math.max(1, item.amount ?? 1);
-        // If the incoming itself is a container, include its tree weight
-        // so we can't dump a 1500-stone-bag past the 1600 ceiling.
-        for (const it of itemsMod.containerChildrenRecursive(state.ctx.world, item.serial)) {
-          w += (it.weight ?? 0) * Math.max(1, it.amount ?? 1);
-        }
-        return w;
-      })();
+      let incomingCount = 1;
+      let incomingW = (item.weight ?? 0) * Math.max(1, item.amount ?? 1);
+      for (const child of itemsMod.containerChildrenRecursive(state.ctx.world, item.serial)) {
+        incomingCount++;
+        incomingW += (child.weight ?? 0) * Math.max(1, child.amount ?? 1);
+      }
       const BANK_MAX_ITEMS = 125;
       const BANK_MAX_WEIGHT = 1600;
-      if (count >= BANK_MAX_ITEMS || (weight + incomingW) > BANK_MAX_WEIGHT) {
-        state.send(dropAck(false));
-        state.send(bounce(0x05));
-        bounceHeldToFeet(state, item);
-        state.sendSystemMessage?.(count >= BANK_MAX_ITEMS
+      const full = count + incomingCount > BANK_MAX_ITEMS;
+      if (full || (weight + incomingW) > BANK_MAX_WEIGHT) {
+        returnHeldToPack(state, item, full
           ? 'Your bank box is full (125 items max).'
           : `Your bank box can't hold any more weight (${BANK_MAX_WEIGHT} stones max).`);
         return;
@@ -6273,7 +6246,7 @@ export const combat = {
     // human (not pet, not your own party) + alive → flag.
     if (attacker && attacker !== mob && attacker.client
         && mob.client && (mob.notoriety ?? 1) === 1
-        && (attacker.partyOf == null || attacker.partyOf !== mob.partyOf)
+        && (!attacker._party || attacker._party !== mob._party)
         // PvP Arena suppression — combatants inside the same arena match
         // can freely damage each other without flagging. Mirrors ServUO
         // `DuelContext.AllowHarmful` returning true for paired duelists.
@@ -6452,6 +6425,8 @@ export const combat = {
     // ghosts (already dead) and any mob that lacks a corpse pipeline
     // (test fixtures without `world._corpse` injected).
     if (mob.hp <= 0 && !mob.ghost && world?._corpse?.killMobile) {
+      // Restore both offers before the corpse takes the victim's belongings.
+      if (mob.client?._trades?.size) checkTradeRange(mob.client);
       try { world._corpse.killMobile(world, mob, attacker); }
       catch (e) { console.error('[combat.damage] killMobile threw:', e?.message ?? e); }
     }
@@ -7149,15 +7124,17 @@ function handlePartyCommand(state, pkt) {
       return;
     case 'remove':
       if (cmd.target === me) registry.leave(me);
-      else if (registry.partyOf(me)?.leader === me) registry.leave(cmd.target);
+      else if (registry.partyOf(me)?.leader === me && registry.partyOf(me) === registry.partyOf(cmd.target)) {
+        registry.leave(cmd.target);
+      }
       return;
     case 'accept':  registry.accept(me, cmd.leader); return;
     case 'decline': registry.decline(me, cmd.leader); return;
     case 'canLoot':
       if (registry.setCanLoot(me, cmd.canLoot)) {
         state.sendSystemMessage?.(cmd.canLoot
-          ? 'You have chosen to allow your party to loot your corpse.'
-          : 'You have chosen to prevent your party from looting your corpse.');
+          ? 'Your party may recover your belongings during the first 10 seconds after a PvE death.'
+          : 'Your belongings stay private for 10 seconds after a PvE death.');
       } else {
         state.sendSystemMessage?.('You are not in a party.');
       }
@@ -7211,43 +7188,11 @@ function sendTradeAudit(session, status, extra = {}) {
   }
 }
 
-function stagedWeight(world, serials) {
-  let total = 0;
-  for (const serial of serials) {
-    const item = world.items.get(serial >>> 0);
-    if (!item) continue;
-    total += pileWeight(item);
-    if (item.gumpId) total += totalContainerWeight(world, item.serial);
+function checkTradeRange(state) {
+  if (!state._trades?.size) return;
+  for (const session of state._trades) {
+    if (tradeProblem(session.a, session.b, session)) trade.cancel(session);
   }
-  return total;
-}
-
-function validateTradeCommit(session) {
-  if (!session?.active) return { ok: false, reason: 'inactive' };
-  const { a, b } = session;
-  if (!a.mobile || !b.mobile || a._closed || b._closed) return { ok: false, reason: 'offline' };
-  if ((a.mobile.hp ?? 1) <= 0 || (b.mobile.hp ?? 1) <= 0 || a.mobile.dead || b.mobile.dead) {
-    return { ok: false, reason: 'dead' };
-  }
-  if ((a.mobile.map | 0) !== (b.mobile.map | 0)
-    || Math.max(Math.abs((a.mobile.x | 0) - (b.mobile.x | 0)), Math.abs((a.mobile.y | 0) - (b.mobile.y | 0))) > 3) {
-    return { ok: false, reason: 'range' };
-  }
-  const world = a.ctx.world;
-  const seen = new Set();
-  for (const [serials, parent] of [[session.itemsA, session.containerA], [session.itemsB, session.containerB]]) {
-    for (const serial of serials) {
-      const item = world.items.get(serial >>> 0);
-      if (!item || (item.parent >>> 0) !== (parent >>> 0) || seen.has(serial >>> 0)) {
-        return { ok: false, reason: 'ownership' };
-      }
-      if (itemsMod.containsAccountBoundItem(world, item)) return { ok: false, reason: 'account-bound' };
-      seen.add(serial >>> 0);
-    }
-  }
-  if (!canCarry(world, b.mobile, stagedWeight(world, session.itemsA))) return { ok: false, reason: 'capacity-b' };
-  if (!canCarry(world, a.mobile, stagedWeight(world, session.itemsB))) return { ok: false, reason: 'capacity-a' };
-  return { ok: true };
 }
 
 function handleTradeCommand(state, pkt) {
@@ -7266,7 +7211,7 @@ function handleTradeCommand(state, pkt) {
   // observable here. Bouncing on stranger commands also makes server
   // logs surface the abuse.
   if (state !== session.a && state !== session.b) return;
-  if (cmd.kind === 'close') {
+  if (cmd.kind === 'close' || tradeProblem(session.a, session.b, session)) {
     trade.cancel(session);
     return;
   }
@@ -7291,7 +7236,13 @@ export const trade = {
    * @param {import('./net-state.js').NetState} b
    */
   open(a, b) {
-    if (!a.mobile || !b.mobile) return null;
+    if (!a?.mobile || !b?.mobile || a === b) return null;
+    checkTradeRange(a);
+    const problem = tradeProblem(a, b);
+    if (problem) {
+      if (problem === 'range') a.sendSystemMessage?.('You are too far away to trade.');
+      return null;
+    }
     const existing = findTradeSession(a, b);
     if (existing?.active) return existing;
     const now = Date.now();
@@ -7303,17 +7254,13 @@ export const trade = {
       });
       return null;
     }
-    if ((a.mobile.map | 0) !== (b.mobile.map | 0)
-      || Math.max(Math.abs((a.mobile.x | 0) - (b.mobile.x | 0)), Math.abs((a.mobile.y | 0) - (b.mobile.y | 0))) > 3) {
-      a.sendSystemMessage?.('You are too far away to trade.');
-      return null;
-    }
     a._tradeOpenTimes.push(now);
     const world = a.ctx.world;
     const containerA = world.serial.allocItem();
     const containerB = world.serial.allocItem();
     const session = {
       containerA, containerB, a, b,
+      ownerA: a.mobile, ownerB: b.mobile, map: a.mobile.map,
       acceptedA: false, acceptedB: false,
       itemsA: new Set(), itemsB: new Set(),
       active: true,
@@ -7323,9 +7270,11 @@ export const trade = {
     };
     tradeByContainer.set(containerA, session);
     tradeByContainer.set(containerB, session);
+    (a._trades ??= new Set()).add(session);
+    (b._trades ??= new Set()).add(session);
     trackTradeContainer(world, containerA, backpackOf(world, a.mobile)?.serial ?? a.mobile.serial);
     trackTradeContainer(world, containerB, backpackOf(world, b.mobile)?.serial ?? b.mobile.serial);
-    // Both sides may drop into / pick up from either window.
+    // Both sides see both windows.
     a.openContainers.add(containerA);
     a.openContainers.add(containerB);
     b.openContainers.add(containerA);
@@ -7338,19 +7287,8 @@ export const trade = {
       containerSerial: containerB, otherSerial: a.mobile.serial,
       ourSerial: b.mobile.serial, partnerName: a.mobile.name,
     }));
-    // BUGFIX #57 (PHASE CO): the trade containers are virtual (no entry
-    // in world.items) so the existing container-ui visualisation never
-    // tracked them. Items dropped via handleTradeDrop got reparented
-    // and the 0x25 update was sent — but with no `_ensureWindow` ever
-    // called, both clients silently dropped the update. Result: items
-    // moved through the data model invisibly, leaving the user staring
-    // at "You: ✓ Them: ✓" with no way to see what's being traded.
-    //
-    // Open BOTH containers (0x24 displayContainer + 0x3C empty contents)
-    // on BOTH participants so each side sees their own offer AND their
-    // partner's offer side-by-side via the standard container-ui.
-    // gumpId 0x66 is the canon UO secure-trade gump — registered as a
-    // 5×4 grid in CONTAINER_PRESETS.
+    // The trade containers are virtual. Open both views explicitly on
+    // both clients so that subsequent 0x25 offer updates are visible.
     const TRADE_GUMP = 0x66;
     a.send(displayContainer(containerA, TRADE_GUMP));
     a.send(containerContents(containerA, []));
@@ -7378,8 +7316,9 @@ export const trade = {
       s.openContainers.delete(session.containerB);
     }
     // Return each side's items to its owner's inventory (parent = mobile).
-    returnTradeItems(session.a, session.itemsA);
-    returnTradeItems(session.b, session.itemsB);
+    const world = session.a.ctx.world;
+    transferTradeItems(world, session.itemsA, session.a, session.ownerA, session.containerA);
+    transferTradeItems(world, session.itemsB, session.b, session.ownerB, session.containerB);
     session.a.send(tradeClose(session.containerA));
     session.b.send(tradeClose(session.containerB));
     diagnostics.recordAudit('trade.cancel', {
@@ -7391,6 +7330,7 @@ export const trade = {
     return true;
   },
   commit(session) {
+    if (!session?.active) return false;
     const tx = runtimeGovernor.transactions.begin('trade', {
       correlationId: session.transactionId,
       a: session.a?.mobile?.serial >>> 0, b: session.b?.mobile?.serial >>> 0,
@@ -7453,6 +7393,10 @@ function handleTradeDrop(state, item, session, container, x, y, gridLocation) {
     state.send(dropAck(false));
     bounceHeldToFeet(state, item);
     return;
+  }
+  if (tradeProblem(session.a, session.b, session)) {
+    trade.cancel(session);
+    return returnHeldToPack(state, item, 'The trade is no longer available.');
   }
   setItemParent(state.ctx.world, item, container);  // A5
   item.layer = 0;
@@ -7519,16 +7463,8 @@ function resetTradeAccept(session) {
  *  avoid stacking duplicate sessions when the same player drops a
  *  second item before the first trade was committed/cancelled. */
 function findTradeSession(stateA, stateB) {
-  // Sessions are indexed twice in tradeByContainer (containerA + containerB
-  // both point at the same session); deduplicate via a Set.
-  const seen = new Set();
-  for (const session of tradeByContainer.values()) {
-    if (seen.has(session)) continue;
-    seen.add(session);
-    if ((session.a === stateA && session.b === stateB) ||
-        (session.a === stateB && session.b === stateA)) {
-      return session;
-    }
+  for (const session of stateA._trades ?? []) {
+    if (session.active && (session.a === stateB || session.b === stateB)) return session;
   }
   return null;
 }
@@ -7608,27 +7544,25 @@ function backpackOf(world, mob) {
 }
 
 function forgetTradeContainers(session) {
+  session.a._trades.delete(session);
+  session.b._trades.delete(session);
   for (const serial of [session.containerA, session.containerB]) {
     tradeByContainer.delete(serial);
     trackTradeContainer(session.a.ctx.world, serial, null);
   }
 }
 
-/** Reparent leftover trade items back into their owner's backpack. */
-function returnTradeItems(state, serials) {
-  transferTradeItems(state.ctx.world, serials, state);
-}
-
 /** Move a source set of items into the receiver's backpack. */
-function transferTradeItems(world, serials, receiver) {
-  const bp = backpackOf(world, receiver.mobile);
+function transferTradeItems(world, serials, receiver, owner = receiver.mobile, expectedParent = null) {
+  const bp = backpackOf(world, owner);
   for (const s of serials) {
     const it = world.items.get(s);
-    if (!it) continue;
-    setItemParent(world, it, bp ? bp.serial : receiver.mobile.serial);
+    // A failed ownership check must not reclaim a moved item on rollback.
+    if (!it || (expectedParent != null && it.parent !== expectedParent)) continue;
+    setItemParent(world, it, bp ? bp.serial : owner.serial);
     it.layer = 0;
     it.gridX = 0; it.gridY = 0; it.gridLocation = 0;
-    if (bp && !receiver._closed) {
+    if (bp && !receiver._closed && receiver.mobile === owner) {
       try { receiver.send(containerContentUpdate(it, bp.serial)); } catch { /* resync on reconnect */ }
     }
   }

@@ -16,8 +16,7 @@ import { Label } from '../controls/label.js';
 import { Button, ButtonAction } from '../controls/button.js';
 
 const SKILL_NAMES = {
-  8: 'Blacksmithy', 10: 'Inscription', 22: 'Tailoring',
-  35: 'Carpentry', 45: 'Fletching',
+  8: 'Blacksmithy', 24: 'Inscription', 35: 'Tailoring', 9: 'Fletching',
 };
 
 export class LargeBodGump extends WindowGump {
@@ -66,7 +65,7 @@ export class LargeBodGump extends WindowGump {
       width: 100, height: 22, label: 'Combine', action: ButtonAction.Activate,
     });
     combine.setPosition(14, 270);
-    combine.onClick = () => this._sendCmd('bod combine');     // server prompts for target
+    combine.onClick = () => this._sendCmd(`bod combine ${this._serial.toString(16)}`);
     this.add(combine);
 
     const claim = new Button({

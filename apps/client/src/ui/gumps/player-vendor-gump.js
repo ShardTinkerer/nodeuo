@@ -4,7 +4,7 @@
 // CUO style and emits `[pv buy <vendor> <slot>` chat commands so the
 // existing command pipeline drives the purchase.
 //
-// Open with `playerVendorGump.show(vendor)` — `vendor` carries
+// Open with `new PlayerVendorGump().show(vendor)` — `vendor` carries
 // `{ serial, shopName, items: [{serial,name,price,amount}] }`.
 
 import { Graphics } from 'pixi.js';
@@ -113,31 +113,9 @@ export class PlayerVendorGump extends WindowGump {
     // `playerVendor.buyItem` flow). We surface the user-visible feedback
     // by sending the command and letting the server reply via system
     // message.
-    const line = `[pv-buy 0x${this._vendor.serial.toString(16)} 0x${entry.serial.toString(16)}]`;
-    try { net.send?.(buildSpeechCmd(line)); } catch { /* ignore */ }
+    const line = `[pv-buy 0x${this._vendor.serial.toString(16)} 0x${entry.serial.toString(16)}`;
+    try { net.sendCommand(line); } catch { /* ignore */ }
   }
 
   get type() { return 'player-vendor'; }
 }
-
-// Tiny helper: emit a chat-bar speech packet matching our command
-// pipeline. We don't have a ready buildSpeech() here so we craft the
-// bytes inline (UO 0xAD AsciiSpeech). Keep this colocated so we don't
-// pull a new outgoing-table entry just for one button.
-function buildSpeechCmd(text) {
-  // 0xAD AsciiSpeech (ASCII variant): id=0xAD, size, type, hue, font, lang, text\0
-  const enc = new TextEncoder();
-  const body = enc.encode(text + '\0');
-  const buf = new Uint8Array(8 + 4 + body.length);
-  let o = 0;
-  buf[o++] = 0xAD;                                        // packet id
-  buf[o++] = 0x00; buf[o++] = (12 + body.length) & 0xff;  // size
-  buf[o++] = 0;                                           // type=normal
-  buf[o++] = 0; buf[o++] = 0;                             // hue
-  buf[o++] = 0; buf[o++] = 0;                             // font
-  buf[o++] = 0x45; buf[o++] = 0x4E; buf[o++] = 0x55; buf[o++] = 0;  // 'ENU\0'
-  buf.set(body, o);
-  return buf;
-}
-
-export const playerVendorGump = new PlayerVendorGump();

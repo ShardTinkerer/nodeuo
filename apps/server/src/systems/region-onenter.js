@@ -45,6 +45,22 @@ export function onAnyEnter(fn) {
   return () => _onAnyEnterCallbacks.delete(fn);
 }
 
+// Register independently so an error in a quest script cannot prevent
+// other subscribers from seeing the same crossing. Look up services on
+// each event because the script loader may replace a registered service.
+export function registerVisitProgress(systems) {
+  const traditional = onAnyEnter((mob, { next }) => {
+    if (mob?.activeQuests && next) systems.quests?.notifyEvent(mob, { kind: 'visit', target: next });
+  });
+  const chains = onAnyEnter((mob, { next }) => {
+    if (mob && next) systems.questChains?.recordVisit?.(mob, next);
+  });
+  const activities = onAnyEnter((mob, { next }) => {
+    if (mob && next) systems.gameSystems?.notifyRegion(mob, next);
+  });
+  return () => { traditional(); chains(); activities(); };
+}
+
 /**
  * Update the mob's region cache and fire callbacks if the region
  * changed. Caller passes the resolver function (so this module stays

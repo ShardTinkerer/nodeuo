@@ -354,7 +354,7 @@ function craftCore(ctx) {
   // *successful* crafts, exceptional-required deeds gate further on
   // the `isExceptional` roll.
   if (ctx.emitSfx !== false) emitCraftSfx(ctx.crafter, recipe.toolKind);
-  recordCraftForBods(ctx.world, ctx.crafter, recipe, isExceptional);
+  recordCraftForBods(ctx.world, ctx.crafter, recipe, isExceptional, material ? materialName : undefined);
   // Achievements bump — `crafts` counter for every success, plus
   // `exceptionals` when the bonus rolls. Late-bind via the
   // `_achievementsModule` so the engine stays unit-testable.

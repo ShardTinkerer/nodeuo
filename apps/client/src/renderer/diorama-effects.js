@@ -1,5 +1,6 @@
 // The same decoded UO events feed both cameras. Positions are kept in
 // absolute shard coordinates until upload, including during terrain swaps.
+import { paintCombat } from './diorama-combat-cues.js';
 import { bus } from '../core/event-bus.js';
 import { family } from './diorama-species.js';
 import { dragonMouth } from './diorama-bestiary.js';
@@ -239,8 +240,22 @@ export function createDioramaEffects(world, events = bus, stage = null) {
     events.on('player:map', clear),
     events.on('net:session-reset', clear),
   ];
-  function frame(origin, now, reduced = false, travellers = [], playerFigure) {
-    let size = 0;
+  function frame(origin, now, reduced = false, travellers = [], playerFigure, combat) {
+    const tells =
+      combat &&
+      world.mapId === origin.map &&
+      paintCombat({
+        ...combat,
+        world,
+        player: playerFigure,
+        actors: travellers,
+        now,
+        pose: actions.pose,
+        still: reduced,
+        buffer,
+        start: 0,
+      });
+    let size = tells?.offset ?? 0;
     let limit = buffer.length;
     const sceneReserve = hasArcana() ? 160 * 8 : 0;
     let light = [0, 0, 0, 0];
@@ -426,7 +441,15 @@ export function createDioramaEffects(world, events = bus, stage = null) {
     const me = world.player?.serial;
     const pose = actions.pose(me, now);
     const motion = reduced ? null : pose;
-    return { data: buffer.subarray(0, size), light, motion, bursts, skyFlash };
+    return {
+      data: buffer.subarray(0, size),
+      light,
+      motion,
+      bursts,
+      skyFlash,
+      combatCues: tells?.combatCues ?? 0,
+      castCues: tells?.castCues ?? 0,
+    };
   }
   return {
     get active() {

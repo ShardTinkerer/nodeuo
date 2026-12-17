@@ -6,6 +6,8 @@
 // Designed to be data-only — every tree is a flat list of `nodes` with
 // `id`, `text`, optional `choices` / `keywords`, optional onEnter.
 
+import { gatherMLProgress } from './_gather.js';
+
 export default function register(api) {
   const reg = api.systems?.questConversation?.registerConversation
     ?? api.questConversation?.registerConversation;
@@ -24,6 +26,23 @@ export default function register(api) {
     catch { /* ignore */ }
   }
 
+  // A return conversation can only satisfy the objective offered here.
+  // Recheck the player's backpack even if a journal window is still open.
+  function report(ctx, id, keyword) {
+    const ml = api.mlQuests ?? api.systems?.mlQuests;
+    const mob = ctx.playerState.mobile ?? ctx.playerState;
+    const row = mob.mlQuests?.find(q => q.id === id && !q.turnedIn);
+    const def = ml?.getQuest?.(id);
+    if (!row || !def || !ctx.npc?.serial) return false;
+    gatherMLProgress(api, mob, row, def);
+    for (const goal of def.objectives) {
+      const key = goal.type === 'collect' ? goal.itemType : goal.kind;
+      if (goal.type !== 'talk' && (row.progress[goal.type + ':' + key] ?? 0) < (goal.count ?? 1)) return false;
+    }
+    ml.trackTalk(mob, ctx.npc.serial, keyword, id);
+    return row.completed;
+  }
+
   // =====================================================================
   //  Uzeraan — Haven tutorial Human starter
   // =====================================================================
@@ -36,6 +55,8 @@ export default function register(api) {
           { key: 'accept', text: 'I will help.', next: 'accepted' },
           { key: 'decline', text: 'Not today.',  next: 'farewell' },
           { key: 'orcs',    text: 'Tell me about the orcs.', next: 'lore-orcs' },
+          { key: 'thank you', text: 'I have recovered the crystal. Thank you.',
+            next: ctx => report(ctx, 'uzeraan-turmoil', 'thank you') ? 'report' : 'reminder' },
         ],
       },
       { id: 'accepted',
@@ -47,6 +68,8 @@ export default function register(api) {
         text: "Then walk in peace. Return when you have a stout heart.",
         terminal: true,
       },
+      { id: 'report', text: 'Haven owes you a debt. Claim your reward with [mlquest turn uzeraan-turmoil.', terminal: true },
+      { id: 'reminder', text: 'I still need the crystal and news of the five Orc Bombers.', terminal: true },
       { id: 'lore-orcs',
         text: "They came from the moors when the new moon turned blood-red. Their shaman-priest Goug-Khan leads them. Do not engage him alone.",
         nextDefault: 'greet',
@@ -163,14 +186,15 @@ export default function register(api) {
       { id: 'greet',
         text: "Have you come to learn a Mastery? Each is taught by a different score. Which calls to you?",
         choices: [
-          { key: 'inspire',     text: 'Inspire',     next: 'q-inspire' },
-          { key: 'invigorate',  text: 'Invigorate',  next: 'q-invigorate' },
-          { key: 'resilience',  text: 'Resilience',  next: 'q-resilience' },
-          { key: 'perseverance',text: 'Perseverance',next: 'q-perseverance' },
-          { key: 'tribulation', text: 'Tribulation', next: 'q-tribulation' },
-          { key: 'despair',     text: 'Despair',     next: 'q-despair' },
+          { key: 'inspire',     text: 'Inspire',     next: ctx => report(ctx, 'bard-mastery-inspire', 'inspire') ? 'played' : 'q-inspire' },
+          { key: 'invigorate',  text: 'Invigorate',  next: ctx => report(ctx, 'bard-mastery-invigorate', 'invigorate') ? 'played' : 'q-invigorate' },
+          { key: 'resilience',  text: 'Resilience',  next: ctx => report(ctx, 'bard-mastery-resilience', 'resilience') ? 'played' : 'q-resilience' },
+          { key: 'perseverance',text: 'Perseverance',next: ctx => report(ctx, 'bard-mastery-perseverance', 'perseverance') ? 'played' : 'q-perseverance' },
+          { key: 'tribulation', text: 'Tribulation', next: ctx => report(ctx, 'bard-mastery-tribulation', 'tribulation') ? 'played' : 'q-tribulation' },
+          { key: 'despair',     text: 'Despair',     next: ctx => report(ctx, 'bard-mastery-despair', 'despair') ? 'played' : 'q-despair' },
         ],
       },
+      { id: 'played', text: 'You found the score and played it well. Claim your mastery from the quest journal.', terminal: true },
       ...['inspire','invigorate','resilience','perseverance','tribulation','despair'].map((s) => ({
         id: `q-${s}`,
         text: `Find the Ancient Score of ${s.charAt(0).toUpperCase()+s.slice(1)} hidden in the Heartwood library. Return with it and play the piece for me.`,
@@ -251,11 +275,32 @@ export default function register(api) {
         ],
       },
       { id: 'accepted',
-        text: "Bring 1000 iron ingots — drop them in the chest beside me.",
+        text: "Bring 1000 iron ingots in your backpack. Use [mlquest turn magincia-mint-collector to donate them.",
         onEnter: (ctx) => grantQuest(ctx, 'magincia-mint-collector'),
         terminal: true,
       },
       { id: 'farewell', text: "The forges wait.", terminal: true },
+    ],
+  });
+
+  // =====================================================================
+  //  Solen Naturalist — hive research
+  // =====================================================================
+  reg('SolenNaturalist', {
+    entry: 'greet',
+    nodes: [
+      { id: 'greet',
+        text: 'I need three intact Solen eggs for my research. Look for red or black Solen warriors.',
+        choices: [
+          { key: 'accept', text: 'I will collect them.', next: 'accepted' },
+          { key: 'leave', text: 'Perhaps later.', next: 'farewell' },
+        ],
+      },
+      { id: 'accepted', terminal: true,
+        text: 'Keep all three eggs in your backpack. Use [mlquest turn study-of-the-solen-hive to submit them.',
+        onEnter: (ctx) => grantQuest(ctx, 'study-of-the-solen-hive'),
+      },
+      { id: 'farewell', text: 'Watch your step in the tunnels.', terminal: true },
     ],
   });
 
@@ -286,6 +331,6 @@ export default function register(api) {
     ],
   });
 
-  api.log?.('quests/_dialogues: registered 8 conversation trees');
+  api.log?.('quests/_dialogues: registered 10 conversation trees');
   return () => {};
 }

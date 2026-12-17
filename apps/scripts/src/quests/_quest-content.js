@@ -266,6 +266,15 @@ export default function register(api) {
   // `[spawnnamed` command uses NAMED from named.js, so we publish the
   // additions via api.questNamed for [questspawn to consume.
   const namedQuestNPCs = {
+    // Opt-in via [questnpc. No fixed coordinates on custom shards.
+    'mint-master': {
+      kind: 'MintMaster', name: 'the Mint Master', body: 0x190,
+      city: 'Magincia', questGiver: 'magincia-mint-collector',
+    },
+    'solen-naturalist': {
+      kind: 'SolenNaturalist', name: 'the Solen Naturalist', body: 0x190,
+      questGiver: 'study-of-the-solen-hive',
+    },
     'aelorn': {
       name: 'Aelorn',
       body: 0x190, hue: 0x83EA,
@@ -436,7 +445,7 @@ export default function register(api) {
           return;
         }
         const mob = createMobile(api, api.world, {
-          definitionId: id, kind: id, name: cfg.name, body: cfg.body, hue: cfg.hue ?? 0,
+          definitionId: cfg.kind ?? id, kind: cfg.kind ?? id, name: cfg.name, body: cfg.body, hue: cfg.hue ?? 0,
           notoriety: cfg.notoriety ?? 7,
           invulnerable: (cfg.notoriety ?? 7) === 7,
           x: ctx.sender.x, y: ctx.sender.y, z: ctx.sender.z, map: ctx.sender.map,

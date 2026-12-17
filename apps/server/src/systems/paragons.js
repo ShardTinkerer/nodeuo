@@ -2,10 +2,10 @@
 //
 // ServUO's `BaseCreature.IsParagon` flag (Mondain's Legacy) tags ~5% of
 // natural spawns as elite "paragon" variants:
-//   - 4× HP / 2× str / 2× damage
+//   - 5× HP / 1.05× str / +5 melee damage
 //   - bright orange hue (0x501)
 //   - "a paragon …" name prefix
-//   - bonus loot drop (separate paragon chest, ~25 % more gold)
+//   - bonus loot drop (separate paragon chest, 50% more gold)
 //
 // Tameable creatures don't paragon-spawn (they aren't worth taming
 // at boss tier, and the pet would inherit the orange hue forever).
@@ -97,7 +97,9 @@ export function paragonize(mob) {
     mob._origSkills = Object.create(null);
     for (const k of Object.keys(mob.skills)) {
       mob._origSkills[k] = mob.skills[k];
-      mob.skills[k] = Math.floor(normalizeSkillValue(mob.skills[k]) * SKILL_MULT);
+      // Runtime skills above 120 are read as legacy tenths. Without the
+      // cap a veteran at 110 would become 132 and fight with only 13.2.
+      mob.skills[k] = Math.min(120, Math.floor(normalizeSkillValue(mob.skills[k]) * SKILL_MULT));
     }
   }
   // Damage bonus — additive in ServUO. Combat-formulas reads

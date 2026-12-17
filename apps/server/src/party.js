@@ -128,7 +128,11 @@ export class PartyRegistry {
   decline(targetSerial, leaderSerial) {
     const party = this.partyOf(leaderSerial);
     if (!party) return;
+    const info = party.pending.get(targetSerial);
+    if ((info?.leader ?? info) !== leaderSerial) return;
     party.pending.delete(targetSerial);
+    if (!party.pending.size && party.members.length === 1) this.disband(party);
+    if (expiredInvitation(info, Date.now())) return;
     // BUGFIX #50 (PHASE CH): notify the leader that the invite was
     // refused so they can re-invite or carry on. Silent decline left
     // pickup-group leaders staring wondering why nothing was happening.

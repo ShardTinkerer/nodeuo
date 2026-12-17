@@ -161,11 +161,11 @@ export function trackCollect(mob, itemType, amount = 1) {
   return out;
 }
 
-export function trackTalk(mob, npcSerial, keyword) {
+export function trackTalk(mob, npcSerial, keyword, questId = null) {
   if (!mob.mlQuests) return [];
   const out = [];
   for (const q of mob.mlQuests) {
-    if (q.completed) continue;
+    if (q.completed || q.turnedIn || (questId != null && q.id !== questId)) continue;
     const def = getQuest(q.id);
     if (!def) continue;
     for (const obj of def.objectives) {
@@ -181,11 +181,11 @@ export function trackTalk(mob, npcSerial, keyword) {
   return out;
 }
 
-export function trackEscortArrive(mob, region) {
+export function trackEscortArrive(mob, region, questId = null) {
   if (!mob.mlQuests) return [];
   const out = [];
   for (const q of mob.mlQuests) {
-    if (q.completed) continue;
+    if (q.completed || (questId != null && q.id !== questId)) continue;
     const def = getQuest(q.id);
     if (!def) continue;
     for (const obj of def.objectives) {
@@ -210,6 +210,16 @@ export function trackRescue(mob, questId, kind) {
   return true;
 }
 
+// The journal works on copies, while hand-in must revalidate the live row.
+// Never let a cached collection count override the current backpack contents.
+export function refreshCollection(q, def, counts) {
+  if (q.turnedIn) return;
+  for (const [itemType, amount] of counts) q.progress['collect:' + itemType] = amount;
+  q.completed = false;
+  _maybeComplete(q, def);
+  if (!q.completed) delete q.completedAt;
+}
+
 function _maybeComplete(q, def) {
   for (const obj of def.objectives) {
     if (obj.type === 'slay' || obj.type === 'rescue') {
@@ -227,7 +237,7 @@ function _maybeComplete(q, def) {
     }
   }
   q.completed = true;
-  q.completedAt = Date.now();
+  q.completedAt ??= Date.now();
 }
 
 /** Hand-in: applies rewards to mob. Returns rewards delivered, or [] if

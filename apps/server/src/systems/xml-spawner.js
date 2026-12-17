@@ -1,4 +1,5 @@
 import { resolveStandingZ } from '../world/movement.js';
+import { bindNpc } from '../world/ai-binding.js';
 import { attach as attachXml, dispatch as dispatchXmlAttachment } from './world/xml-attachments.js';
 // XmlSpawner — port of ServUO `Scripts/Services/XmlSpawner/`. Allows
 // authoring complex spawns: branching tables, conditional respawn rules
@@ -246,6 +247,14 @@ export function applyXmlProperty(target, name, value, ctx = {}) {
   if (!target || !name) return false;
   const key = propKey(name);
   if (!key) return false;
+  if (key === 'aiBehavior') {
+    const ai = ctx.ai ?? ctx.world?._ai;
+    if (ai && ctx.world?.mobiles?.get(target.serial) === target) {
+      if (!bindNpc(ai, target, parseValue(value))) return false;
+      target.xmlAiOverride = target.aiBehavior;
+      return true;
+    }
+  }
   const old = { x: target.x, y: target.y, map: target.map };
   target[key] = parseValue(value);
   if ((key === 'x' || key === 'y' || key === 'map') && ctx.world?.sectors?.moveMobile && target.body != null) {

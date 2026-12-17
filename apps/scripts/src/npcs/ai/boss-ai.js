@@ -10,7 +10,7 @@
 // spawn minions, etc.). Instead the dispatch table covers the common
 // effects and individual bosses just list which ones they use.
 
-import { spawnNPC } from '../vendors/_spawn.js';
+import { closeAttack, distance, eligible, face, focus, visible } from './_pursuit.js';
 import { createMobile } from '../../_mobiles.js';
 import { nearbyMobiles, sendToClientsNear } from '../../_spatial.js';
 
@@ -353,8 +353,7 @@ function fireAbility(api, mob, target, abilityName) {
   if (fx.aoe) {
     const victims = nearbyMobiles(api, target, null, fx.aoe);
     for (const other of victims) {
-      if (!other.client) continue;
-      if (other.map !== target.map) continue;
+      if (!other.client || !eligible(api, mob, other) || !visible(api, target, other)) continue;
       const d = Math.max(Math.abs(other.x - target.x), Math.abs(other.y - target.y));
       if (d > fx.aoe) continue;
       // damage() signature: (world, target, amount, attacker).
@@ -378,29 +377,28 @@ function fireAbility(api, mob, target, abilityName) {
 }
 
 /** Per-tick AI scheduler — picks the next ability whose cooldown is up. */
-function tickBoss(api, mob, target) {
-  const now = api.now?.() ?? Date.now();
-  const abilities = mob._cfg?.specialAbilities;
-  if (!abilities?.length) return;
-  if (!mob._abilityCooldowns) mob._abilityCooldowns = {};
-  const cd = mob._abilityCooldowns;
-  // Find a ready ability, prefer the one with the longest unused interval.
-  let best = null;
-  for (const name of abilities) {
-    if ((cd[name] ?? 0) <= now) {
-      if (!best || (now - (cd[name] ?? 0)) > (now - (cd[best] ?? 0))) best = name;
+function tickBoss(api, ctx, mob, state) {
+  const cfg = api.monsters.get(mob.kind) ?? {};
+  const target = focus(api, ctx, mob, state, cfg, 18);
+  if (!target) return;
+  const now = ctx.now;
+  const cd = state.cooldowns ??= Object.create(null);
+  let best;
+  // Skip unavailable abilities *before* ranking them. A short-range attack
+  // used to starve every longer-range choice as long as it was ready.
+  if (now >= (state.nextAttackAt ?? 0) && now >= (state.focusAt ?? -Infinity) + 500) {
+    for (const name of cfg.specialAbilities ?? []) {
+      const fx = ABILITY_EFFECTS[name];
+      if (!fx || cd[name] > now || (fx.range > 0 && distance(mob, target) > fx.range)) continue;
+      if (fx.selfBuff === 'heal' && mob.hp >= mob.hpMax) continue;
+      if (!best || (cd[name] ?? 0) < (cd[best] ?? 0)) best = name;
     }
   }
-  if (!best) return;
-  const fx = ABILITY_EFFECTS[best];
-  // Reach gate — abilities with range 0 are self-buffs (always available);
-  // > 0 require target within that distance.
-  if (target && fx?.range > 0) {
-    const d = Math.max(Math.abs(target.x - mob.x), Math.abs(target.y - mob.y));
-    if (d > fx.range) return;
-  }
+  if (!best) return closeAttack(api, ctx, mob, state, cfg, target, 'nextAttackAt');
+  face(ctx, mob, target);
   fireAbility(api, mob, target, best);
-  cd[best] = now + (fx?.cooldownMs ?? 10000);
+  cd[best] = now + (ABILITY_EFFECTS[best].cooldownMs ?? 10000);
+  state.nextAttackAt = now + (cfg.attackInterval ?? 2000);
 }
 
 /** @param {import('@uo/server/src/scripts.js').ScriptAPI} api */
@@ -410,28 +408,10 @@ export default function register(api) {
     return () => {};
   }
 
-  // Register the boss tick on every spawned boss-flagged monster.
-  // ai.registerBehavior expects a `{ name, tick(ctx, mob, state) }`
-  // shape — the previous `('boss', { onTick })` signature passed the
-  // string 'boss' as the behavior bag and threw "behavior must have
-  // name + tick()" at every script load. Callers (`api.ai.attach(mob,
-  // 'boss')` below) lookup by name, so the binding never landed and
-  // every boss stood inert. Same fix as named.js.
-  api.ai.registerBehavior?.({
+  api.ai.registerBehavior({
     name: 'boss',
-    tick(_ctx, mob /* , state */) {
-      const cfg = api.monsters.get(mob.kind) ?? {};
-      mob._cfg = cfg;
-      let target = null, bestD = (cfg.aggroRange ?? 18) + 1;
-      const candidates = nearbyMobiles(api, mob, mob, cfg.aggroRange ?? 18);
-      for (const other of candidates) {
-        if (!other.client || other.map !== mob.map) continue;
-        if ((other.hp ?? 0) <= 0 || other.ghost) continue;
-        const d = Math.max(Math.abs(other.x - mob.x), Math.abs(other.y - mob.y));
-        if (d < bestD) { target = other; bestD = d; }
-      }
-      tickBoss(api, mob, target);
-    },
+    initState: () => ({ targetSerial: 0, nextAttackAt: 0, nextStepAt: 0 }),
+    tick(ctx, mob, state) { tickBoss(api, ctx, mob, state); },
   });
 
   // Spawn-on-demand command for GMs to test bosses.
@@ -446,17 +426,21 @@ export default function register(api) {
         ctx.state.sendSystemMessage(`Unknown boss kind '${kind}'.`);
         return;
       }
-      const mob = spawnNPC(api, ctx.sender, {
-        name: cfg.name, body: cfg.body, hue: 0,
-        notoriety: cfg.notoriety ?? 6,
-        invulnerable: false,
-        kind: 'boss',
-        fields: { kind, hp: cfg.hp, hpMax: cfg.hp },
-      });
-      if (mob && api.ai.attach) api.ai.attach(mob, 'boss');
+      const {x, y, z, map} = ctx.sender;
+      const mob = api.ctx?.spawnFactory?.(api.world, kind, {x, y, z, map, name: cfg.name});
+      if (!mob) return ctx.state.sendSystemMessage('The creature factory is unavailable.');
+      // Preserve the template's actual spell school or melee script when
+      // the catalogue provides no boss abilities for this creature.
+      if (cfg.specialAbilities?.some(name => ABILITY_EFFECTS[name])) {
+        api.ai.attach(mob, 'boss', {kind});
+        mob.aiBehavior = 'boss';
+      }
       ctx.state.sendSystemMessage(`Spawned ${cfg.name}.`);
     },
   });
 
-  return () => {};
+  return () => {
+    api.ai.unregisterBehavior('boss');
+    api.commands?.unregister?.('spawnboss');
+  };
 }

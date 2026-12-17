@@ -12,13 +12,19 @@ import {
   findBackpack,
   packItems,
 } from '../_inventory.js';
-import { nearbyMobiles } from '../_spatial.js';
+import { nearbyMobiles, inRange } from '../_spatial.js';
 import { itemBySerial, mobileBySerial } from '../_entities.js';
 import { moveItem } from '../_movement.js';
 
 const SKILL_STEALING = 34;
 const COOLDOWN_MS = 6_000;
 const cooldown = new WeakMap();
+
+function stealableItem(item) {
+  return item.movable !== false && !item.newbied && !item.blessed && !item.accountBound
+    && !item.boundAccount && !item.gumpId && !item.insured && !item.questItem
+    && ((item.weight ?? 1) * (item.amount ?? 1)) <= 10;
+}
 
 export default function register(api) {
   if (!api.targeting || !api.protocol || !api.items) return () => {};
@@ -44,7 +50,10 @@ export default function register(api) {
       }
       ctx.state.sendSystemMessage('Steal from whom or what?');
       api.targeting.request(ctx.state, (picked) => {
-        if (!picked?.serial) return;
+        if (!picked?.serial || ctx.state._closed || (ctx.state.mobile && ctx.state.mobile !== mob)
+          || mob.warMode || mob.ghost || mob.dead || mob.hp <= 0) return;
+        const now = Date.now();
+        if (now - (cooldown.get(mob) ?? 0) < COOLDOWN_MS) return;
         // Audit #36 P2 #12 — ServUO `Stealing.OnTarget:396` calls
         // `from.RevealingAction()` BEFORE any roll. Was: thief stayed
         // hidden, breaking the stealth-mechanics balance (free
@@ -70,7 +79,7 @@ export default function register(api) {
         // ServUO Stealing.cs:71-74 — pickpocketing a PLAYER requires
         // thieves-guild membership. Without this anyone can lift gear
         // off other players which is a pure griefing exploit.
-        if (victim && victim.client && mob.npcGuild !== 'thieves') {
+        if (victim && (victim.client || victim.isPlayer) && mob.npcGuild !== 'thieves') {
           ctx.state.sendSystemMessage('You must be in the thieves guild to steal from other players.');
           return;
         }
@@ -89,11 +98,40 @@ export default function register(api) {
           ctx.state.sendSystemMessage('You need both hands free to steal.');
           return;
         }
-        const tx = victim?.x ?? targetItem?.x ?? 0;
-        const ty = victim?.y ?? targetItem?.y ?? 0;
-        const dist = Math.max(Math.abs(tx - mob.x), Math.abs(ty - mob.y));
-        if (dist > 2) {
+        const target = victim ?? targetItem;
+        if (!inRange(mob, target, 2) || Math.abs((target.z ?? 0) - (mob.z ?? 0)) > 16
+          || (target.nodeUOWorldLayer || 'base') !== (mob.nodeUOWorldLayer || 'base')
+          || api.ai?.canSee?.(mob, target) === false) {
           ctx.state.sendSystemMessage('Get closer first.');
+          return;
+        }
+        if (victim && (victim.dead || victim.ghost || victim.hp <= 0 || victim.controlMaster
+            || victim.summonedBy || victim.summoned || victim.hidden || (victim.isPlayer && !victim.client))) {
+          ctx.state.sendSystemMessage('You cannot steal from that.');
+          return;
+        }
+        if (targetItem && (targetItem.parent != null || targetItem.locked || targetItem.lockedDown || targetItem.secure)) {
+          ctx.state.sendSystemMessage('You cannot steal from that container.');
+          return;
+        }
+        if (!findBackpack(api, mob)) {
+          ctx.state.sendSystemMessage('You need a backpack.');
+          return;
+        }
+        if (victim?._stealableLoot) {
+          const result = api.systems?.monsterStealing?.tryMonsterSteal(api, mob, victim);
+          if (result?.attempted) {
+            cooldown.set(mob, now);
+            api.skillGain?.tryGain?.(mob, SKILL_STEALING, 60);
+          }
+          if (result?.criminal) flagCriminal(api, mob);
+          if (!result?.ok) return ctx.state.sendSystemMessage(result?.reason ?? 'No stealable loot.');
+          adjustKarma(api, mob, -200);
+          const item = result.item;
+          if (api.protocol.containerContentUpdate) {
+            ctx.state.send?.(api.protocol.containerContentUpdate(item, item.parent));
+          }
+          ctx.state.sendSystemMessage('You quietly take ' + item.name + '.');
           return;
         }
         // Audit #39 P1 #5 — ServUO `Stealing.cs:111` refuses corpses
@@ -124,8 +162,7 @@ export default function register(api) {
             // Was: any weight stolen with flat-skill window → 50 stone
             // ore stacks vanishing into a thief's pack.
             const candidates = [...childrenOf(api, targetItem)]
-              .filter((c) => c.movable !== false && !c.newbied && !c.blessed
-                && ((c.weight ?? 1) * (c.amount ?? 1)) <= 10);
+              .filter(stealableItem);
             if (candidates.length === 0) {
               ctx.state.sendSystemMessage('The container is empty.');
             } else {
@@ -181,9 +218,7 @@ export default function register(api) {
           // to mob-pack theft. Without this you could pickpocket a
           // 50-stone halberd from a sleeping merchant.
           const candidates = pack
-            ? [...packItems(api, victim)].filter((c) =>
-                c.movable !== false && !c.newbied && !c.blessed
-                && ((c.weight ?? 1) * (c.amount ?? 1)) <= 10)
+            ? [...packItems(api, victim)].filter(stealableItem)
             : [];
           if (candidates.length === 0) {
             ctx.state.sendSystemMessage('Their pack is empty.');

@@ -52,6 +52,22 @@ function commands(world) {
 
 afterEach(() => playerVendor.rebuildVendorIndex(new World()));
 
+it('withdraws player vendor proceeds in protocol-sized piles or leaves the balance intact', () => {
+  const world = new World();
+  const { mob, pack } = createPlayer(world, 'Scribe', 1);
+  const vendor = playerVendor.placeVendor(world, mob, { deposit: 75000 });
+  const { run, gold, inventory } = commands(world);
+  pack.capacity = 2;
+  run(mob, 'pv', 'withdraw', '75000');
+  expect(gold(mob)).toBe(1);
+  expect(vendor.playerVendor.bankBalance).toBe(75000);
+  pack.capacity = 3;
+  run(mob, 'pv', 'withdraw', '75000');
+  expect(gold(mob)).toBe(75001);
+  expect(vendor.playerVendor.bankBalance).toBe(0);
+  expect([...inventory.packItems(mob)].map(i => i.amount)).toEqual([1, 60000, 15000]);
+});
+
 describe('custom spell scroll sales', () => {
   it('sells via standard targeting and buyout, including a save between the two commands', () => {
     const source = new World();

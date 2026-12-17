@@ -120,7 +120,12 @@ export function wildMotion(m, kind) {
   p.stock = ((seed & 255) - 127) / 1800;
   p.side = seed & 256 ? 1 : -1;
   p.breathe = p.look = p.nuzzle = p.alert = p.quiver = p.hop = p.seethe = 0;
-  if (m.wildTick == null || m.action || p.step || p.lift || m.fall != null) return p;
+  if (m.action || p.step || p.lift || m.fall != null) return p;
+  if (m.attentive) {
+    p.alert = 1;
+    return p;
+  }
+  if (m.wildTick == null) return p;
   const seconds = (m.wildTick + (seed % 151)) * 0.083;
   const phase = seconds * (1.9 + ((seed >>> 9) % 17) / 26);
   const t = seconds % 11;

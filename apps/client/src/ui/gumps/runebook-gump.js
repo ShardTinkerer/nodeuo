@@ -1,7 +1,7 @@
 // RunebookGump — 16-rune (or 24-rune for Atlas) panel. Mirrors
 // ServUO RunebookGump (`Items/Books/Runebook.cs`).
 //
-// Open with `runebookGump.show(snapshot)` where snapshot has the
+// Open with `new RunebookGump().show(snapshot)` where snapshot has the
 // shape returned by `systems/runebook.js::snapshot(item)`:
 //   { slots, defaultIndex, chargesLeft, chargesMax, atlas, name }
 // Each slot button issues a `[runebook recall N` chat command.
@@ -128,25 +128,8 @@ export class RunebookGump extends WindowGump {
   }
 
   _cmd(line) {
-    try { net.send?.(buildSpeechCmd(`[runebook ${line}`)); } catch { /* ignore */ }
+    try { net.sendCommand(`[runebook ${line}`); } catch { /* ignore */ }
   }
 
   get type() { return 'runebook'; }
 }
-
-function buildSpeechCmd(text) {
-  const enc = new TextEncoder();
-  const body = enc.encode(text + '\0');
-  const buf = new Uint8Array(12 + body.length);
-  let o = 0;
-  buf[o++] = 0xAD;
-  buf[o++] = 0x00; buf[o++] = (12 + body.length) & 0xff;
-  buf[o++] = 0;
-  buf[o++] = 0; buf[o++] = 0;
-  buf[o++] = 0; buf[o++] = 0;
-  buf[o++] = 0x45; buf[o++] = 0x4E; buf[o++] = 0x55; buf[o++] = 0;
-  buf.set(body, o);
-  return buf;
-}
-
-export const runebookGump = new RunebookGump();

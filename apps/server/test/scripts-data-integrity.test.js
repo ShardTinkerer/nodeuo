@@ -1,7 +1,9 @@
 // Consistency checks for the data-driven content registries. We read the
-// JSON directly instead of going through the loader so the test is
-// independent of @uo/server's script pipeline.
+// JSON directly and capture quest extensions from the same registration
+// function used at startup. No running shard or live save is needed.
 
+import registerQuestContent from '../../scripts/src/quests/_quest-content.js';
+import { scriptManifest } from '../src/scripts.js';
 import { describe, it, expect } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -16,6 +18,14 @@ const worldDataDir = path.resolve(here, '..', '..', 'scripts', 'src', 'data', 'w
 
 const items = JSON.parse(fs.readFileSync(path.join(dataDir, 'items.json'), 'utf8'));
 const lootTables = JSON.parse(fs.readFileSync(path.join(dataDir, 'loot-tables.json'), 'utf8'));
+const questTables = [];
+const questItems = [];
+registerQuestContent({
+  templates: { registerTemplate: t => questItems.push(t) },
+  loot: { register: t => questTables.push(t) },
+  log() {},
+});
+const tableNames = new Set([...lootTables, ...questTables].map(t => t.name));
 const monsters = JSON.parse(fs.readFileSync(path.join(dataDir, 'monsters.json'), 'utf8'));
 const npcs = JSON.parse(fs.readFileSync(path.join(dataDir, 'npcs.json'), 'utf8'));
 const skills = JSON.parse(fs.readFileSync(path.join(dataDir, 'skills.json'), 'utf8'));
@@ -85,9 +95,11 @@ describe('content data integrity', () => {
   });
 
   it('every loot table entry references an existing item template', () => {
-    const itemNames = new Set(items.map((i) => i.definitionId));
-    const tableNames = new Set(lootTables.map((t) => t.name));
-    for (const table of lootTables) {
+    const scriptsDir = path.resolve(dataDir, '../..');
+    expect(scriptManifest(scriptsDir)).toContain(path.join(scriptsDir, 'quests', '_quest-content.js'));
+    const itemNames = new Set([...items.map(i => i.definitionId), ...questItems.map(i => i.name)]);
+    expect(tableNames.size).toBe(lootTables.length + questTables.length);
+    for (const table of [...lootTables, ...questTables]) {
       expect(Array.isArray(table.entries)).toBe(true);
       for (const e of table.entries) {
         if (e.template) expect(itemNames.has(e.template)).toBe(true);
@@ -97,7 +109,6 @@ describe('content data integrity', () => {
   });
 
   it('every monster references a loot table that exists', () => {
-    const tableNames = new Set(lootTables.map((t) => t.name));
     const kinds = new Set();
     for (const m of monsters) {
       expect(typeof m.definitionId).toBe('string');

@@ -2,6 +2,7 @@ import { itemBySerial, mobileBySerial } from '../../_entities.js';
 import { moveItem } from '../../_movement.js';
 import { destroyItemBySerial } from '../../_items.js';
 import { findBackpack, isInPack, packItems } from '../../_inventory.js';
+import { deliverGold } from '../../_bank.js';
 
 function goldPlan(api, mobile, amount) {
   let remaining = Math.max(0, amount | 0);
@@ -27,15 +28,6 @@ function commitGold(api, state, rows) {
   }
 }
 
-function giveGold(api, state, mobile, amount) {
-  const pack = findBackpack(api, mobile);
-  if (!pack || amount <= 0) return null;
-  const gold = api.game?.mobile?.giveItem?.(mobile, {
-    itemId: 0x0EED, amount, name: 'gold coins', stackable: true,
-  }, { notify: false, randomGrid: true });
-  if (gold) state.send?.(api.protocol?.containerContentUpdate?.(gold, pack.serial));
-  return gold;
-}
 // [pv — Player Vendor admin commands. Mirrors the four ServUO
 // PlayerVendor gumps (PlayerVendorOwnerGump / VendorRentalGump /
 // VendorInventoryGump / ReclaimVendorGump) collapsed into a flat
@@ -263,7 +255,7 @@ export default function register(api) {
           const v = PV.findVendorByOwner(sender.serial);
           if (!v) { ctx.state.sendSystemMessage('You have no active vendor.'); return; }
           const taken = PV.withdraw(v, amt);
-          if (taken > 0 && !giveGold(api, ctx.state, sender, taken)) {
+          if (taken > 0 && !deliverGold(api, sender, taken)) {
             PV.deposit(v, taken);
             ctx.state.sendSystemMessage('Your backpack cannot receive the withdrawal.');
             return;

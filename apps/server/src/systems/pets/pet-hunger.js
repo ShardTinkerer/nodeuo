@@ -14,6 +14,8 @@
 // We accumulate fractional decay per-second so the cadence above stays
 // consistent without a dedicated timer.
 
+import { resetPetTraining } from './pet-training.js';
+
 const HUNGER_DECAY_PER_SEC = 1 / 60;     // 1 hunger per 60s
 const LOYALTY_DECAY_PER_SEC = 1 / (15 * 60); // when starving
 const LOYALTY_GAIN_PER_SEC  = 1 / (5 * 60);  // when well-fed
@@ -69,6 +71,7 @@ export function tickPetHunger(world, dtSec = 1) {
 }
 
 function _stepPet(world, m, dtSec) {
+  if (m.mounted || m.ghost || m.hp <= 0 || m.summoned || m.summonedBy) return;
   // Initialise on first tick.
   if (m.hunger == null)  m.hunger = 18;
   if (m.loyalty == null) m.loyalty = 100;
@@ -93,9 +96,23 @@ function _stepPet(world, m, dtSec) {
   // next tick skips it without a re-check.
   if (m.loyalty <= 0 && m.controlMaster) {
     notifyMaster(world, m, `${m.name ?? 'Your pet'} no longer trusts you and has wandered off.`);
+    world.releaseFollowerSlots?.(m);
+    if (m.team === m.controlMaster) m.team = 0;
     m.controlMaster = null;
+    m.controlled = false;
     m.party = null;
     m.controlOrder = null;
+    m.controlTarget = 0;
+    m.notoriety = 3;
+    m.aiBehavior = 'wander';
+    delete m.petCommand;
+    delete m.bonded;
+    delete m.tameSince;
+    delete m._listensToSpeech;
+    delete m._speechKeywords;
+    resetPetTraining(m);
+    if (world._ai?.behaviors?.has('wander')) world._ai.attach(m, 'wander');
+    world.markEntityProperties?.(m, 'mobile');
     unregisterPet(world, m);
   }
 }
